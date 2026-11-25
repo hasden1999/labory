@@ -1,5 +1,6 @@
 import { getStore } from './serverStore';
 import { getSharedBrowser } from './puppeteerLauncher';
+import { lookupSampleByIdOrNumber } from './repos';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
 
 export interface ReportImageResult {
@@ -13,6 +14,9 @@ export interface GenerateReportImagesOptions {
   section?: string;
   format?: 'png' | 'jpeg';
   pageIndex?: number;
+  testIds?: string[];
+  paperSize?: 'A4' | 'A5' | string;
+  hidePrevious?: boolean;
 }
 
 /**
@@ -26,7 +30,10 @@ export async function generateReportImages(
   options?: GenerateReportImagesOptions
 ): Promise<ReportImageResult[]> {
   const store = getStore();
-  const sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId);
+  let sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId);
+  if (!sample) {
+    sample = await lookupSampleByIdOrNumber(sampleId);
+  }
   if (!sample) {
     throw new Error(`العينة غير موجودة: ${sampleId}`);
   }
@@ -41,12 +48,25 @@ export async function generateReportImages(
   if (options?.section && options.section !== 'all') {
     printUrl.searchParams.set('section', options.section);
   }
+  if (Array.isArray(options?.testIds) && options!.testIds.length > 0) {
+    printUrl.searchParams.set('testIds', options!.testIds.join(','));
+  }
+  if (options?.paperSize) {
+    printUrl.searchParams.set('paperSize', String(options.paperSize).toUpperCase());
+  }
+  if (options?.hidePrevious) {
+    printUrl.searchParams.set('hidePrevious', 'true');
+  }
 
   const customRequest = new Request(printUrl.toString(), {
     headers: { 'host': urlObj.host },
   });
 
   const printResponse = await getPrintReport(customRequest, { params: { id: sample.id } });
+  const blockedReason = printResponse.headers.get('X-Report-Blocked');
+  if (blockedReason) {
+    throw new Error('لا توجد نتائج مدخلة للفحوصات المحددة لتوليد صورة التقرير.');
+  }
   let html = await printResponse.text();
 
   if (!html.includes('<base ')) {

@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
-import { listBackupSnapshots } from '../../../../lib/serverStore';
+import { listBackupSnapshotsUnified } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
+import { startRetentionScheduler } from '../../../../lib/retention';
 
+export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
@@ -10,9 +12,15 @@ export async function GET(request: Request) {
   }
 
   try {
-    const snapshots = listBackupSnapshots();
+    try {
+      startRetentionScheduler();
+    } catch {}
+    const snapshots = listBackupSnapshotsUnified();
     return NextResponse.json(snapshots);
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل جلب قائمة النسخ الاحتياطية' }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: 'فشل جلب قائمة النسخ الاحتياطية: ' + (err?.message || '') },
+      { status: 500 }
+    );
   }
 }

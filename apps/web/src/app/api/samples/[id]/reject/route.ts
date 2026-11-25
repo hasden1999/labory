@@ -1,28 +1,45 @@
 import { NextResponse } from 'next/server';
-import { getStore, saveStoreToFile } from '../../../../../lib/serverStore';
-import { syncSampleToSqlite } from '../../../../../lib/sqliteSync';
+import {
+  isSqlitePrimaryEnabled,
+  lookupSampleByIdOrNumber,
+  rejectSampleSql,
+} from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
     const body = await request.json();
-    const store = getStore();
-    const sample = store.samples.find(s => s.id === params.id || String(s.sampleNumber) === params.id);
+    const existing = await lookupSampleByIdOrNumber(params.id);
+
+    if (!existing) {
+      return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
+    }
+
+    const sample = await withAuditActor(request, () =>
+      rejectSampleSql(existing.id, {
+        reason: body.reason || 'OTHER',
+        notes: body.notes || undefined,
+        rejectedBy: body.rejectedBy || 'مختبر التحليلات',
+      })
+    );
 
     if (!sample) {
       return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
     }
 
-    sample.status = 'REJECTED';
-    sample.rejectionReason = body.reason || 'OTHER';
-    sample.rejectionNotes = body.notes || null;
-    sample.rejectedAt = new Date().toISOString();
-    sample.rejectedBy = body.rejectedBy || 'مختبر التحليلات';
-
-    saveStoreToFile();
-    syncSampleToSqlite(sample).catch(err => console.warn('[SqliteSync] Reject sync error:', err?.message));
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SAMPLE', 'UPDATE', sample.id, {
+        sampleNumber: sample.sampleNumber,
+        status: sample.status,
+      });
+    }
 
     return NextResponse.json({ success: true, sample });
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشل تسجيل رفض العينة' }, { status: 500 });
+    return NextResponse.json(
+      { message: err?.message || 'فشل تسجيل رفض العينة' },
+      { status: 500 }
+    );
   }
 }

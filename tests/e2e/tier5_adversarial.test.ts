@@ -520,8 +520,8 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
 
     const html = await res.text();
     // Clamped bounds: topMm (0mm), bottomMm (100mm), leftMm (0mm), rightMm (50mm)
-    // CSS order: margin: top right bottom left;
-    expect(html).toContain('margin: 0mm 50mm 100mm 0mm;');
+    // Applied directly as padded physical page box (.report-card) with @page { margin: 0 } for 1:1 WYSIWYG parity
+    expect(html).toContain('padding: 0mm 50mm 100mm 0mm !important;');
   });
 
   // ==========================================================================

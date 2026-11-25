@@ -1,22 +1,27 @@
 import { NextResponse } from 'next/server';
-import { findDevice, updateDevice, deleteDevice, getStore } from '../../../../lib/serverStore';
+import {
+  deleteDeviceSql,
+  getDeviceDetailWithLogsSql,
+  isSqlitePrimaryEnabled,
+  updateDeviceSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
   try {
-    const device = findDevice(params.id);
-    if (!device) {
+    const detail = await getDeviceDetailWithLogsSql(params.id);
+    if (!detail) {
       return NextResponse.json({ message: 'الجهاز غير موجود' }, { status: 404 });
     }
 
-    const store = getStore();
-    const deviceLogs = (store.deviceRawLogs || [])
-      .filter(l => l.deviceId === device.id)
-      .slice(0, 30);
-
     return NextResponse.json({
       device: {
-        ...device,
-        logs: deviceLogs,
+        ...detail.device,
+        logs: detail.rawLogs || [],
+        incomingResults: detail.incomingResults || [],
       },
     });
   } catch (err: any) {
@@ -27,9 +32,12 @@ export async function GET(request: Request, { params }: { params: { id: string }
 export async function PUT(request: Request, { params }: { params: { id: string } }) {
   try {
     const body = await request.json();
-    const updated = updateDevice(params.id, body);
+    const updated = await withAuditActor(request, () => updateDeviceSql(params.id, body));
     if (!updated) {
       return NextResponse.json({ message: 'الجهاز غير موجود' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'UPDATE', updated.id);
     }
     return NextResponse.json({ device: updated, message: 'تم تحديث الجهاز بنجاح' });
   } catch (err: any) {
@@ -39,9 +47,12 @@ export async function PUT(request: Request, { params }: { params: { id: string }
 
 export async function DELETE(request: Request, { params }: { params: { id: string } }) {
   try {
-    const ok = deleteDevice(params.id);
+    const ok = await withAuditActor(request, () => deleteDeviceSql(params.id));
     if (!ok) {
       return NextResponse.json({ message: 'الجهاز غير موجود' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'DELETE', params.id);
     }
     return NextResponse.json({ success: true, message: 'تم حذف الجهاز بنجاح' });
   } catch (err: any) {

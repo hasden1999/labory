@@ -312,6 +312,34 @@ releaseDate: '${new Date().toISOString()}'
         itemsToUpload.push({ localFile: sha256File, remoteName: `${sanitizedRemoteName}.sha256` });
       }
 
+      // تضمين مثبت النسخة الشاملة للأجهزة القديمة (Universal / Legacy) إذا وُجد
+      const distLegacyDir = path.join(desktopDir, 'dist-legacy');
+      if (fs.existsSync(distLegacyDir)) {
+        const legacyFiles = fs.readdirSync(distLegacyDir);
+        const legacyExe = legacyFiles.find(f => f.endsWith('.exe') && !f.includes('elevate') && !f.includes('unins'));
+        if (legacyExe) {
+          const legacyExePath = path.join(distLegacyDir, legacyExe);
+          const legacyRemoteName = `Labryo.LIMS.Universal.Setup.${VERSION}.exe`;
+          itemsToUpload.push({ localFile: legacyExePath, remoteName: legacyRemoteName });
+          console.log(`📦 تم تضمين مثبت النسخة الشاملة (${legacyRemoteName}) ضمن ملفات الرفع.`);
+
+          const legacyBlockmap = path.join(distLegacyDir, `${legacyExe}.blockmap`);
+          if (fs.existsSync(legacyBlockmap)) {
+            itemsToUpload.push({ localFile: legacyBlockmap, remoteName: `${legacyRemoteName}.blockmap` });
+          }
+
+          const legacyYml = path.join(distLegacyDir, 'legacy.yml');
+          if (fs.existsSync(legacyYml)) {
+            let legContent = fs.readFileSync(legacyYml, 'utf-8');
+            legContent = legContent
+              .replace(/- url:.*$/m, `- url: ${legacyRemoteName}`)
+              .replace(/^path:.*$/m, `path: ${legacyRemoteName}`);
+            fs.writeFileSync(legacyYml, legContent, 'utf-8');
+            itemsToUpload.push({ localFile: legacyYml, remoteName: 'legacy.yml' });
+          }
+        }
+      }
+
       for (const item of itemsToUpload) {
         const itemStats = fs.statSync(item.localFile);
         const maxRetries = 5;
@@ -341,8 +369,18 @@ releaseDate: '${new Date().toISOString()}'
         }
       }
 
-      console.log(`\n🎉 تم نشر وتوزيع التحديث بنجاح تام للمستخدمين!`);
-      console.log(`رابط التحديث على GitHub: ${release.html_url}`);
+      console.log(`\n======================================================`);
+      console.log(`🎉 تم نشر وتوزيع التحديث بنجاح تام للمستخدمين!`);
+      console.log(`======================================================`);
+      console.log(`\n📥 1. رابط التحميل المباشر للنسخة الحديثة (Modern Setup x64):`);
+      console.log(`https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/${sanitizedRemoteName}`);
+      console.log(`\n📥 2. رابط التحميل المباشر للنسخة الشاملة للأجهزة القديمة (Universal Setup 32/64-bit):`);
+      console.log(`https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/Labryo.LIMS.Universal.Setup.${VERSION}.exe`);
+      console.log(`\n⚡ 3. رابط التحميل المباشر التلقائي لأحدث إصدار (Always Latest):`);
+      console.log(`https://github.com/${OWNER}/${REPO}/releases/latest/download/${sanitizedRemoteName}`);
+      console.log(`\n🌐 4. صفحة الإصدار الرسمية على GitHub:`);
+      console.log(release.html_url || `https://github.com/${OWNER}/${REPO}/releases/tag/${TAG}`);
+      console.log(`======================================================\n`);
     } catch (err) {
       console.error('❌ خطأ أثناء عملية النشر إلى GitHub:', err);
       process.exit(1);

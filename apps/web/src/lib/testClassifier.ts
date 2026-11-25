@@ -43,17 +43,19 @@ function extractTestFields(t: TestLike | null | undefined) {
   return { code, name: rawName, val };
 }
 
-const GUE_ROUTINE_CODES = new Set(['GUE', 'URINE-ROUTINE', 'URINE', 'CUE']);
+const GUE_ROUTINE_CODES = new Set(['GUE', 'URINE-ROUTINE', 'URINE', 'CUE', 'URINE-RE']);
 const GUE_ROUTINE_NAME_KEYWORDS = [
   'general urine',
   'urine routine',
   'urine analysis',
   'urinalysis',
   'complete urine',
+  'urine general',
   'فحص الإدرار العام',
   'فحص الادرار العام',
   'تحليل البول العام',
   'تحليل الإدرار العام',
+  'فحص البول العام',
   'فحص بول عام',
 ];
 const GUE_EXCLUSION_KEYWORDS = [
@@ -96,7 +98,7 @@ const GUE_EXCLUSION_KEYWORDS = [
   'reducing',
 ];
 
-const GSE_ROUTINE_CODES = new Set(['GSE', 'STOOL-ROUTINE', 'STOOL', 'CSE']);
+const GSE_ROUTINE_CODES = new Set(['GSE', 'STOOL-ROUTINE', 'STOOL', 'CSE', 'STOOL-RE']);
 const GSE_ROUTINE_NAME_KEYWORDS = [
   'general stool',
   'stool routine',
@@ -136,12 +138,19 @@ const GSE_EXCLUSION_KEYWORDS = [
   'trypsin',
 ];
 
+const SFA_EXCLUSION_CODES = new Set(['SEM-VOL', 'SEM-PH', 'SEM-LIQ', 'SEM-POST']);
 const SFA_EXCLUSION_KEYWORDS = [
   'culture',
   'مزرعة',
   'fructose',
   'antibodies',
   'mar test',
+  'volume',
+  'حجم السائل',
+  'liquefaction',
+  'تميع',
+  'post-vasectomy',
+  'قطع الأسهر',
 ];
 
 export const isCbcTest = (t: TestLike | null | undefined): boolean => {
@@ -160,16 +169,18 @@ export const isCbcTest = (t: TestLike | null | undefined): boolean => {
 export const isSfaTest = (t: TestLike | null | undefined): boolean => {
   if (!t || isCbcTest(t)) return false;
   const { code, name, val } = extractTestFields(t);
-  if (SFA_EXCLUSION_KEYWORDS.some((kw) => name.includes(kw))) {
+  if (SFA_EXCLUSION_CODES.has(code) || SFA_EXCLUSION_KEYWORDS.some((kw) => name.includes(kw))) {
     return false;
   }
   return (
     code === 'SFA' ||
+    code === 'SEM-ANAL' ||
+    code === 'SEMEN' ||
     val.includes('S.F.A') ||
     val.includes('SEMINAL') ||
-    name.includes('semen') ||
-    name.includes('سائل منوي') ||
-    name.includes('نطف') ||
+    name.includes('semen analysis') ||
+    name.includes('seminal fluid analysis') ||
+    name.includes('تحليل السائل المنوي') ||
     (val.includes('PHYSICAL:') && (val.includes('MOTILITY:') || val.includes('MORPHOLOGY:')))
   );
 };
@@ -229,9 +240,24 @@ export const isAmhTest = (t: TestLike | null | undefined): boolean => {
   );
 };
 
+const BHCG_EXCLUSION_CODES = new Set(['FREE-BHCG', 'FBHCG', 'FTS', 'QUAD', 'TRIPLE', 'HCG-STIM', 'HCG-U', 'HCG-S', 'LATEX-PREG', 'PREG-QUAL', 'URINE-PREG']);
+
 export const isBhcgTest = (t: TestLike | null | undefined): boolean => {
   if (!t || isCbcTest(t) || isSfaTest(t) || isGueTest(t) || isGseTest(t) || isAmhTest(t)) return false;
   const { code, name, val } = extractTestFields(t);
+  if (
+    BHCG_EXCLUSION_CODES.has(code) ||
+    name.includes('free beta') ||
+    name.includes('free-bhcg') ||
+    name.includes('free b-hcg') ||
+    name.includes('qualitative') ||
+    name.includes('نوعي') ||
+    name.includes('rapid') ||
+    name.includes('strip') ||
+    name.includes('latex')
+  ) {
+    return false;
+  }
   return (
     code === 'BHCG' ||
     code === 'B-HCG' ||
@@ -243,21 +269,33 @@ export const isBhcgTest = (t: TestLike | null | undefined): boolean => {
     name.includes('beta hcg') ||
     name.includes('β-hcg') ||
     name.includes('حمل رقمي') ||
-    name.includes('pregnancy quantitative') ||
-    (name.includes('hcg') && !name.includes('rapid') && !name.includes('strip'))
+    name.includes('pregnancy quantitative')
   );
 };
 
 export const isCultureTest = (t: TestLike | null | undefined): boolean => {
   if (!t) return false;
   const { code, name, val } = extractTestFields(t);
+  if (
+    code === 'HS-CRP' ||
+    code === 'HSCRP' ||
+    code === 'PGT-A' ||
+    name.includes('high-sensitivity') ||
+    name.includes('high sensitivity') ||
+    name.includes('قبل الزرع') ||
+    name.includes('preimplantation')
+  ) {
+    return false;
+  }
   return (
     code.includes('CULTURE') ||
+    code.startsWith('CULT-') ||
+    code.includes('C&S') ||
     code.includes('SENSITIVITY') ||
     name.includes('culture') ||
     name.includes('مزرعة') ||
-    name.includes('زرع') ||
-    name.includes('sensitivity') ||
+    (name.includes('زرع') && !name.includes('قبل الزرع')) ||
+    (/\bsensitivity\b/i.test(name) && !name.includes('high-sensitivity')) ||
     val.includes('ORGANISM') ||
     val.includes('ANTIBIOTIC')
   );
@@ -332,6 +370,9 @@ const STONE_ANALYSIS_KEYWORDS = [
 export const isStoneAnalysisTest = (t: TestLike | null | undefined): boolean => {
   if (!t) return false;
   const { code, name, val } = extractTestFields(t);
+  if (code === 'CHECKUP-RENAL' || name.includes('risk panel') || name.includes('لوحة خطر')) {
+    return false;
+  }
   return (
     STONE_ANALYSIS_CODES.has(code) ||
     STONE_ANALYSIS_KEYWORDS.some((kw) => name.includes(kw)) ||

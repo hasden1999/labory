@@ -197,7 +197,7 @@ export default function ReferenceRangesEditor({
           label: 'أطفال',
           sex: 'any',
           ageMin: 0,
-          ageMax: 18,
+          ageMax: 17,
           ageUnit: 'years',
           low: null,
           high: null,

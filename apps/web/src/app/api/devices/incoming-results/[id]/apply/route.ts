@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { applyIncomingResult } from '../../../../../../lib/serverStore';
+import { applyIncomingResultSql, isSqlitePrimaryEnabled } from '../../../../../../lib/repos';
+import { withAuditActor } from '../../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../../lib/networkDeviceManager';
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
@@ -8,12 +10,18 @@ export async function POST(request: Request, { params }: { params: { id: string 
       return NextResponse.json({ message: 'يرجى تحديد العينة والفحص المطلوب إسناد النتيجة إليه' }, { status: 400 });
     }
 
-    const res = applyIncomingResult(params.id, body.sampleId, body.testCatalogId);
+    const res = await withAuditActor(request, () =>
+      applyIncomingResultSql(params.id, body.sampleId, body.testCatalogId)
+    );
     if (!res.success) {
       return NextResponse.json({ message: res.message }, { status: 400 });
     }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('RESULT', 'UPDATE', body.sampleId);
+      broadcastEvent('SAMPLE', 'UPDATE', body.sampleId);
+    }
 
-    return NextResponse.json({ success: true, message: res.message });
+    return NextResponse.json({ success: true, message: res.message, sample: res.sample });
   } catch (err: any) {
     return NextResponse.json({ message: 'فشل إسناد النتيجة', error: err?.message }, { status: 500 });
   }

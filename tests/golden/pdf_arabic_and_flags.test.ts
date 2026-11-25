@@ -212,6 +212,9 @@ async function runPdfArabicAndFlagsGoldenTest() {
     store.settings.phone || '',
     store.settings.doctorName || '',
     store.settings.doctorTitle || '',
+    ...(Array.isArray((store.settings as any)?.supervisors)
+      ? (store.settings as any).supervisors.flatMap((s: any) => [s?.name || '', s?.title || ''])
+      : []),
     store.settings.labLicense || '',
     store.settings.reportFooter || '',
   ].filter(Boolean);

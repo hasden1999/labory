@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { AlertTriangle, Ban, X, FileText, CheckCircle2, Droplets } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Ban, X } from 'lucide-react';
 
 interface SampleRejectionModalProps {
   isOpen: boolean;
@@ -36,11 +36,32 @@ export default function SampleRejectionModal({
   const [notes, setNotes] = useState('');
   const [rejectedBy, setRejectedBy] = useState('مسؤول الجودة والمختبر');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setErrorMessage(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
     try {
       setIsSubmitting(true);
       const reasonObj = ISO_REJECTION_REASONS.find(r => r.id === selectedReason);
@@ -52,7 +73,7 @@ export default function SampleRejectionModal({
       });
       onClose();
     } catch (err: any) {
-      alert(err.message || 'فشل تسجيل رفض العينة');
+      setErrorMessage(err?.message || 'فشل تسجيل رفض العينة');
     } finally {
       setIsSubmitting(false);
     }
@@ -173,6 +194,23 @@ export default function SampleRejectionModal({
               />
             </div>
           </div>
+
+          {errorMessage && (
+            <div
+              role="alert"
+              style={{
+                padding: '9px 12px',
+                borderRadius: '8px',
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#ef4444',
+                fontSize: '12px',
+                fontWeight: 700,
+              }}
+            >
+              {errorMessage}
+            </div>
+          )}
 
           {/* Action Buttons */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>

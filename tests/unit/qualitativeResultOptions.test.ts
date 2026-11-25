@@ -1,9 +1,13 @@
 import assert from 'node:assert';
 import {
+  evaluateQualitativeResult,
   getQualitativeTestKind,
   getQualitativeOptionsForTest,
   getQualitativeVisualTokens,
+  isHybridQualitativeNumericTest,
 } from '../../apps/web/src/lib/qualitativeResultOptions';
+import { isBhcgTest } from '../../apps/web/src/lib/testClassifier';
+import { INITIAL_TESTS_CATALOG } from '../../packages/data/src/index';
 
 console.log('🧪 Starting Qualitative Result Options & Clinical Tokens Unit Tests...');
 
@@ -75,7 +79,7 @@ console.log('🧪 Starting Qualitative Result Options & Clinical Tokens Unit Tes
   console.log('✅ 3. Immunity & protective antibody classification passed.');
 }
 
-// 4. Infectious & Pathological Screening (Negative = Normal, Positive = Infection alert)
+// 4. Infectious & Pathological Screening (Negative/Non-Reactive = Normal, Positive/Reactive = Infection alert)
 {
   const hbsagTest = { id: 't-hbsag', code: 'HBSAG', name: 'Hepatitis B Surface Antigen (HBsAg)' };
   assert.strictEqual(getQualitativeTestKind(hbsagTest), 'infectious_screen');
@@ -88,7 +92,81 @@ console.log('🧪 Starting Qualitative Result Options & Clinical Tokens Unit Tes
   assert.strictEqual(tokensHealthy.isAbnormal, false);
   assert.strictEqual(tokensHealthy.color, '#10b981'); // Green for negative hepatitis!
 
-  console.log('✅ 4. Infectious & pathological screening passed.');
+  const tokensNonReactive = getQualitativeVisualTokens('Non-Reactive', 'infectious_screen');
+  assert.strictEqual(tokensNonReactive.isAbnormal, false);
+  assert.strictEqual(tokensNonReactive.color, '#10b981');
+
+  const tokensReactive = getQualitativeVisualTokens('Reactive', 'infectious_screen');
+  assert.strictEqual(tokensReactive.isAbnormal, true);
+  assert.strictEqual(tokensReactive.color, '#ef4444');
+
+  console.log('✅ 4. Infectious & pathological screening (incl. Non-Reactive) passed.');
+}
+
+// 5. All Qualitative Pregnancy Variants & False-Positive Exclusions
+{
+  for (const code of ['PREG-QUAL', 'HCG-U', 'HCG-S', 'URINE-PREG', 'LATEX-PREG']) {
+    const t = INITIAL_TESTS_CATALOG.find((x) => x.code === code);
+    assert.ok(t, `Catalog must include ${code}`);
+    assert.strictEqual(getQualitativeTestKind(t), 'pregnancy', `${code} must classify as pregnancy`);
+    const opts = getQualitativeOptionsForTest(t);
+    assert.ok(Array.isArray(opts) && opts.includes('Positive') && opts.includes('Negative'), `${code} must have Positive/Negative options`);
+    assert.strictEqual(isBhcgTest(t), false, `${code} must NOT route to quantitative Beta-hCG modal`);
+    const posEval = evaluateQualitativeResult('Positive', t);
+    assert.ok(posEval && posEval.isAbnormal === false && posEval.statusLabel?.includes('حامل'));
+  }
+
+  // Quantitative BHCG must still route to BhcgFormModal and have no qualitative dropdown
+  const bhcg = INITIAL_TESTS_CATALOG.find((x) => x.code === 'BHCG');
+  assert.ok(bhcg);
+  assert.strictEqual(isBhcgTest(bhcg), true);
+  assert.strictEqual(getQualitativeOptionsForTest(bhcg), null);
+
+  // Quantitative pregnancy-context / coagulation tests must NOT get pregnancy qualitative dropdown
+  for (const code of ['GCT', 'TSH-PREG', 'OGTT-PREG', 'ICP', 'UDS-PREG', 'PREG-S', 'FREE-BHCG', 'PT-INR']) {
+    const t = INITIAL_TESTS_CATALOG.find((x) => x.code === code);
+    assert.ok(t, `Catalog must include ${code}`);
+    assert.notStrictEqual(getQualitativeTestKind(t), 'pregnancy', `${code} must NOT classify as pregnancy`);
+    assert.strictEqual(getQualitativeOptionsForTest(t), null, `${code} must NOT return qualitative options`);
+  }
+
+  // Coagulation test with code PT must also be excluded from pregnancy classification
+  const ptCoag = { id: 'custom-pt', code: 'PT', name: 'Prothrombin Time (PT)', refRangeLow: 11, refRangeHigh: 13.5 };
+  assert.notStrictEqual(getQualitativeTestKind(ptCoag), 'pregnancy');
+  assert.strictEqual(getQualitativeOptionsForTest(ptCoag), null);
+
+  console.log('✅ 5. Qualitative pregnancy codes & false-positive exclusions passed.');
+}
+
+// 6. Hybrid Dual-Mode Serology (CRP, RF, ASO) vs Pure Latex vs Quantitative-Only
+{
+  for (const code of ['CRP', 'RF', 'ASO']) {
+    const t = INITIAL_TESTS_CATALOG.find((x) => x.code === code);
+    assert.ok(t, `Catalog must include ${code}`);
+    assert.strictEqual(isHybridQualitativeNumericTest(t), true, `${code} must support hybrid numeric+qualitative mode`);
+    const opts = getQualitativeOptionsForTest(t);
+    assert.ok(Array.isArray(opts) && opts.includes('Negative') && opts.includes('Positive (+)'));
+    assert.strictEqual(evaluateQualitativeResult('Positive (+)', t)?.isAbnormal, true);
+    assert.strictEqual(evaluateQualitativeResult('Negative', t)?.isAbnormal, false);
+    assert.strictEqual(evaluateQualitativeResult('18.5', t), null, `${code} pure number delegates to numeric classifier`);
+  }
+
+  for (const code of ['CRP-LATEX', 'RF-LATEX', 'ASO-LATEX', 'ASOT']) {
+    const t = INITIAL_TESTS_CATALOG.find((x) => x.code === code);
+    assert.ok(t, `Catalog must include ${code}`);
+    assert.strictEqual(isHybridQualitativeNumericTest(t), false, `${code} is pure qualitative latex/titer`);
+    const opts = getQualitativeOptionsForTest(t);
+    assert.ok(Array.isArray(opts) && opts.includes('Negative') && opts.includes('Positive (+)'));
+  }
+
+  for (const code of ['CRP-Q', 'HS-CRP']) {
+    const t = INITIAL_TESTS_CATALOG.find((x) => x.code === code);
+    assert.ok(t, `Catalog must include ${code}`);
+    assert.strictEqual(isHybridQualitativeNumericTest(t), false);
+    assert.strictEqual(getQualitativeOptionsForTest(t), null, `${code} must stay strictly quantitative numeric`);
+  }
+
+  console.log('✅ 6. Hybrid dual-mode serology & pure latex tests passed.');
 }
 
 console.log('🎉 ALL Qualitative Result Options & Tokens Unit Tests PASSED Successfully!\n');

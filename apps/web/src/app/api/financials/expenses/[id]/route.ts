@@ -1,5 +1,7 @@
 ﻿import { NextResponse } from 'next/server';
-import { deleteExpense } from '../../../../../lib/serverStore';
+import { deleteExpenseSql, isSqlitePrimaryEnabled } from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 
 export async function DELETE(
   request: Request,
@@ -10,9 +12,12 @@ export async function DELETE(
     if (!id) {
       return NextResponse.json({ message: 'معرف المصروف غير صالح' }, { status: 400 });
     }
-    const success = deleteExpense(id);
+    const success = await withAuditActor(request, () => deleteExpenseSql(id));
     if (!success) {
       return NextResponse.json({ message: 'لم يتم العثور على المصروف المطلوب' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('FINANCIAL', 'DELETE', id);
     }
     return NextResponse.json({ success: true, message: 'تم مسح قيد المصروف بنجاح' });
   } catch (err: any) {

@@ -35,6 +35,38 @@ async function ensureSessionTable(): Promise<void> {
   }
 }
 
+async function ensurePerformanceIndexes(): Promise<void> {
+  try {
+    await prisma.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_idx" ON "Sample"("isDeleted", "createdAt" DESC);'
+    );
+    await prisma.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_idx" ON "Patient"("isDeleted", "createdAt" DESC);'
+    );
+    await prisma.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "Expense_date_idx" ON "Expense"("date" DESC);'
+    );
+    await prisma.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "IncomingResult_deviceId_status_receivedAt_idx" ON "IncomingResult"("deviceId", "status", "receivedAt" DESC);'
+    );
+    await prisma.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "DeviceRawLog_deviceId_createdAt_idx" ON "DeviceRawLog"("deviceId", "createdAt" DESC);'
+    );
+
+    const statsTable: any = await prisma.$queryRawUnsafe(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_stat1' LIMIT 1;"
+    );
+    if (Array.isArray(statsTable) && statsTable.length > 0) {
+      await prisma.$executeRawUnsafe('PRAGMA optimize;');
+    } else {
+      await prisma.$executeRawUnsafe('ANALYZE;');
+      console.log('[Prisma SQLite] Query planner statistics initialized (ANALYZE).');
+    }
+  } catch (err: any) {
+    console.warn('[Prisma SQLite] Performance index ensure notice:', err?.message);
+  }
+}
+
 export async function initDbWAL() {
   const isBench = process.env.LABRYO_STARTUP_BENCHMARK === '1' || process.env.DEBUG_STARTUP_BENCHMARK === '1';
   const t0 = isBench ? process.hrtime.bigint() : 0n;
@@ -46,6 +78,7 @@ export async function initDbWAL() {
     await prisma.$queryRawUnsafe('PRAGMA cache_size = -64000;');
     await prisma.$queryRawUnsafe('PRAGMA temp_store = MEMORY;');
     await ensureSessionTable();
+    await ensurePerformanceIndexes();
     if (isBench) {
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       console.log(`⏱️ [BENCHMARK] الاتصال بقاعدة البيانات/Prisma: ${ms.toFixed(2)}ms`);

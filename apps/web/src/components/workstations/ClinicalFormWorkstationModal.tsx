@@ -15,6 +15,7 @@ import {
   FileText,
 } from 'lucide-react';
 import type { SpecializedClinicalFormType } from '../../lib/testClassifier';
+import { formatTestDisplayName } from '../../lib/formatters';
 
 export type { SpecializedClinicalFormType };
 
@@ -116,6 +117,86 @@ function detectDefaultFluidType(testCode?: string, testName?: string): string {
   return 'CSF';
 }
 
+const DEFAULT_BLOOD_FILM: BloodFilmPayload = {
+  _formType: 'BLOOD_FILM',
+  rbcMorphology: 'Normocytic normochromic RBCs',
+  wbcMorphology: 'Normal total count & normal differential distribution',
+  plateletsMorphology: 'Adequate on smear, normal morphology, no clumps',
+  parasites: 'No malaria or blood parasites seen',
+  impression: 'Essentially normal peripheral blood film',
+  notes: '',
+};
+
+function createDefaultBodyFluid(testCode?: string, testName?: string): BodyFluidPayload {
+  return {
+    _formType: 'BODY_FLUID',
+    fluidType: detectDefaultFluidType(testCode, testName),
+    volume: '3 mL',
+    color: 'Colorless',
+    appearance: 'Clear',
+    coagulum: 'Absent',
+    protein: '28',
+    glucose: '55',
+    ldh: '18',
+    albumin: '1.8',
+    globulin: 'Negative',
+    wbcCount: '2',
+    neutrophils: '0',
+    lymphocytes: '100',
+    rbcCount: '0',
+    gramStain: 'No organisms seen',
+    znStain: 'No AFB seen',
+    notes: '',
+  };
+}
+
+const DEFAULT_STONE: StoneAnalysisPayload = {
+  _formType: 'STONE_ANALYSIS',
+  stoneCount: '1',
+  weight: '120 mg',
+  size: '5 x 4 mm',
+  color: 'Brown',
+  surface: 'Rough',
+  consistency: 'Hard',
+  calciumOxalate: '80%',
+  uricAcid: '0%',
+  calciumPhosphate: '20%',
+  struvite: '0%',
+  cystine: 'Negative',
+  ammonium: 'Negative',
+  carbonate: 'Negative',
+  primaryType: 'Calcium Oxalate Stone',
+  notes: '',
+};
+
+const DEFAULT_COAG: CoagProfilePayload = {
+  _formType: 'COAG_PROFILE',
+  ptPatient: '12.5',
+  ptControl: '12.0',
+  isi: '1.1',
+  inr: '1.05',
+  aptt: '30.0',
+  bleedingTime: '3.5',
+  clottingTime: '7.0',
+  notes: '',
+};
+
+const DEFAULT_OGTT: OgttCurvePayload = {
+  _formType: 'OGTT_CURVE',
+  fastingBlood: '88',
+  fastingUrine: 'Nil',
+  hour05Blood: '132',
+  hour05Urine: 'Nil',
+  hour1Blood: '148',
+  hour1Urine: 'Nil',
+  hour2Blood: '112',
+  hour2Urine: 'Nil',
+  hour3Blood: '86',
+  hour3Urine: 'Nil',
+  interpretation: 'Normal Glucose Tolerance Curve',
+  notes: '',
+};
+
 const BLOOD_FILM_CHIPS = {
   rbc: [
     'Normocytic normochromic RBCs',
@@ -156,6 +237,7 @@ const FORM_META: Record<
     titleEn: string;
     badge: string;
     gradient: string;
+    accentColor: string;
     quickFillLabel: string;
   }
 > = {
@@ -163,37 +245,83 @@ const FORM_META: Record<
     titleAr: 'فحص مسحة الدم المحيطية (Blood Film Morphology)',
     titleEn: 'Peripheral Blood Smear & Differential Morphology Workstation',
     badge: 'Hematology Morphology',
-    gradient: 'from-rose-700 via-red-800 to-slate-900',
+    gradient: 'linear-gradient(135deg, #be123c 0%, #9f1239 55%, #0f172a 100%)',
+    accentColor: '#e11d48',
     quickFillLabel: 'تعبئة طبيعية سريعة (Quick Normal Fill)',
   },
   BODY_FLUID: {
     titleAr: 'تحليل سوائل الجسم الشامل (Body Fluid Analysis)',
     titleEn: 'CSF / Pleural / Ascitic / Synovial Fluid Workstation',
     badge: 'Clinical Pathology & Cytology',
-    gradient: 'from-cyan-700 via-teal-800 to-slate-900',
+    gradient: 'linear-gradient(135deg, #0e7490 0%, #115e59 55%, #0f172a 100%)',
+    accentColor: '#0284c7',
     quickFillLabel: 'تعبئة طبيعية سريعة (Quick Normal Fill)',
   },
   STONE_ANALYSIS: {
     titleAr: 'تحليل حصى الكلى والمسالك البولية (Stone Analysis)',
     titleEn: 'Renal & Urinary Calculi Physical & Chemical Composition',
     badge: 'Urolithiasis Biochemistry',
-    gradient: 'from-amber-700 via-orange-800 to-slate-900',
+    gradient: 'linear-gradient(135deg, #b45309 0%, #9a3412 55%, #0f172a 100%)',
+    accentColor: '#d97706',
     quickFillLabel: 'تعبئة نموذجية (Quick Fill)',
   },
   COAG_PROFILE: {
     titleAr: 'ملف تخثر الدم الشامل (Coagulation Profile)',
     titleEn: 'PT, Auto-INR, aPTT, Bleeding Time & Clotting Time Workstation',
     badge: 'Hemostasis & Coagulation',
-    gradient: 'from-indigo-700 via-blue-800 to-slate-900',
+    gradient: 'linear-gradient(135deg, #4338ca 0%, #1e40af 55%, #0f172a 100%)',
+    accentColor: '#4f46e5',
     quickFillLabel: 'تعبئة طبيعية سريعة (Quick Normal Fill)',
   },
   OGTT_CURVE: {
     titleAr: 'منحنى تحمل السكر الفموي (OGTT Curve)',
     titleEn: 'Multi-Point Oral Glucose Tolerance Blood & Urine Curve',
     badge: 'Endocrinology & Diabetes',
-    gradient: 'from-emerald-700 via-teal-800 to-slate-900',
+    gradient: 'linear-gradient(135deg, #047857 0%, #115e59 55%, #0f172a 100%)',
+    accentColor: '#059669',
     quickFillLabel: 'تعبئة منحنى طبيعي (Quick Normal Curve)',
   },
+};
+
+const cardStyle: React.CSSProperties = {
+  background: 'var(--bg-card-subtle, #f8fafc)',
+  border: '1px solid var(--border-color, #e2e8f0)',
+  borderRadius: '12px',
+  padding: '16px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '14px',
+};
+
+const sectionTitleStyle = (color: string): React.CSSProperties => ({
+  fontSize: '13.5px',
+  fontWeight: 800,
+  color,
+  borderBottom: '1px solid var(--border-color, #e2e8f0)',
+  paddingBottom: '8px',
+  margin: 0,
+});
+
+const labelStyle: React.CSSProperties = {
+  display: 'block',
+  fontSize: '12px',
+  fontWeight: 700,
+  color: 'var(--text-main, #334155)',
+  marginBottom: '6px',
+};
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  height: '38px',
+  padding: '0 10px',
+  fontSize: '13px',
+  fontWeight: 600,
+  borderRadius: '8px',
+  border: '1px solid var(--border-color, #cbd5e1)',
+  background: 'var(--bg-input, #ffffff)',
+  color: 'var(--text-main, #0f172a)',
+  outline: 'none',
+  boxSizing: 'border-box',
 };
 
 export function ClinicalFormWorkstationModal({
@@ -207,116 +335,45 @@ export function ClinicalFormWorkstationModal({
   onSave,
   onClose,
 }: ClinicalFormWorkstationModalProps) {
-  // 1. BLOOD_FILM state
-  const [bloodFilm, setBloodFilm] = useState<BloodFilmPayload>({
-    _formType: 'BLOOD_FILM',
-    rbcMorphology: 'Normocytic normochromic RBCs',
-    wbcMorphology: 'Normal total count & normal differential distribution',
-    plateletsMorphology: 'Adequate on smear, normal morphology, no clumps',
-    parasites: 'No malaria or blood parasites seen',
-    impression: 'Essentially normal peripheral blood film',
-    notes: '',
-  });
+  const [bloodFilm, setBloodFilm] = useState<BloodFilmPayload>({ ...DEFAULT_BLOOD_FILM });
+  const [bodyFluid, setBodyFluid] = useState<BodyFluidPayload>(() => createDefaultBodyFluid(testCode, testName));
+  const [stone, setStone] = useState<StoneAnalysisPayload>({ ...DEFAULT_STONE });
+  const [coag, setCoag] = useState<CoagProfilePayload>({ ...DEFAULT_COAG });
+  const [ogtt, setOgtt] = useState<OgttCurvePayload>({ ...DEFAULT_OGTT });
 
-  // 2. BODY_FLUID state
-  const [bodyFluid, setBodyFluid] = useState<BodyFluidPayload>(() => ({
-    _formType: 'BODY_FLUID',
-    fluidType: detectDefaultFluidType(testCode, testName),
-    volume: '3 mL',
-    color: 'Colorless',
-    appearance: 'Clear',
-    coagulum: 'Absent',
-    protein: '28',
-    glucose: '55',
-    ldh: '18',
-    albumin: '1.8',
-    globulin: 'Negative',
-    wbcCount: '2',
-    neutrophils: '0',
-    lymphocytes: '100',
-    rbcCount: '0',
-    gramStain: 'No organisms seen',
-    znStain: 'No AFB seen',
-    notes: '',
-  }));
-
-  // 3. STONE_ANALYSIS state
-  const [stone, setStone] = useState<StoneAnalysisPayload>({
-    _formType: 'STONE_ANALYSIS',
-    stoneCount: '1',
-    weight: '120 mg',
-    size: '5 x 4 mm',
-    color: 'Brown',
-    surface: 'Rough',
-    consistency: 'Hard',
-    calciumOxalate: '80%',
-    uricAcid: '0%',
-    calciumPhosphate: '20%',
-    struvite: '0%',
-    cystine: 'Negative',
-    ammonium: 'Negative',
-    carbonate: 'Negative',
-    primaryType: 'Calcium Oxalate Stone',
-    notes: '',
-  });
-
-  // 4. COAG_PROFILE state
-  const [coag, setCoag] = useState<CoagProfilePayload>({
-    _formType: 'COAG_PROFILE',
-    ptPatient: '12.5',
-    ptControl: '12.0',
-    isi: '1.1',
-    inr: '1.05',
-    aptt: '30.0',
-    bleedingTime: '3.5',
-    clottingTime: '7.0',
-    notes: '',
-  });
-
-  // 5. OGTT_CURVE state
-  const [ogtt, setOgtt] = useState<OgttCurvePayload>({
-    _formType: 'OGTT_CURVE',
-    fastingBlood: '88',
-    fastingUrine: 'Nil',
-    hour05Blood: '132',
-    hour05Urine: 'Nil',
-    hour1Blood: '148',
-    hour1Urine: 'Nil',
-    hour2Blood: '112',
-    hour2Urine: 'Nil',
-    hour3Blood: '86',
-    hour3Urine: 'Nil',
-    interpretation: 'Normal Glucose Tolerance Curve',
-    notes: '',
-  });
-
-  // Load initial JSON value when modal opens
+  // Load initial JSON value (or reset defaults) when modal opens
   useEffect(() => {
     if (!isOpen) return;
 
     const detectedFluid = detectDefaultFluidType(testCode, testName);
-    setBodyFluid((prev) => ({ ...prev, fluidType: prev.fluidType || detectedFluid }));
+    if (!initialJsonValue || !initialJsonValue.trim()) {
+      if (formType === 'BLOOD_FILM') setBloodFilm({ ...DEFAULT_BLOOD_FILM });
+      else if (formType === 'BODY_FLUID') setBodyFluid(createDefaultBodyFluid(testCode, testName));
+      else if (formType === 'STONE_ANALYSIS') setStone({ ...DEFAULT_STONE });
+      else if (formType === 'COAG_PROFILE') setCoag({ ...DEFAULT_COAG });
+      else if (formType === 'OGTT_CURVE') setOgtt({ ...DEFAULT_OGTT });
+      return;
+    }
 
-    if (!initialJsonValue || !initialJsonValue.trim()) return;
     try {
       const parsed = JSON.parse(initialJsonValue);
       if (!parsed || typeof parsed !== 'object') return;
 
       if (formType === 'BLOOD_FILM') {
-        setBloodFilm((prev) => ({ ...prev, ...parsed, _formType: 'BLOOD_FILM' }));
+        setBloodFilm({ ...DEFAULT_BLOOD_FILM, ...parsed, _formType: 'BLOOD_FILM' });
       } else if (formType === 'BODY_FLUID') {
-        setBodyFluid((prev) => ({
-          ...prev,
+        setBodyFluid({
+          ...createDefaultBodyFluid(testCode, testName),
           fluidType: detectedFluid,
           ...parsed,
           _formType: 'BODY_FLUID',
-        }));
+        });
       } else if (formType === 'STONE_ANALYSIS') {
-        setStone((prev) => ({ ...prev, ...parsed, _formType: 'STONE_ANALYSIS' }));
+        setStone({ ...DEFAULT_STONE, ...parsed, _formType: 'STONE_ANALYSIS' });
       } else if (formType === 'COAG_PROFILE') {
-        setCoag((prev) => ({ ...prev, ...parsed, _formType: 'COAG_PROFILE' }));
+        setCoag({ ...DEFAULT_COAG, ...parsed, _formType: 'COAG_PROFILE' });
       } else if (formType === 'OGTT_CURVE') {
-        setOgtt((prev) => ({ ...prev, ...parsed, _formType: 'OGTT_CURVE' }));
+        setOgtt({ ...DEFAULT_OGTT, ...parsed, _formType: 'OGTT_CURVE' });
       }
     } catch {
       // Ignore malformed or plain-text legacy value
@@ -334,21 +391,26 @@ export function ClinicalFormWorkstationModal({
     }
   }, [coag.ptPatient, coag.ptControl, coag.isi]);
 
+  // Escape key closes modal
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const meta = FORM_META[formType];
 
   const handleQuickNormalFill = () => {
     if (formType === 'BLOOD_FILM') {
-      setBloodFilm({
-        _formType: 'BLOOD_FILM',
-        rbcMorphology: 'Normocytic normochromic RBCs',
-        wbcMorphology: 'Normal total count & normal differential distribution',
-        plateletsMorphology: 'Adequate on smear, normal morphology, no clumps',
-        parasites: 'No malaria or blood parasites seen',
-        impression: 'Essentially normal peripheral blood film',
-        notes: '',
-      });
+      setBloodFilm({ ...DEFAULT_BLOOD_FILM });
     } else if (formType === 'BODY_FLUID') {
       const ft = detectDefaultFluidType(testCode, testName);
       setBodyFluid({
@@ -372,24 +434,7 @@ export function ClinicalFormWorkstationModal({
         notes: '',
       });
     } else if (formType === 'STONE_ANALYSIS') {
-      setStone({
-        _formType: 'STONE_ANALYSIS',
-        stoneCount: '1',
-        weight: '120 mg',
-        size: '5 x 4 mm',
-        color: 'Brown',
-        surface: 'Rough',
-        consistency: 'Hard',
-        calciumOxalate: '80%',
-        uricAcid: '0%',
-        calciumPhosphate: '20%',
-        struvite: '0%',
-        cystine: 'Negative',
-        ammonium: 'Negative',
-        carbonate: 'Negative',
-        primaryType: 'Calcium Oxalate Stone',
-        notes: '',
-      });
+      setStone({ ...DEFAULT_STONE });
     } else if (formType === 'COAG_PROFILE') {
       const ptP = '12.4';
       const ptC = '12.0';
@@ -440,239 +485,344 @@ export function ClinicalFormWorkstationModal({
     onClose();
   };
 
+  // Coagulation live abnormal status for visual highlight
+  const ptVal = parseFloat(coag.ptPatient);
+  const inrValNum = parseFloat(coag.inr);
+  const apttVal = parseFloat(coag.aptt);
+  const isPtAbnormal = !isNaN(ptVal) && (ptVal < 11.0 || ptVal > 13.5);
+  const isInrAbnormal = !isNaN(inrValNum) && (inrValNum < 0.8 || inrValNum > 1.2);
+  const isApttAbnormal = !isNaN(apttVal) && (apttVal < 25.0 || apttVal > 35.0);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 99999,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(15, 23, 42, 0.75)',
+        backdropFilter: 'blur(6px)',
+        padding: '16px',
+        overflowY: 'auto',
+      }}
+    >
       <div
-        className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-auto max-h-[92vh]"
         dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'relative',
+          width: '100%',
+          maxWidth: '940px',
+          maxHeight: '92vh',
+          background: 'var(--bg-card, #ffffff)',
+          color: 'var(--text-main, #0f172a)',
+          borderRadius: '16px',
+          border: '1px solid var(--border-color, #e2e8f0)',
+          boxShadow: '0 25px 60px -12px rgba(15, 23, 42, 0.45)',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          fontFamily: 'inherit',
+        }}
       >
         {/* Header */}
         <div
-          className={`flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-gradient-to-r ${meta.gradient} text-white`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            padding: '16px 22px',
+            background: meta.gradient,
+            color: '#ffffff',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
+            flexShrink: 0,
+          }}
         >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center backdrop-blur-md">
-              {formType === 'BLOOD_FILM' && <Microscope className="w-5 h-5 text-rose-200" />}
-              {formType === 'BODY_FLUID' && <Droplets className="w-5 h-5 text-cyan-200" />}
-              {formType === 'STONE_ANALYSIS' && <Gem className="w-5 h-5 text-amber-200" />}
-              {formType === 'COAG_PROFILE' && <Activity className="w-5 h-5 text-indigo-200" />}
-              {formType === 'OGTT_CURVE' && <TrendingUp className="w-5 h-5 text-emerald-200" />}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: '42px',
+                height: '42px',
+                borderRadius: '12px',
+                background: 'rgba(255, 255, 255, 0.14)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {formType === 'BLOOD_FILM' && <Microscope size={20} color="#fecdd3" />}
+              {formType === 'BODY_FLUID' && <Droplets size={20} color="#a5f3fc" />}
+              {formType === 'STONE_ANALYSIS' && <Gem size={20} color="#fde68a" />}
+              {formType === 'COAG_PROFILE' && <Activity size={20} color="#c7d2fe" />}
+              {formType === 'OGTT_CURVE' && <TrendingUp size={20} color="#a7f3d0" />}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-white tracking-wide">{meta.titleAr}</h2>
-                <span className="text-[11px] font-semibold bg-white/15 text-white px-2.5 py-0.5 rounded-full border border-white/20">
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#ffffff' }}>
+                  {meta.titleAr}
+                </h2>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    background: 'rgba(255, 255, 255, 0.18)',
+                    color: '#ffffff',
+                    padding: '2px 10px',
+                    borderRadius: '999px',
+                    border: '1px solid rgba(255, 255, 255, 0.24)',
+                  }}
+                >
                   {meta.badge}
                 </span>
               </div>
-              <p className="text-xs text-white/80 font-medium">{meta.titleEn}</p>
+              <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'rgba(255, 255, 255, 0.82)', fontWeight: 500 }}>
+                {meta.titleEn}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
               onClick={handleQuickNormalFill}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors border border-white/20"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 12px',
+                borderRadius: '8px',
+                background: 'rgba(255, 255, 255, 0.16)',
+                border: '1px solid rgba(255, 255, 255, 0.28)',
+                color: '#ffffff',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles size={14} />
               <span>{meta.quickFillLabel}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors text-white"
+              aria-label="إغلاق"
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                background: 'rgba(255, 255, 255, 0.12)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ffffff',
+                cursor: 'pointer',
+              }}
             >
-              <X className="w-4 h-4" />
+              <X size={16} />
             </button>
           </div>
         </div>
 
         {/* Patient & Sample Info Bar */}
-        <div className="bg-slate-50 px-6 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1.5 font-bold text-slate-800">
-              <User className="w-3.5 h-3.5 text-teal-600" />
-              <span>المريض: {patientName || 'غير محدد'}</span>
-            </div>
-            {sampleId && (
-              <div className="flex items-center gap-1 bg-white px-2.5 py-1 rounded-md border border-slate-200">
-                <span className="text-slate-500">رقم العينة:</span>
-                <span className="font-bold text-slate-800" dir="ltr">
-                  {sampleId}
-                </span>
-              </div>
-            )}
-            {(testCode || testName) && (
-              <div className="flex items-center gap-1 bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 rounded-md font-semibold">
-                <FileText className="w-3.5 h-3.5 text-teal-600" />
-                <span dir="ltr">{testCode ? `${testCode} — ${testName || ''}` : testName}</span>
-              </div>
-            )}
+        <div
+          style={{
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            padding: '10px 22px',
+            borderBottom: '1px solid var(--border-color, #e2e8f0)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '12px',
+            fontSize: '12px',
+            color: 'var(--text-muted, #475569)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--text-main, #1e293b)' }}>
+            <User size={14} color="#0d9488" />
+            <span>المريض: {patientName || 'غير محدد'}</span>
           </div>
+          {sampleId && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                background: 'var(--bg-card, #ffffff)',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: '1px solid var(--border-color, #e2e8f0)',
+              }}
+            >
+              <span>رقم العينة:</span>
+              <strong dir="ltr" style={{ color: 'var(--text-main, #0f172a)' }}>
+                {sampleId}
+              </strong>
+            </div>
+          )}
+          {(testCode || testName) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                background: 'rgba(13, 148, 136, 0.1)',
+                color: '#0f766e',
+                border: '1px solid rgba(13, 148, 136, 0.28)',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                fontWeight: 700,
+              }}
+            >
+              <FileText size={14} />
+              <span dir="ltr">
+                {testCode ? `${testCode} — ${formatTestDisplayName(testName, testCode)}` : formatTestDisplayName(testName)}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-800">
+        <div
+          style={{
+            padding: '20px 22px',
+            overflowY: 'auto',
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+          }}
+        >
           {/* 1. BLOOD_FILM */}
           {formType === 'BLOOD_FILM' && (
-            <div className="space-y-5">
-              {/* RBC Morphology */}
-              <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-2.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  شكل كريات الدم الحمراء (RBC Morphology)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {BLOOD_FILM_CHIPS.rbc.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setBloodFilm((p) => ({ ...p, rbcMorphology: chip }))}
-                      className={`text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                        bloodFilm.rbcMorphology === chip
-                          ? 'bg-rose-600 text-white border-rose-600 font-bold'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300'
-                      }`}
-                      dir="ltr"
-                    >
-                      {chip}
-                    </button>
-                  ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {[
+                {
+                  key: 'rbcMorphology' as const,
+                  label: 'شكل كريات الدم الحمراء (RBC Morphology)',
+                  chips: BLOOD_FILM_CHIPS.rbc,
+                  placeholder: 'RBC Morphology description...',
+                },
+                {
+                  key: 'wbcMorphology' as const,
+                  label: 'شكل وتوزيع كريات الدم البيضاء (WBC Morphology & Differential)',
+                  chips: BLOOD_FILM_CHIPS.wbc,
+                  placeholder: 'WBC Morphology description...',
+                },
+                {
+                  key: 'plateletsMorphology' as const,
+                  label: 'الصفائح الدموية (Platelets Morphology)',
+                  chips: BLOOD_FILM_CHIPS.platelets,
+                  placeholder: 'Platelets Morphology description...',
+                },
+                {
+                  key: 'parasites' as const,
+                  label: 'طفيليات الدم (Blood Parasites / Malaria)',
+                  chips: BLOOD_FILM_CHIPS.parasites,
+                  placeholder: 'Blood parasites...',
+                },
+              ].map((sec) => (
+                <div key={sec.key} style={cardStyle}>
+                  <label style={{ ...labelStyle, marginBottom: 0 }}>{sec.label}</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {sec.chips.map((chip) => {
+                      const active = bloodFilm[sec.key] === chip;
+                      return (
+                        <button
+                          key={chip}
+                          type="button"
+                          dir="ltr"
+                          onClick={() => setBloodFilm((p) => ({ ...p, [sec.key]: chip }))}
+                          style={{
+                            fontSize: '12px',
+                            padding: '5px 10px',
+                            borderRadius: '8px',
+                            border: active ? '1px solid #e11d48' : '1px solid var(--border-color, #cbd5e1)',
+                            background: active ? '#e11d48' : 'var(--bg-card, #ffffff)',
+                            color: active ? '#ffffff' : 'var(--text-main, #334155)',
+                            fontWeight: active ? 700 : 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {chip}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={bloodFilm[sec.key]}
+                    onChange={(e) => setBloodFilm((p) => ({ ...p, [sec.key]: e.target.value }))}
+                    style={inputStyle}
+                    placeholder={sec.placeholder}
+                  />
                 </div>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={bloodFilm.rbcMorphology}
-                  onChange={(e) => setBloodFilm((p) => ({ ...p, rbcMorphology: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  placeholder="RBC Morphology description..."
-                />
-              </div>
-
-              {/* WBC Morphology */}
-              <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-2.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  شكل وتوزيع كريات الدم البيضاء (WBC Morphology & Differential)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {BLOOD_FILM_CHIPS.wbc.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setBloodFilm((p) => ({ ...p, wbcMorphology: chip }))}
-                      className={`text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                        bloodFilm.wbcMorphology === chip
-                          ? 'bg-rose-600 text-white border-rose-600 font-bold'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300'
-                      }`}
-                      dir="ltr"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={bloodFilm.wbcMorphology}
-                  onChange={(e) => setBloodFilm((p) => ({ ...p, wbcMorphology: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  placeholder="WBC Morphology description..."
-                />
-              </div>
-
-              {/* Platelets Morphology */}
-              <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-2.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  الصفائح الدموية (Platelets Morphology)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {BLOOD_FILM_CHIPS.platelets.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setBloodFilm((p) => ({ ...p, plateletsMorphology: chip }))}
-                      className={`text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                        bloodFilm.plateletsMorphology === chip
-                          ? 'bg-rose-600 text-white border-rose-600 font-bold'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300'
-                      }`}
-                      dir="ltr"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={bloodFilm.plateletsMorphology}
-                  onChange={(e) => setBloodFilm((p) => ({ ...p, plateletsMorphology: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  placeholder="Platelets Morphology description..."
-                />
-              </div>
-
-              {/* Blood Parasites */}
-              <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-2.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  طفيليات الدم (Blood Parasites / Malaria)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {BLOOD_FILM_CHIPS.parasites.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setBloodFilm((p) => ({ ...p, parasites: chip }))}
-                      className={`text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                        bloodFilm.parasites === chip
-                          ? 'bg-rose-600 text-white border-rose-600 font-bold'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300'
-                      }`}
-                      dir="ltr"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={bloodFilm.parasites}
-                  onChange={(e) => setBloodFilm((p) => ({ ...p, parasites: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  placeholder="Blood parasites..."
-                />
-              </div>
+              ))}
 
               {/* Impression / Diagnosis */}
-              <div className="bg-rose-50/60 p-4 rounded-xl border border-rose-200 space-y-2.5">
-                <label className="block text-xs font-bold text-rose-900">
+              <div
+                style={{
+                  background: 'rgba(225, 29, 72, 0.06)',
+                  border: '1px solid rgba(225, 29, 72, 0.25)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <label style={{ ...labelStyle, color: '#9f1239', marginBottom: 0 }}>
                   الانطباع التشخيصي والتوصيات (Diagnostic Impression)
                 </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {BLOOD_FILM_CHIPS.impression.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setBloodFilm((p) => ({ ...p, impression: chip }))}
-                      className={`text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                        bloodFilm.impression === chip
-                          ? 'bg-rose-700 text-white border-rose-700 font-bold'
-                          : 'bg-white text-slate-700 border-rose-200 hover:border-rose-400'
-                      }`}
-                      dir="ltr"
-                    >
-                      {chip}
-                    </button>
-                  ))}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {BLOOD_FILM_CHIPS.impression.map((chip) => {
+                    const active = bloodFilm.impression === chip;
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        dir="ltr"
+                        onClick={() => setBloodFilm((p) => ({ ...p, impression: chip }))}
+                        style={{
+                          fontSize: '12px',
+                          padding: '5px 10px',
+                          borderRadius: '8px',
+                          border: active ? '1px solid #be123c' : '1px solid rgba(225, 29, 72, 0.25)',
+                          background: active ? '#be123c' : 'var(--bg-card, #ffffff)',
+                          color: active ? '#ffffff' : 'var(--text-main, #334155)',
+                          fontWeight: active ? 700 : 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {chip}
+                      </button>
+                    );
+                  })}
                 </div>
                 <textarea
                   rows={2}
                   dir="ltr"
                   value={bloodFilm.impression}
                   onChange={(e) => setBloodFilm((p) => ({ ...p, impression: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-rose-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  style={{
+                    ...inputStyle,
+                    height: 'auto',
+                    padding: '10px',
+                    resize: 'vertical',
+                    borderColor: 'rgba(225, 29, 72, 0.35)',
+                  }}
                   placeholder="Diagnostic impression..."
                 />
               </div>
@@ -681,22 +831,26 @@ export function ClinicalFormWorkstationModal({
 
           {/* 2. BODY_FLUID */}
           {formType === 'BODY_FLUID' && (
-            <div className="space-y-6">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* Physical Examination */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-cyan-800 border-b border-slate-200 pb-2">
+              <div style={cardStyle}>
+                <h3 style={sectionTitleStyle('#0e7490')}>
                   1. الفحص الفيزيائي (Physical Examination)
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      نوع السائل (Fluid Type)
-                    </label>
+                    <label style={labelStyle}>نوع السائل (Fluid Type)</label>
                     <select
                       dir="ltr"
                       value={bodyFluid.fluidType}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, fluidType: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="CSF">CSF</option>
                       <option value="Pleural">Pleural</option>
@@ -706,27 +860,23 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      الحجم (Volume)
-                    </label>
+                    <label style={labelStyle}>الحجم (Volume)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.volume}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, volume: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                       placeholder="e.g. 3 mL"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      اللون (Color)
-                    </label>
+                    <label style={labelStyle}>اللون (Color)</label>
                     <select
                       dir="ltr"
                       value={bodyFluid.color}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, color: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Colorless">Colorless</option>
                       <option value="Straw">Straw</option>
@@ -736,14 +886,12 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      المظهر (Appearance)
-                    </label>
+                    <label style={labelStyle}>المظهر (Appearance)</label>
                     <select
                       dir="ltr"
                       value={bodyFluid.appearance}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, appearance: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Clear">Clear</option>
                       <option value="Slightly Turbid">Slightly Turbid</option>
@@ -752,14 +900,12 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      الخثرة (Coagulum)
-                    </label>
+                    <label style={labelStyle}>الخثرة (Coagulum)</label>
                     <select
                       dir="ltr"
                       value={bodyFluid.coagulum}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, coagulum: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Absent">Absent</option>
                       <option value="Present">Present</option>
@@ -769,68 +915,64 @@ export function ClinicalFormWorkstationModal({
               </div>
 
               {/* Chemical Analysis */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-cyan-800 border-b border-slate-200 pb-2">
+              <div style={cardStyle}>
+                <h3 style={sectionTitleStyle('#0e7490')}>
                   2. الفحص الكيميائي (Chemical Analysis)
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Protein (mg/dL or g/dL)
-                    </label>
+                    <label style={labelStyle}>Protein (mg/dL or g/dL)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.protein}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, protein: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Glucose (mg/dL)
-                    </label>
+                    <label style={labelStyle}>Glucose (mg/dL)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.glucose}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, glucose: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      LDH (U/L)
-                    </label>
+                    <label style={labelStyle}>LDH (U/L)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.ldh}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, ldh: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Albumin (g/dL)
-                    </label>
+                    <label style={labelStyle}>Albumin (g/dL)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.albumin}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, albumin: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Globulin (Pandy)
-                    </label>
+                    <label style={labelStyle}>Globulin (Pandy)</label>
                     <select
                       dir="ltr"
                       value={bodyFluid.globulin}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, globulin: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Negative">Negative</option>
                       <option value="Positive">Positive</option>
@@ -840,95 +982,93 @@ export function ClinicalFormWorkstationModal({
               </div>
 
               {/* Microscopic Analysis */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-cyan-800 border-b border-slate-200 pb-2">
-                  3. الفحص المجهري والخلوي (Microscopic & Cytology Analysis)
+              <div style={cardStyle}>
+                <h3 style={sectionTitleStyle('#0e7490')}>
+                  3. الفحص المجهري والخلوي (Microscopic &amp; Cytology Analysis)
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      WBC Count (cells/µL)
-                    </label>
+                    <label style={labelStyle}>WBC Count (cells/µL)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.wbcCount}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, wbcCount: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Neutrophils (%)
-                    </label>
+                    <label style={labelStyle}>Neutrophils (%)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.neutrophils}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, neutrophils: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Lymphocytes (%)
-                    </label>
+                    <label style={labelStyle}>Lymphocytes (%)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.lymphocytes}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, lymphocytes: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      RBC Count (cells/µL)
-                    </label>
+                    <label style={labelStyle}>RBC Count (cells/µL)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.rbcCount}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, rbcCount: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Gram Stain
-                    </label>
+                    <label style={labelStyle}>Gram Stain</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.gramStain}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, gramStain: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Ziehl-Neelsen (ZN) Stain
-                    </label>
+                    <label style={labelStyle}>Ziehl-Neelsen (ZN) Stain</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.znStain}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, znStain: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      ملاحظات إضافية (Notes)
-                    </label>
+                    <label style={labelStyle}>ملاحظات إضافية (Notes)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.notes}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, notes: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                       placeholder="Optional clinical notes..."
                     />
                   </div>
@@ -939,60 +1079,58 @@ export function ClinicalFormWorkstationModal({
 
           {/* 3. STONE_ANALYSIS */}
           {formType === 'STONE_ANALYSIS' && (
-            <div className="space-y-6">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* Physical Properties */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-amber-800 border-b border-slate-200 pb-2">
+              <div style={cardStyle}>
+                <h3 style={sectionTitleStyle('#b45309')}>
                   1. الخواص الفيزيائية للحصى (Physical Properties)
                 </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      العدد (Count)
-                    </label>
+                    <label style={labelStyle}>العدد (Count)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.stoneCount}
                       onChange={(e) => setStone((p) => ({ ...p, stoneCount: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      الوزن (Weight)
-                    </label>
+                    <label style={labelStyle}>الوزن (Weight)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.weight}
                       onChange={(e) => setStone((p) => ({ ...p, weight: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                       placeholder="e.g. 120 mg"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      الحجم (Size mm)
-                    </label>
+                    <label style={labelStyle}>الحجم (Size mm)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.size}
                       onChange={(e) => setStone((p) => ({ ...p, size: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                       placeholder="e.g. 5 mm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      اللون (Color)
-                    </label>
+                    <label style={labelStyle}>اللون (Color)</label>
                     <select
                       dir="ltr"
                       value={stone.color}
                       onChange={(e) => setStone((p) => ({ ...p, color: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Brown">Brown</option>
                       <option value="Dark Brown">Dark Brown</option>
@@ -1001,14 +1139,12 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      السطح (Surface)
-                    </label>
+                    <label style={labelStyle}>السطح (Surface)</label>
                     <select
                       dir="ltr"
                       value={stone.surface}
                       onChange={(e) => setStone((p) => ({ ...p, surface: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Rough">Rough</option>
                       <option value="Mulberry">Mulberry</option>
@@ -1017,14 +1153,12 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      الصلابة (Consistency)
-                    </label>
+                    <label style={labelStyle}>الصلابة (Consistency)</label>
                     <select
                       dir="ltr"
                       value={stone.consistency}
                       onChange={(e) => setStone((p) => ({ ...p, consistency: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Hard">Hard</option>
                       <option value="Moderate">Moderate</option>
@@ -1035,23 +1169,36 @@ export function ClinicalFormWorkstationModal({
               </div>
 
               {/* Chemical Composition */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-amber-800 border-b border-slate-200 pb-2">
+              <div style={cardStyle}>
+                <h3 style={sectionTitleStyle('#b45309')}>
                   2. التركيب الكيميائي (Chemical Composition)
                 </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs font-semibold text-slate-600">
-                        Calcium Oxalate (%)
-                      </label>
-                      <div className="flex gap-1" dir="ltr">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Calcium Oxalate (%)</label>
+                      <div style={{ display: 'flex', gap: '4px' }} dir="ltr">
                         {['80%', '60%', '0%'].map((opt) => (
                           <button
                             key={opt}
                             type="button"
                             onClick={() => setStone((p) => ({ ...p, calciumOxalate: opt }))}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 hover:bg-amber-200 font-bold"
+                            style={{
+                              fontSize: '10px',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              border: '1px solid #fcd34d',
+                              background: '#fef3c7',
+                              color: '#92400e',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
                           >
                             {opt}
                           </button>
@@ -1063,85 +1210,79 @@ export function ClinicalFormWorkstationModal({
                       dir="ltr"
                       value={stone.calciumOxalate}
                       onChange={(e) => setStone((p) => ({ ...p, calciumOxalate: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Uric Acid (%)
-                    </label>
+                    <label style={labelStyle}>Uric Acid (%)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.uricAcid}
                       onChange={(e) => setStone((p) => ({ ...p, uricAcid: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Calcium Phosphate (%)
-                    </label>
+                    <label style={labelStyle}>Calcium Phosphate (%)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.calciumPhosphate}
                       onChange={(e) => setStone((p) => ({ ...p, calciumPhosphate: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Struvite (Mg Ammonium Phos %)
-                    </label>
+                    <label style={labelStyle}>Struvite (Mg Ammonium Phos %)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.struvite}
                       onChange={(e) => setStone((p) => ({ ...p, struvite: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Cystine
-                    </label>
+                    <label style={labelStyle}>Cystine</label>
                     <select
                       dir="ltr"
                       value={stone.cystine}
                       onChange={(e) => setStone((p) => ({ ...p, cystine: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Negative">Negative</option>
                       <option value="Positive">Positive</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Ammonium
-                    </label>
+                    <label style={labelStyle}>Ammonium</label>
                     <select
                       dir="ltr"
                       value={stone.ammonium}
                       onChange={(e) => setStone((p) => ({ ...p, ammonium: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Negative">Negative</option>
                       <option value="Positive">Positive</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Carbonate
-                    </label>
+                    <label style={labelStyle}>Carbonate</label>
                     <select
                       dir="ltr"
                       value={stone.carbonate}
                       onChange={(e) => setStone((p) => ({ ...p, carbonate: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     >
                       <option value="Negative">Negative</option>
                       <option value="Positive">Positive</option>
@@ -1149,35 +1290,44 @@ export function ClinicalFormWorkstationModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                    gap: '12px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-bold text-amber-900 mb-1">
+                    <label style={{ ...labelStyle, color: '#92400e' }}>
                       النوع الأساسي للحصوة (Primary Stone Type)
                     </label>
                     <select
                       dir="ltr"
                       value={stone.primaryType}
                       onChange={(e) => setStone((p) => ({ ...p, primaryType: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-amber-300 bg-amber-50/50 font-semibold"
+                      style={{
+                        ...inputStyle,
+                        borderColor: '#f59e0b',
+                        background: 'rgba(245, 158, 11, 0.08)',
+                        fontWeight: 700,
+                      }}
                     >
                       <option value="Calcium Oxalate Stone">Calcium Oxalate Stone</option>
                       <option value="Uric Acid Stone">Uric Acid Stone</option>
                       <option value="Mixed Calcium Oxalate & Phosphate Stone">
-                        Mixed Calcium Oxalate & Phosphate Stone
+                        Mixed Calcium Oxalate &amp; Phosphate Stone
                       </option>
                       <option value="Struvite (Infection) Stone">Struvite (Infection) Stone</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      ملاحظات (Notes)
-                    </label>
+                    <label style={labelStyle}>ملاحظات (Notes)</label>
                     <input
                       type="text"
                       dir="ltr"
                       value={stone.notes}
                       onChange={(e) => setStone((p) => ({ ...p, notes: e.target.value }))}
-                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                       placeholder="Dietary / clinical notes..."
                     />
                   </div>
@@ -1188,15 +1338,50 @@ export function ClinicalFormWorkstationModal({
 
           {/* 4. COAG_PROFILE */}
           {formType === 'COAG_PROFILE' && (
-            <div className="space-y-5">
-              <div className="bg-slate-50 p-5 rounded-xl border border-slate-200 space-y-4">
-                <h3 className="text-sm font-bold text-indigo-800 border-b border-slate-200 pb-2">
-                  فحوصات زمن البروثرومبين والتخثر (Prothrombin Time, Auto-INR & Coagulation Parameters)
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={cardStyle}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                    paddingBottom: '10px',
+                  }}
+                >
+                  <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 800, color: '#4338ca' }}>
+                    فحوصات زمن البروثرومبين والتخثر (Prothrombin Time, Auto-INR &amp; Coagulation Parameters)
+                  </h3>
+                  <span
+                    dir="ltr"
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      padding: '3px 10px',
+                      borderRadius: '6px',
+                      background: 'rgba(79, 70, 229, 0.1)',
+                      color: '#4338ca',
+                      border: '1px solid rgba(79, 70, 229, 0.25)',
+                    }}
+                  >
+                    INR = (PT Patient / PT Control)^ISI
+                  </span>
+                </div>
+
+                {/* Row 1: PT / Control / ISI / Auto-INR */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                    gap: '14px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      PT Patient (sec) <span className="text-slate-400 font-normal">[11.0 - 13.5]</span>
+                    <label style={labelStyle}>
+                      PT Patient (sec){' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[11.0 - 13.5]</span>
                     </label>
                     <input
                       type="number"
@@ -1204,12 +1389,19 @@ export function ClinicalFormWorkstationModal({
                       dir="ltr"
                       value={coag.ptPatient}
                       onChange={(e) => setCoag((p) => ({ ...p, ptPatient: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm font-bold rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500"
+                      style={{
+                        ...inputStyle,
+                        fontWeight: 800,
+                        fontSize: '14px',
+                        borderColor: isPtAbnormal ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                        color: isPtAbnormal ? '#dc2626' : 'var(--text-main, #0f172a)',
+                      }}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      PT Control (sec) <span className="text-slate-400 font-normal">[Default 12.0]</span>
+                    <label style={labelStyle}>
+                      PT Control (sec){' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[Default 12.0]</span>
                     </label>
                     <input
                       type="number"
@@ -1217,12 +1409,13 @@ export function ClinicalFormWorkstationModal({
                       dir="ltr"
                       value={coag.ptControl}
                       onChange={(e) => setCoag((p) => ({ ...p, ptControl: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      ISI <span className="text-slate-400 font-normal">[Default 1.1]</span>
+                    <label style={labelStyle}>
+                      ISI{' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[Default 1.1]</span>
                     </label>
                     <input
                       type="number"
@@ -1230,27 +1423,44 @@ export function ClinicalFormWorkstationModal({
                       dir="ltr"
                       value={coag.isi}
                       onChange={(e) => setCoag((p) => ({ ...p, isi: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-indigo-800 mb-1">
-                      INR (محسوب تلقائياً) <span className="text-indigo-500 font-normal">[0.8 - 1.2]</span>
+                    <label style={{ ...labelStyle, color: '#4338ca' }}>
+                      INR (محسوب تلقائياً){' '}
+                      <span style={{ color: '#6366f1', fontWeight: 500 }}>[0.8 - 1.2]</span>
                     </label>
                     <input
                       type="text"
                       dir="ltr"
                       value={coag.inr}
                       onChange={(e) => setCoag((p) => ({ ...p, inr: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm font-extrabold text-indigo-900 rounded-lg border border-indigo-300 bg-indigo-50"
+                      style={{
+                        ...inputStyle,
+                        fontWeight: 900,
+                        fontSize: '14.5px',
+                        background: isInrAbnormal ? 'rgba(239, 68, 68, 0.08)' : 'rgba(79, 70, 229, 0.08)',
+                        borderColor: isInrAbnormal ? '#ef4444' : '#818cf8',
+                        color: isInrAbnormal ? '#dc2626' : '#312e81',
+                      }}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+                {/* Row 2: aPTT / Bleeding Time / Clotting Time */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                    gap: '14px',
+                    paddingTop: '4px',
+                  }}
+                >
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      aPTT (sec) <span className="text-slate-400 font-normal">[25.0 - 35.0]</span>
+                    <label style={labelStyle}>
+                      aPTT (sec){' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[25.0 - 35.0]</span>
                     </label>
                     <input
                       type="number"
@@ -1258,45 +1468,52 @@ export function ClinicalFormWorkstationModal({
                       dir="ltr"
                       value={coag.aptt}
                       onChange={(e) => setCoag((p) => ({ ...p, aptt: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm font-bold rounded-lg border border-slate-300 bg-white"
+                      style={{
+                        ...inputStyle,
+                        fontWeight: 800,
+                        fontSize: '14px',
+                        borderColor: isApttAbnormal ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                        color: isApttAbnormal ? '#dc2626' : 'var(--text-main, #0f172a)',
+                      }}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Bleeding Time - BT (min) <span className="text-slate-400 font-normal">[2 - 7]</span>
+                    <label style={labelStyle}>
+                      Bleeding Time - BT (min){' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[2 - 7]</span>
                     </label>
                     <input
                       type="text"
                       dir="ltr"
                       value={coag.bleedingTime}
                       onChange={(e) => setCoag((p) => ({ ...p, bleedingTime: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Clotting Time - CT (min) <span className="text-slate-400 font-normal">[5 - 10]</span>
+                    <label style={labelStyle}>
+                      Clotting Time - CT (min){' '}
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[5 - 10]</span>
                     </label>
                     <input
                       type="text"
                       dir="ltr"
                       value={coag.clottingTime}
                       onChange={(e) => setCoag((p) => ({ ...p, clottingTime: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                      style={inputStyle}
                     />
                   </div>
                 </div>
 
-                <div className="pt-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    ملاحظات (Notes / Anticoagulant Therapy)
-                  </label>
+                {/* Row 3: Notes */}
+                <div style={{ paddingTop: '4px' }}>
+                  <label style={labelStyle}>ملاحظات (Notes / Anticoagulant Therapy)</label>
                   <input
                     type="text"
                     dir="ltr"
                     value={coag.notes}
                     onChange={(e) => setCoag((p) => ({ ...p, notes: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                    style={inputStyle}
                     placeholder="Optional clinical notes..."
                   />
                 </div>
@@ -1306,164 +1523,144 @@ export function ClinicalFormWorkstationModal({
 
           {/* 5. OGTT_CURVE */}
           {formType === 'OGTT_CURVE' && (
-            <div className="space-y-5">
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 overflow-x-auto">
-                <table className="w-full text-sm text-left border-collapse" dir="ltr">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div
+                style={{
+                  background: 'var(--bg-card-subtle, #f8fafc)',
+                  border: '1px solid var(--border-color, #e2e8f0)',
+                  borderRadius: '12px',
+                  overflowX: 'auto',
+                  padding: '12px',
+                }}
+              >
+                <table
+                  dir="ltr"
+                  style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    fontSize: '13px',
+                    textAlign: 'left',
+                  }}
+                >
                   <thead>
-                    <tr className="border-b border-slate-200 text-xs font-bold text-slate-600 uppercase bg-slate-100">
-                      <th className="py-2.5 px-3">Time Point (الوقت)</th>
-                      <th className="py-2.5 px-3">Blood Glucose (mg/dL)</th>
-                      <th className="py-2.5 px-3">Reference Range</th>
-                      <th className="py-2.5 px-3">Urine Sugar (سكر الإدرار)</th>
+                    <tr
+                      style={{
+                        borderBottom: '2px solid var(--border-color, #cbd5e1)',
+                        background: 'var(--bg-card, #f1f5f9)',
+                        color: 'var(--text-muted, #475569)',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      <th style={{ padding: '10px 12px' }}>Time Point (الوقت)</th>
+                      <th style={{ padding: '10px 12px' }}>Blood Glucose (mg/dL)</th>
+                      <th style={{ padding: '10px 12px' }}>Reference Range</th>
+                      <th style={{ padding: '10px 12px' }}>Urine Sugar (سكر الإدرار)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    <tr>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">Fasting (0 min)</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          value={ogtt.fastingBlood}
-                          onChange={(e) => setOgtt((p) => ({ ...p, fastingBlood: e.target.value }))}
-                          className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold bg-white"
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">70 - 99 mg/dL</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ogtt.fastingUrine}
-                          onChange={(e) => setOgtt((p) => ({ ...p, fastingUrine: e.target.value }))}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  <tbody>
+                    {[
+                      {
+                        label: 'Fasting (0 min)',
+                        bloodKey: 'fastingBlood' as const,
+                        urineKey: 'fastingUrine' as const,
+                        ref: '70 - 99 mg/dL',
+                      },
+                      {
+                        label: '0.5 Hour (30 min)',
+                        bloodKey: 'hour05Blood' as const,
+                        urineKey: 'hour05Urine' as const,
+                        ref: '< 160 mg/dL',
+                      },
+                      {
+                        label: '1 Hour (60 min)',
+                        bloodKey: 'hour1Blood' as const,
+                        urineKey: 'hour1Urine' as const,
+                        ref: '< 180 mg/dL',
+                      },
+                      {
+                        label: '2 Hours (120 min)',
+                        bloodKey: 'hour2Blood' as const,
+                        urineKey: 'hour2Urine' as const,
+                        ref: '< 140 mg/dL',
+                      },
+                      {
+                        label: '3 Hours (180 min)',
+                        bloodKey: 'hour3Blood' as const,
+                        urineKey: 'hour3Urine' as const,
+                        ref: '< 120 mg/dL',
+                      },
+                    ].map((row, idx) => (
+                      <tr
+                        key={row.bloodKey}
+                        style={{
+                          borderBottom: idx === 4 ? 'none' : '1px solid var(--border-color, #e2e8f0)',
+                        }}
+                      >
+                        <td style={{ padding: '10px 12px', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
+                          {row.label}
+                        </td>
+                        <td style={{ padding: '8px 12px' }}>
+                          <input
+                            type="number"
+                            value={ogtt[row.bloodKey]}
+                            onChange={(e) => setOgtt((p) => ({ ...p, [row.bloodKey]: e.target.value }))}
+                            style={{ ...inputStyle, width: '130px', height: '34px', fontWeight: 800 }}
+                          />
+                        </td>
+                        <td
+                          style={{
+                            padding: '10px 12px',
+                            fontSize: '12px',
+                            color: 'var(--text-muted, #64748b)',
+                            fontFamily: 'monospace',
+                          }}
                         >
-                          <option value="Nil">Nil</option>
-                          <option value="+">+</option>
-                          <option value="++">++</option>
-                          <option value="+++">+++</option>
-                        </select>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">0.5 Hour (30 min)</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          value={ogtt.hour05Blood}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour05Blood: e.target.value }))}
-                          className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold bg-white"
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">&lt; 160 mg/dL</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ogtt.hour05Urine}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour05Urine: e.target.value }))}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="Nil">Nil</option>
-                          <option value="+">+</option>
-                          <option value="++">++</option>
-                          <option value="+++">+++</option>
-                        </select>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">1 Hour (60 min)</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          value={ogtt.hour1Blood}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour1Blood: e.target.value }))}
-                          className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold bg-white"
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">&lt; 180 mg/dL</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ogtt.hour1Urine}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour1Urine: e.target.value }))}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="Nil">Nil</option>
-                          <option value="+">+</option>
-                          <option value="++">++</option>
-                          <option value="+++">+++</option>
-                        </select>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">2 Hours (120 min)</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          value={ogtt.hour2Blood}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour2Blood: e.target.value }))}
-                          className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold bg-white"
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">&lt; 140 mg/dL</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ogtt.hour2Urine}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour2Urine: e.target.value }))}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="Nil">Nil</option>
-                          <option value="+">+</option>
-                          <option value="++">++</option>
-                          <option value="+++">+++</option>
-                        </select>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">3 Hours (180 min)</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="number"
-                          value={ogtt.hour3Blood}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour3Blood: e.target.value }))}
-                          className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold bg-white"
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">&lt; 120 mg/dL</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={ogtt.hour3Urine}
-                          onChange={(e) => setOgtt((p) => ({ ...p, hour3Urine: e.target.value }))}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="Nil">Nil</option>
-                          <option value="+">+</option>
-                          <option value="++">++</option>
-                          <option value="+++">+++</option>
-                        </select>
-                      </td>
-                    </tr>
+                          {row.ref}
+                        </td>
+                        <td style={{ padding: '8px 12px' }}>
+                          <select
+                            value={ogtt[row.urineKey]}
+                            onChange={(e) => setOgtt((p) => ({ ...p, [row.urineKey]: e.target.value }))}
+                            style={{ ...inputStyle, width: '100px', height: '34px' }}
+                          >
+                            <option value="Nil">Nil</option>
+                            <option value="+">+</option>
+                            <option value="++">++</option>
+                            <option value="+++">+++</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
 
-              <div className="bg-emerald-50/60 p-4 rounded-xl border border-emerald-200 space-y-2">
-                <label className="block text-xs font-bold text-emerald-900">
+              <div
+                style={{
+                  background: 'rgba(16, 185, 129, 0.08)',
+                  border: '1px solid rgba(16, 185, 129, 0.28)',
+                  borderRadius: '12px',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <label style={{ ...labelStyle, color: '#065f46', marginBottom: 0 }}>
                   تفسير منحنى تحمل السكر (Curve Interpretation)
                 </label>
                 <select
                   dir="ltr"
                   value={ogtt.interpretation}
                   onChange={(e) => setOgtt((p) => ({ ...p, interpretation: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm font-bold rounded-lg border border-emerald-300 bg-white"
+                  style={{ ...inputStyle, fontWeight: 700, borderColor: 'rgba(16, 185, 129, 0.4)' }}
                 >
-                  <option value="Normal Glucose Tolerance Curve">
-                    Normal Glucose Tolerance Curve
-                  </option>
-                  <option value="Impaired Glucose Tolerance (IGT)">
-                    Impaired Glucose Tolerance (IGT)
-                  </option>
-                  <option value="Diabetic Glucose Tolerance Curve">
-                    Diabetic Glucose Tolerance Curve
-                  </option>
-                  <option value="Gestational Diabetes Mellitus (GDM)">
-                    Gestational Diabetes Mellitus (GDM)
-                  </option>
+                  <option value="Normal Glucose Tolerance Curve">Normal Glucose Tolerance Curve</option>
+                  <option value="Impaired Glucose Tolerance (IGT)">Impaired Glucose Tolerance (IGT)</option>
+                  <option value="Diabetic Glucose Tolerance Curve">Diabetic Glucose Tolerance Curve</option>
+                  <option value="Gestational Diabetes Mellitus (GDM)">Gestational Diabetes Mellitus (GDM)</option>
                 </select>
               </div>
             </div>
@@ -1471,30 +1668,76 @@ export function ClinicalFormWorkstationModal({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
+        <div
+          style={{
+            padding: '14px 22px',
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            borderTop: '1px solid var(--border-color, #e2e8f0)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            flexShrink: 0,
+          }}
+        >
           <button
             type="button"
             onClick={handleQuickNormalFill}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '8px 14px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #cbd5e1)',
+              background: 'var(--bg-card, #ffffff)',
+              color: 'var(--text-main, #334155)',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw size={14} />
             <span>{meta.quickFillLabel}</span>
           </button>
 
-          <div className="flex items-center gap-2.5">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors"
+              style={{
+                padding: '8px 16px',
+                borderRadius: '10px',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-card, #ffffff)',
+                color: 'var(--text-main, #334155)',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
             >
               إلغاء (Cancel)
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="flex items-center gap-1.5 px-6 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-sm transition-colors"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '9px 20px',
+                borderRadius: '10px',
+                border: 'none',
+                background: '#0d9488',
+                color: '#ffffff',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                boxShadow: '0 2px 8px rgba(13, 148, 136, 0.28)',
+                cursor: 'pointer',
+              }}
             >
-              <Check className="w-4 h-4" />
+              <Check size={16} />
               <span>حفظ وإدراج التقرير (Save Report)</span>
             </button>
           </div>

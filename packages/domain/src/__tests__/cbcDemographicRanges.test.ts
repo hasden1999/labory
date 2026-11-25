@@ -3,6 +3,9 @@ import {
   resolveCbcDemographicBracket,
   getCbcParamDemographicRange,
   getPatientCbcDemographicRanges,
+  getCbcDemographicBracketMeta,
+  normalizeCbcRangeMode,
+  CBC_GENERAL_BRACKET,
   DEFAULT_CBC_DEMOGRAPHIC_MATRIX,
 } from '../cbcDemographicRanges';
 
@@ -85,9 +88,57 @@ function runTests() {
   const patientRes = getPatientCbcDemographicRanges({ ageYears: 3, gender: 'MALE' }, customMatrix);
   assert.strictEqual(patientRes.bracketId, 'CHILD_2_5');
   assert.strictEqual(patientRes.bracketMeta.id, 'CHILD_2_5');
+  assert.strictEqual(patientRes.rangeMode, 'DEMOGRAPHIC');
+  assert.strictEqual(patientRes.isGeneralMode, false);
   assert.strictEqual(patientRes.getRange('hgb').min, 11.0);
   assert.strictEqual(patientRes.getRange('hgb').max, 14.0);
   console.log('  ✓ Full patient ranges resolution verified');
+
+  // General (All Ages & Genders) mode ignores age and gender completely
+  assert.strictEqual(normalizeCbcRangeMode('GENERAL'), 'GENERAL');
+  assert.strictEqual(normalizeCbcRangeMode('DEMOGRAPHIC'), 'DEMOGRAPHIC');
+  assert.strictEqual(normalizeCbcRangeMode(undefined), 'DEMOGRAPHIC');
+  assert.strictEqual(getCbcDemographicBracketMeta('GENERAL').id, CBC_GENERAL_BRACKET.id);
+
+  const samplePatients = [
+    { ageDays: 5, gender: 'MALE' },
+    { ageMonths: 8, gender: 'FEMALE' },
+    { ageYears: 4, gender: 'FEMALE' },
+    { ageYears: 10, gender: 'MALE' },
+    { ageYears: 28, gender: 'FEMALE' },
+    { ageYears: 55, gender: 'MALE' },
+    {},
+  ];
+
+  const generalCustomMatrix = {
+    ADULT_MALE: { hgb: { min: 13.5, max: 18.0 } },
+    NEWBORN: { hgb: { min: 15.0, max: 23.0 } },
+    GENERAL: { hgb: { min: 11.2, max: 16.8 }, neutrophils: { min: 42.0, max: 72.0 } },
+  };
+
+  for (const p of samplePatients) {
+    assert.strictEqual(resolveCbcDemographicBracket(p, 'GENERAL'), 'GENERAL');
+    const resolved = getPatientCbcDemographicRanges(p, generalCustomMatrix, 'GENERAL');
+    assert.strictEqual(resolved.rangeMode, 'GENERAL');
+    assert.strictEqual(resolved.isGeneralMode, true);
+    assert.strictEqual(resolved.bracketId, 'GENERAL');
+    assert.strictEqual(resolved.getRange('hgb').min, 11.2);
+    assert.strictEqual(resolved.getRange('hgb').max, 16.8);
+    // 3-part alias 'graPct' picks up customized 'neutrophils' seamlessly
+    assert.strictEqual(resolved.getRange('graPct').min, 42.0);
+    assert.strictEqual(resolved.getRange('graPct').max, 72.0);
+    // Unmodified parameter falls back to DEFAULT_CBC_DEMOGRAPHIC_MATRIX.GENERAL
+    assert.strictEqual(resolved.getRange('wbc').min, DEFAULT_CBC_DEMOGRAPHIC_MATRIX.GENERAL.wbc.min);
+    assert.strictEqual(resolved.getRange('wbc').max, DEFAULT_CBC_DEMOGRAPHIC_MATRIX.GENERAL.wbc.max);
+  }
+  console.log('  ✓ Universal GENERAL range mode verified across all ages & genders');
+
+  // Switching back to DEMOGRAPHIC immediately restores demographic overrides without losing data
+  const restoredMale = getPatientCbcDemographicRanges({ ageYears: 40, gender: 'MALE' }, generalCustomMatrix, 'DEMOGRAPHIC');
+  assert.strictEqual(restoredMale.bracketId, 'ADULT_MALE');
+  assert.strictEqual(restoredMale.getRange('hgb').min, 13.5);
+  assert.strictEqual(restoredMale.getRange('hgb').max, 18.0);
+  console.log('  ✓ Returning to DEMOGRAPHIC mode restores demographic overrides cleanly');
 
   console.log('✅ ALL CBC DEMOGRAPHIC REFERENCE TESTS PASSED!');
 }

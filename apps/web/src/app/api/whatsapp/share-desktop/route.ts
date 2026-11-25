@@ -29,7 +29,7 @@ function resolveScriptPath(): string | null {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { sampleId, phone, caption, section, imageBase64, imagesBase64 } = body || {};
+    const { sampleId, phone, caption, section, imageBase64, imagesBase64, testIds, paperSize, hidePrevious } = body || {};
 
     if (!sampleId) {
       return NextResponse.json({ success: false, error: 'معرف العينة مطلوب' }, { status: 400 });
@@ -66,7 +66,13 @@ export async function POST(req: NextRequest) {
       imgBuffers.push(Buffer.from(cleanBase64, 'base64'));
     } else {
       const origin = req.nextUrl.origin || 'http://127.0.0.1:8080';
-      const qs = section && section !== 'all' ? `?section=${encodeURIComponent(section)}` : '';
+      const qsParams = new URLSearchParams();
+      if (section && section !== 'all') qsParams.set('section', section);
+      if (Array.isArray(testIds) && testIds.length > 0) qsParams.set('testIds', testIds.join(','));
+      if (paperSize) qsParams.set('paperSize', String(paperSize));
+      if (hidePrevious) qsParams.set('hidePrevious', 'true');
+      const qsStr = qsParams.toString();
+      const qs = qsStr ? `?${qsStr}` : '';
       const imagesUrl = `${origin}/api/samples/${sampleId}/images${qs}`;
 
       const controller = new AbortController();

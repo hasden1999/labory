@@ -15,6 +15,7 @@ export interface AddSampleTestsParams {
   sampleId: string;
   testIds: string[];
   paymentMode: AddSampleTestsPaymentMode;
+  priceOverrides?: Record<string, number>;
 }
 
 export async function fetchCatalogTests(): Promise<CatalogTestItem[]> {
@@ -37,11 +38,16 @@ export async function addSampleTests({
   sampleId,
   testIds,
   paymentMode,
+  priceOverrides,
 }: AddSampleTestsParams): Promise<any> {
   const res = await fetch(`/api/samples/${encodeURIComponent(sampleId)}/tests`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ testIds, paymentMode }),
+    body: JSON.stringify({
+      testIds,
+      paymentMode,
+      ...(priceOverrides && Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
+    }),
   });
 
   const data = await res.json().catch(() => ({}));

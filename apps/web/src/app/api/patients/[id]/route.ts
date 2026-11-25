@@ -1,53 +1,86 @@
 import { NextResponse } from 'next/server';
-import { getStore, findPatient, updatePatient, deletePatient } from '../../../../lib/serverStore';
+import {
+  deletePatientSql,
+  getPatientDetailSql,
+  isSqlitePrimaryEnabled,
+  updatePatientSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const patient = findPatient(params.id);
+export const dynamic = 'force-dynamic';
 
-  if (!patient) {
-    return NextResponse.json({ message: 'المريض غير موجود' }, { status: 404 });
-  }
+export async function GET(_request: Request, { params }: { params: { id: string } }) {
+  try {
+    const patient = await getPatientDetailSql(params.id);
 
-  // Aggregate all patient visits, tests, debt
-  const samples = store.samples
-    .filter(s => s.patientId === patient.id)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    if (!patient) {
+      return NextResponse.json({ message: 'المريض غير موجود' }, { status: 404 });
+    }
 
-  const totalBilled = samples.reduce((sum, s) => sum + (s.priceTotal - (s.discount || 0)), 0);
-  const totalPaid = samples.reduce((sum, s) => sum + (s.paidAmount || 0), 0);
-  const outstandingDebt = samples.reduce((sum, s) => sum + (s.remainingAmount || 0), 0);
+    const samples = Array.isArray(patient.samples) ? patient.samples : [];
+    const totalBilled =
+      patient.totalBilled ??
+      samples.reduce((sum: number, s: any) => sum + ((s.priceTotal || 0) - (s.discount || 0)), 0);
+    const totalPaid =
+      patient.totalPaid ??
+      samples.reduce((sum: number, s: any) => sum + (s.paidAmount || 0), 0);
+    const outstandingDebt =
+      patient.outstandingDebt ??
+      samples.reduce((sum: number, s: any) => sum + (s.remainingAmount || 0), 0);
 
-  const abnormalFlags: string[] = [];
-  samples.forEach(s => {
-    (s.tests || []).forEach(t => {
-      if (t.isAbnormal) {
-        const testName = t.test?.name || t.test?.code || 'Test';
-        abnormalFlags.push(`${testName} (${t.resultValue || 'Abnormal'})`);
+    let abnormalFlags: string[] = Array.isArray(patient.abnormalFlags) ? patient.abnormalFlags : [];
+    if (abnormalFlags.length === 0) {
+      const collected: string[] = [];
+      for (const s of samples) {
+        for (const t of s.tests || []) {
+          if (t.isAbnormal) {
+            const testName = t.test?.name || t.testName || t.test?.code || t.code || 'Test';
+            collected.push(`${testName} (${t.resultValue || 'Abnormal'})`);
+          }
+        }
       }
-    });
-  });
+      abnormalFlags = Array.from(new Set(collected));
+    }
 
-  return NextResponse.json({
-    ...patient,
-    samples,
-    visitsCount: samples.length,
-    totalBilled,
-    totalPaid,
-    outstandingDebt: Math.max(0, outstandingDebt),
-    abnormalFlags: Array.from(new Set(abnormalFlags)),
-  });
+    return NextResponse.json({
+      ...patient,
+      samples,
+      visitsCount: patient.visitCount ?? samples.length,
+      visitCount: patient.visitCount ?? samples.length,
+      totalBilled,
+      totalPaid,
+      outstandingDebt: Math.max(0, outstandingDebt),
+      abnormalFlags,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { message: err?.message || 'فشل جلب بيانات المريض' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function PATCH(request: Request, { params }: { params: { id: string } }) {
-  const body = await request.json();
-  const updated = updatePatient(params.id, body);
+  try {
+    const body = await request.json();
+    const updated = await withAuditActor(request, () => updatePatientSql(params.id, body));
 
-  if (!updated) {
-    return NextResponse.json({ message: 'المريض غير موجود للتعديل' }, { status: 404 });
+    if (!updated) {
+      return NextResponse.json({ message: 'المريض غير موجود للتعديل' }, { status: 404 });
+    }
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('PATIENT', 'UPDATE', updated.id, { name: updated.name });
+    }
+
+    return NextResponse.json(updated);
+  } catch (err: any) {
+    return NextResponse.json(
+      { message: err?.message || 'فشل تحديث بيانات المريض' },
+      { status: 400 }
+    );
   }
-
-  return NextResponse.json(updated);
 }
 
 export async function PUT(request: Request, { params }: { params: { id: string } }) {
@@ -55,9 +88,21 @@ export async function PUT(request: Request, { params }: { params: { id: string }
 }
 
 export async function DELETE(request: Request, { params }: { params: { id: string } }) {
-  const success = deletePatient(params.id);
-  if (!success) {
-    return NextResponse.json({ message: 'المريض غير موجود للحذف' }, { status: 404 });
+  try {
+    const success = await withAuditActor(request, () => deletePatientSql(params.id));
+    if (!success) {
+      return NextResponse.json({ message: 'المريض غير موجود للحذف' }, { status: 404 });
+    }
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('PATIENT', 'DELETE', params.id);
+    }
+
+    return NextResponse.json({ success: true, message: 'تم حذف المريض بنجاح' });
+  } catch (err: any) {
+    return NextResponse.json(
+      { message: err?.message || 'فشل حذف المريض' },
+      { status: 500 }
+    );
   }
-  return NextResponse.json({ success: true, message: 'تم حذف المريض بنجاح' });
 }

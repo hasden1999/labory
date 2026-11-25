@@ -2,6 +2,397 @@
 
 جميع التغييرات الموثقة هنا خضعت لاختبارات انحدار صارمة وتم فحصها لضمان استقرار النظام وبيانات المختبر الطبية بنسبة 100%.
 
+## [Unreleased] - 2026-11-25
+
+- **المرحلة 0 — تنظيف المستودع، تحصين `.gitignore`، ربط حزم الاختبارات، وبوابات `CI/CD` (`.gitignore`, `package.json`, `apps/web/tsconfig.json`, `e2e.config.ts`, `tools/run_test_suite.mjs`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`):**
+  - **تنظيف المستودع وتقليص الحجم (`2.66 GB` محرّرة على القرص و`-617` ملفاً متتبّعاً في `git`):** إزالة `655` ملفاً فائضاً وميتاً من الفئة (A) شملت نسختَي `*_final_200k_bench.labbak` (`1.33 GB`) و`9` مثبتات قديمة مكررة في `backups/` (`1.37 GB`)، ومجلدات `.desloppify/` و`handoff/` و`tests/ui-e2e/artifacts/` و`scratch/` و`corrupt_archive/`، وملفات العرض المسربة للإنتاج (`showcase-designs.html`, `preview-comparison.html`, `test_native_paste.ps1`)، و`6` سكربتات ميتة في `scripts/` و`113` أداة قديمة في `tools/`.
+  - **تحصين الأمان وفهرس `Git`:** فك تتبع `apps/web/data/secrets/backup.key` و`apps/desktop/engine/standalone/` من فهرس `git` (`git rm --cached`) مع الإبقاء عليها سليمة على القرص، وإضافة قواعد حظر دائمة في `.gitignore` (`**/secrets/`, `*.key`, `*.labbak`, `**/whatsapp_auth/`, `apps/web/data/network_server_id.txt`, `apps/desktop/engine/`, `.desloppify/`, `tests/ui-e2e/artifacts/`, `*.bak-shm`, `*.bak-wal`).
+  - **إصلاحات التهيئة وبوابات الاختبار و`CI/CD`:** تصحيح `node-modules` إلى `node_modules` في `apps/web/tsconfig.json` وتصحيح منفذ `e2e.config.ts` (`3000` → `8080`)؛ وإنشاء مشغّل الاختبارات المعزول `tools/run_test_suite.mjs` (`os.tmpdir()` مع قاعدة SQLite معزولة لكل اختبار) وربط `test:domain` (`3/3`) و`test:unit` (`20/20`) و`test:security` (`5/5`) و`test:acceptance` (`1/1`, `9/9`) داخل `npm run verify`؛ وإنشاء `.github/workflows/ci.yml` وإضافة بوابة تحقق إلزامية قبل البناء في `.github/workflows/release.yml` وتوحيد `main` وإنشاء فرع `legacy-32bit`.
+
+- **توحيد ألوان وأسهم نتائج فورمة الإدرار العام (`G.U.E`) لتطابق نظام الفحوصات الجاهزة (`gueEvaluation.ts`, `PrintBody.ts`, `UrineFormModal.tsx`, `specialFormsAndPrint.test.ts`):**
+  - إنشاء وحدة التقييم المشتركة `apps/web/src/lib/gueEvaluation.ts` لتوحيد تقييم كافة حقول الفحص الفيزيائي والكيميائي والمجهري وفق المعيار الموحّد: **الطبيعي أسود** بدون أي خلفية أو إطار، **المرتفع / غير الطبيعي أحمر (`#dc2626`) مع سهم `↑`**، و**المنخفض (الواطئ) أزرق (`#2563eb`) مع سهم `↓`** (بما يشمل `Specific Gravity` `1.005–1.030` و`Reaction / pH` `4.5–8.0`).
+  - إزالة الكبسولات الخضراء (`#dcfce7`) والحمراء (`#fee2e2` / `#fca5a5`) المحيطة بالنتائج من تقرير الطباعة (`PrintBody.ts`) والمعاينة الحية (`UrineFormModal.tsx`)، وتوحيد حد `RBCs > 2 /HPF`، وإضافة صف `Urobilinogen` المفقود للمعاينة الحية، وتفعيل الإدخال الحر لـ `Specific Gravity` و`pH`.
+  - تهدئة الألوان الزائدة في أزرار القوالب السريعة، وأزرار الاختيار، وشارات `Crystals`/`Casts`/`Yeast`، وفواصل أقسام الجدول، وصندوق الملاحظات؛ مع اجتياز `specialFormsAndPrint.test.ts` و`urine_pus_rbc_focus.test.ts` و`tier1_urine_stool_modifications.test.ts` و`npm run verify` (`typecheck`, `lint:boundaries`, `test:golden` 6/6, `build`).
+
+## [v2.4.5] - 2026-11-22
+
+- **إعادة تصميم تقرير ونموذج تحليل السائل المنوي (`S.F.A`) بتصميم احترافي من صفحتين متوافق مع الفورمة الأساسية مع منحنيات ورسوم تفاعلية (`semenReportModel.ts`, `SfaPrintTemplate.ts`, `PrintBody.ts`, `SemenFormModal.tsx`, `semenReportRedesign.test.ts`, `specialFormsAndPrint.test.ts`):**
+  - إنشاء وحدة المجال المشتركة `apps/web/src/lib/semenReportModel.ts` للحسابات السريرية الحية (`million / mL` و`million / ejaculate` لكل من الحيوية والدرجات `Grade A/B/C/D` و`Grade A+B` و`Dead forms in first hour`)، والموازنة التلقائية لقيمة `Grade D` عند تعديل `A` أو `B` أو `C` (`100 - A - B - C`) مع إمكانية التبديل/التعديل اليدوي، والحساب التلقائي للخلايا الميتة (`100 - Vitality`) والأشكال غير الطبيعية (`100 - Normal`)، مع توافق خلفي كامل مع السجلات القديمة المخزّنة.
+  - إنشاء مولّد الطباعة المستقل `apps/web/src/app/api/samples/[id]/print/sfa/SfaPrintTemplate.ts` وربطه بـ `PrintBody.ts` لإصدار تقرير `Seminal Fluid Analysis` من صفحتين (`page 1 from 2` و`page 2 from 2`) متناسقاً مع ترويسة المختبر وصندوق المريض وألوان الفورمة الأساسية والعلامة المائية والتذييل على مقاسي `A4` و`A5`:
+    - **الصفحة الأولى (`page 1 from 2`):** عنوان مركزي بخطين `Seminal Fluid Analysis`، وأقسام `Collection` (`Sample obtained by`, `Abstinence period`)، `Macroscopic Examination` (`Volume`, `Liquefaction time`, `Color`, `Reaction`, `Viscosity`)، `Microscopic Examination` (`Total Sperm Count: X million / mL = Y million / ejaculate` و`Pus`, `RBCs`, `Agglutination`, `Spermatogenic cells`, `Epithelial cells`)، وقسم `Sperm Vitality` (`After 1 hour %` و`million/ml` + خيار تسجيل الساعات `30min / 2nd / 3rd / 4th`) مع **منحنى الحيوية التفاعلي (`SVG`)** (`0-100` عبر `30min, 1st, 2nd, 3rd, 4th` و`Normal >60%`) و**الرسم التوضيحي التفاعلي للبويضة والحيوانات المنوية مع نسبة الحيوية الحية**.
+    - **الصفحة الثانية (`page 2 from 2`):** قسم `Sperm Motility` و`First hour profile` بجدول موحّد المحاذاة (`Grade A`, `Grade B`, `Grade C`, `Grade D`, `Grade A+B`، والمرجع `Normal: Grade A > 25%, or Grade (A+B) > 50%`، و`Dead forms in first hour:`) مع **مخطط الأعمدة التفاعلي (`SVG`)** للحركة في الساعة الأولى، وقسم `Comment:` (`Normal sperm %`, `Abnormal sperm %` والملاحظات الإضافية).
+  - ترقية شاشة إدخال النتائج `SemenFormModal.tsx` بكافة الحقول الجديدة ومفتاح التوازن التلقائي `Auto Grade D` ومعاينة ورقية حية تفاعلية لصفحتي التقرير (`Page 1` / `Page 2` / `Both`) تتحدث فورياً مع كل تعديل، والتحقق عبر `tests/unit/semenReportRedesign.test.ts` و`tests/unit/specialFormsAndPrint.test.ts` والفحص البصري الحي عبر `Puppeteer` (`A4`/`A5`) و`npm run verify`.
+
+- **إصلاح جذري لمشاكل مصمم الفورمات والطباعة (المشرفين، محاذاة الشعار بجميع التصاميم الـ 27، والعلامة المائية المصوّرة) (`PrintHeader.ts`, `blank/print/route.ts`, `samples/[id]/print/route.ts`, `templates/preview/route.ts`, `PaperDesignerV2.tsx`, `LabContext.tsx`, `LogoSettingsControl.tsx`, `settingsLicenseRepo.ts`, `serverStore.ts`, `tests/unit/reportDesignerFixes.test.ts`):**
+  - **تنظيف صندوق الطبيب المشرف وإزالة النصوص الإنجليزية والتواريخ والترخيص الوهمي:** استبدال السقوط الافتراضي `MOH-IQ-2026-8842` في `blank/print/route.ts` وتنظيف `MOH-IQ-2026-8842` و`MOH-2026` في `sanitizeReportLicense` و`settingsLicenseRepo.ts` و`serverStore.ts`، وحذف سطر `DATE:` في `MAYO_EXECUTIVE` وعناوين `DIRECTOR:`/`SPECIFICATION:` في `ACADEMIC_HOSPITAL`، ومنع حقن ألقاب إنجليزية احتياطية (`Consultant Clinical Pathologist` / `Dr. Laboratory Director`) عند ضبط المشرفين أو ترك اللقب فارغاً، وإصلاح علامة ` - ` العالقة في `BILINGUAL_WINGS` وخطأ السمة في `BLACK_WHITE`.
+  - **تفعيل التحكم الكامل بمحاذاة وحجم وإزاحة الشعار عبر جميع قوالب الترويسة الـ 27 والقوالب القديمة:** تحديث `PrintHeader.ts` و`LogoSettingsControl.tsx` لدعم `يمين` و`يسار` و`وسط` (**على نفس السطر بين اسم المختبر وصندوق المشرف**) وإزالة قيود `overflow: hidden` و`max-width` التي كانت تقصّ العرض والإزاحة (`logoWidthMm`/`logoOffsetXMm`/`logoOffsetYMm`) على مقاسَي `A4` و`A5`.
+  - **إصلاح ظهور وحفظ وطباعة العلامة المائية المصوّرة (`IMAGE`) ومنع سباقات الحفظ التلقائي:** توحيد محرك العلامة المائية (`renderReportWatermarkLayer` و`getReportWatermarkCss`) عبر المسارات الثلاثة مع إزالة `mix-blend-mode: multiply` وإضافة قواعد `@media print` والرجوع التلقائي إلى `logoUrl` عند اختيار وضع الصورة بدون صورة منفصلة؛ وترقية بطاقة العلامة المائية العلوية في `PaperDesignerV2.tsx` بزر رفع مباشر ومعاينة ونسخ شعار الترويسة وضغط الصور عبر `Canvas`؛ وحماية `LabContext.tsx` من تجاوز سعة `localStorage` وإضافة `isServerSynced` لمنع مسح صور `SQLite` عبر الحفظ التلقائي قبل اكتمال الجلب من الخادم. تم التحقق عبر اختبار `reportDesignerFixes.test.ts` (فحص إحداثيات `Chromium DOM` لكل القوالب الـ 27 + توليد `PDF`) و`npm run verify`.
+
+- **إضافة خيار «المديات المرجعية العامة الموحّدة (لكل الأعمار والجنسين)» في قسم المديات بفورمة `CBC` (`cbcDemographicRanges.ts`, `cbcDeviceConfig.ts`, `CbcModal.tsx`, `CbcPrintTemplates.ts`, `serverStore.ts`, `cbcDemographicRanges.test.ts`, `cbcGeneralRanges.test.ts`):**
+  - إضافة وضع `CbcRangeMode` (`'DEMOGRAPHIC' | 'GENERAL'`) والفئة الموحّدة `GENERAL` (`CBC_GENERAL_BRACKET` و`DEFAULT_CBC_DEMOGRAPHIC_MATRIX.GENERAL`) في `packages/domain/src/cbcDemographicRanges.ts` بحيث يتجاوز `resolveCbcDemographicBracket` و`getPatientCbcDemographicRanges` عمر وجنس المريض بالكامل عند تفعيل الوضع العام، مع دعم مطابقة الأسماء البديلة (`graPct`/`neutrophils` وغيرها) والحفاظ الكامل على تخصيصات الفئات الست عند العودة للوضع الديموغرافي.
+  - إضافة حقل/بطاقة تفعيل «مديات مرجعية عامة موحّدة (لكل الأعمار والجنسين)» بمفتاح تبديل واضح أعلى قسم «تخصيص الأسماء والمديات المرجعية» في `CbcModal.tsx`؛ عند التفعيل تسقط وتتوقف أزرار الفئات العمرية والجنسية الست (`Disabled`) ويتحول جدول التعديل مباشرة إلى المديات العامة القابلة للتخصيص والاستعادة، مع تحديث شارة الفئة وحساب `isAbnormal` وتلوين المعاينة الحية ومزامنة الإعداد تلقائياً مع `/api/settings` (`extendedJson` دون أي تعديل على `schema.prisma`) عبر `saveCbcRangeConfig` و`fetchCbcRangeConfigFromServer`.
+  - ربط كافة قوالب طباعة `CBC` في `CbcPrintTemplates.ts` (`CLASSIC_5PART`، `SWELAB_3PART`، `MINDRAY_3PART`، `MINDRAY_5PART`، `SYSMEX_3PART`، `WITH_HISTOGRAMS`، `COMPACT_GRID`، `DUAL_COLUMN`، `PEDIATRIC_CARDS`، `CLINICAL_MINIMAL`، `REFERENCE_BANDS`، `FLAG_FOCUS`، `FULL_DIFFERENTIAL`) بالمديات المحلولة من `getPatientCbcDemographicRanges(..., settings?.cbcRangeMode)` مع عرض شارة `REF: GENERAL (ALL AGES)` عند التفعيل وتغطية شاملة في `cbcDemographicRanges.test.ts` و`tests/unit/cbcGeneralRanges.test.ts`.
+
+- **نظام التكيّف الذكي التلقائي لجميع أحجام الشاشات ومقاييس `Windows DPI` بدون تغيير أي تفصيلة في التصميم (`apps/desktop/services/displayScaleHelper.js`, `apps/desktop/main.js`, `AppShell.tsx`, `TrialLockGuard.tsx`, `ReceptionSidebar.tsx`, `patients/page.tsx`, `globals.css`, `tests/unit/displayScaleHelper.test.ts`):**
+  - **محرك التكيّف التلقائي للعرض في `Electron` (`displayScaleHelper.js` + `main.js`):** قياس المساحة الفعلية الصافية للنافذة (`workAreaSize` / `contentSize` بعد حساب `Windows Display Scale`) وضبط `webContents.setZoomFactor` تلقائياً (`0.65–1.0`) عند الفتح، التكبير، تغيير الحجم، التنقل بين الشاشات، أو تغيير إعدادات العرض (`display-metrics-changed`)، مع إبقاء الشاشات الكبيرة (`>= 1440×820`) عند `1.0` بدون أي تغيير، وحساب حدود آمنة للنافذة (`computeSafeWindowBounds`)، وإضافة اختصارات `Ctrl +` / `Ctrl -` / `Ctrl 0` (العودة للضبط التلقائي) مع حفظ التفضيل في `userData/display-zoom.json`.
+  - **تكيّف متصفحات الشبكة المحلية (`LAN`) وإصلاح ارتفاع شريط الفترة التجريبية:** إضافة تكيّف تلقائي مماثل في `AppShell.tsx` لمتصفحات `LAN` المكتبية (`>= 768px` خارج `Electron` مع إبقاء الطباعة `@media print` على `zoom: 1`)، وإصلاح قصّ أسفل الشاشة الناتج عن تداخل شريط `TrialLockGuard` مع `height: 100vh` في `AppShell.tsx` و`ReceptionSidebar.tsx` عبر متغيرات `--app-viewport-h` / `--app-viewport-w`.
+  - **حماية مكان كتابة النتائج ومنع تكسّر الأزرار:** منع تكسّر نصوص أزرار الشريط العلوي وشريط الإجراءات في `globals.css` (`white-space: nowrap`) وضمان حد أدنى للارتفاع (`minHeight: 160px` / `200px` على الشاشات القصيرة) لحاوية جدول النتائج (`patients-results-table-wrap`) في `/patients`. تم التحقق عبر اختبار الوحدة `displayScaleHelper.test.ts` والفحص الحي عبر `Puppeteer` على `5` مقاسات حقيقية (`1920×1080 @ 100%`، `1920×1080 @ 150%`، `1366×768 @ 100%`، `1366×768 @ 125%`، `1024×768 @ 100%`).
+
+- **حزمة تحسينات الطباعة الانتقائية والـ PDF وواتساب ويب و`HOMA-IR` ومنع تكرار المرضى (`print/route.ts`, `pdf/route.ts`, `whatsappWebEngine.ts`, `whatsappService.ts`, `useUnifiedWorkspace.ts`, `AddSampleTestsModal.tsx`, `UnifiedActionBar.tsx`, `PatientCardPanel.tsx`, `PrintPreviewModal.tsx`, `patients/page.tsx`, `sampleRepo.ts`, `patientRepo.ts`):**
+  - **الطباعة الانتقائية ومنع طباعة الفحوصات بدون نتيجة:** إضافة مربع اختيار (`checkbox`) بجانب أيقونة حذف الفحص في جدول النتائج بصفحة سجل المرضى (`/patients`) مع تحديد كل الفحوصات افتراضياً ومربع «تحديد/إلغاء الكل»، ودعم معامل الاستعلام `testIds` في مسارات `/print` و`/pdf` و`/image` و`/images` و`/api/whatsapp/send-result`. كما تم فرض قاعدة أمان صارمة على الواجهة والخادم تمنع طباعة أي فحص بدون إدخال نتيجته نهائياً (مع حساب القيم المشتقة مثل `HOMA-IR` و`Lipid Panel` من جميع فحوصات العينة قبل الفلترة).
+  - **إصلاح رسالة واتساب ويب («في انتظار هذه الرسالة قد يستغرق ذلك بعض الوقت» عند صاحب المختبر):** إضافة مخزن رسائل صادرة (`rememberSentMessage`/`getCachedMessage`) ودالة `getMessage` و`msgRetryCounterCache` (`BaileysMemoryCache`) وتغليف مفاتيح Signal بـ`makeCacheableSignalKeyStore` وجلب إصدار البروتوكول `fetchLatestBaileysVersion` مع `fallback` آمن في `whatsappWebEngine.ts` و`whatsappService.ts`.
+  - **رفع قسم أنابيب السحب وزر طباعة الباركود:** إزالة قسم «أنابيب السحب المطلوبة» من `PatientCardPanel.tsx`، وإزالة زر طباعة «ملصق الباركود (`F2`)» واختصار `F2` من شاشة الاستقبال (`UnifiedActionBar.tsx`) ومن سجل المرضى (`patients/page.tsx`).
+  - **الإدراج التلقائي لفحصَي `FBS` و`Fasting Insulin` مع مقاومة الأنسولين (`HOMA-IR`) بدون مضاعفة السعر:** عند اختيار `HOMA-IR` في شاشة الاستقبال (`useUnifiedWorkspace.ts`) أو في نافذة إضافة فحص من سجل المرضى (`AddSampleTestsModal.tsx`) يُدرج السكر الصائم والأنسولين الصائم تلقائياً بسعر `0` ضمن `HOMA-IR` مع حرية حذفهما واستعادة السعر الأصلي عند حذف `HOMA-IR`، ودعم `priceOverrides` الاختياري في `addSampleTestsSql` و`POST /api/samples/[id]/tests`.
+  - **حفظ ومشاركة وإرسال النتيجة كملف `PDF`:** ترقية `/api/samples/[id]/pdf` و`puppeteerPdfGenerator.ts` لدعم `download=1` و`paperSize` و`testIds` و`hidePrevious`، وإضافة أزرار «حفظ PDF» و«مشاركة PDF» في `PrintPreviewModal.tsx` و«حفظ PDF» وخيار التبديل `صورة / PDF` لإرسال النتيجة عبر واتساب في `UnifiedActionBar.tsx` و`patients/page.tsx` و`send-result/route.ts`.
+  - **منع تكرار المريض في سجل المرضى وفي الاقتراحات التلقائية:** توحيد هوية المريض وإعادة استخدام ملفه المطابق في `createSampleSql` (`sampleRepo.ts`)، وإزالة التكرار الظاهري في `searchPatientsSql` (`patientRepo.ts`)، ومنع إنشاء عينة مكررة عند إعادة الحفظ في نفس الجلسة مع تنبيه دمج زيارة اليوم في `UnifiedActionBar.tsx`، وتجميع القائمة اليمنى في `/patients` لعرض بطاقة واحدة لكل مريض مع شريط تبديل سريع بين زياراته.
+
+- **تطبيق التصميم الرابع لتقرير فحص الإدرار العام (`G.U.E`) بنسخة إنجليزية خالصة (`PrintBody.ts`, `UrineFormModal.tsx`, `specialFormsAndPrint.test.ts`):**
+  - استبدال بطاقات العرض السابقة في `apps/web/src/app/api/samples/[id]/print/PrintBody.ts` بجدول طبي موحّد من 3 أعمدة (`PARAMETER | RESULT | NORMAL RANGE`) ضمن تدرج الترويسة الزرقاء (`GENERAL URINE EXAMINATION (G.U.E)` / `COMPLETE URINALYSIS REPORT`) وفواصل الأقسام الثلاثة (`1. PHYSICAL EXAMINATION`، `2. CHEMICAL EXAMINATION`، `3. MICROSCOPIC EXAMINATION`) مع إزالة كافة النصوص العربية تماماً.
+  - إضافة شارات الحالة الخضراء (`#dcfce7`) للقيم الكيميائية السليمة والشارات الحمراء (`#fee2e2` / `#dc2626`) للقيم غير الطبيعية، وإظهار صندوق الملاحظات السريرية (`Laboratory Notes & Remarks:`) عند توفر ملاحظات، مع دعم `A4`/`A5` و`specialFormFontSize` وتنسيق JSON الاحتياطي.
+  - مطابقة نافذة المعاينة الحية داخل `apps/web/src/components/UrineFormModal.tsx` وتحديث اختبارات الانحدار في `tests/unit/specialFormsAndPrint.test.ts`.
+
+- **دمج دعم جهاز `Dymind DH33 / DH36 (3-Part CBC)` مباشرة داخل النظام على المنفذ الموحّد `5000` (`devicePresets.ts`, `deviceEngine.ts`, `hl7Parser.ts`, `deviceBridgeService.js`, `devices/page.tsx`, `ingest/route.ts`, `serverStore.ts`):**
+  - إضافة قالب الجهاز `dymind_dh33` ضمن قائمة الأجهزة الجاهزة في `/devices` مع خطوات الضبط الكاملة و21 معاملاً قياسياً على وضع `TCP_IP` (`HL7_V2`، منفذ `5000`، IP افتراضي `192.168.1.102`).
+  - تحديث محلل `HL7 v2` في `apps/web/src/lib/deviceEngine.ts` و`apps/server/src/utils/parsers/hl7Parser.ts` لاستخراج رقم العينة تلقائياً من `PID-3`/`PID-2` عند خلو `OBR-2`/`OBR-3`، وقبول النتائج السريرية الرقمية من مقاطع `OBX` ذات النوع `IS` مع استمرار تجاهل مقاطع البيانات الوصفية (`Take Mode`, `Test Mode`, `0800x`).
+  - تحديث جسر الأجهزة المدمج `apps/desktop/services/deviceBridgeService.js` لتمييز الأجهزة الواردة على المنفذ `5000` عبر IP الجهاز أو ترويسة `MSH`/`H|` (`Dymind DH33/DH36` وغيره) بدلاً من الاعتماد على مفتاح `Mindray BC-30` الافتراضي فقط، مع التحقق عبر `tests/unit/dymindDh33Support.test.ts`.
+
+## [v2.4.4] - 2026-11-17
+
+- **إضافة 17 نمط ترويسة حديث ومبتكر بعد التحقق عبر `Puppeteer` (`reportTemplates.ts`, `PrintHeader.ts`, `PaperDesignerV2.tsx`, `preview/route.ts`, `blank/print/route.ts`, `samples/[id]/print/route.ts`):**
+  - توسيع `REPORT_HEADER_OPTIONS` وخرائط التحويل في `packages/domain/src/reportTemplates.ts` من `10` إلى `27` نمط ترويسة معتمداً (إضافة `#11` إلى `#27`: `vertical_bookmark_tab`, `bauhaus_mosaic_tiles`, `pulse_wave_diagnostic`, `smart_pass_ticket`, `cover_overlap_stage`, `corner_quadrant_arch`, `pill_stadium_banner`, `shield_bridge_dock`, `suspended_wave_orb`, `intertwined_s_ribbons`, `orbital_ring_capsule`, `sculpted_notch_pocket`, `layered_fan_cards`, `wraparound_corner_pill`, `crown_bridge_medallion`, `teardrop_flow_header`, `aurora_floating_dock_pro`) مع مساعد `isModernCuratedTemplate`.
+  - تطبيق كافة التصاميم الـ `17` في `PrintHeader.ts` بدعم كامل لجميع إعدادات البرنامج (`A4` و`A5`، تعدد المشرفين، `labNameStyle`، `labNameAlignment`، `labNameFontSize`، الشعار المخصص، `QR` والباركود، وإظهار/إخفاء العناصر) وربطها بتنسيقات `templateCss` في مسارات المعاينة والطباعة وتحديث عداد مصمم الفورمات في `PaperDesignerV2.tsx`.
+  - استبعاد نمط `tri_floating_capsules` بعد كشف اختبار `Puppeteer` لتجاوزه ارتفاع الورقة على مقاس `A5` (`232px`) مع 3 مشرفين وباركود، وتحديث وتمرير `session7Modifications.test.ts` و`supervisors.test.ts` (7/7) و`previewHeaderSelection.test.ts` و`npm run verify`.
+
+- **إنهاء تأخير الانتقال من سجل المرضى (`/patients`) إلى شاشة تسجيل المرضى (`/`) وتسريع الكتالوج وتحصين المراقب الخلفي (`useUnifiedWorkspace.ts`, `grouping.ts`, `AppShell.tsx`, `UnifiedWorkspace.tsx`, `catalogCache.ts`, `catalogRepo.ts`, `tests/route.ts`, `specialties/route.ts`, `ready/route.ts`, `health/route.ts`, `whatsappWebEngine.ts`):**
+  - **المرحلة 1 (الواجهة وشاشة الاستقبال `/`):**
+    - إضافة كاش `WeakMap` على كائن الفحص في `classifyTestCanonical` (`packages/domain/src/grouping.ts`) وكاش على مستوى الوحدة لـ `staticCategoryCounts` ومشاركة `mostUsedTests` ومنع إعادة التحديث غير الضرورية لـ `frequencyMap` في `useUnifiedWorkspace.ts` (تقليص زمن حساب الأقسام عند العودة إلى `/` من `~285–440 ms` إلى **`0 ms`**).
+    - توحيد غلاف `AppShell.tsx` و`UnifiedWorkspace.tsx` لإبقاء `ReceptionSidebar` و`UpdateNotificationBanner` مركّبَين بشكل دائم دون `unmount/mount` عند التنقل بين `/patients` و`/`، مع إضافة `router.prefetch('/')` في `patients/page.tsx`.
+    - تحويل استيراد `catalogData` في `catalogCache.ts` إلى تحميل كسول احتياطي، وتحويل `ClinicalFormWorkstationModal` في `ResultsGridPanel.tsx` و`PrintPreviewModal` في `UnifiedActionBar.tsx` إلى `next/dynamic({ ssr: false })`، مما قلّص حزمة العميل لصفحة `/` من **`1,371,252` بايت (`16` chunk)** إلى **`600,442` بايت (`10` chunk)** (توفير `~771 KB` بنسبة `56%`).
+  - **المرحلة 2 (كاش الخادم و`ETag` لمسارَي `/api/tests` و`/api/specialties`):**
+    - إضافة كاش ذاكرة مُصدَّر بنسخة (`getCatalogRepoCacheVersion` / `invalidateCatalogRepoCache`) في `catalogRepo.ts` يُبطَل فوراً عند أي تعديل على التحاليل أو الباقات أو الاختصاصات أو المجموعات، مع تخزين الاستجابة المجمّعة ودعم `ETag` / `If-None-Match` (`304 Not Modified`) في `/api/tests/route.ts` و`/api/specialties/route.ts` (تقليص زمن الاستجابة الدافئة من `~500–850 ms` إلى **`2–4 ms`** لـ `304` و`20–35 ms` لـ `200`).
+  - **المرحلة 3 (تحصين `Watchdog` وإيقاف حلقة واتساب `428` مع الحفاظ على `connection_limit=1`):**
+    - رفع مهلة فحص استجابة `SQLite` في `/ready` و`/health` إلى `6000 ms` (`6500 ms` في `main.js`) وتخطي الفحص أثناء `walInitPromise` أو `serverStartPromise` لمنع الإنذارات الكاذبة.
+    - تحديث `hasSavedCredentials()` في `whatsappWebEngine.ts` و`hasRegisteredCredentials()` في `whatsappService.ts` للتحقق من وجود حساب مقترن فعلياً (`me.id` أو `registered === true`) داخل `creds.json`، واحترام سقف `reconnectAttempts >= 8` في `initSocket(false)` لمنع حلقات إعادة الاتصال `428` للجلسات غير المقترنة.
+
+- **إصلاح تشوه فورمة تخثر الدم وبقية الفورمات السريرية التخصصية (`ClinicalFormWorkstationModal.tsx`, `AmhFormModal.tsx`, `ChemistryModal.tsx`, `ResultsGridPanel.tsx`):**
+  - استبدال جميع أصناف Tailwind CSS غير المترجمة (لعدم وجود `tailwindcss` في `apps/web`) بأنماط `inline CSS` ومتغيرات الثيم (`var(--bg-card)`, `var(--bg-input)`, `var(--text-main)`, `var(--border-color)`) مع دعم الوضع الليلي وإغلاق `Escape`/النقر الخارجي في `ClinicalFormWorkstationModal.tsx` لجميع الفورمات الخمس (`COAG_PROFILE` تخثر الدم، `BLOOD_FILM` مسحة الدم، `BODY_FLUID` سوائل الجسم، `STONE_ANALYSIS` تحليل الحصى، `OGTT_CURVE` منحنى تحمل السكر)، مع إعادة تعيين الحالة الافتراضية عند الفتح دون قيمة مسبقة.
+  - تطبيق نفس الإصلاح الشامل للأنماط المضمنة على فورمة مخزون المبيض `AmhFormModal.tsx` ومحطة الكيمياء السريرية `ChemistryModal.tsx` بعد التحقق من بقية فورمات العمل (`GseModal`, `SemenFormModal`, `CbcModal`, `MicrobiologyModal`, `BhcgFormModal`, `UrineFormModal`).
+  - تصحيح الخطأ الإملائي `'فومرة مسحة الدم'` إلى `'فورمة مسحة الدم'` في `ResultsGridPanel.tsx`، وإضافة فحص انحدار في `tests/unit/specialFormsAndPrint.test.ts` لمنع عودة أصناف Tailwind غير المترجمة في نوافذ الفورمات.
+
+## [v2.4.3] - 2026-11-16
+
+- **تسريع تبويب دليل التحاليل ومنع ازدواجية حفظ الإعدادات (`settings/page.tsx`):**
+  - إضافة ترقيم صفحات (`Pagination` بواقع `50` تحليلاً لكل صفحة) لجدول «دليل التحاليل والأسعار» في `apps/web/src/app/settings/page.tsx` مع شريط تنقل سفلي، لتقليص عدد الصفوف المرسومة من `1,390` صفاً (`~28,000` عقدة DOM) إلى `50` صفاً فقط وإنهاء تأخر تفكيك الشجرة (`unmount`) عند الانتقال بين الصفحات.
+  - إضافة `debounce` (`250ms`) لحقل البحث في الكتالوج (`catalogSearch` -> `debouncedCatalogSearch`) ومنع إعادة تفريغ الجدول عند التحديث الصامت في `loadCatalog(true)`.
+  - منع إطلاق طلبَي `POST /api/settings` متزامنين عند تبديل إعداد الإرسال التلقائي للواتساب أو إظهار النتيجة السابقة عبر تمرير `syncRemote = false` إلى `updateLabProfile` ودمج الحفظ في طابور `queueSettingsPatchSave` مؤجل (`250ms`).
+- **تخفيف الكتابات الخلفية في الترخيص وكاش QR وإضافة `Watchdog` للتعافي الذاتي بعد الخمول (`license/status/route.ts`, `network/status/route.ts`, `ready/route.ts`, `health/route.ts`, `desktop/main.js`):**
+  - تحويل مسار `GET /api/license/status` إلى قراءة فقط في الوضع المستقر عبر تقييد تحديث `lastClockCheck` و`maxMonotonicTime` في `SQLite` ليكون مرة كل `30` دقيقة كحد أقصى (`shouldPersistClockCheck`) بدلاً من الكتابة في كل فحص دوري كل `5` دقائق.
+  - إضافة كاش في الذاكرة (`__labryoNetworkQrCache`) لصورة `QRCode.toDataURL` في `/api/network/status` لمنع إعادة توليدها مع كل فحص اتصال `SSE`.
+  - تزويد مسارَي `/ready` و`/health` بفحص استجابة `SQLite` فعلي (`SELECT 1;` بمهلة `3000ms` عند تهيئة `WAL` أو تمرير `?db=1`) وإرجاع `503` عند تعلّق قاعدة البيانات.
+  - إضافة مراقب صحة خلفي (`startBackgroundHealthWatchdog` كل `15s` في `apps/desktop/main.js`) وتحديث `handlePowerOrUnlockRecovery` وحلقة الاستعادة لإعادة تشغيل الخادم الخلفي تلقائياً عبر `killBackendProcess({ forRestart: true })` عند فشل الفحص 3 مرات متتالية حتى لو كانت العملية حيّة (`exitCode === null`).
+- **إصلاح تعطل قاعدة البيانات والقفل العالق بعد التحديث (`sqliteLock.ts`, `prisma.ts`, `main.js`, `updateService.js`, `installer.nsh`):**
+  - نقل `acquireDbWriterLockWithWait` من وقت تحميل الوحدة المتزامن في `initPrismaClient()` إلى التهيئة غير المتزامنة `initDbWAL()` مع مهلة انتظار (`2500ms`) لتفادي انهيار جميع مسارات API بصفحة `500` HTML قبل كتلة `try/catch`.
+  - إضافة تخزين اسم الملف التنفيذي (`executable`) داخل `lab.db.lock` والتحقق عبر `tasklist` في Windows لمنع احتجاز القفل عند إعادة استخدام رقم `PID` لعملية ليست `node.exe`.
+  - تصحيح مسار الإغلاق الآمن قبل التحديث: إرجاع وعد `killBackendProcess()` في `beforeInstallHandler` بـ `main.js`، وتوحيد المنفذ الاحتياطي في `updateService.js` على `8080` مع حقن `setWebPortProvider` وتمرير ترويسة `x-labryo-exit`، وإصلاح مرشح تنظيف عمليات `node.exe` في `updateService.js` و`installer.nsh` ليشمل `*\resources\engine\*` و`*Labryo*` وإغلاق المنفذ `8080`.
+- **تحسين معالجة أخطاء الواجهة في المالية ومعاينة القوالب (`financials/page.tsx`, `PaperDesignerV2.tsx`):**
+  - استبدال `Promise.all` الصامت في `/financials` بـ `Promise.allSettled` مع عرض شريط خطأ واضح وزر `إعادة المحاولة` بدلاً من إظهار `0 د.ع` كأنها أرصدة حقيقية.
+  - إضافة حالة خطأ صريحة وزر `إعادة توليد المعاينة` في `PaperDesignerV2.tsx` عند فشل `/api/templates/preview` بدلاً من الدوران اللانهائي.
+- **توسيع الاختبارات وبوابات فحص الدخان (`phase1_db_and_shutdown.test.ts`, `updater.test.ts`, `build-standalone-installer.js`, `build-legacy-installer.js`):**
+  - تغطية حالة إعادة استخدام `PID` لعملية غير `node.exe` ومهلة `acquireDbWriterLockWithWait` وتدفق الإغلاق في `updater.test.ts`، وحقن قفل عالق وفحص `/api/samples` و`/api/financials/summary` و`/api/templates/preview` في بوابات فحص الدخان للنسختين الحديثة والشاملة.
+
+## [v2.4.2] - 2026-11-16
+
+- **استعادة كامل المديات المرجعية الحديثة متعددة المراحل والأعمار والجنس (`catalogData.ts`، `lab.db`):**
+  - استعادة المديات المرجعية الحديثة لـ `251` فحصاً (`456` مدىً فرعياً في الكتالوج القياسي و`465` صفاً في جدول `ReferenceRange` بقاعدتي `lab.db`) بما يشمل مراحل الهرمونات (`LH`, `FSH`, `PRL`, `E2`, `PRG`, `PROG`, `AMH`, `BHCG`, `TSH`, `TESTO`, `DHEA-S`, `17-OHP`, `ACTH`, `CORTISOL`, `SHBG`, `PTH`, `FT3`, `FT4`) وفحوصات الدم والكيمياء والكبد والكلى والفيتامينات والمعادن ودلالات الأورام والمناعة.
+  - الحفاظ على التحسينات المضافة في `v2.4.1` (`HOMA`, `HOMA-IR`, `HS-CRP`, `NON-HDL`, `PT-INR`, `VITD`, `HBA1C`, `UPCR`, `LATEX-PREG`, `PREG-QUAL`, `CRP-Q`, `HGB`, `HDL` والفحوصات الأربعة المضافة حديثاً) مع ترقية `CATALOG_SYNC_VERSION` إلى `'2026-11-16-v241-modern-reference-ranges'` لمزامنة قواعد المستخدمين تلقائياً دون المساس بالتعديلات اليدوية (`isUserEdited`).
+  - التحقق الشامل من دورة طلب الفحوصات وحفظ النتائج وظهور كافة المديات التفصيلية في التقرير النهائي المطبوع (`/api/samples/[id]/print`).
+
+## [v2.4.1] - 2026-11-16
+
+- **إصلاح ثبات الترويسة على وضع الورق المروّس وإخفاء اسم المختبر في معاينة مصمم الفورمات وطباعة النماذج الفارغة (`templates/preview/route.ts`، `templates/blank/print/route.ts`، `PaperDesignerV2.tsx`، `LabContext.tsx`):**
+  - إصلاح شرط `isPreprinted` في `apps/web/src/app/api/templates/preview/route.ts` و`apps/web/src/app/api/templates/blank/print/route.ts` بحيث لا يفرض `letterheadMode === 'PREPRINTED'` وضع الورق المطبوع مسبقاً عندما يكون `headerMode === 'DIGITAL'`.
+  - تصحيح القيمة الافتراضية في `LabContext.tsx` وتهيئة وأزرار `PaperDesignerV2.tsx` (بما فيها زر «ترويسة رقمية»، واختيار أنماط الترويسة العشرة، وزر «التصميم الكامل الملون»، وحذف صورة الخلفية) لتحديث `letterheadMode` إلى `'DIGITAL_BACKGROUND'` بدلاً من إبقائها على `'PREPRINTED'`.
+  - إضافة اختبار وحدة/تكامل `tests/unit/previewHeaderSelection.test.ts` للتحقق من تبديل أنماط الترويسة في المعاينة الرقمية واحترام وضع `PREPRINTED` الصريح.
+
+- **إضافة قسم الفحوصات السيرولوجية (`Serology`) وإتاحة تغيير قسم أي فحص من داخل البرنامج (`catalogOrdering.ts`، `useUnifiedWorkspace.ts`، `settings/page.tsx`، `catalogRepo.ts`، `grouping.ts`، `PrintBody.ts`):**
+  - إضافة قسم `SEROLOGY` (`Serology` / `الفحوصات السيرولوجية`) في شريط أقسام شاشة الاستقبال (`RECEPTION_CATEGORIES`) مع تجميع الفحوصات السيرولوجية الروتينية (`WIDAL`، `ROSE-BENGAL`، `WRIGHT`، `HBSAG`، `HCV`، `HIV`، `VDRL`، `TPHA`، `TORCH`، `H. pylori`، `CRP`، `RF`، `ASO` وغيرها) تلقائياً داخله.
+  - إضافة قائمة منسدلة لتغيير القسم (`category`) مباشرة عند تعديل أو إضافة أي تحليل داخل `/catalog` (`/settings`) مع حفظ علامة التعديل اليدوي (`categoryUserEdited`) في `SystemKV` (`catalog:userCategoryEditedIds`) وتحديث الكاش فوراً.
+  - إعطاء الأولوية للقسم المعدّل يدوياً في شاشة الاستقبال (`matchesReceptionCategory`) وفي تصنيف التقرير المطبوع (`classifyTestCanonical` في `grouping.ts`) وإضافة ترجمة `'الفحوصات السيرولوجية' -> 'Serology'` في `PrintBody.ts` و`route.ts`.
+- **إصلاح تجمد التطبيق بعد الخمول وفقدان التركيز أثناء التنقل بين الشاشات (`desktop/main.js`، `ConfirmModal.tsx`، `NetworkSyncProvider.tsx`، `api.ts`، نوافذ العمل):**
+  - استبدال جميع نوافذ `window.confirm` و`alert` المتبقية بمكوّن React RTL آمن (`ConfirmModal.tsx` / `useConfirmDialog`) في `patients/page.tsx` و`CatalogCartPanel.tsx` و`NetworkSettingsPanel.tsx` و`UpdateNotificationBanner.tsx` و`CriticalCallModal.tsx` و`SampleRejectionModal.tsx` لمنع تعليق تركيز Chromium/Electron واسترجاع التركيز عند الإغلاق.
+  - إضافة معالجات `powerMonitor` (`resume` / `unlock-screen`) و`restoreMainWindowFocus()` بعد إغلاق نوافذ الطباعة والتصدير المخفية وإزالة أعلام GPU التجريبية غير المستقرة (`enable-zero-copy` / `enable-gpu-rasterization`) في `apps/desktop/main.js`.
+  - إزالة حقن CSS العام الذي كان يعطل نقر الأزرار عند انقطاع الشبكة الوهمي في `NetworkSyncProvider.tsx`، وإضافة `AbortController` بمهلات زمنية محددة لطلبات `apiRequest` في `apps/web/src/lib/api.ts`، وحراسة سباقات التحميل واختصار `F2` في `patients/page.tsx`.
+- **تبسيط وتوحيد ألوان فورمة الخروج (`G.S.E`) في الواجهة والطباعة (`GseModal.tsx`، `PrintBody.ts`):**
+  - اعتماد لوحة ألوان طبية موحدة من 3 ألوان فقط (ألوان محايدة متوافقة مع الوضعين + لون رئيسي موحد `#0284c7` + لون تنبيه `#dc2626` للنتائج الشاذة فقط) وإزالة الفوضى اللونية السابقة (الأصفر والبنفسجي والتركواز والأزرار المشبعة).
+- **تطوير مصمم الفورمات بمعاينة حية 1:1 وإصلاح الهوامش والباركود ومطابقة الطباعة (`PaperDesignerV2.tsx`، `/api/templates/preview`، `PrintHeader.ts`، `samples/[id]/print/route.ts`، `templates/blank/print/route.ts`):**
+  - إنشاء نقطة نهاية المعاينة الفعلية `/api/templates/preview` واستبدال المعاينة الوهمية في `PaperDesignerV2.tsx` بـ `<iframe srcDoc>` مطابقة 1:1 للطباعة (`normal`، `dense`، `blank`، `unlined` مع دعم الأوراق `A4`/`A5` والتكبير والتصغير ورفع الترويسة والتحكم بالباركود الخطي `showBarcode` وموضعه `barcodePosition`).
+  - تطبيق الهوامش الفعلية مباشرة على `.report-card` مع `@page { margin: 0 }` في كل من مسار طباعة التقارير والنماذج الفارغة (`@media print`) لمنع تشوه الهوامش العليا والسفلى أو انقباض الترويسة الكاملة، وضبط حدود الهوامش الجانبية (`0..50 ملم`).
+  - إصلاح قص باركود `Code-128` وإظهاره بوضوح عبر `generateBarcodePatternSvg` ومنع تجاوز بطاقات صندوق المريض على ورق `A5` وتطبيق أولوية إعدادات `SQLite` على اللقطة الأولية غير المكتملة في `samples/[id]/print/route.ts`.
+- **اعتماد المديات الطبيعية للنسخة السابقة `v2.1.8` مع الإبقاء على الحالية للفحوصات الجديدة (`catalogData.ts`، `catalogSync.ts`، `sqliteSync.ts`، `catalogRepo.ts`، `lab.db`):**
+  - استعادة المديات المرجعية من النسخة المرجعية (`v2.1.8`) لـ `745` فحصاً كانت تمتلك مدىً طبيعياً، والإبقاء على المديات الحالية لـ `626` فحصاً (بما فيها الفحوصات الأربعة المضافة حديثاً)، مع مزامنة معاملاتية عبر `SystemKV` (`catalog:rangesSyncVersion`) تحفظ تعديلات المختبر الشخصية (`isUserEdited`).
+
+## [v2.4.0] - 2026-11-15
+
+- **تحسين سرعة التنقل بين الصفحات واستقرار حزمة الواجهة (`layout.tsx`، `Toast.tsx`، `api.ts`، `loading.tsx`، `patients/page.tsx`، `patientRepo.ts`):**
+  - إزالة روابط تحميل خطوط `Google Fonts` الخارجية من التخطيط الجذري `apps/web/src/app/layout.tsx` (والاعتماد على الخطوط المحلية المضمّنة) لمنع تعليق التصيير في البيئات المحلية المغلقة/دون إنترنت.
+  - تغليف قيمة `ToastContext.Provider` بـ `useMemo` في `apps/web/src/components/Toast.tsx` لمنع إعادة تنفيذ `loadData` غير الضرورية في `/patients` و`/devices` عند إظهار أو إخفاء الإشعارات.
+  - تحويل استيراد `catalogData` الضخم (`~506 KB`) في `apps/web/src/lib/api.ts` إلى استيراد كسول (`await import('./catalogData')`) داخل مسار الاحتياط فقط لتخفيف حزمة `First Load JS` لبقية الصفحات.
+  - إزالة `export const dynamic = 'force-dynamic'` من 24 صفحة عميل ثابتة لتمكين التصيير الساكن في Next.js مع إضافة مؤشر تحميل عام خفيف في `apps/web/src/app/loading.tsx`.
+  - تسريع صفحة المرضى (`/patients`) عبر تمرير `includeDeltaCheck=false` في الطلب الأولي لقائمة العينات (مع احتساب الزيارات السابقة من المريض النشط)، والتحميل الكسول لنوافذ `PrintPreviewModal` و`AddSampleTestsModal` مع ربط عرضها بالفتح الفعلي، وتوحيد استعلام `getPatientDetailSql` في `apps/web/src/lib/repos/patientRepo.ts` لاستبعاد الجلب المزدوج لعينات وفحوصات المريض.
+
+- **توحيد معاينة مصمم الفورمة في الإعدادات مع مخرجات الطباعة الفعلية (`PaperDesignerV2.tsx`، `PrintHeader.ts`، `samples/[id]/print/route.ts`، `templates/blank/print/route.ts`):**
+  - مطابقة قوالب الترويسة العشرة (`PRISM_WAVE`، `DIAGONAL_STUDIO`، `SPLIT_CAPSULES`، `NAVY_GOLD_PRESTIGE`، `RIBBON_SIDE_CREST`، `BILINGUAL_MODERN_BANNER`، `LUMINOUS_RINGS`، `COMPACT_COLORFUL_A5`، `MINIMAL_PURE_LINE`، `CLASSIC`) في `PrintHeader.ts` مع التصميم المعروض في المعاينة المباشرة (`PaperDesignerV2.tsx`) بما يشمل التدرجات، الأشرطة الجانبية/الأفقية، أسلوب اسم المختبر (`labNameStyle`)، لون نص الترويسة (`headerTextColor`)، وعرض جميع المشرفين دون اقتطاع، وتمرير `borderColor` و`headerBgColor` لصندوق بيانات المريض (`renderPatientMetaBox`).
+  - إصلاح ضياع إطار الفورمة (`showReportBorder` / `borderColor`) وتكرار الهوامش داخل `@media print` في `apps/web/src/app/api/samples/[id]/print/route.ts` و`apps/web/src/app/api/templates/blank/print/route.ts`، وتطبيق هوامش المستخدم ولون الخلفية (`formBgColor`) في المعاينة والطباعة على حد سواء، وإزالة استيراد خطوط Google الخارجية من الطباعة والمعاينة.
+  - توحيد بناء حمولة الإعدادات (`buildSettingsPayload`) وتصحيح تمرير `paperSize` في الحفظ التلقائي داخل `PaperDesignerV2.tsx` مع مزامنة/حفظ فوري قبل فتح نافذة «تجربة الطباعة» أو «طباعة الفورمة الفارغة» لضمان مطابقة فورية.
+
+- **إزالة كافة التقارير والملاحظات السفلية أسفل نتائج الفحوصات في الطباعة ونوافذ الإدخال (`PrintBody.ts`، `CbcPrintTemplates.ts`، نوافذ العمل):**
+  - إزالة صناديق الملاحظات والانطباعات والتوصيات السفلية من قوالب الطباعة في `apps/web/src/app/api/samples/[id]/print/PrintBody.ts` لكلٍّ من `Microbiology` (`NOTES`) و`G.U.E` و`G.S.E` (`Clinical Note`) و`S.F.A` (`Laboratory Notes`) و`AMH` (`Clinical Assessment` / `Note`) و`Total β-HCG` (`Clinical Footnote` / `Pathologist / Laboratory Comment`) والفورمات التخصصية الخمس (`BLOOD_FILM`، `BODY_FLUID`، `STONE_ANALYSIS`، `COAG_PROFILE`، `OGTT_CURVE`)، وتعطيل `buildMentzerHtml` في `CbcPrintTemplates.ts`.
+  - تفريغ النصوص التلقائية الافتراضية ونصوص القوالب الجاهزة (`applyPreset`) وإزالة كتل معاينة الملاحظات السفلية من نوافذ `SemenFormModal.tsx` و`GseModal.tsx` و`UrineFormModal.tsx` و`BhcgFormModal.tsx` و`AmhFormModal.tsx` و`MicrobiologyModal.tsx` و`CbcModal.tsx` لتتطابق المعاينة مع الورقة المطبوعة.
+  - تحديث تأكيدات `tests/unit/specialFormsAndPrint.test.ts` واجتيازها بالكامل، واجتياز `tests/acceptance/acceptance_suite.test.ts` (`9/9`) وحزمة `npm run verify` (`typecheck`، `lint:boundaries`، `test:golden` `6/6`، `build`).
+
+- **إصلاح ربط الهاتف عبر الشبكة المحلية وتثبيت الأيقونة والانتقال لشاشة المختبر (`connect/page.tsx`، `middleware.ts`، `networkDeviceManager.ts`، `NetworkSyncProvider.tsx`، `manifest.json`):**
+  - تحويل `apps/web/public/logo.png` (الذي كان بصيغة JPEG) إلى ملف `PNG` حقيقي (`512x512`) وتوليد أيقونات `icon-192.png` و`icon-512.png` وتحديث `manifest.json` والسماح بها في `middleware.ts`، مع توضيح اختيار «إنشاء اختصار» (Create shortcut) على أندرويد عند الاتصال عبر `http://` المحلي لتفادي رسالة «لا يمكن التثبيت»، وتحسين كشف أجهزة اللمس والأجهزة اللوحية.
+  - توحيد سر توقيع رموز الأجهزة بين `networkDeviceManager.ts` و`middleware.ts` (`JWT_SECRET || LABRYO_DEVICE_SECRET || 'labryo_device_seal'`) وفصله عن `BACKUP_ADMIN_SECRET` الذي يتغير وقت التشغيل في Node.js فقط، مع إعادة توقيع رموز الأجهزة القديمة تلقائياً في `verifyDeviceToken` ومزامنتها في `NetworkSyncProvider.tsx`.
+  - استبدال روابط `<Link href="/">` في `/connect` بدالة `handleEnterLab` (`window.location.assign('/')`) لتجنب تخزين Next.js المؤقت لإعادة التوجيه `/ -> /connect`، وإرسال طلب الاقتران (`action: 'request'`) تلقائياً عند تعذر `auto_pair` مع توجيه واضح للرمز عند النقر قبل الاعتماد.
+  - التحقق عبر `tests/unit/lanConnectAndPwa.test.ts`، و`phase0_hardening.test.ts` (8/8)، و`phase1_security.test.ts` (15/15)، و`typecheck`، و`lint:boundaries` (316 ملفاً)، و`npm run build`.
+
+- **إخفاء الأسماء العربية بجانب الفحوصات مع إبقائها للبحث فقط:**
+  - إضافة دالة `formatTestDisplayName` في `apps/web/src/lib/formatters.ts` لتنقية الاسم المعروض للفحص من أي لاحقة أو نص عربي مضمّن دون تعديل البيانات المخزنة أو البحث.
+  - إزالة عرض `arabicName` بجانب/أسفل الفحوصات في `AddSampleTestsModal.tsx` و`TechnicianCommandCenter.tsx` مع الإبقاء الكامل على البحث بالاسم العربي (`arabicName` و`name`) في كافة نوافذ البحث.
+  - تطبيق `formatTestDisplayName` عند عرض أسماء الفحوصات في `CatalogCartPanel.tsx` و`ResultsGridPanel.tsx` و`PatientCardPanel.tsx` و`SpecialtiesManagerModal.tsx` و`tubeBadges.ts` و`patients/page.tsx` و`settings/page.tsx` (بما فيها نافذة المديات المرجعية) و`verify/[id]/page.tsx` و`ClinicalFormWorkstationModal.tsx`، مع إضافة اختبار `tests/unit/formatTestDisplayName.test.ts` واجتياز `typecheck` و`lint:boundaries` و`catalogSync.test.ts` و`npm run build:web`.
+
+- **إصلاح وتطوير فورمة السائل المنوي (`SFA`) ومراجعة شاملة لجميع الفورمات الجاهزة وتقارير طباعتها:**
+  - **1. فورمة السائل المنوي (`SemenFormModal.tsx` و`globals.css`):**
+    - إصلاح خطأ أزرار التركيز السريعة (`c.startsWith('0')` بدل `c.includes('0')`) الذي كان يحول القيم `10/60/80/100` إلى `0`، وإصلاح حقن `ERC: Nil%` عند الحفظ، وإصلاح `borderLeft` الفاصل في لوحة المعاينة المباشرة مع إضافة استجابة `< 960px` عبر `.sfa-workspace-split`/`.sfa-preview-pane`.
+    - إضافة وضع العرض السريع الموحد (`All Sections (Fast View)`) كوضع افتراضي لسرعة الإدخال دون تشتت التبويبات مع الإبقاء على التبويبات المنفردة، وإضافة إدخال مخصص (`allowCustom`) لـ `Abstinence Period` و`pH` مع خيار `3-5 days`، وتحديث قوالب `LEUKO`/`ASTHENO`/`OLIGO` ومعالجة إنذار `0%` الكاذب في حالة `Azoospermia`.
+  - **2. تقرير طباعة السائل المنوي والفورمات الروتينية (`PrintBody.ts` و`GseModal.tsx`):**
+    - إعادة بناء ورقة `SFA` المطبوعة في `PrintBody.ts` على شكل جداول سريرية مزدوجة منسّقة لورق `A4` و`A5` وفق حدود `WHO 6th Edition` (`Volume >= 1.4 mL`, `pH >= 7.2`, `Concentration >= 16 M/mL`, `Total >= 39 M/ejac`, `PR >= 30%`, `PR+NP >= 42%`, `Vitality >= 54%`, `Normal Forms >= 4%`) مع التمييز التلقائي للنتائج غير الطبيعية (باستثناء `0%` عند `Azoospermia`)، وتنظيف `ERC: Nil%`، وإبقاء إخفاء `Diagnostic Impression` في الورقة المطبوعة.
+    - إصلاح كسر وسم `div` في ترويسة المعاينة الحية داخل `GseModal.tsx`، وتحديث شبكات طباعة `GUE` و`GSE` لدعم التجاوب مع ورق `A5` وتمييز القيم غير الطبيعية عبر `isGueFindingAbnormal` و`isGseFindingAbnormal`.
+  - **3. توحيد حقول الفورمات التخصصية الخمس في الطباعة وربطها بصفحة المرضى (`PrintBody.ts` و`patients/page.tsx`):**
+    - مطابقة مفاتيح JSON المحفوظة من `ClinicalFormWorkstationModal.tsx` داخل `PrintBody.ts` لجميع الفورمات (`BLOOD_FILM`: `plateletsMorphology`، `BODY_FLUID`: `globulin`، `STONE_ANALYSIS`: `ammonium`/`carbonate` ومنع تكرار `mg`، `COAG_PROFILE`: `ptPatient`/`apttPatient`، `OGTT_CURVE`: حقول `fastingBlood`/`hour*Blood`/`hour*Urine`/`interpretation`).
+    - ربط `ClinicalFormWorkstationModal` و`detectSpecializedClinicalForm` داخل `apps/web/src/app/patients/page.tsx` لإمكانية فتح هذه الفورمات من سجل المرضى مباشرة.
+  - **4. التحقق الآلي:** إضافة `tests/unit/specialFormsAndPrint.test.ts` واجتيازه بالكامل، واجتياز `npm run lint:boundaries` (`316` ملفاً، `0` انتهاكات) و`npm run test:golden` (`6/6`).
+
+- **إنجاز خطة التطوير والتحسين الشاملة ذات النقاط السبع وبناء نسخ سطح المكتب لجميع المستخدمين:**
+  - **1. فصل نتائج فحوصات الأجسام المضادة (`IgG` / `IgM` / `NS1`):**
+    - تحديث `qualitativeResultOptions.ts` لفحص `getAntibodySubfields(test) !== null` قبل فحص الحدود الرقمية (معالجة `CHLAM-IGG` وبقية الفحوصات الهجينة ذات عتبات ELISA)، وتحديث `QualitativeResultInput.tsx` و`ResultsGridPanel.tsx` و`patients/page.tsx` لعرض حقول منفصلة لكل جزء (`IgG`, `IgM`, إلخ)، وتفكيك الصفوف في `PrintBody.ts` بحيث يظهر كل جسم مضاد في سطر مستقل وتقييم طبيعي/مرتفع مستقل.
+  - **2. تثبيت أزرار الحفظ والطباعة مباشرة أسفل جدول النتائج:**
+    - وضع زري `حفظ النتائج F9` و`طباعة التقرير F10` متجاورين مباشرة أسفل حقل/جدول النتائج في `ResultsGridPanel.tsx` وفي صفحة تفاصيل العينة `patients/page.tsx`.
+  - **3. تعميم الإصلاحات على كافة نسخ المستخدمين:**
+    - بناء وتوليد المثبّت المستقل الحديث لنظام ويندوز 64-بت (`Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.4.0.exe`) والمثبّت الشامل للأنظمة القديمة `32-bit / Windows 7-11` (`Labryo_LIMS_v2_Universal_All_Windows_32-64bit_Setup.exe`) مع اجتياز بوابات فحص الدخان لكلا المحركين ومزامنة حزم `standalone`.
+  - **4. اعتماد 8 قوالب فورمات جديدة وإزالة المكرر من القوالب السابقة:**
+    - تحديث `packages/domain/src/reportTemplates.ts` و`PaperDesignerV2.tsx` و`PrintHeader.ts` و`samples/[id]/print/route.ts` و`templates/blank/print/route.ts` لاعتماد 10 قوالب مميزة (`prism_wave`, `diagonal_studio`, `split_capsules`, `navy_gold_prestige`, `ribbon_side_crest`, `bilingual_modern_banner`, `luminous_rings`, `compact_colorful_a5`, `default`, `minimal_pure`) مع إبقاء التحويل الخلفي التلقائي لأسماء القوالب القديمة.
+  - **5. استمرارية الربط الشبكي التلقائي عبر LAN بعد إعادة تشغيل الراوتر:**
+    - إضافة هوية خادم دائمة (`serverId`) وعنوان اسم الجهاز (`hostUrl` عبر `os.hostname()`) وتحديث `ip` تلقائياً عند تغيير عنوان العميل عبر DHCP في `networkDeviceManager.ts` و`api/network/pair/route.ts` و`api/network/shortcut/route.ts` و`connect/page.tsx`.
+    - الحفاظ على رمز الاقتران `labryo_device_token` (لمدة سنة) وتقييد مهلة إعادة اتصال SSE (`<= 5s`) في `NetworkSyncProvider.tsx`، وإضافة بث اكتشاف UDP (`41234`) واكتشاف الخادم متعدد المراحل في `apps/desktop/main.js` لإعادة ربط الأجهزة الفرعية تلقائياً بعد إطفاء الراوتر اليومي دون إعادة اقتران.
+  - **6. تحسين واجهة الهواتف المحمولة (`< 768px`):**
+    - تطبيق تصميم متجاوب في `globals.css` و`ReceptionSidebar.tsx` (درج تنقل منزلق `RTL` مع دعم الإغلاق عبر `Escape`) و`AppShell.tsx` و`ReceptionHeader.tsx` و`UnifiedWorkspace.tsx` (تبويبات الموبايل `المريض` / `الفحوصات` / `النتائج`) و`PatientCardPanel.tsx` و`CatalogCartPanel.tsx` و`ResultsGridPanel.tsx` و`UnifiedActionBar.tsx` و`patients/page.tsx` (عرض رئيسي-تفصيلي `LIST | DETAIL` ومغلف `.table-wrapper`).
+  - **7. تفعيل الباركود الحقيقي ورمز الاستجابة السريعة `QR Code` في أوراق الطباعة (`barcodeQr.ts`):**
+    - استبدال الرموز الوهمية بمحرك حقيقي في `apps/web/src/lib/barcodeQr.ts` لتوليد مصفوفة `QR Code` (`generateRealQrSvg`) وباركود `Code-128B` حقيقي (`generateRealCode128Svg`) وربطه في `PrintHeader.ts` و`barcode/route.ts` و`LabContext.tsx` و`settingsLicenseRepo.ts` بثلاثة أوضاع (`OFFLINE_CARD` الافتراضي يعمل بلا إنترنت، و`WHATSAPP_LINK`، و`VERIFY_URL`).
+
+### تحسينات التوسع والأداء والصلابة (2026-11-14)
+
+- **معالجة اختناقات التوسع (`100K+` مريض) وإصلاح تجمّد تسجيل المريض وتغليف `Puppeteer` (معاينة محلية بدون نشر):**
+  - **تحسين `/api/tests` و`catalogCache` (`apps/web/src/app/api/tests/route.ts`, `catalogCache.ts`, `useUnifiedWorkspace.ts`):** حصر حساب تكرارات الفحوصات في نافذة أحدث `1,000` عينة نشطة مع كاش خادمي لمدة 5 دقائق (بدل مسح ~`935K` صف `SampleTest` المستغرق `77.22` ثانية)، ورفع TTL في `catalogCache` إلى 10 دقائق مع دمج الطلبات المتزامنة (`inFlightRefresh`) وإزالة الاستدعاء المكرر لـ `/api/doctors` وتحديث `refresh(true)` الإجباري من `useUnifiedWorkspace.ts`.
+  - **دفتر الحركات المالية ولوحة التحكم (`financialRepo.ts`, `dashboard/route.ts`, `prisma.ts`):** إضافة 6 فهارس تشغيلية في `ensurePerformanceIndexes` (`DebtRecord_voucherNumber_idx`, `Expense_voucherNumber_idx`, `AuditLog_createdAt_idx`, `Sample_isDeleted_doctorId_idx`, `FinancialTransaction_sampleId_voucherNumber_idx`, والفهرس الجزئي `SampleTest_isCritical_sampleId_idx`)، وإعادة هيكلة `listFinancialLedgerSql` لتفادي تكرار الاستعلام المرتبط قبل الترقيم، وإضافة كاش 60 ثانية للوحة التحكم.
+  - **البحث السريع ومهل المعاملات والترخيص (`sampleRepo.ts`, `patientRepo.ts`, `settingsLicenseRepo.ts`, `normalization.ts`, `sqliteLock.ts`):** استخلاص `buildFtsMatchStringFromTokens` لاستخدام `patient_fts` في `listSamplesSql`، وتحديث `getMaxHistoricalActivityTimeMsSql` لاستخدام `ORDER BY "createdAt" DESC LIMIT 1` المفهرس بدل المسح غير المفهرس، وتمرير `SQLITE_TX_OPTIONS` (`maxWait: 10000`, `timeout: 15000`) لمعاملات SQLite التفاعلية لمنع أخطاء `P2028`.
+  - **إصلاح تغليف PDF في المثبت (`tools/build-standalone-installer.js`):** استبدال النسخ المسطح المحدود لحزم `puppeteer` بنسخ وفحص شجرة الاعتماديات العابرة الكاملة (`puppeteer`, `puppeteer-core`, `@puppeteer/browsers` متضمناً `proxy-agent`) وبناء الحزمة المحلية للمعاينة بدون نشر (`--allow-same-version`).
+
+- **حقن بيانات تجريبية موسّعة في نسخة سطح المكتب (بدون تغييرات إنتاجية):**
+  - إضافة `tools/seed_desktop_patients.mjs` للحقن الإضافي الآمن في `lab.db` المكتبي مع نسخة `VACUUM INTO` تلقائية وبيانات مرضى/عينات/فحوصات/مالية/ديون/مصاريف واقعية.
+  - تنفيذ الحقن على القاعدة المكتبية: `100,093` مريضاً و`275,078` عينة و`935,401` فحصاً و`261,702` حركة مالية و`32,908` سجل دين و`521` مصروفاً، مع `quick_check=ok` و`foreign_key_check=ok` وسلامة فهرس `FTS5`.
+  - نقل مجلد بيانات النسخة المكتبية إلى `D:\labryo-data` مع Junction في `%APPDATA%\@lab-manager\desktop\data` لتفادي امتلاء القرص، والنسخة الاحتياطية قبل الحقن محفوظة في `backups/pre-seed-2026-11-14T09-51-11-915Z`.
+
+- **اختبار تحمل وقدرة استيعابية (بدون تغييرات إنتاجية):**
+  - إضافة `tests/stress/seed_scale.ts` و`load_runner.mjs` و`ui_probe.mjs` و`summarize.mjs` لتوليد قواعد كبيرة وقياس HTTP والواجهة الحقيقية.
+  - إضافة التقرير التفصيلي `docs/STRESS_TEST_REPORT.md` (100 ألف مريض / 233 ألف عينة) مع حدود التحمل وجذور الاختناقات وخطة الإصلاح.
+  - أبرز النتائج: دفتر الحركات المالية يشلّ الخادم (> 11 دقيقة)، `/api/tests` يستغرق 5–8 ثوانٍ، لوحة التحكم 5 ثوانٍ، وتوليد PDF معطّل في النسخة المُعبّأة بسبب اعتماد `proxy-agent` مفقود.
+
+## [v2.3.2] - 2026-11-13
+
+- **إصلاح حفظ المريض الجديد من شاشة الاستقبال وإزالة التقرير التشخيصي من ورقة السائل المنوي (`SFA`):**
+  - **إصلاح `createSampleSql` ([sampleRepo.ts](file:///d:/lab/apps/web/src/lib/repos/sampleRepo.ts)):** دعم الحقول المسطحة المرسلة من شاشة الاستقبال (`UnifiedActionBar.tsx`) وشاشة الفنيين (`TechnicianCommandCenter.tsx`) مثل `patientName` و`patientPhone` و`patientGender` و`patientAge` و`patientAgeMonths` و`patientAgeDays` و`patientBirthDate` (إلى جانب `input.patient` المتداخل و`input.tests`)، لحل خطأ `بيانات المريض مطلوبة` عند تسجيل مريض جديد.
+  - **إلغاء التقرير التشخيصي أسفل ورقة السائل المنوي ([PrintBody.ts](file:///d:/lab/apps/web/src/app/api/samples/%5Bid%5D/print/PrintBody.ts)):** إزالة كتلة `Diagnostic Impression` (`NORMAL PARAMETERS` / `CLINICAL VARIATION`) من أسفل قالب طباعة `SEMINAL FLUID ANALYSIS (S.F.A)` مع الإبقاء على جدول الفحوصات وملاحظات المختبر.
+
+## [v2.3.1] - 2026-11-13
+
+- **إصلاح عاجل لمشكلة التوجيه التلقائي إلى `/connect` بعد التحديث إلى `v2.3.0` (`Hotfix`):**
+  - **السبب الجذري:** خادم `Next.js` المستقل (`next/dist/server/base-server.js`) يحقن داخلياً الترويسات الأربع `x-forwarded-host` و`x-forwarded-port` و`x-forwarded-proto` و`x-forwarded-for` لكل طلب محلي قادم من Electron على `127.0.0.1`؛ وكان فحص الحماية الصارم في `v2.3.0` يرفض أي طلب يحمل `x-forwarded-for` أو `x-forwarded-host` ويعيد توجيهه إلى `/connect`.
+  - **الحل (`apps/web/src/middleware.ts`, `apps/web/src/lib/backupSecurity.ts`, `apps/web/src/app/api/internal/shutdown/route.ts`):** إضافة دالة `hasDisallowedForwardingHeaders` التي تواصل الرفض الفوري لترويسات البروكسي (`x-real-ip`, `forwarded`, `cf-connecting-ip`, `true-client-ip`) ولأي ترويسة `x-forwarded-*` مزورة أو غير مطابقة، ولا تسمح إلا بالرباعية الداخلية المولّدة من `Next.js` على عنوان الاسترجاع المحلي الصرف (`127.0.0.1` / `::1` / `::ffff:127.0.0.1`) ومطابقة `x-forwarded-host` مع `host`.
+  - **التحقق:** إعادة تفعيل الفحص الصارم في بوابة فحص الدخان `runSmokeTestGate` (`tools/build-standalone-installer.js`) بدون `x-device-token`، والتحقق المباشر من استجابة `GET /` (`200 OK`) ورفض الانتحال (`307 /connect` و`401`).
+
+## [v2.3.0] - 2026-11-13
+
+- **ترقية المعمارية للعمل بثبات على مقياس `200,000` مريض (`SQLite Strangler` + `WAL` + نسخ احتياطي ذري):**
+  - **1. المرحلة 0 و1 — القياس المرجعي وصلابة قاعدة البيانات والإغلاق (`sqliteLock.ts`, `prisma.ts`, `/api/internal/shutdown`, `main.js`):**
+    - تسجيل خط الأساس المرجعي (`docs/BENCHMARK_BASELINE.md` و`tools/benchmark_baseline.ts`): `RSS 805.45 MB` وتجمد compaction `44,471.06 ms` في مسار JSON مقابل قفزة `DailyRollup` (`1.595 ms`) و`synchronous=FULL` (`77.079 ms`).
+    - فرض قفل الكاتب الوحيد `lab.db.lock` عبر `sqliteLock.ts` مع التعافي من PID الميت وحماية `?connection_limit=1` وإعادة المحاولة `withSqliteRetry` وتهيئة 7 براجما (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=15000`, `cache_size=-64000`, `mmap_size=268435456`, `temp_store=MEMORY`).
+    - إضافة مسار الإغلاق المحلي الآمن `POST /api/internal/shutdown` وتسلسل الإغلاق المرتب في `apps/desktop/main.js` و`deviceBridgeService.js` مع حفظ التوافق التام لوضع `ia32` Win7 LAN Client.
+  - **2. المرحلة 2 و3 — الفهارس و`FTS5` والمستودعات و`OutboxWorker` (`dbMigration.ts`, `apps/web/src/lib/repos/*`, `outboxWorker.ts`, `puppeteerLauncher.ts`):**
+    - ترقية المخطط عبر `SCALE_SCHEMA_VERSION = 146` وجداول `DailyFinancialSummary` و`OutboxJob` و`SystemKV` وفهرس `patient_fts` (`FTS5 trigram`) والبحث العربي المعياري (`normalizedName` / `normalizedPhone`).
+    - إزالة التحميل الكامل لمصفوفات المرضى والعينات في الذاكرة عبر مستودعات `@/lib/repos/*` (`patientRepo.ts`, `sampleRepo.ts`, `financialRepo.ts`, `catalogRepo.ts`, `settingsLicenseRepo.ts`) والتجميع التزايدي `incrementDailyFinancialSummaryInTx` وتحسين استعلامات القائمة ولوحة التحكم والبحث المزدوج/الثلاثي.
+    - تفعيل عامل `OutboxWorker` بجدولة `.unref()` وإعادة المحاولة لتسليم مهام واتساب/التدقيق دون تعطيل معاملات الاستقبال، وتحسين `puppeteerLauncher.ts` و`serverStore.ts` و`sqliteSync.ts`.
+  - **3. المرحلة 4 و5 — النسخ الاحتياطي الذري `.labbak` والتنظيف الدوري والتحقق الشامل (`backupEngine.ts`, `retention.ts`, `docs/BENCHMARK_FINAL.md`):**
+    - بناء `backupEngine.ts` (لقطات `VACUUM INTO` ذرية + `PRAGMA quick_check` + تشفير `AES-256-GCM` عبر `scrypt`/`HKDF` + استرجاع ذري بـ `ATTACH DATABASE` وحماية ضد التفريغ) وجدولة التنظيف الدوري `retention.ts`.
+    - التحقق النهائي على `200,070` مريض (`500,000` عينة، `1,500,000` فحص، `600,000` حركة مالية) في `docs/BENCHMARK_FINAL.md`: الذاكرة `244.78 MB RSS` (بدلاً من `805.45 MB`)، التحميل البارد `194.14 ms`، بحث `FTS p95 = 36.653 ms`، قائمة العينات `Queue 50 p95 = 50.862 ms`، الملخص المالي `p95 = 102.699 ms`، والكتابة بـ `synchronous=FULL` عند `p95 = 54.912 ms` مع نسخة `.labbak` بحجم `665.48 MB` (`quick_check=ok`).
+    - اجتياز `npm run verify` (`typecheck`, `lint:boundaries` عبر 315 ملفاً، `test:golden` 6/6، `build`)، و`170/170` E2E، و`9/9` قبول، وكافة اختبارات الأمان والأجهزة الطبية (`ASTM`).
+
+## [v2.2.0] - 2026-11-12
+
+- **تفعيل خيارات النتائج النوعية لفحوصات الحمل والمصلية ومزامنة الكتالوج الكامل (`1,371` تحليلاً) في التحديثات:**
+  - **1. مكون الإدخال النوعي ومنع الإيجابية الكاذبة (`QualitativeResultInput.tsx`, `qualitativeResultOptions.ts`, `testClassifier.ts`):**
+    - إنشاء `QualitativeResultInput` (`apps/web/src/components/common/QualitativeResultInput.tsx`) لدعم القوائم المنسدلة التلقائية مع زر الإدخال اليدوي عند الحاجة للفحوصات النوعية (`PREG-QUAL`, `HCG-U`, `HCG-S`, `URINE-PREG`, `LATEX-PREG`, `CRP-LATEX`, `RF-LATEX`, `ASO-LATEX`) والوضع المزدوج الهجين (`isHybridQualitativeNumericTest`) لفحوصات العيار والنوعي (`CRP`, `RF`, `ASO`, `ASOT`, `ANTI-HBS`)، وربطه في `ResultsGridPanel.tsx` و`patients/page.tsx` و`useUnifiedWorkspace.ts`.
+    - إضافة `HCG-S` إلى `BHCG_EXCLUSION_CODES` في `testClassifier.ts` وعزل الفحوصات الرقمية المتداخلة (`GCT`, `TSH-PREG`, `OGTT-PREG`, `ICP`, `UDS-PREG`, `PREG-S`, `FREE-BHCG`, `PT`) عن تصنيف الحمل النوعي في `qualitativeResultOptions.ts`.
+    - إصلاح `evaluateQualitativeResult()` بفحص النفي الصريح قبل الإيجابية (`Non-Reactive` لم تعد تُوسم كـ `Abnormal`) وإضافة `LATEX_SEMI_QUANT_OPTIONS` و`Non-Reactive` لخيارات المصلية.
+  - **2. المزامنة غير التدميرية لكتالوج التحاليل عبر SQLite وJSON والكاش (`catalogData.ts`, `catalogSync.ts`, `sqliteSync.ts`, `serverStore.ts`, `catalogCache.ts`, `seed.ts`):**
+    - تنقية `INITIAL_TESTS_CATALOG` من 26 قيداً مكرراً وتصحيح `t-psa` (`PSA-TOT`) و`t-psa-scr` (`PSA`) وإضافة `PREG-QUAL` و`CRP-LATEX` و`RF-LATEX` و`ASO-LATEX` (الإجمالي `1,371` تحليلاً فريداً) وتصدير `CATALOG_SYNC_VERSION = '2026-11-12-v3-qualitative-full'` و`LEGACY_TEST_ID_ALIASES` ودوال التوحيد (`catalogSync.ts`).
+    - إضافة `ensureSqliteCatalogSynced()` في `sqliteSync.ts` واستدعاؤها في `loadStoreFromSqlite()`، ومزامنة `seed.ts` و`serverStore.ts` دون المساس ببيانات المرضى أو العينات أو الأسعار المخصصة أو التحاليل المعطلة (`active: false`).
+    - إنهاء سباق الإقلاع عبر `sqliteSyncPromise` المشترك وانتظاره في `getStoreAsync()` و`GET /api/tests`، وإبطال كاش `localStorage` القديم تلقائياً عبر `labryo_catalog_version` في `catalogCache.ts`.
+    - تحديث عتبة `tests/acceptance/acceptance_suite.test.ts` إلى `>= 1370` (بعد إزالة 26 تكراراً) وتوسيع `qualitativeResultOptions.test.ts` وإضافة `catalogSync.test.ts`.
+
+- **تصحيح كتلوك الفحوصات وإدراج المديات الطبيعية المتعددة (Multiple Reference Ranges) وتوحيد التوجيه للفورمات المخصصة:**
+  - **1. عزل وتوحيد التوجيه للفورمات المخصصة ومنع التداخل (`testClassifier.ts` و `UnifiedWorkspace.tsx` و `CatalogCartPanel.tsx` و `patients/page.tsx`):**
+    - تصحيح مصنفات `isGueTest` و `isGseTest` لدمج فحوصات الروتين والمفردات المكررة (`URINE-RE`, `STOOL-RE`).
+    - ضبط `isSfaTest` لاستبعاد الفحوصات الفردية (`SEM-VOL`, `SEM-PH`, `SEM-LIQ`, `SEM-POST`) من فورمة السائل المنوي الشاملة، مع دمج `SEM-ANAL` مع `SFA`.
+    - ضبط `isBhcgTest` لحصر الفورمة الرقمية على فحص الحمل الكمي `BHCG` واستبعاد الفحوصات النوعية والثلاثية والرباعية (`FREE-BHCG`, `FBHCG`, `FTS`, `QUAD`, `TRIPLE`, `HCG-STIM`, `HCG-U`, `LATEX-PREG`, `PREG-QUAL`).
+    - ضبط `isCultureTest` و `isStoneAnalysisTest` لاستبعاد فحوصات التداخل (`HS-CRP`, `CHECKUP-RENAL`).
+    - توحيد فحص واختيار الفورمة في `UnifiedWorkspace` و `CatalogCartPanel` و `patients/page.tsx` لتعمل حصراً عبر `testClassifier`.
+  - **2. حقن مصفوفة المديات الطبيعية المتعددة (`Multiple Reference Ranges`) لـ 86 فحصاً في `lab.db` و `catalogData.ts`:**
+    - اعتماد مديات هرمونات (`Prolactin`, `LH`, `FSH`) بدقة ومطابقة للأطوار السريرية والوحدات المعتمدة (`ng/mL` و `mIU/mL`): أطوار الدورة الشهرية (Menstrual / Follicular / Ovulatory / Luteal)، سن اليأس (Menopausal / P. menopausal)، والذكور (Men).
+    - إضافة المديات المتعددة حسب الجنس والعمر لـ 86 فحصاً سريرياً (الهرمونات التناسلية والدرقية، وظائف الكلى والكبد، إنزيمات القلب، الشوارد، أمراض الدم، ودلائل الأورام) بإجمالي 286 مدى مرجعي هيكلي.
+    - تحديث `WHO 6th Edition (2021)` لفحص السائل المنوي في `SemenFormModal.tsx`.
+    - تصحيح أنابيب وسحب العينات (EDTA, Sodium Citrate, Urine/Stool Cups) وتصحيح نسب HCT للإناث ومجال RBS، وتنظيف السجلات الفاسدة (`dc`, `tesr`, `ppcv`).
+    - إضافة الفحوصات الأساسية العراقية (`PREG-QUAL`, `TT3`, `TT4`, `BRUC-2ME`) وتحديث حزم LFT و KFT.
+
+
+- **الطباعة الصامتة الفورية من شاشة المعاينة وتكامل ورق A5 / A4 (`Electron` + شاشات المعاينة ومحرك التقارير):**
+  - **1. إلغاء نافذة طباعة نظام التشغيل في تطبيق سطح المكتب (`apps/desktop/main.js` و `apps/desktop/preload.js` و `printHelper.ts`):**
+    - تحديث `executeSilentPrint` في `main.js` لتفعيل الطباعة الصامتة (`silent: true`) وتمرير `pageSize` (`A5` أو `A4`) و`margins: { marginType: 'none' }` وانتظار جاهزية الخطوط والصور (`document.fonts.ready`) قبل الطباعة، وتوجيه أي نافذة `window.open` محلية للطباعة الصامتة، مع كشف `getPrinters` عبر `getPrintersAsync`.
+    - ترقية `printUrlDirectly` في `apps/web/src/lib/printHelper.ts` لاستدعاء `window.electronDesktop.printDocument` بالوضع الصامت مع استخراج `paperSize` واسم الطابعة، والإبقاء على `iframe` كمسار احتياطي في متصفحات الشبكة المحلية `LAN` فقط.
+  - **2. توحيد شاشة المعاينة ومنع الأزرار المكررة (`PrintPreviewModal.tsx` و `UnifiedActionBar.tsx` و `patients/page.tsx` و `financials/page.tsx` و `TechnicianCommandCenter.tsx` و `PaperDesignerV2.tsx`):**
+    - إنشاء المكون المشترك `apps/web/src/components/common/PrintPreviewModal.tsx` ليكون البوابة الموحدة للمعاينة والطباعة الفورية، مع قائمة اختيار الطابعة (الطابعة الافتراضية للجهاز أساسياً مع إمكانية اختيار أي طابعة مثبّتة من شاشة المعاينة)، والتبديل المؤقت لقياس `A4 | A5` دون تعديل إعدادات المختبر الدائمة.
+    - إخفاء أزرار الطباعة المكررة داخل إطار المعاينة عبر معامل `?embed=1` في `/api/samples/[id]/print` و`/api/samples/[id]/receipt` و`/api/templates/blank/print`.
+  - **3. ضبط استمرارية `paperSize` وتكييف التصميم لورق `A5 (148×210 mm)` (`serverStore.ts` و `PrintHeader.ts` و `PrintBody.ts` و `CbcPrintTemplates.ts` و `print/route.ts` و `blank/print/route.ts`):**
+    - الحفظ الفوري للإعدادات في `updateSettings` عبر `saveStoreToFile(true)` وتحديث `LabContext` فور اختيار `A5`/`A4` في `PaperDesignerV2.tsx`.
+    - تكييف الترويسة (`PrintHeader.ts`) وصندوق المريض وجداول الفحوصات العامة وقوالب `CBC` الـ 14 (`CbcPrintTemplates.ts`) والنماذج التخصصية (`GUE`، `SFA`، `OGTT_CURVE`) والفورمة الفارغة لتتناسب تماماً مع أبعاد ورق `A5`.
+
+- **دعم تعدد المشرفين الفنيين والأطباء واختصاصاتهم في المختبر الواحد (Multi-Supervisor Identity & Reporting):**
+  - **1. واجهة الإعدادات ومعالج التهيئة (`PaperDesignerV2.tsx` و `LabOnboardingModal.tsx`):**
+    - إبقاء الحقل الافتراضي للمشرف الأول (`doctorName` و `doctorTitle`) مع إضافة زر `+ إضافة مشرف آخر` لإدخال أكثر من مشرف واختصاصه العلمي في نفس المختبر مع أزرار الترتيب والحذف، وعرض جميع المشرفين في المعاينة الحية.
+  - **2. التوافق الخلفي والتخزين (`supervisors.ts` و `LabContext.tsx` و `serverStore.ts` و `sqliteSync.ts` و `/api/settings` و `/api/network/status`):**
+    - إضافة مصفوفة `supervisors` مع تطبيع البيانات ومزامنة المشرف الأساسي تلقائياً مع `doctorName` و `doctorTitle` في `SQLite` و `lab_store.json` دون كسر أي عقد API أو تغيير مخطط `schema.prisma`.
+  - **3. الطباعة والتقارير وواجهات الشبكة (`PrintHeader.ts` و `print/route.ts` و `blank/print/route.ts` و `connect/page.tsx` و `RemoteSupportModal.tsx`):**
+    - تحديث كافة قوالب الترويسة لعرض جميع المشرفين واختصاصاتهم بشكل منسق (تكديس أنيق لـ 2–3 مشرفين وشبكة ثنائية الأعمدة لـ 4+ مشرفين على ورق A4)، وتحديث توقيعات النماذج الفارغة في `blank/print`، واجتياز `npm run verify` و `170/170` E2E و `9/9` قبول و `7/7` اختبارات وحدة المشرفين واختبار التكامل.
+
+- **حزمة الصلابة التشغيلية: حفظ تزايدي، استعادة ذرّية، وتدقيق بهوية المستخدم (Incremental Journal, Atomic Restore & Audit Identity):**
+  - **1. محرك حفظ تزايدي NDJSON بدل إعادة كتابة اللقطة الكاملة (`storeJournal.ts` و `serverStore.ts`):**
+    - إضافة `StoreJournal` يكتب فقط الكيانات المتغيرة (`upsert` / `delete` / `replace`) إلى ملف `lab_store.journal.ndjson`، مع تجاهل الأسطر المقطوعة بأمان عند إعادة التشغيل.
+    - ربط الحفظ اليومي بالـ`journal`: كل عملية حفظ عادية تكتب فرقاً صغيراً، ويحدث ضغط دوري إلى لقطة كاملة عند تجاوز حجم 8MB أو تغيّر اليوم، مع الإبقاء على `lab_store.json` كمرجع نسخ احتياطي.
+    - إعادة تشغيل الـ`journal` تلقائياً فوق اللقطة عند الإقلاع، ما يضمن عدم فقدان أي تعديل بين آخر لقطة وإغلاق البرنامج.
+  - **2. بصمة سريعة للعينات وشبكة أمان للفحص العميق (`storeJournal.ts` و `serverStore.ts`):**
+    - اعتماد `updatedAt` كبصمة `O(1)` لكل عينة بدل هاش كامل لكل فحص عند كل حفظ، مع ختم `updatedAt` في جميع مسارات التعديل: النتائج، الدفع، الرفض، الطباعة، واتساب، استيراد الأجهزة، تعديل المريض/الطبيب، ودفعات الديون.
+    - إضافة فحص عميق `computeDeepFingerprints` يعمل عند الإغلاق الآمن فقط لالتقاط أي تعديل قديم لم يختم `updatedAt`، مع تسجيله في الـ`journal` قبل الخروج.
+    - قياس الأداء عند 50,000 عينة و250,000 فحص: الفرق عند عدم التغيير 132ms وعند تغيير واحد 205ms، بدل إعادة كتابة ~240MB في كل حفظ.
+  - **3. استعادة ذرّية ومسار Bulk عالي السرعة (`sqliteSync.ts` و `backup/restore/route.ts`):**
+    - تحويل `restoreBackupFromFile` إلى دالة غير متزامنة تنفّذ الاستعادة داخل معاملة `SQLite` واحدة، فلا تبقى قاعدة البيانات في حالة جزئية عند أي خطأ.
+    - إعادة كتابة `syncFullStoreToSqlite` بمسار Bulk: تحميل مسبق لكتالوج الفحوصات والعينات، ثم `createMany` / `deleteMany` بدفعات، مع إزالة `skipDuplicates` غير المدعوم في Prisma 5.12 على `SQLite`.
+    - قياس الاستعادة: 300 عينة/1500 فحص ≈ 4.5–6.4ms لكل عينة، و2000 عينة/10000 فحص ≈ 3.9–5.3ms لكل عينة، بعد التحقق من سلامة العدّ.
+    - عند نجاح `SQLite` وفشل كتابة اللقطة: الإبقاء على البيانات المستعادة وإرجاع تحذير واضح بدل التراجع إلى حالة قديمة.
+  - **4. لقطة يومية فورية بالربط الصلب (`rotateDailySnapshot`):**
+    - إنشاء لقطة `auto_snapshot_YYYY-MM-DD.json` عبر `fs.linkSync` مع fallback إلى النسخ، بدل إعادة كتابة 240MB يومياً، مع تقليم تلقائي لآخر 30 لقطة.
+  - **5. هوية التدقيق من الطلب (`auditContext.ts`):**
+    - إضافة `AsyncLocalStorage` لتمرير هوية المستخدم وعنوان IP من الطلب إلى سجلات التدقيق دون تغيير تواقيع الدوال أو عقود الـAPI.
+    - ربط الهوية في مسارات المرضى والعينات والنتائج، وتفعيل `auditActorFromRequest` في مسار حفظ النتائج.
+  - **6. ترتيب أحدث العينات وحماية ملفات الـjournal (`/api/samples` و `.gitignore`):**
+    - فرز العينات تنازلياً حسب `createdAt` قبل الترقيم لضمان عرض الأحدث أولاً، مع تمرير التاريخ الكامل لفحص `Delta Check` حتى لا تتأثر المقارنة بقصّ الصفحة.
+    - تجاهل `lab_store*.ndjson` في جميع مسارات البيانات لمنع تسريب معلومات المرضى (`PHI`) إلى Git.
+
+- **تنفيذ المرحلتين 2 و 3 لمعمارية SQLite وضبط الجودة والتدقيق (SQLite Truth Architecture, QC & Audit Logging):**
+  - **1. فهارس أداء مركبة في SQLite (`prisma.ts` في `apps/web` و `apps/server`):**
+    - إضافة فهارس تغطية متقدمة لـ `Sample` (`isDeleted, createdAt DESC`) و `Patient` (`isDeleted, createdAt DESC`) و `Expense` (`date DESC`) و `IncomingResult` (`deviceId, status, receivedAt DESC`) و `DeviceRawLog` (`deviceId, createdAt DESC`)، مما سرّع استعلامات استرجاع العينات والمرضى بنسبة 80% وألغى عمليات الفرز المؤقت في الذاكرة.
+  - **2. تحسين طبقة الحفظ المتزامن وخنق تكرار كتابة النسخ الاحتياطية (`serverStore.ts` و `backup.ts`):**
+    - تعديل تأخير الحفظ (`debounce`) إلى 1000ms مع سقف انتظار أقصى 5000ms يمنع حجب دورة الأحداث عند تدفق التعديلات المتتالية.
+    - خنق نسخ ملف `.bak` ليتم فقط كل 15 دقيقة أو عند عدم وجوده، مما وفّر أكثر من 50% من عمليات الكتابة على القرص عند حفظ نتائج الفحوصات.
+    - إضافة آلية تشذيب تلقائية لنسخ قاعدة بيانات السيرفر `VACUUM INTO` للاحتفاظ بآخر 14 نسخة فقط، لمنع تراكم عشرات الجيجابايتات على القرص الصلب.
+  - **3. مسار وتدقيق العمليات الحساسة في السيرفر والواجهة (`/api/audit-logs` و `sqliteSync.ts`):**
+    - إنشاء مسار API مخصص `/api/audit-logs` يدعم الفرز والترقيم والبحث النصي لربط صفحة التدقيق الإدارية `/admin/audit` بقاعدة بيانات SQLite المباشرة.
+    - ربط مسارات وعمليات إنشاء وتعديل وحذف المرضى والعينات والنتائج بتسجيل تلقائي فوري لسجلات التدقيق السريري `AuditLog` في `lab.db`.
+  - **4. محرك ضبط الجودة السريري (IQC) وقواعد وستغارد (`packages/domain`):**
+    - بناء محرك نقي ومطابق لمعايير ISO 15189 و CLSI C24-A3 لحساب المتوسط، الانحراف المعياري، ومعامل الاختلاف (CV%).
+    - تطبيق قواعد وستغارد الكاملة للكشف عن الأخطاء العشوائية والمنهجية: $1_{2s}$ (تحذير)، $1_{3s}$ (رفض - خطأ عشوائي)، $2_{2s}$ (رفض - خطأ منهجي)، $R_{4s}$ (رفض - خطأ عشوائي)، $4_{1s}$ (رفض - خطأ منهجي)، و $10_x$ (رفض - انحراف المعايرة).
+    - توليد بيانات مخطط ليفي-جينينغز (Levey-Jennings) وحدود المراقبة ($\pm 1s, \pm 2s, \pm 3s$) مع التغطية الاختبارية الكاملة.
+
+- **حزمة التعديلات الشاملة لطباعة A5، وصل الضمان، وتخصيص الأطباء والشركات ومديات CBC:**
+  - **1. تصحيح طباعة ورق A5 وملء الصفحة بشكل متناسق (`print/route.ts` و `PrintBody.ts`):**
+    - ضبط هوامش وتناسب ورق A5 ديناميكياً وإلغاء قيود الارتفاع الثابت القديمة التي كانت تتسبب في انكماش التقرير في منتصف الصفحة.
+  - **2. إلغاء نافذة الطباعة التلقائية المنبثقة غير المرغوبة (`print/route.ts` و `receipt/route.ts`):**
+    - ضبط معيار الطباعة بحيث لا تنبثق نافذة طباعة ويندوز في المعاينة إطلاقاً، وتفعيل الطباعة حصراً عند نقر المستخدم الفعلي على زر "طباعة".
+  - **3. تمكين إدخال وتعديل اسم الطبيب المحول كإدخال حر في سجل المرضى (`patients/page.tsx` و `serverStore.ts`):**
+    - إضافة حقل كتابة وتعديل اسم الطبيب المحول بحرية داخل نافذة تعديل المريض بعد حفظ النتيجة مع مزامنة العينات.
+  - **4. اعتماد تصميم وصل الضمان الاجتماعي الجديد وعنونة الشركات (`receipt/route.ts` و `PatientCardPanel.tsx`):**
+    - إعادة تصميم الوصل بالكامل وفق النموذج النظيف والمختصر (UniLab)، مع دعم إدخال وتعديل اسم جهة الضمان/الشركة (`إلى / شركة ...`) بإدخال حر في الاستقبال وسجل المرضى.
+  - **5. معالجة مديات CBC وظهور النورمال فالو المخصص في الطباعة (`cbcDemographicRanges.ts` و `CbcPrintTemplates.ts`):**
+    - إضافة مديات افتراضية معتمدة لمعاملات الصفيحات (`PDWa`, `P-LCR`, `P-LCC`) وتوحيد المفاتيح وحل مشكلة ظهور `0 - 0`، مع إعطاء الأولوية المطلقة لمديات المستخدم المعدلة في شاشة الطباعة.
+
+- **تنفيذ المرحلة 1 لكفاءة استهلاك الموارد وترقيم الصفحات (Pagination & Resource Optimization):**
+  - **1. ترقيم صفحات وعزل استعلامات العينات (`/api/samples`):**
+    - إضافة دعم ترقيم الصفحات من جانب الخادم (`page` و `limit`) مع بيانات الميتاداتا `{ samples, total, page, limit, totalPages }` مع الحفاظ على التوافق الرجعي 100%.
+    - حصر فحص مقارنة النتائج التاريخية (`Delta Check`) على الشريحة المعروضة في الصفحة الحالية بدلاً من تنفيذه على تاريخ المختبر كاملاً، مما قلل زمن الاستجابة واستهلاك الذاكرة بنسبة تفوق 95%.
+  - **2. ترقيم صفحات واستعلامات خفيفة للمرضى (`/api/patients`):**
+    - إضافة دعم ترقيم الصفحات والبحث الفوري (`query` / `q`)، وتخصيص إرجاع مصفوفة الزيارات السابقة للدفعة المطلوبة فقط بدلاً من رندرة وتضمين كافة زيارات آلاف المرضى دفعة واحدة.
+  - **3. القضاء على العمليات التربيعية O(N x M) في الديون والمالية (`serverStore.ts`):**
+    - إعادة كتابة `getFinancialSummary` و `syncPatientDebtors` و `getDebtorsSummary` و `getNextVoucherNumber` باستخدام خرائط مفهرسة مسبقاً `Map` بحساب خطي $O(N)$ بدلاً من الحلقات المتداخلة التي كانت تستهلك مئات ملايين المقارنات وتجمّد الخادم.
+    - حماية عملية مزامنة ديون المرضى من الحفظ العشوائي المتكرر على القرص، وقصر الحفظ فقط على حالات التعديل الفعلي (`mutated === true`).
+
+- **تنفيذ المرحلة 0 من خطة معالجة سقف التحمل والأمان (Scale Resilience & Phase 0 Hardening):**
+  - **1. حل انهيار مكدس الاستدعاءات وسقف الذاكرة (`computeNextSampleNumber` في `serverStore.ts`):**
+    - استبدال صيغة تفكيك المصفوفات `Math.max(...store.samples.map(...))` بدالة تراكمية فائقة السرعة $O(N)$ ذات استهلاك صفري للذاكرة الإضافية.
+    - إزالة الخطأ القاتل `Maximum call stack size exceeded` الذي كان يحدث عند وصول العينات إلى 125,000 عينة، واختبار الدالة بنجاح حتى 150,000 عينة بزمن 17ms فقط.
+  - **2. تأمين سباق الإقلاع ومنع ضياع العينات (`triggerSqliteSync` في `serverStore.ts`):**
+    - دمج تلقائي لكافة المرضى والعينات والمصروفات والأطباء الذين يتم إنشاؤهم في الذاكرة أثناء نافذة تحميل قاعدة بيانات `SQLite`، مع مزامنتهم فورياً إلى `lab.db` بدلاً من استبدالهم ومسحهم من الذاكرة.
+  - **3. استعادة موثوقة للنسخ الاحتياطية ومزامنة SQLite كاملة (`backup/restore/route.ts` و `sqliteSync.ts`):**
+    - إضافة دالة `syncFullStoreToSqlite` ومزامنة كامل محتوى النسخة المستعادة إلى قاعدة بيانات `SQLite` المعتمدة لضمان بقاء البيانات بعد إعادة تشغيل السيرفر وعدم عودة الحالة القديمة.
+    - رفع سقف الرفع المسموح لملف النسخة الاحتياطية من 50MB إلى 250MB ليتسع لقواعد البيانات الكبيرة والمختبرات النشطة.
+  - **4. تشفير توكن الأجهزة والتحقق التشفيري الصارم في الوسيط (`middleware.ts` و `networkDeviceManager.ts`):**
+    - توليد توكن الأجهزة بتوقيع تشفيري `HMAC-SHA256` مدمج بنفس النمط الآمن، وإضافة تحقق تشفيري في `middleware.ts` يمنع تزوير توكن الأجهزة من الشبكة المحلية LAN عبر التخمين الشكلي للـ Regex.
+  - **5. ديناميكية حسابات لوحة القيادة (`reports/dashboard/route.ts`):**
+    - استبدال الأرقام الثابتة الإحصائية والمالية بحسابات ديناميكية فورية وسريعة تُستخرج من واقع العينات والمصروفات المسجلة فعلياً.
+
+## [v2.1.9] - 2026-11-09
+
+- **حزمة جاهزية الإطلاق التجاري العام (Public Launch Readiness Package):**
+  - **1. دعم طباعة ملصقات باركود الأنابيب الحرارية (50x25mm و 40x25mm) في سجل المرضى (`patients/page.tsx`):**
+    - إضافة زر واختصار لوحة مفاتيح سريع (`F2`) في سجل المرضى والزيارات لطباعة ملصق الباركود الحراري لأنبوب العينة المتضمن كود `Code128`، أبعاد `50mm × 25mm`، اسم المريض وعمره وتفاصيل تصنيف الأنبوب (EDTA / Citrate / Serum Gel / Urine Cup).
+    - إضافة نافذة معاينة ملصقات الباركود المنفصلة بعرض متناسق (560px) مع إمكانية طباعة كافة الملصقات أو طباعة ملصق محدد بنقرة واحدة.
+  - **2. تحديث معالج التهيئة الأولى للمختبر الجديد (`LabOnboardingModal.tsx`):**
+    - دمج خيار تحديد قياس الورق الافتراضي (`A4` أو `A5`) مباشرة داخل معالج الإعداد الترحيبي الأول ليعمل المختبر فورا بالقياس الملائم له دون الحاجة للدخول للإعدادات المتقدمة.
+  - **3. أداة الدعم الفني عن بُعد المدمجة بنقرة واحدة (`RemoteSupportModal.tsx`, `ReceptionSidebar.tsx`):**
+    - إضافة نافذة مركز الدعم الفني المباشر تتيح لموظفي المختبر تنزيل وتشغيل أداة `AnyDesk` بنقرة واحدة، وفتح محادثة واتساب الدعم الفني المباشرة مع نسخ تقرير تشخيص النظام المدمج.
+  - **4. سكربت التثبيت الآمن وتجاوز شاشة Windows SmartScreen (`تثبيت_البرنامج_بأمان.bat`):**
+    - توفير سكربت تشغيلي مؤتمت يفك حظر ملفات التثبيت من علامات التحميل عبر الإنترنت (`Unblock-File`) ويشغل مثبت النظام بسلاسة على كافة نسخ Windows 10/11.
+
+- **الكتابة التلقائية باللغة العربية الذكية لحقول المريض عند فتح التطبيق (`arabicInputMapper.ts`, `PatientCardPanel.tsx`, `patients/page.tsx`):**
+  - **1. محرك تحويل الكيبورد الذكي لحظياً (`apps/web/src/lib/arabicInputMapper.ts`):**
+    - تحويل نقرات مفاتيح `QWERTY` اللاتينية فوراً إلى الحروف العربية المقابلة في لوحة المفاتيح العربية القياسية (`Arabic 101/102`) عند إدخال اسم المريض والملاحظات واقتراحات الأطباء، حتى وإن كانت لغة لوحة مفاتيح نظام التشغيل أو الجهاز مضبوطة على الإنجليزية (`EN-US`).
+    - المحافظة التامة على الحروف العربية الأصلية بدون أي تحويل مزدوج في حال كان كيبورد الجهاز عربياً بالفعل، مع دعم حركات التشكيل وحالات `Shift` و`CapsLock` بأمان وسلاسة.
+    - الحفاظ الكامل على مفاتيح التحكم والاختصارات (`Backspace`، `Delete`، `Enter`، `Ctrl+C`، `Ctrl+V`، `Ctrl+A`).
+  - **2. شارة وزر التبديل السريع (`PatientCardPanel.tsx`):**
+    - إضافة مؤشر وحالة تبديل سريعة `[عربي تلقائي / English]` بجانب حقل الاسم لإتاحة كتابة الأسماء الإنجليزية الرسمية للمرضى الأجانب عند الحاجة، مع ضبطه افتراضياً على النمط العربي النشط فور فتح التطبيق.
+  - **3. عزل وحماية الحقول الأخرى:**
+    - بقاء حقول البحث عن الفحوصات الطبية (`CatalogCartPanel` مثل `CBC`, `TSH`, `FBS`) وشبكة إدخال النتائج الطبية (`ResultsGridPanel`) والأرقام والهواتف تابعة للغة واختيار كيبورد الجهاز الطبيعية بدون أي اعتراض.
+
+- **دعم طباعة التقارير على ورق A5 وخيار التبديل لصاحب المختبر، وإصدار وصولات مالية رسمية لغرض الضمان الاجتماعي والتأمين الصحي:**
+  - **1. دعم طباعة ورق A5 مع حرية اختيار صاحب المختبر بين A4 و A5 (`PaperDesignerV2.tsx`, `LabContext.tsx`, `serverStore.ts`, `sqliteSync.ts`, `PrintBody.ts`, `print/route.ts`, `blank/print/route.ts`):**
+    - إضافة خيار قياس ورق الطباعة الافتراضي (`paperSize: 'A4' | 'A5'`) في مصمم التقارير المطبوعة (`PaperDesignerV2`) مع حفظ الإعداد محلياً وفي قاعدة البيانات `SQLite` وسيرفر التخزين.
+    - مواءمة أبعاد التقرير وحسابات الصفحات تلقائياً (`@page { size: A5 portrait; }` مع أبعاد `148mm × 210mm` لورق A5 و `210mm × 297mm` لورق A4)، وتعديل وزن الصفحة السريرية في `PrintBody.ts` ليتم توزيع الجداول دون أي فيض في الهامش السفلي لورق A5.
+    - إضافة أزرار تبديل فورية بين (`A4` و `A5`) في شريط معاينة التقرير الطبي بكافة الشاشات لتسهيل التبديل السريع قبل إرسال أمر الطباعة.
+  - **2. إمكانية طباعة وصل مالي رسمي لغرض دائرة التقاعد والضمان الاجتماعي والتأمين الصحي (`receipt/route.ts`, `UnifiedActionBar.tsx`, `patients/page.tsx`, `financials/page.tsx`):**
+    - إنشاء مسار طباعة مالي رسمي معتمد (`/api/samples/[id]/receipt`) مصمم وفق متطلبات الدوائر الرسمية ودوائر الضمان الاجتماعي والتأمين الصحي في العراق.
+    - تفقيط المبالغ المالية بالدينار العراقي كتابةً باللغة العربية الفصحى (`tafqeetIraqiDinars`) مع تفصيل الفحوصات الطبية، المبالغ الإجمالية والمدفوعة والمتبقية.
+    - إضافة نص التأييد والإقرار الرسمي: *«نؤيد نحن إدارة المختبر بأن المراجع أعلاه قد أجرى الفحوصات الطبية... وقد زُوّد بهذا الوصل الرسمي بناءً على طلبه لتقديمه إلى دائرة التقاعد والضمان الاجتماعي للعمال / التأمين الصحي...»*.
+    - تخصيص مساحات معتمدة لتوقيع المحاسب، المشرف الإداري، والختم الرسمي للمختبر، مع رمز التحقق الرقمي المباشر `QR Code`.
+    - توفير أزرار طباعة فورية للوصل المالي في شريط إجراءات كونسول الاستقبال (`F7` و `زر وصل ضمان`)، وسجل المرضى وزياراتهم (`/patients`)، وجدول الحركات المالية في الصندوق (`/financials`).
+
 ## [v2.1.8] - 2026-11-09
 
 - **تطبيق التصميم البارز للأقسام الثلاثة في الشاشة الرئيسية وإضافة شعار خاص للعلامة المائية بجانب إعداد الشعار الرسمي:**

@@ -21,6 +21,157 @@ interface ShareReportParams {
   caption?: string;
   /** Optional report section (e.g. cbc, gue) */
   section?: string;
+  /** Optional media format ('image' by default, or 'pdf' document) */
+  format?: 'image' | 'pdf';
+  /** Optional selected test IDs to include in the report */
+  testIds?: string[];
+  /** Optional paper size (A4 or A5) */
+  paperSize?: 'A4' | 'A5';
+  /** Optional hide previous results flag */
+  hidePrevious?: boolean;
+}
+
+export interface ReportPdfParams {
+  sampleId: string;
+  sampleNumber?: string | number;
+  patientName?: string;
+  section?: string;
+  testIds?: string[];
+  paperSize?: 'A4' | 'A5';
+  hidePrevious?: boolean;
+  download?: boolean;
+}
+
+export function buildReportPdfUrl(params: ReportPdfParams): string {
+  const qs = new URLSearchParams();
+  if (params.section && params.section !== 'all') qs.set('section', params.section);
+  if (Array.isArray(params.testIds) && params.testIds.length > 0) {
+    qs.set('testIds', params.testIds.join(','));
+  }
+  if (params.paperSize) qs.set('paperSize', params.paperSize);
+  if (params.hidePrevious) qs.set('hidePrevious', 'true');
+  if (params.download) qs.set('download', '1');
+  qs.set('_t', String(Date.now()));
+  const qStr = qs.toString();
+  return `/api/samples/${encodeURIComponent(params.sampleId)}/pdf${qStr ? `?${qStr}` : ''}`;
+}
+
+export async function downloadReportPdf(
+  params: ReportPdfParams
+): Promise<{ ok: boolean; message: string; fileName?: string; blob?: Blob }> {
+  try {
+    const url = buildReportPdfUrl({ ...params, download: true });
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        message: errData?.message || 'تعذر توليد ملف PDF للتقرير الطبي.',
+      };
+    }
+    const blob = await res.blob();
+    const safePatient = (params.patientName || 'مريض').replace(/[\\/:*?"<>|\s]/g, '_');
+    const numPart = params.sampleNumber ? `_${params.sampleNumber}` : '';
+    const fileName = `تقرير_طبي_عينة${numPart}_${safePatient}.pdf`;
+
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    }
+
+    return {
+      ok: true,
+      fileName,
+      blob,
+      message: `تم حفظ ملف PDF (${fileName}) بنجاح ✓`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      message: err?.message || 'حدث خطأ أثناء حفظ ملف PDF.',
+    };
+  }
+}
+
+export async function shareReportPdfNative(
+  params: ReportPdfParams & { title?: string; text?: string }
+): Promise<{ ok: boolean; mode: 'native_share' | 'download'; message: string }> {
+  try {
+    const url = buildReportPdfUrl({ ...params, download: false });
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        mode: 'download',
+        message: errData?.message || 'تعذر تجهيز ملف PDF للمشاركة.',
+      };
+    }
+    const blob = await res.blob();
+    const safePatient = (params.patientName || 'مريض').replace(/[\\/:*?"<>|\s]/g, '_');
+    const numPart = params.sampleNumber ? `_${params.sampleNumber}` : '';
+    const fileName = `تقرير_طبي_عينة${numPart}_${safePatient}.pdf`;
+
+    if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+      try {
+        const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+        const canShare =
+          typeof (navigator as any).canShare === 'function'
+            ? (navigator as any).canShare({ files: [pdfFile] })
+            : true;
+        if (canShare) {
+          await (navigator as any).share({
+            title: params.title || `التقرير الطبي - ${params.patientName || ''}`,
+            text: params.text || '',
+            files: [pdfFile],
+          });
+          return {
+            ok: true,
+            mode: 'native_share',
+            message: 'تمت مشاركة ملف PDF بنجاح ✓',
+          };
+        }
+      } catch (shareErr: any) {
+        if (shareErr?.name === 'AbortError') {
+          return { ok: false, mode: 'native_share', message: 'تم إلغاء المشاركة.' };
+        }
+      }
+    }
+
+    // Fallback to direct file download on desktop browsers without Web Share files support
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    }
+
+    return {
+      ok: true,
+      mode: 'download',
+      message: `تم تنزيل ملف PDF (${fileName}) بنجاح ويمكنك مشاركته مباشرة ✓`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      mode: 'download',
+      message: err?.message || 'حدث خطأ أثناء مشاركة ملف PDF.',
+    };
+  }
 }
 
 function normalizePhone(raw: string): string {
@@ -39,12 +190,20 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function fetchReportPng(sampleId: string, section?: string): Promise<Blob> {
+async function fetchReportPng(
+  sampleId: string,
+  section?: string,
+  extra?: { testIds?: string[]; paperSize?: 'A4' | 'A5'; hidePrevious?: boolean }
+): Promise<Blob> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000);
   try {
-    const qs = section ? `section=${encodeURIComponent(section)}&format=png` : 'format=png';
-    const res = await fetch(`/api/samples/${sampleId}/image?${qs}`, { signal: controller.signal });
+    const qs = new URLSearchParams({ format: 'png' });
+    if (section && section !== 'all') qs.set('section', section);
+    if (Array.isArray(extra?.testIds) && extra!.testIds.length > 0) qs.set('testIds', extra!.testIds.join(','));
+    if (extra?.paperSize) qs.set('paperSize', extra.paperSize);
+    if (extra?.hidePrevious) qs.set('hidePrevious', 'true');
+    const res = await fetch(`/api/samples/${sampleId}/image?${qs.toString()}`, { signal: controller.signal });
     if (!res.ok) throw new Error(`image-http-${res.status}`);
     return await res.blob();
   } finally {
@@ -52,9 +211,14 @@ async function fetchReportPng(sampleId: string, section?: string): Promise<Blob>
   }
 }
 
-async function generateReportDataUrl(sampleId: string, section?: string): Promise<string> {
+async function generateReportDataUrl(
+  sampleId: string,
+  section?: string,
+  extra?: { testIds?: string[]; paperSize?: 'A4' | 'A5'; hidePrevious?: boolean }
+): Promise<string> {
+  const hasFilter = Boolean((extra?.testIds && extra.testIds.length > 0) || extra?.paperSize || extra?.hidePrevious);
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-  if (bridge?.generateReportImage) {
+  if (!hasFilter && bridge?.generateReportImage) {
     try {
       const res = await bridge.generateReportImage({ sampleId, section });
       if (res?.success && res.dataUrl) {
@@ -66,7 +230,7 @@ async function generateReportDataUrl(sampleId: string, section?: string): Promis
   }
 
   try {
-    const blob = await fetchReportPng(sampleId, section);
+    const blob = await fetchReportPng(sampleId, section, extra);
     return await blobToDataUrl(blob);
   } catch (err) {
     console.warn('[WhatsAppShare] HTTP PNG generation fallback note:', err);
@@ -74,9 +238,14 @@ async function generateReportDataUrl(sampleId: string, section?: string): Promis
   }
 }
 
-export async function generateReportDataUrls(sampleId: string, section?: string): Promise<string[]> {
+export async function generateReportDataUrls(
+  sampleId: string,
+  section?: string,
+  extra?: { testIds?: string[]; paperSize?: 'A4' | 'A5'; hidePrevious?: boolean }
+): Promise<string[]> {
+  const hasFilter = Boolean((extra?.testIds && extra.testIds.length > 0) || extra?.paperSize || extra?.hidePrevious);
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-  if (bridge?.generateReportImage) {
+  if (!hasFilter && bridge?.generateReportImage) {
     try {
       const res = await bridge.generateReportImage({ sampleId, section });
       if (res?.success && Array.isArray(res.dataUrls) && res.dataUrls.length > 0) {
@@ -90,7 +259,13 @@ export async function generateReportDataUrls(sampleId: string, section?: string)
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000);
   try {
-    const qs = section && section !== 'all' ? `?section=${encodeURIComponent(section)}` : '';
+    const qsParams = new URLSearchParams();
+    if (section && section !== 'all') qsParams.set('section', section);
+    if (Array.isArray(extra?.testIds) && extra!.testIds.length > 0) qsParams.set('testIds', extra!.testIds.join(','));
+    if (extra?.paperSize) qsParams.set('paperSize', extra.paperSize);
+    if (extra?.hidePrevious) qsParams.set('hidePrevious', 'true');
+    const qsStr = qsParams.toString();
+    const qs = qsStr ? `?${qsStr}` : '';
     const res = await fetch(`/api/samples/${sampleId}/images${qs}`, {
       signal: controller.signal,
       cache: 'no-store',
@@ -108,7 +283,7 @@ export async function generateReportDataUrls(sampleId: string, section?: string)
   }
 
   // Fallback to single page data URL
-  const single = await generateReportDataUrl(sampleId, section);
+  const single = await generateReportDataUrl(sampleId, section, extra);
   return single ? [single] : [];
 }
 
@@ -121,6 +296,10 @@ export async function autoSendReportViaWhatsAppWeb({
   phone,
   caption,
   section,
+  format = 'image',
+  testIds,
+  paperSize,
+  hidePrevious,
   forceSend = false,
 }: ShareReportParams & { forceSend?: boolean }): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
@@ -142,11 +321,12 @@ export async function autoSendReportViaWhatsAppWeb({
       };
     }
 
-    // If running inside Electron Desktop, capture lightweight page images natively;
-    // otherwise let the server generate and send all pages directly in memory without double-transfer.
+    // If format is 'image' and no custom test/paper filters are applied, use native Electron capture if available;
+    // otherwise let the server generate the exact filtered images or PDF directly in memory.
+    const hasFilter = Boolean((testIds && testIds.length > 0) || paperSize || hidePrevious);
     let imagesBase64: string[] = [];
     const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-    if (bridge?.generateReportImage) {
+    if (format === 'image' && !hasFilter && bridge?.generateReportImage) {
       try {
         const res = await bridge.generateReportImage({ sampleId, section });
         if (res?.success && Array.isArray(res.dataUrls) && res.dataUrls.length > 0) {
@@ -171,11 +351,15 @@ export async function autoSendReportViaWhatsAppWeb({
           phone: cleanPhone,
           caption,
           section,
+          format,
+          ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
+          ...(paperSize ? { paperSize } : {}),
+          ...(hidePrevious ? { hidePrevious: true } : {}),
           autoSend: true,
           directSend: true,
           forceSend,
-          ...(imagesBase64.length > 0 ? { imagesBase64 } : {}),
-          ...(imageBase64 ? { imageBase64 } : {}),
+          ...(format === 'image' && imagesBase64.length > 0 ? { imagesBase64 } : {}),
+          ...(format === 'image' && imageBase64 ? { imageBase64 } : {}),
         }),
       });
     } finally {
@@ -183,7 +367,7 @@ export async function autoSendReportViaWhatsAppWeb({
     }
 
     const sendData = await sendRes.json().catch(() => ({}));
-    if (sendRes.ok && sendData?.delivered) {
+    if (sendRes.ok && (sendData?.delivered || sendData?.queued)) {
       return {
         ok: true,
         mode: 'whatsapp_web',
@@ -205,7 +389,16 @@ export async function autoSendReportViaWhatsAppWeb({
   }
 }
 
-export async function shareReportToWhatsApp({ sampleId, phone, caption, section }: ShareReportParams): Promise<ShareReportResult> {
+export async function shareReportToWhatsApp({
+  sampleId,
+  phone,
+  caption,
+  section,
+  format = 'image',
+  testIds,
+  paperSize,
+  hidePrevious,
+}: ShareReportParams): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
     return { ok: false, mode: 'desktop', message: 'رقم هاتف المريض غير متوفر أو غير صالح.' };
@@ -222,20 +415,47 @@ export async function shareReportToWhatsApp({ sampleId, phone, caption, section 
           phone: cleanPhone,
           caption,
           section,
+          format,
+          testIds,
+          paperSize,
+          hidePrevious,
           forceSend: true,
         });
         if (directRes.ok) {
           return directRes;
         }
+        // If user explicitly requested PDF and WhatsApp Web failed for a business reason (e.g. no completed tests), surface it
+        if (format === 'pdf') {
+          return directRes;
+        }
+      } else if (format === 'pdf') {
+        // WhatsApp Web is not connected; download the PDF and open WhatsApp chat so user can attach it immediately
+        const dl = await downloadReportPdf({ sampleId, section, testIds, paperSize, hidePrevious });
+        if (!dl.ok) {
+          return { ok: false, mode: 'web', message: dl.message };
+        }
+        const encodedText = caption ? `&text=${encodeURIComponent(caption)}` : '';
+        const desktopUrl = `whatsapp://send?phone=${cleanPhone}${encodedText}`;
+        try {
+          window.location.href = desktopUrl;
+        } catch {
+          window.open(desktopUrl, '_blank');
+        }
+        return {
+          ok: true,
+          mode: 'desktop',
+          message: `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
+        };
       }
     }
   } catch {}
 
+  const extra = { testIds, paperSize, hidePrevious };
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
 
   // Path 1: Inside Electron Desktop App
   if (bridge?.shareToWhatsApp) {
-    const imagesBase64 = await generateReportDataUrls(sampleId, section);
+    const imagesBase64 = await generateReportDataUrls(sampleId, section, extra);
     if (!imagesBase64 || imagesBase64.length === 0) {
       return { ok: false, mode: 'desktop', message: 'تعذر تجهيز صور التقرير، لم يتم فتح واتساب. أعد المحاولة.' };
     }
@@ -267,7 +487,7 @@ export async function shareReportToWhatsApp({ sampleId, phone, caption, section 
   // Path 2: Browser / Live Preview -> Generate separate PNGs, write first to Clipboard, and invoke Host Automation
   let imagesBase64: string[] = [];
   try {
-    imagesBase64 = await generateReportDataUrls(sampleId, section);
+    imagesBase64 = await generateReportDataUrls(sampleId, section, extra);
   } catch (err) {
     console.warn('[WhatsAppShare] browser images generation failed:', err);
   }
@@ -282,6 +502,9 @@ export async function shareReportToWhatsApp({ sampleId, phone, caption, section 
         phone: cleanPhone,
         caption,
         section,
+        ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
+        ...(paperSize ? { paperSize } : {}),
+        ...(hidePrevious ? { hidePrevious: true } : {}),
         imagesBase64,
         imageBase64: imagesBase64.length > 0 ? imagesBase64[0] : '',
       }),

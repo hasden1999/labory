@@ -1,0 +1,782 @@
+import crypto from 'crypto';
+import { PrismaClient } from '@prisma/client';
+import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import type { LabSettings, LicenseStore } from '../serverStore';
+import {
+  type LabSupervisor,
+  normalizeSupervisorsList,
+  resolveLabSupervisors,
+} from '../supervisors';
+import {
+  ensureDbReady,
+  isSqlitePrimaryEnabled,
+  parseJsonSafe,
+  toIsoString,
+} from './dbMode';
+
+export interface SqlLicenseRecord {
+  id: string;
+  hardwareId: string;
+  signature: string;
+  expiryDate: string;
+  tier: string;
+}
+
+const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
+  labName: '',
+  labSubtitle: 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل ومعتمد',
+  doctorName: '',
+  doctorTitle: 'استشاري التحليلات المرضية والمناعة السريرية',
+  supervisors: [],
+  doctorLicense: '',
+  labLicense: '',
+  whatsappNumber: '',
+  whatsappAutoSendEnabled: false,
+  autoUpdateEnabled: true,
+  currency: 'د.ع',
+  address: '',
+  phone: '',
+  reportHeader: '',
+  reportFooter:
+    'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).',
+  headerMode: 'DIGITAL',
+  reportTemplate: 'CLASSIC',
+  topMarginMm: 15,
+  bottomMarginMm: 15,
+  leftMarginMm: 12,
+  rightMarginMm: 12,
+  headerPaddingY: 12,
+  primaryColor: '#0284c7',
+  accreditationBadge: 'ISO 15189 CERTIFIED',
+  enableQrCode: true,
+  qrCodePosition: 'HEADER',
+  qrCodeMode: 'OFFLINE_CARD',
+  showBarcode: true,
+  barcodePosition: 'HEADER',
+  defaultDiscountPercent: 0,
+  isConfigured: false,
+  serverBaseUrl: '',
+  cbcLayoutTemplate: 'CLASSIC_5PART',
+  showPanicFlags: true,
+  showClinicalComments: true,
+  showReferenceRanges: true,
+  showPreviousResults: true,
+  paperSize: 'A4',
+  installedVersion: 'v1.1.3',
+  showLabName: true,
+  labNameFontSize: 22,
+  labNameColor: '#0284c7',
+  labNameAlignment: 'RIGHT',
+  labNameStyle: 'DEFAULT',
+  showLabSubtitle: true,
+  showContactInfo: true,
+  showDoctorInfo: true,
+  showPatientBox: true,
+  showReportBorder: true,
+  showFooter: true,
+  showFooterSignature: true,
+  enableWatermark: false,
+  watermarkType: 'TEXT',
+  watermarkImage: '',
+  watermarkText: '',
+  watermarkOpacity: 0.08,
+  watermarkAngle: -30,
+  watermarkSize: 46,
+  watermarkColor: '#0f172a',
+  fontFamily: 'Tajawal',
+  fontSize: 'MEDIUM',
+  groupByCategory: true,
+  groupingStyle: 'specialty',
+  logoWidthMm: null,
+  logoAlign: null,
+  logoOffsetXMm: null,
+  logoOffsetYMm: null,
+};
+
+const PLACEHOLDER_LICENSES = new Set(['MOH-IQ-2026-8842', 'MOH-2026']);
+
+function clampMarginValue(val: unknown, min: number, max: number, fallback: number): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = typeof val === 'number' ? val : parseFloat(String(val));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function sanitizeLabLicensePlaceholder(settings: Record<string, any>): void {
+  if (typeof settings.labLicense === 'string' && PLACEHOLDER_LICENSES.has(settings.labLicense.trim())) {
+    settings.labLicense = '';
+  }
+  if (typeof settings.doctorLicense === 'string' && PLACEHOLDER_LICENSES.has(settings.doctorLicense.trim())) {
+    settings.doctorLicense = '';
+  }
+}
+
+export function hydrateSettingsFromRow(row: any | null): LabSettings {
+  const base: Record<string, any> = { ...DEFAULT_SETTINGS_SNAPSHOT };
+  if (!row) return base as LabSettings;
+
+  const hasExtended = Boolean(row.extendedJson && String(row.extendedJson).trim().length > 0);
+  const extended = parseJsonSafe<Record<string, any>>(row.extendedJson, {});
+
+  // Apply explicit typed SQLite columns first, then let extendedJson overlay user-saved values
+  // (important so explicit empty strings stored in extendedJson aren't clobbered by Prisma schema defaults).
+  const typedCols: Record<string, any> = {
+    labName: row.labName,
+    labSubtitle: row.labSubtitle,
+    doctorName: row.doctorName,
+    doctorTitle: row.doctorTitle,
+    labLicense: row.labLicense,
+    whatsappNumber: row.whatsappNumber,
+    currency: row.currency,
+    logoPath: row.logoPath,
+    logoUrl: row.logoUrl,
+    enableWatermark: row.enableWatermark,
+    address: row.address,
+    phone: row.phone,
+    reportHeader: row.reportHeader,
+    reportFooter: row.reportFooter,
+    reportTemplate: row.reportTemplate,
+    cbcLayoutTemplate: row.cbcLayoutTemplate,
+    showPanicFlags: row.showPanicFlags,
+    showClinicalComments: row.showClinicalComments,
+    showReferenceRanges: row.showReferenceRanges,
+    fontFamily: row.fontFamily,
+    fontSize: row.fontSize,
+    installedVersion: row.installedVersion,
+    printRangeScope: row.printRangeScope,
+    groupingStyle: row.groupingStyle,
+    logoWidthMm: row.logoWidthMm,
+    logoAlign: row.logoAlign,
+    logoOffsetXMm: row.logoOffsetXMm,
+    logoOffsetYMm: row.logoOffsetYMm,
+  };
+
+  for (const [key, value] of Object.entries(typedCols)) {
+    if (value !== undefined) {
+      base[key] = value;
+    }
+  }
+
+  if (hasExtended && extended && typeof extended === 'object') {
+    Object.assign(base, extended);
+  }
+
+  // Always preserve SQLite-typed visual logo columns if present and non-empty
+  if (row.logoUrl && !base.logoUrl) base.logoUrl = row.logoUrl;
+  if (row.logoPath !== undefined && base.logoPath === undefined) base.logoPath = row.logoPath;
+  if (base.watermarkEnabled === true && base.enableWatermark !== true) {
+    base.enableWatermark = true;
+  }
+
+  sanitizeLabLicensePlaceholder(base);
+  return base as LabSettings;
+}
+
+function mirrorSettingsToGlobalStore(settings: LabSettings): void {
+  const g = globalThis as any;
+  if (g.__labStore && typeof g.__labStore === 'object') {
+    g.__labStore.settings = settings;
+  }
+}
+
+function mirrorLicenseToGlobalStore(license: LicenseStore | undefined): void {
+  const g = globalThis as any;
+  if (g.__labStore && typeof g.__labStore === 'object') {
+    g.__labStore.license = license;
+  }
+}
+
+/**
+ * Reads a parsed JSON value from SystemKV by key.
+ */
+export async function getKvValueSql<T = unknown>(key: string, clientOverride?: PrismaClient): Promise<T | null> {
+  const client = clientOverride ?? (await ensureDbReady());
+  const rows: any[] = await withSqliteRetry(
+    () => client.$queryRawUnsafe('SELECT "valueJson" FROM "SystemKV" WHERE "key" = ? LIMIT 1;', key),
+    `kv-get-${key}`
+  );
+  if (!Array.isArray(rows) || rows.length === 0 || rows[0]?.valueJson == null) return null;
+  return parseJsonSafe<T | null>(String(rows[0].valueJson), null);
+}
+
+/**
+ * Upserts a JSON value into SystemKV inside an atomic statement.
+ */
+export async function setKvValueSql(key: string, value: unknown, clientOverride?: PrismaClient): Promise<void> {
+  const client = clientOverride ?? (await ensureDbReady());
+  const serialized = JSON.stringify(value ?? null);
+  const nowMs = Date.now();
+  await withSqliteRetry(
+    () =>
+      client.$executeRawUnsafe(
+        `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+         ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+        key,
+        serialized,
+        nowMs
+      ),
+    `kv-set-${key}`
+  );
+}
+
+/**
+ * Fetches laboratory settings from SQLite Settings singleton (preserving full extendedJson properties).
+ */
+export async function getSettingsSql(): Promise<LabSettings> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    return mod.getSettings();
+  }
+
+  const client = await ensureDbReady();
+  const row = await withSqliteRetry(
+    () => client.settings.findUnique({ where: { id: 'singleton' } }),
+    'settings-get'
+  );
+  const hydrated = hydrateSettingsFromRow(row);
+  // Preserve explicit in-process overrides on __labStore.settings when already initialized.
+  const g = globalThis as any;
+  if (g.__labStore && typeof g.__labStore === 'object' && !g.__labStore.settings) {
+    mirrorSettingsToGlobalStore(hydrated);
+  }
+  return hydrated;
+}
+
+/**
+ * Atomically merges and persists laboratory settings into SQLite Settings typed columns + extendedJson.
+ */
+export async function updateSettingsSql(patch: Partial<LabSettings> & Record<string, any>): Promise<LabSettings> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    return mod.updateSettings(patch);
+  }
+
+  const client = await ensureDbReady();
+  const updated = await withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        const existingRow = await tx.settings.findUnique({ where: { id: 'singleton' } });
+        const current = hydrateSettingsFromRow(existingRow);
+        const sanitizedPatch: Record<string, any> = { ...patch };
+
+        if (sanitizedPatch.topMarginMm !== undefined) {
+          sanitizedPatch.topMarginMm = clampMarginValue(sanitizedPatch.topMarginMm, 0, 100, 15);
+        }
+        if (sanitizedPatch.bottomMarginMm !== undefined) {
+          sanitizedPatch.bottomMarginMm = clampMarginValue(sanitizedPatch.bottomMarginMm, 0, 100, 15);
+        }
+        if (sanitizedPatch.leftMarginMm !== undefined) {
+          sanitizedPatch.leftMarginMm = clampMarginValue(sanitizedPatch.leftMarginMm, 0, 50, 12);
+        }
+        if (sanitizedPatch.rightMarginMm !== undefined) {
+          sanitizedPatch.rightMarginMm = clampMarginValue(sanitizedPatch.rightMarginMm, 0, 50, 12);
+        }
+
+        if (sanitizedPatch.supervisors !== undefined) {
+          const cleaned = normalizeSupervisorsList(sanitizedPatch.supervisors);
+          sanitizedPatch.supervisors = cleaned;
+          if (cleaned.length > 0) {
+            if (sanitizedPatch.doctorName === undefined) {
+              sanitizedPatch.doctorName = cleaned[0].name;
+            }
+            if (sanitizedPatch.doctorTitle === undefined) {
+              sanitizedPatch.doctorTitle = cleaned[0].title;
+            }
+          } else {
+            if (sanitizedPatch.doctorName === undefined) sanitizedPatch.doctorName = '';
+            if (sanitizedPatch.doctorTitle === undefined) sanitizedPatch.doctorTitle = '';
+          }
+        } else if (sanitizedPatch.doctorName !== undefined || sanitizedPatch.doctorTitle !== undefined) {
+          const existingSups = resolveLabSupervisors(current);
+          const nextFirst: LabSupervisor = {
+            name: String(
+              sanitizedPatch.doctorName !== undefined ? sanitizedPatch.doctorName : (existingSups[0]?.name ?? '')
+            ).trim(),
+            title: String(
+              sanitizedPatch.doctorTitle !== undefined ? sanitizedPatch.doctorTitle : (existingSups[0]?.title ?? '')
+            ).trim(),
+          };
+          const rest = existingSups.slice(1);
+          const combined = nextFirst.name || nextFirst.title ? [nextFirst, ...rest] : rest;
+          sanitizedPatch.supervisors = combined;
+          if (combined.length > 0 && !(nextFirst.name || nextFirst.title)) {
+            sanitizedPatch.doctorName = combined[0].name;
+            sanitizedPatch.doctorTitle = combined[0].title;
+          }
+        }
+
+        if (sanitizedPatch.watermarkEnabled !== undefined && sanitizedPatch.enableWatermark === undefined) {
+          sanitizedPatch.enableWatermark = Boolean(sanitizedPatch.watermarkEnabled);
+        }
+
+        const merged: Record<string, any> = { ...current, ...sanitizedPatch };
+        sanitizeLabLicensePlaceholder(merged);
+        const extendedJson = JSON.stringify(merged);
+
+        await tx.settings.upsert({
+          where: { id: 'singleton' },
+          create: {
+            id: 'singleton',
+            labName: String(merged.labName || ''),
+            labSubtitle: merged.labSubtitle ?? null,
+            doctorName: merged.doctorName ?? null,
+            doctorTitle: merged.doctorTitle ?? null,
+            labLicense: merged.labLicense ?? null,
+            whatsappNumber: merged.whatsappNumber ?? null,
+            currency: String(merged.currency || 'د.ع'),
+            logoPath: merged.logoPath ?? null,
+            logoUrl: merged.logoUrl ?? null,
+            enableWatermark: Boolean(merged.enableWatermark),
+            address: merged.address ?? null,
+            phone: merged.phone ?? null,
+            reportHeader: merged.reportHeader ?? null,
+            reportFooter: merged.reportFooter ?? null,
+            reportTemplate: merged.reportTemplate ?? 'CLASSIC',
+            cbcLayoutTemplate: merged.cbcLayoutTemplate ?? 'CLASSIC_5PART',
+            showPanicFlags: merged.showPanicFlags !== false,
+            showClinicalComments: merged.showClinicalComments !== false,
+            showReferenceRanges: merged.showReferenceRanges !== false,
+            fontFamily: merged.fontFamily ?? 'Tajawal',
+            fontSize: merged.fontSize ?? 'MEDIUM',
+            installedVersion: String(merged.installedVersion || 'v1.1.3'),
+            printRangeScope: merged.printRangeScope ?? 'ALL',
+            groupingStyle: merged.groupingStyle ?? 'specialty',
+            logoWidthMm: merged.logoWidthMm != null ? Number(merged.logoWidthMm) : null,
+            logoAlign: merged.logoAlign ?? null,
+            logoOffsetXMm: merged.logoOffsetXMm != null ? Number(merged.logoOffsetXMm) : null,
+            logoOffsetYMm: merged.logoOffsetYMm != null ? Number(merged.logoOffsetYMm) : null,
+            extendedJson,
+          },
+          update: {
+            labName: String(merged.labName || ''),
+            labSubtitle: merged.labSubtitle ?? null,
+            doctorName: merged.doctorName ?? null,
+            doctorTitle: merged.doctorTitle ?? null,
+            labLicense: merged.labLicense ?? null,
+            whatsappNumber: merged.whatsappNumber ?? null,
+            currency: String(merged.currency || 'د.ع'),
+            logoPath: merged.logoPath ?? null,
+            logoUrl: merged.logoUrl ?? null,
+            enableWatermark: Boolean(merged.enableWatermark),
+            address: merged.address ?? null,
+            phone: merged.phone ?? null,
+            reportHeader: merged.reportHeader ?? null,
+            reportFooter: merged.reportFooter ?? null,
+            reportTemplate: merged.reportTemplate ?? 'CLASSIC',
+            cbcLayoutTemplate: merged.cbcLayoutTemplate ?? 'CLASSIC_5PART',
+            showPanicFlags: merged.showPanicFlags !== false,
+            showClinicalComments: merged.showClinicalComments !== false,
+            showReferenceRanges: merged.showReferenceRanges !== false,
+            fontFamily: merged.fontFamily ?? 'Tajawal',
+            fontSize: merged.fontSize ?? 'MEDIUM',
+            installedVersion: String(merged.installedVersion || 'v1.1.3'),
+            printRangeScope: merged.printRangeScope ?? 'ALL',
+            groupingStyle: merged.groupingStyle ?? 'specialty',
+            logoWidthMm: merged.logoWidthMm != null ? Number(merged.logoWidthMm) : null,
+            logoAlign: merged.logoAlign ?? null,
+            logoOffsetXMm: merged.logoOffsetXMm != null ? Number(merged.logoOffsetXMm) : null,
+            logoOffsetYMm: merged.logoOffsetYMm != null ? Number(merged.logoOffsetYMm) : null,
+            extendedJson,
+          },
+        });
+
+        return merged as LabSettings;
+      }, SQLITE_TX_OPTIONS),
+    'settings-update'
+  );
+
+  mirrorSettingsToGlobalStore(updated);
+  return updated;
+}
+
+/**
+ * Reads persisted license metadata and monotonic anti-tamper keys from SystemKV & License table.
+ */
+/**
+ * Reads LicenseStore directly from SystemKV (with License table fallback) using the supplied client.
+ */
+export async function readLicenseFromKvWithClient(
+  client: Pick<PrismaClient, '$queryRawUnsafe' | 'license'>
+): Promise<LicenseStore | null> {
+  const keys = [
+    SYSTEM_KV_KEYS.LICENSE_META,
+    SYSTEM_KV_KEYS.LICENSE_FIRST_RUN_DATE,
+    SYSTEM_KV_KEYS.LICENSE_TRIAL_EXPIRES_AT,
+    SYSTEM_KV_KEYS.LICENSE_TAMPER_SEAL,
+    SYSTEM_KV_KEYS.LICENSE_MAX_MONOTONIC_TIME,
+  ];
+  const placeholders = keys.map(() => '?').join(',');
+  const rows: Array<{ key: string; valueJson: string }> = await client.$queryRawUnsafe(
+    `SELECT "key", "valueJson" FROM "SystemKV" WHERE "key" IN (${placeholders});`,
+    ...keys
+  );
+
+  const kvMap = new Map<string, any>();
+  for (const r of rows || []) {
+    kvMap.set(r.key, parseJsonSafe(r.valueJson, null));
+  }
+
+  const meta = kvMap.get(SYSTEM_KV_KEYS.LICENSE_META);
+  const firstRunDate = kvMap.get(SYSTEM_KV_KEYS.LICENSE_FIRST_RUN_DATE);
+  const trialExpiresAt = kvMap.get(SYSTEM_KV_KEYS.LICENSE_TRIAL_EXPIRES_AT);
+  const tamperSeal = kvMap.get(SYSTEM_KV_KEYS.LICENSE_TAMPER_SEAL);
+  const maxMonotonicTime = kvMap.get(SYSTEM_KV_KEYS.LICENSE_MAX_MONOTONIC_TIME);
+
+  let result: LicenseStore | null =
+    meta && typeof meta === 'object' ? { ...(meta as LicenseStore) } : null;
+
+  if (!result && (firstRunDate || trialExpiresAt || tamperSeal || maxMonotonicTime)) {
+    result = {
+      isActivated: false,
+      hardwareId: '',
+    };
+  }
+
+  if (result) {
+    if (typeof firstRunDate === 'string' && firstRunDate) result.firstRunDate = firstRunDate;
+    if (typeof trialExpiresAt === 'string' && trialExpiresAt) result.trialExpiresAt = trialExpiresAt;
+    if (typeof tamperSeal === 'string' && tamperSeal) result.tamperSeal = tamperSeal;
+    if (typeof maxMonotonicTime === 'string' && maxMonotonicTime) result.maxMonotonicTime = maxMonotonicTime;
+    return result;
+  }
+
+  const latestLic = await client.license.findFirst({ orderBy: { expiryDate: 'desc' } });
+  if (latestLic) {
+    return {
+      isActivated: true,
+      hardwareId: latestLic.hardwareId,
+      licenseKey: latestLic.signature,
+      tier: latestLic.tier,
+      expiryDate: latestLic.expiryDate.toISOString(),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Reads LicenseStore from SystemKV keys (falling back to normalized License table if needed).
+ */
+export async function getLicenseStoreSql(): Promise<LicenseStore | null> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    return mod.getStore().license ?? null;
+  }
+
+  const client = await ensureDbReady();
+  const result = await withSqliteRetry(
+    () => readLicenseFromKvWithClient(client),
+    'license-kv-read'
+  );
+
+  mirrorLicenseToGlobalStore(result ?? undefined);
+  return result;
+}
+
+/**
+ * Persists LicenseStore updates across SystemKV keys and the normalized License table atomically.
+ */
+export async function updateLicenseStoreSql(
+  patchOrFull: Partial<LicenseStore>,
+  options?: { replace?: boolean }
+): Promise<LicenseStore> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    const store = mod.getStore();
+    const next = options?.replace
+      ? ({ isActivated: false, hardwareId: '', ...patchOrFull } as LicenseStore)
+      : ({ isActivated: false, hardwareId: '', ...(store.license || {}), ...patchOrFull } as LicenseStore);
+    store.license = next;
+    mod.flushStoreSync();
+    return next;
+  }
+
+  const client = await ensureDbReady();
+  const saved = await withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        const existingRows: any[] = await tx.$queryRawUnsafe(
+          'SELECT "valueJson" FROM "SystemKV" WHERE "key" = ? LIMIT 1;',
+          SYSTEM_KV_KEYS.LICENSE_META
+        );
+        const existing =
+          Array.isArray(existingRows) && existingRows[0]?.valueJson
+            ? parseJsonSafe<Partial<LicenseStore>>(existingRows[0].valueJson, {})
+            : {};
+
+        const merged: LicenseStore = options?.replace
+          ? ({ isActivated: false, hardwareId: '', ...patchOrFull } as LicenseStore)
+          : ({ isActivated: false, hardwareId: '', ...existing, ...patchOrFull } as LicenseStore);
+
+        const nowMs = Date.now();
+        const upsertKv = async (key: string, val: unknown) => {
+          await tx.$executeRawUnsafe(
+            `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+             ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+            key,
+            JSON.stringify(val ?? null),
+            nowMs
+          );
+        };
+
+        await upsertKv(SYSTEM_KV_KEYS.LICENSE_META, merged);
+        if (merged.firstRunDate !== undefined) {
+          await upsertKv(SYSTEM_KV_KEYS.LICENSE_FIRST_RUN_DATE, merged.firstRunDate);
+        }
+        if (merged.trialExpiresAt !== undefined) {
+          await upsertKv(SYSTEM_KV_KEYS.LICENSE_TRIAL_EXPIRES_AT, merged.trialExpiresAt);
+        }
+        if (merged.tamperSeal !== undefined) {
+          await upsertKv(SYSTEM_KV_KEYS.LICENSE_TAMPER_SEAL, merged.tamperSeal);
+        }
+        if (merged.maxMonotonicTime !== undefined) {
+          await upsertKv(SYSTEM_KV_KEYS.LICENSE_MAX_MONOTONIC_TIME, merged.maxMonotonicTime);
+        }
+
+        if (merged.isActivated && merged.licenseKey && merged.hardwareId) {
+          const detId =
+            'lic-' +
+            crypto
+              .createHash('sha256')
+              .update(`${String(merged.hardwareId)}:${String(merged.licenseKey)}`)
+              .digest('hex')
+              .slice(0, 20);
+          const expiryMs = toEpochMs(merged.expiryDate) ?? Date.parse('2099-12-31T23:59:59.000Z');
+          await tx.$executeRawUnsafe(
+            `INSERT INTO "License" ("id", "hardwareId", "signature", "expiryDate", "tier")
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT("id") DO UPDATE SET
+               "hardwareId" = excluded."hardwareId",
+               "signature" = excluded."signature",
+               "expiryDate" = excluded."expiryDate",
+               "tier" = excluded."tier";`,
+            detId,
+            String(merged.hardwareId),
+            String(merged.licenseKey),
+            expiryMs,
+            String(merged.tier || 'LIFETIME')
+          );
+        }
+
+        return merged;
+      }, SQLITE_TX_OPTIONS),
+    'license-kv-update'
+  );
+
+  mirrorLicenseToGlobalStore(saved);
+  return saved;
+}
+
+/**
+ * Returns the maximum historical activity epoch timestamp (ms) across Sample, Patient, and AuditLog
+ * using SQLite indexes without loading table collections into memory.
+ */
+export async function getMaxHistoricalActivityTimeMsSql(): Promise<number> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    const store = mod.getStore() as any;
+    let maxTime = 0;
+    for (const s of store.samples || []) {
+      const t = new Date(s.createdAt).getTime();
+      if (t > maxTime) maxTime = t;
+    }
+    for (const p of store.patients || []) {
+      const t = new Date(p.createdAt).getTime();
+      if (t > maxTime) maxTime = t;
+    }
+    for (const a of store.auditLogs || []) {
+      const t = new Date(a.createdAt).getTime();
+      if (t > maxTime) maxTime = t;
+    }
+    return maxTime;
+  }
+
+  const client = await ensureDbReady();
+  const rows: Array<{ rawT: unknown }> = await withSqliteRetry(
+    () =>
+      client.$queryRawUnsafe(`
+        SELECT "createdAt" AS rawT FROM (
+          SELECT "createdAt" FROM "Sample" ORDER BY "createdAt" DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT "createdAt" AS rawT FROM (
+          SELECT "createdAt" FROM "Patient" WHERE "isDeleted" = 0 ORDER BY "createdAt" DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT "createdAt" AS rawT FROM (
+          SELECT "createdAt" FROM "Patient" WHERE "isDeleted" = 1 ORDER BY "createdAt" DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT "createdAt" AS rawT FROM (
+          SELECT "createdAt" FROM "AuditLog" ORDER BY "createdAt" DESC LIMIT 1
+        );
+      `),
+    'license-max-activity-time'
+  );
+
+  let maxTime = 0;
+  for (const r of rows || []) {
+    const raw = typeof r?.rawT === 'bigint' ? Number(r.rawT) : r?.rawT;
+    const ms = toEpochMs(raw);
+    if (ms != null && Number.isFinite(ms) && ms > maxTime) {
+      maxTime = ms;
+    }
+  }
+  return maxTime;
+}
+
+/**
+ * Lists all activated license rows stored in SQLite License table, newest expiry first.
+ */
+export async function findActiveSqlLicenses(): Promise<SqlLicenseRecord[]> {
+  if (!isSqlitePrimaryEnabled()) return [];
+  const client = await ensureDbReady();
+  const rows = await withSqliteRetry(
+    () => client.license.findMany({ orderBy: { expiryDate: 'desc' } }),
+    'license-find-all'
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    hardwareId: r.hardwareId,
+    signature: r.signature,
+    expiryDate: toIsoString(r.expiryDate) || new Date(r.expiryDate).toISOString(),
+    tier: r.tier,
+  }));
+}
+
+/**
+ * Checks whether a prior license or trial entry exists in SQLite/SystemKV for the given hardwareId.
+ */
+export async function findPriorTrialByHwid(
+  hardwareId: string
+): Promise<{ hardwareId: string; firstRunDate?: string; trialExpiresAt?: string; isActivated?: boolean } | null> {
+  if (!hardwareId) return null;
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    const lic = mod.getStore().license;
+    if (lic && lic.hardwareId === hardwareId) {
+      return {
+        hardwareId: lic.hardwareId,
+        firstRunDate: lic.firstRunDate,
+        trialExpiresAt: lic.trialExpiresAt,
+        isActivated: lic.isActivated,
+      };
+    }
+    return null;
+  }
+
+  const lic = await getLicenseStoreSql();
+  if (lic && lic.hardwareId === hardwareId) {
+    return {
+      hardwareId: lic.hardwareId,
+      firstRunDate: lic.firstRunDate,
+      trialExpiresAt: lic.trialExpiresAt,
+      isActivated: lic.isActivated,
+    };
+  }
+
+  const client = await ensureDbReady();
+  const row = await withSqliteRetry(
+    () => client.license.findFirst({ where: { hardwareId } }),
+    'license-find-by-hwid'
+  );
+  if (!row) return null;
+  return {
+    hardwareId: row.hardwareId,
+    isActivated: true,
+  };
+}
+
+/**
+ * Resolves the earliest observed installation/activity timestamp (epoch ms) from SystemKV or historical records.
+ */
+export async function getFirstInstallationTimestampSql(): Promise<number | null> {
+  if (!isSqlitePrimaryEnabled()) {
+    const mod = await import('../serverStore');
+    const lic = mod.getStore().license;
+    if (lic?.firstRunDate) {
+      const ms = Date.parse(lic.firstRunDate);
+      if (Number.isFinite(ms)) return ms;
+    }
+    return null;
+  }
+
+  const lic = await getLicenseStoreSql();
+  if (lic?.firstRunDate) {
+    const ms = Date.parse(lic.firstRunDate);
+    if (Number.isFinite(ms)) return ms;
+  }
+
+  const client = await ensureDbReady();
+  const rows: Array<{ minT: number | string | null }> = await withSqliteRetry(
+    () =>
+      client.$queryRawUnsafe(`
+        SELECT MIN(t) AS minT FROM (
+          SELECT MIN(
+            CASE
+              WHEN typeof("createdAt") IN ('integer', 'real') THEN CAST("createdAt" AS REAL)
+              ELSE unixepoch("createdAt") * 1000.0
+            END
+          ) AS t FROM "Sample"
+          UNION ALL
+          SELECT MIN(
+            CASE
+              WHEN typeof("createdAt") IN ('integer', 'real') THEN CAST("createdAt" AS REAL)
+              ELSE unixepoch("createdAt") * 1000.0
+            END
+          ) AS t FROM "Patient"
+        );
+      `),
+    'license-first-install-ts'
+  );
+  const num = Number(rows?.[0]?.minT);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+/**
+ * Inserts or updates an activated row in the SQLite License table.
+ */
+export async function recordLicenseRowSql(data: {
+  hardwareId: string;
+  signature: string;
+  expiryDate: Date | number | string;
+  tier: string;
+}): Promise<SqlLicenseRecord> {
+  const client = await ensureDbReady();
+  const expiryMs = toEpochMs(data.expiryDate) ?? Date.parse('2099-12-31T23:59:59.000Z');
+  const detId =
+    'lic-' +
+    crypto
+      .createHash('sha256')
+      .update(`${String(data.hardwareId)}:${String(data.signature)}`)
+      .digest('hex')
+      .slice(0, 20);
+
+  await withSqliteRetry(
+    () =>
+      client.$executeRawUnsafe(
+        `INSERT INTO "License" ("id", "hardwareId", "signature", "expiryDate", "tier")
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT("id") DO UPDATE SET
+           "hardwareId" = excluded."hardwareId",
+           "signature" = excluded."signature",
+           "expiryDate" = excluded."expiryDate",
+           "tier" = excluded."tier";`,
+        detId,
+        String(data.hardwareId),
+        String(data.signature),
+        expiryMs,
+        String(data.tier || 'LIFETIME')
+      ),
+    'license-row-upsert'
+  );
+
+  return {
+    id: detId,
+    hardwareId: String(data.hardwareId),
+    signature: String(data.signature),
+    expiryDate: new Date(expiryMs).toISOString(),
+    tier: String(data.tier || 'LIFETIME'),
+  };
+}

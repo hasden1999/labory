@@ -1,14 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  X, 
-  Check, 
-  Sparkles, 
-  Microscope, 
-  Activity, 
-  AlertOctagon, 
-  AlertTriangle,
+import {
+  X,
+  Check,
+  Sparkles,
+  Microscope,
+  Activity,
   Eye,
   ChevronLeft,
   ChevronRight,
@@ -16,209 +14,40 @@ import {
   CheckCircle2,
   Zap,
   RotateCcw,
-  Clock,
-  Droplet,
   Info,
-  AlertCircle
+  AlertCircle,
+  HeartPulse,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import {
+  SemenAnalysisData,
+  DEFAULT_SEMEN_DATA,
+  serializeSemen,
+  parseSemen,
+  applySemenFieldChange,
+  computeSemenDerivedMetrics,
+  formatCleanDecimal,
+  formatHpfDisplay,
+  renderSemenVitalityCurveSvg,
+  renderSemenVitalityOvumSvg,
+  renderSemenMotilityBarChartSvg,
+} from '../../lib/semenReportModel';
 
-export interface SemenAnalysisData {
-  // 1. Physical / Macroscopic Examination
-  abstinenceDays: string;
-  volume: string;
-  color: string;
-  appearance: string;
-  liquefactionTime: string;
-  viscosity: string;
-  reactionPh: string;
-  odor: string;
-
-  // 2. Sperm Count & General Microscopy
-  concentration: string;
-  totalCount: string;
-  agglutination: string;
-  aggregation: string;
-  pusCells: string;
-  rbcs: string;
-  epithelialCells: string;
-  immatureGermCells: string;
-  microorganisms: string;
-
-  // 3. Motility Assessment (WHO 5th & 6th Guidelines)
-  rapidProgressivePR: string; // Grade A %
-  slowProgressivePR: string;  // Grade B %
-  nonProgressiveNP: string;   // Grade C %
-  immotileIM: string;         // Grade D %
-  totalProgressivePR: string; // Grade A + B % (Ref: >= 32%)
-  totalMotility: string;      // PR + NP % (Ref: >= 40%)
-  vitalityViability: string;  // Eosin Viability % (Ref: >= 58%)
-
-  // 4. Morphology & Diagnostic Impression (Kruger Strict Criteria)
-  normalForms: string;         // Normal % (Ref: >= 4%)
-  abnormalForms: string;       // Abnormal % (Ref: <= 96%)
-  headDefects: string;
-  neckDefects: string;
-  tailDefects: string;
-  cytoplasmicDroplets: string;
-
-  clinicalImpression: string;
-  pathologistNotes: string;
-}
-
-export const DEFAULT_SEMEN_DATA: SemenAnalysisData = {
-  // Physical
-  abstinenceDays: '3-5 days',
-  volume: '3.0',
-  color: 'Greyish-White',
-  appearance: 'Homogeneous',
-  liquefactionTime: '20 min',
-  viscosity: 'Normal',
-  reactionPh: '7.8',
-  odor: 'Characteristic',
-
-  // Count & Micro
-  concentration: '45',
-  totalCount: '135',
-  agglutination: 'Nil',
-  aggregation: 'Nil',
-  pusCells: '0-2',
-  rbcs: '0-1',
-  epithelialCells: 'Few',
-  immatureGermCells: 'Nil',
-  microorganisms: 'Nil',
-
-  // Motility
-  rapidProgressivePR: '40',
-  slowProgressivePR: '15',
-  nonProgressiveNP: '15',
-  immotileIM: '30',
-  totalProgressivePR: '55',
-  totalMotility: '70',
-  vitalityViability: '78',
-
-  // Morphology & Summary
-  normalForms: '65',
-  abnormalForms: '35',
-  headDefects: '20',
-  neckDefects: '8',
-  tailDefects: '7',
-  cytoplasmicDroplets: 'Nil',
-
-  clinicalImpression: 'Normozoospermia',
-  pathologistNotes: 'Sample examined according to WHO laboratory guidelines for human semen examination. Normal physical, concentration, motility, and morphology parameters.',
-};
-
-export function serializeSemen(data: SemenAnalysisData): string {
-  const parts: string[] = ['[SEMINAL FLUID ANALYSIS - S.F.A (WHO GUIDELINES)]'];
-
-  parts.push(
-    `PHYSICAL: Abstinence: ${data.abstinenceDays || '3-5 days'} | Volume: ${data.volume} mL | Color: ${data.color} | Appearance: ${data.appearance} | Liquefaction: ${data.liquefactionTime} | Viscosity: ${data.viscosity} | pH: ${data.reactionPh} | Odor: ${data.odor}`
-  );
-
-  parts.push(
-    `COUNT: Concentration: ${data.concentration} M/mL | Total Count: ${data.totalCount} M/ejac | Pus Cells: ${data.pusCells} /HPF | RBCs: ${data.rbcs} /HPF | Agglutination: ${data.agglutination} | Aggregation: ${data.aggregation} | Epith: ${data.epithelialCells} | Germ Cells: ${data.immatureGermCells} | Bacteria: ${data.microorganisms}`
-  );
-
-  parts.push(
-    `MOTILITY: Rapid PR (A): ${data.rapidProgressivePR}% | Slow PR (B): ${data.slowProgressivePR}% | Non-Prog (C): ${data.nonProgressiveNP}% | Immotile (D): ${data.immotileIM}% | Total PR: ${data.totalProgressivePR}% | Total Motility: ${data.totalMotility}% | Vitality: ${data.vitalityViability}%`
-  );
-
-  parts.push(
-    `MORPHOLOGY: Normal Forms: ${data.normalForms}% | Abnormal Forms: ${data.abnormalForms}% | Head Defects: ${data.headDefects}% | Neck Defects: ${data.neckDefects}% | Tail Defects: ${data.tailDefects}% | ERC: ${data.cytoplasmicDroplets}%`
-  );
-
-  if (data.clinicalImpression) {
-    parts.push(`IMPRESSION: ${data.clinicalImpression}`);
-  }
-
-  if (data.pathologistNotes && data.pathologistNotes.trim()) {
-    parts.push(`NOTES: ${data.pathologistNotes.trim()}`);
-  }
-
-  return parts.join('\n');
-}
-
-export function parseSemen(raw: string): SemenAnalysisData {
-  if (!raw || (!raw.includes('SEMINAL') && !raw.includes('S.F.A') && !raw.includes('SFA'))) {
-    return { ...DEFAULT_SEMEN_DATA };
-  }
-
-  const parsed = { ...DEFAULT_SEMEN_DATA };
-  const lines = raw.split('\n');
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('PHYSICAL:')) {
-      const matchVal = (k: string) => {
-        const m = trimmed.match(new RegExp(`${k}:\\s*([^|]+)`, 'i'));
-        return m ? m[1].trim() : null;
-      };
-      parsed.abstinenceDays = matchVal('Abstinence') || parsed.abstinenceDays;
-      parsed.volume = (matchVal('Volume') || parsed.volume).replace('mL', '').trim();
-      parsed.color = matchVal('Color') || parsed.color;
-      parsed.appearance = matchVal('Appearance') || parsed.appearance;
-      parsed.liquefactionTime = matchVal('Liquefaction') || parsed.liquefactionTime;
-      parsed.viscosity = matchVal('Viscosity') || parsed.viscosity;
-      parsed.reactionPh = matchVal('pH') || parsed.reactionPh;
-      parsed.odor = matchVal('Odor') || parsed.odor;
-    } else if (trimmed.startsWith('COUNT:')) {
-      const matchVal = (k: string) => {
-        const m = trimmed.match(new RegExp(`${k}:\\s*([^|]+)`, 'i'));
-        return m ? m[1].trim() : null;
-      };
-      parsed.concentration = (matchVal('Concentration') || parsed.concentration).replace('M/mL', '').trim();
-      parsed.totalCount = (matchVal('Total Count') || parsed.totalCount).replace('M/ejac', '').trim();
-      parsed.pusCells = (matchVal('Pus Cells') || parsed.pusCells).replace('/HPF', '').trim();
-      parsed.rbcs = (matchVal('RBCs') || parsed.rbcs).replace('/HPF', '').trim();
-      parsed.agglutination = matchVal('Agglutination') || parsed.agglutination;
-      parsed.aggregation = matchVal('Aggregation') || parsed.aggregation;
-      parsed.epithelialCells = matchVal('Epith') || parsed.epithelialCells;
-      parsed.immatureGermCells = matchVal('Germ Cells') || parsed.immatureGermCells;
-      parsed.microorganisms = matchVal('Bacteria') || parsed.microorganisms;
-    } else if (trimmed.startsWith('MOTILITY:')) {
-      const matchVal = (k: string) => {
-        const m = trimmed.match(new RegExp(`${k}:\\s*([^%|]+)`, 'i'));
-        return m ? m[1].trim() : null;
-      };
-      parsed.rapidProgressivePR = matchVal('Rapid PR \\(A\\)') || parsed.rapidProgressivePR;
-      parsed.slowProgressivePR = matchVal('Slow PR \\(B\\)') || parsed.slowProgressivePR;
-      parsed.nonProgressiveNP = matchVal('Non-Prog \\(C\\)') || parsed.nonProgressiveNP;
-      parsed.immotileIM = matchVal('Immotile \\(D\\)') || parsed.immotileIM;
-      parsed.totalProgressivePR = matchVal('Total PR') || parsed.totalProgressivePR;
-      parsed.totalMotility = matchVal('Total Motility') || parsed.totalMotility;
-      parsed.vitalityViability = matchVal('Vitality') || parsed.vitalityViability;
-    } else if (trimmed.startsWith('MORPHOLOGY:')) {
-      const matchVal = (k: string) => {
-        const m = trimmed.match(new RegExp(`${k}:\\s*([^%|]+)`, 'i'));
-        return m ? m[1].trim() : null;
-      };
-      parsed.normalForms = matchVal('Normal Forms') || parsed.normalForms;
-      parsed.abnormalForms = matchVal('Abnormal Forms') || parsed.abnormalForms;
-      parsed.headDefects = matchVal('Head Defects') || parsed.headDefects;
-      parsed.neckDefects = matchVal('Neck Defects') || parsed.neckDefects;
-      parsed.tailDefects = matchVal('Tail Defects') || parsed.tailDefects;
-      parsed.cytoplasmicDroplets = matchVal('ERC') || parsed.cytoplasmicDroplets;
-    } else if (trimmed.startsWith('IMPRESSION:')) {
-      parsed.clinicalImpression = trimmed.replace('IMPRESSION:', '').trim();
-    } else if (trimmed.startsWith('NOTES:')) {
-      parsed.pathologistNotes = trimmed.replace('NOTES:', '').trim();
-    }
-  }
-
-  return parsed;
-}
+export type { SemenAnalysisData };
+export { DEFAULT_SEMEN_DATA, serializeSemen, parseSemen };
 
 // Color Swatches
 const COLOR_OPTIONS = [
-  { name: 'Greyish-White', hex: '#f1f5f9', border: '#cbd5e1' },
+  { name: 'Grayish white', hex: '#f1f5f9', border: '#cbd5e1' },
   { name: 'Opalescent Pearl', hex: '#e2e8f0', border: '#94a3b8' },
   { name: 'Yellowish', hex: '#fef08a', border: '#facc15' },
   { name: 'Amber / Dark', hex: '#fde047', border: '#eab308' },
   { name: 'Brownish-Red', hex: '#fca5a5', border: '#ef4444' },
 ];
 
-// Module-level Helper Pill Selector Component (Hoisted for stable DOM identity)
+// Module-level Helper Pill Selector Component (Hoisted for stable DOM identity & zero focus loss)
 const PillSelector = ({
   label,
   refRange,
@@ -226,6 +55,8 @@ const PillSelector = ({
   onChange,
   options,
   abnormalValues = [],
+  allowCustom = false,
+  customPlaceholder = 'Custom',
 }: {
   label: string;
   refRange?: string;
@@ -233,6 +64,8 @@ const PillSelector = ({
   onChange: (val: string) => void;
   options: string[];
   abnormalValues?: string[];
+  allowCustom?: boolean;
+  customPlaceholder?: string;
 }) => {
   return (
     <div style={{
@@ -242,19 +75,19 @@ const PillSelector = ({
       padding: '10px 14px',
       boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
     }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-        <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>
           {label}
         </span>
         {refRange && (
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
-            WHO Ref: <span style={{ color: 'var(--accent-cyan)' }}>{refRange}</span>
+          <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+            Ref: <span style={{ color: 'var(--accent-cyan)' }}>{refRange}</span>
           </span>
         )}
       </div>
-      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
         {options.map((opt) => {
-          const isSelected = value === opt;
+          const isSelected = value.toLowerCase() === opt.toLowerCase();
           const isAbnormal = abnormalValues.includes(opt);
           return (
             <button
@@ -262,18 +95,18 @@ const PillSelector = ({
               type="button"
               onClick={() => onChange(opt)}
               style={{
-                padding: '5px 12px',
+                padding: '4px 10px',
                 borderRadius: '6px',
-                fontSize: '12px',
+                fontSize: '11.5px',
                 fontWeight: isSelected ? 800 : 600,
                 cursor: 'pointer',
-                border: isSelected 
+                border: isSelected
                   ? isAbnormal ? '1.5px solid #dc2626' : '1.5px solid var(--accent-cyan)'
                   : '1px solid var(--border-color)',
-                background: isSelected 
+                background: isSelected
                   ? isAbnormal ? 'rgba(239, 68, 68, 0.2)' : 'var(--accent-cyan-subtle)'
                   : 'var(--bg-input)',
-                color: isSelected 
+                color: isSelected
                   ? isAbnormal ? '#ef4444' : 'var(--accent-cyan)'
                   : 'var(--text-main)',
                 boxShadow: isSelected ? '0 1px 4px rgba(6, 182, 212, 0.2)' : 'none',
@@ -284,6 +117,16 @@ const PillSelector = ({
             </button>
           );
         })}
+        {allowCustom && (
+          <input
+            type="text"
+            value={options.some((o) => o.toLowerCase() === value.toLowerCase()) ? '' : value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={customPlaceholder}
+            className="input-control"
+            style={{ width: '92px', height: '27px', fontSize: '11px', padding: '2px 7px', textAlign: 'center' }}
+          />
+        )}
       </div>
     </div>
   );
@@ -308,16 +151,23 @@ export default function SemenFormModal({
 }: SemenFormModalProps) {
   const toast = useToast();
 
-  // Tab State: 'PHYSICAL' | 'COUNT' | 'MOTILITY' | 'MORPHOLOGY'
-  const [activeTab, setActiveTab] = useState<'PHYSICAL' | 'COUNT' | 'MOTILITY' | 'MORPHOLOGY'>('PHYSICAL');
+  const [activeTab, setActiveTab] = useState<'ALL' | 'PHYSICAL' | 'COUNT' | 'VITALITY' | 'MOTILITY'>('ALL');
+  const [previewPageMode, setPreviewPageMode] = useState<'BOTH' | 'P1' | 'P2'>('BOTH');
+  const [autoBalanceD, setAutoBalanceD] = useState<boolean>(true);
   const [data, setData] = useState<SemenAnalysisData>(DEFAULT_SEMEN_DATA);
 
-  // Load initial data
   useEffect(() => {
     if (isOpen) {
       if (typeof initialData === 'object' && initialData !== null) {
-        setData((prev) => ({ ...prev, ...initialData }));
-      } else if (typeof initialData === 'string' && (initialData.includes('SEMINAL') || initialData.includes('S.F.A') || initialData.includes('SFA') || initialData.includes('PHYSICAL:'))) {
+        setData({ ...DEFAULT_SEMEN_DATA, ...initialData });
+      } else if (
+        typeof initialData === 'string' &&
+        (initialData.includes('SEMINAL') ||
+          initialData.includes('S.F.A') ||
+          initialData.includes('SFA') ||
+          initialData.includes('PHYSICAL:') ||
+          initialData.includes('MOTILITY:'))
+      ) {
         setData(parseSemen(initialData));
       } else {
         setData({ ...DEFAULT_SEMEN_DATA });
@@ -325,48 +175,26 @@ export default function SemenFormModal({
     }
   }, [isOpen, initialData]);
 
+  const metrics = useMemo(() => computeSemenDerivedMetrics(data), [data]);
+
+  const vitalityCurveSvg = useMemo(
+    () => renderSemenVitalityCurveSvg(metrics, { accentColor: '#0f766e', compact: true }),
+    [metrics]
+  );
+  const vitalityOvumSvg = useMemo(
+    () => renderSemenVitalityOvumSvg(metrics, { accentColor: '#0f766e', compact: true }),
+    [metrics]
+  );
+  const motilityBarSvg = useMemo(
+    () => renderSemenMotilityBarChartSvg(metrics, { accentColor: '#0f766e', compact: true }),
+    [metrics]
+  );
+
   if (!isOpen) return null;
 
   const setField = (field: keyof SemenAnalysisData, value: string) => {
-    setData((prev) => {
-      const updated = { ...prev, [field]: value };
-
-      // 1. Auto calculate Total Count = Concentration * Volume
-      if (field === 'concentration' || field === 'volume') {
-        const conc = parseFloat(field === 'concentration' ? value : prev.concentration) || 0;
-        const vol = parseFloat(field === 'volume' ? value : prev.volume) || 0;
-        updated.totalCount = (conc * vol).toFixed(1).replace(/\.0$/, '');
-      }
-
-      // 2. Auto calculate Motility Sums
-      if (field === 'rapidProgressivePR' || field === 'slowProgressivePR' || field === 'nonProgressiveNP') {
-        const rapid = parseFloat(field === 'rapidProgressivePR' ? value : prev.rapidProgressivePR) || 0;
-        const slow = parseFloat(field === 'slowProgressivePR' ? value : prev.slowProgressivePR) || 0;
-        const nonProg = parseFloat(field === 'nonProgressiveNP' ? value : prev.nonProgressiveNP) || 0;
-        
-        const pr = rapid + slow;
-        updated.totalProgressivePR = String(pr);
-        updated.totalMotility = String(pr + nonProg);
-      }
-
-      // 3. Auto calculate Morphology Abnormal = 100 - Normal
-      if (field === 'normalForms') {
-        const norm = parseFloat(value) || 0;
-        updated.abnormalForms = String(Math.max(0, 100 - norm));
-      }
-
-      return updated;
-    });
+    setData((prev) => applySemenFieldChange(prev, field, value, { autoBalanceD }));
   };
-
-  // Check sum of Motility percentages
-  const motilitySum = useMemo(() => {
-    const a = parseFloat(data.rapidProgressivePR) || 0;
-    const b = parseFloat(data.slowProgressivePR) || 0;
-    const c = parseFloat(data.nonProgressiveNP) || 0;
-    const d = parseFloat(data.immotileIM) || 0;
-    return a + b + c + d;
-  }, [data.rapidProgressivePR, data.slowProgressivePR, data.nonProgressiveNP, data.immotileIM]);
 
   // Clinical Quick Presets
   const applyPreset = (preset: 'NORMAL' | 'ASTHENO' | 'OLIGO' | 'OAT' | 'AZOO' | 'LEUKO' | 'TERATO' | 'RESET') => {
@@ -379,14 +207,15 @@ export default function SemenFormModal({
         concentration: '38',
         totalCount: '114',
         rapidProgressivePR: '10',
-        slowProgressivePR: '12',
-        totalProgressivePR: '22',
-        nonProgressiveNP: '18',
+        slowProgressivePR: '15',
+        totalProgressivePR: '25',
+        nonProgressiveNP: '15',
         totalMotility: '40',
         immotileIM: '60',
         vitalityViability: '55',
+        deadFormsFirstHour: '45',
         clinicalImpression: 'Asthenozoospermia',
-        pathologistNotes: 'Asthenozoospermia: Reduced progressive sperm motility (PR < 32%). Semen culture and clinical evaluation for varicocele or subclinical infection advised.',
+        pathologistNotes: '',
       }));
       toast.warning('Applied Asthenozoospermia template', 'Loaded');
     } else if (preset === 'OLIGO') {
@@ -401,8 +230,10 @@ export default function SemenFormModal({
         nonProgressiveNP: '15',
         totalMotility: '65',
         immotileIM: '35',
+        vitalityViability: '68',
+        deadFormsFirstHour: '32',
         clinicalImpression: 'Oligozoospermia',
-        pathologistNotes: 'Oligozoospermia: Low sperm concentration (< 15 M/mL). Hormonal profile (FSH, LH, Testosterone, Prolactin) recommended.',
+        pathologistNotes: '',
       }));
       toast.info('Applied Oligozoospermia template', 'Loaded');
     } else if (preset === 'OAT') {
@@ -417,13 +248,15 @@ export default function SemenFormModal({
         nonProgressiveNP: '15',
         totalMotility: '30',
         immotileIM: '70',
+        vitalityViability: '35',
+        deadFormsFirstHour: '65',
         normalForms: '2',
         abnormalForms: '98',
         headDefects: '65',
         neckDefects: '18',
         tailDefects: '15',
         clinicalImpression: 'Oligoasthenoteratozoospermia (OAT Syndrome)',
-        pathologistNotes: 'Oligoasthenoteratozoospermia (OAT): Combined severe impairment of sperm concentration, progressive motility, and normal morphology. Andrological consultation required.',
+        pathologistNotes: '',
       }));
       toast.error('Applied OAT Syndrome template', 'Loaded');
     } else if (preset === 'AZOO') {
@@ -437,23 +270,28 @@ export default function SemenFormModal({
         nonProgressiveNP: '0',
         totalMotility: '0',
         immotileIM: '0',
+        vitality30Min: '',
         vitalityViability: '0',
+        vitality2ndHour: '',
+        vitality3rdHour: '',
+        vitality4thHour: '',
+        deadFormsFirstHour: '0',
         normalForms: '0',
         abnormalForms: '0',
-        headDefects: '0',
-        neckDefects: '0',
-        tailDefects: '0',
+        headDefects: '',
+        neckDefects: '',
+        tailDefects: '',
         pusCells: '0-2',
         clinicalImpression: 'Azoospermia (Confirmed)',
-        pathologistNotes: 'Azoospermia: No spermatozoa seen in fresh wet preparations or in the centrifuged pellet (3000g for 15 min). Confirmatory repeat test after 2-4 weeks recommended.',
+        pathologistNotes: 'No spermatozoa detected in centrifuged ejaculate.',
       }));
       toast.error('Applied Azoospermia template', 'Loaded');
     } else if (preset === 'LEUKO') {
       setData((prev) => ({
         ...prev,
-        color: 'Yellowish / Turbid',
-        viscosity: 'High (+)',
-        liquefactionTime: '45 min',
+        color: 'Yellowish',
+        viscosity: 'Viscous, grade (2)',
+        liquefactionTime: '45 minutes',
         pusCells: '15-20',
         rbcs: '2-4',
         agglutination: 'Mixed (++)',
@@ -462,9 +300,12 @@ export default function SemenFormModal({
         slowProgressivePR: '15',
         totalProgressivePR: '35',
         nonProgressiveNP: '15',
+        totalMotility: '50',
         immotileIM: '50',
+        vitalityViability: '52',
+        deadFormsFirstHour: '48',
         clinicalImpression: 'Leukocytospermia / Pyospermia (Genital Tract Infection)',
-        pathologistNotes: 'Significant Leukocytospermia (> 1x10^6 WBC/mL) with sperm agglutination. Suggests accessory gland infection (Prostatitis/Epididymitis). Semen culture and antibiotic sensitivity advised.',
+        pathologistNotes: '',
       }));
       toast.warning('Applied Leukocytospermia template', 'Loaded');
     } else if (preset === 'TERATO') {
@@ -476,7 +317,7 @@ export default function SemenFormModal({
         neckDefects: '22',
         tailDefects: '16',
         clinicalImpression: 'Teratozoospermia',
-        pathologistNotes: 'Teratozoospermia: Normal sperm morphology below 4% according to Kruger Strict Criteria. High index of head and midpiece abnormalities.',
+        pathologistNotes: '',
       }));
       toast.info('Applied Teratozoospermia template', 'Loaded');
     }
@@ -489,26 +330,42 @@ export default function SemenFormModal({
     onClose();
   };
 
-
+  const previewSectionHead = (title: string) => (
+    <div style={{ marginBottom: '4px', display: 'flex', alignItems: 'center' }}>
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', borderBottom: '1.2px solid #0f766e', paddingBottom: '1px', paddingRight: '10px' }}>
+        <span style={{ display: 'inline-block', width: '5px', height: '5px', background: '#0f766e' }} />
+        <span style={{ fontSize: '10px', fontWeight: 800, color: '#0f172a' }}>{title}</span>
+      </div>
+    </div>
+  );
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div 
-        className="modal-content" 
+      <div
+        className="modal-content"
         dir="ltr"
-        style={{ maxWidth: '1080px', width: '96vw', height: '90vh', maxHeight: '900px', display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}
+        style={{
+          maxWidth: '1220px',
+          width: '97vw',
+          height: '92vh',
+          maxHeight: '940px',
+          display: 'flex',
+          flexDirection: 'column',
+          padding: 0,
+          overflow: 'hidden',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* TOP BAR */}
         <div style={{
-          padding: '14px 20px',
+          padding: '12px 18px',
           background: 'linear-gradient(135deg, var(--bg-card) 0%, rgba(6, 182, 212, 0.08) 100%)',
           borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: '10px'
+          gap: '10px',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div style={{
@@ -520,17 +377,17 @@ export default function SemenFormModal({
               alignItems: 'center',
               justifyContent: 'center',
               color: 'var(--accent-cyan)',
-              border: '1px solid rgba(6, 182, 212, 0.3)'
+              border: '1px solid rgba(6, 182, 212, 0.3)',
             }}>
               <Microscope size={20} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <h2 style={{ fontSize: '15px', fontWeight: 900, color: 'var(--text-main)', margin: 0 }}>
                   Seminal Fluid Analysis (S.F.A) Workstation
                 </h2>
                 <span className="badge badge-received" style={{ fontSize: '10px', padding: '2px 8px' }}>
-                  WHO 5th & 6th Criteria
+                  2-Page Clinical Report + Reactive Curves
                 </span>
               </div>
               <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
@@ -547,7 +404,7 @@ export default function SemenFormModal({
               style={{ padding: '6px 16px', fontSize: '12.5px', fontWeight: 800, height: '34px', borderRadius: '8px' }}
             >
               <Check size={15} />
-              <span>Save & Apply Result</span>
+              <span>Save &amp; Apply Result</span>
             </button>
             <button
               type="button"
@@ -562,17 +419,18 @@ export default function SemenFormModal({
 
         {/* CLINICAL PRESET BAR */}
         <div style={{
-          padding: '8px 18px',
+          padding: '7px 16px',
           background: 'var(--bg-input-deep)',
           borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'center',
           gap: '8px',
-          overflowX: 'auto'
+          overflowX: 'auto',
+          flexShrink: 0,
         }}>
           <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
             <Sparkles size={13} />
-            <span>Clinical Presets:</span>
+            <span>Presets:</span>
           </span>
 
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'nowrap' }}>
@@ -581,71 +439,57 @@ export default function SemenFormModal({
               onClick={() => applyPreset('NORMAL')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', background: 'rgba(16, 185, 129, 0.08)', whiteSpace: 'nowrap' }}
-              title="Normal physiological parameters according to WHO criteria"
             >
               Normo (Normal)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('ASTHENO')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#fbbf24', borderColor: 'rgba(251, 191, 36, 0.4)', background: 'rgba(251, 191, 36, 0.08)', whiteSpace: 'nowrap' }}
-              title="Reduced progressive sperm motility (PR < 32%)"
             >
               Astheno (Motility)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('OLIGO')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.08)', whiteSpace: 'nowrap' }}
-              title="Low sperm concentration (< 15 M/mL)"
             >
               Oligo (Low Count)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('OAT')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#f43f5e', borderColor: 'rgba(244, 63, 94, 0.4)', background: 'rgba(244, 63, 94, 0.08)', whiteSpace: 'nowrap' }}
-              title="Combined defect: Oligo-Astheno-Teratozoospermia"
             >
               OAT Syndrome
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('AZOO')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', background: 'rgba(239, 68, 68, 0.08)', whiteSpace: 'nowrap' }}
-              title="No spermatozoa detected in centrifuged ejaculate"
             >
               Azoo (Zero Sperm)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('LEUKO')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#a855f7', borderColor: 'rgba(168, 85, 247, 0.4)', background: 'rgba(168, 85, 247, 0.08)', whiteSpace: 'nowrap' }}
-              title="Elevated WBC / Pus cells > 1 M/mL indicating infection"
             >
               Leukocytospermia (Pus)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('TERATO')}
               className="btn-secondary"
               style={{ fontSize: '10.5px', padding: '3px 9px', color: '#eab308', borderColor: 'rgba(234, 179, 8, 0.4)', background: 'rgba(234, 179, 8, 0.08)', whiteSpace: 'nowrap' }}
-              title="Normal morphology < 4% (Kruger Strict Criteria)"
             >
               Terato (Morphology)
             </button>
-
             <button
               type="button"
               onClick={() => applyPreset('RESET')}
@@ -664,141 +508,121 @@ export default function SemenFormModal({
           borderBottom: '1px solid var(--border-color)',
           background: 'var(--bg-card)',
           padding: '0 16px',
-          gap: '4px'
+          gap: '4px',
+          overflowX: 'auto',
+          flexShrink: 0,
         }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('PHYSICAL')}
-            style={{
-              padding: '10px 16px',
-              border: 'none',
-              borderBottom: activeTab === 'PHYSICAL' ? '3px solid var(--accent-cyan)' : '3px solid transparent',
-              background: 'transparent',
-              color: activeTab === 'PHYSICAL' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-              fontSize: '12.5px',
-              fontWeight: activeTab === 'PHYSICAL' ? 800 : 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <Eye size={14} />
-            <span>1. Physical Examination</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('COUNT')}
-            style={{
-              padding: '10px 16px',
-              border: 'none',
-              borderBottom: activeTab === 'COUNT' ? '3px solid var(--accent-cyan)' : '3px solid transparent',
-              background: 'transparent',
-              color: activeTab === 'COUNT' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-              fontSize: '12.5px',
-              fontWeight: activeTab === 'COUNT' ? 800 : 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <Microscope size={14} />
-            <span>2. Count & Microscopy</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('MOTILITY')}
-            style={{
-              padding: '10px 16px',
-              border: 'none',
-              borderBottom: activeTab === 'MOTILITY' ? '3px solid var(--accent-cyan)' : '3px solid transparent',
-              background: 'transparent',
-              color: activeTab === 'MOTILITY' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-              fontSize: '12.5px',
-              fontWeight: activeTab === 'MOTILITY' ? 800 : 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <Activity size={14} />
-            <span>3. Motility & Vitality</span>
-            <span style={{ fontSize: '10px', background: motilitySum === 100 ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)', color: motilitySum === 100 ? '#10b981' : '#ef4444', padding: '1px 5px', borderRadius: '4px' }}>
-              {motilitySum}%
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('MORPHOLOGY')}
-            style={{
-              padding: '10px 16px',
-              border: 'none',
-              borderBottom: activeTab === 'MORPHOLOGY' ? '3px solid var(--accent-cyan)' : '3px solid transparent',
-              background: 'transparent',
-              color: activeTab === 'MORPHOLOGY' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-              fontSize: '12.5px',
-              fontWeight: activeTab === 'MORPHOLOGY' ? 800 : 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <CheckCircle2 size={14} />
-            <span>4. Morphology & Diagnosis</span>
-          </button>
+          {[
+            { id: 'ALL' as const, label: 'All Sections (Fast View)', icon: <Zap size={13} /> },
+            { id: 'PHYSICAL' as const, label: '1. Collection & Macroscopic', icon: <Eye size={13} /> },
+            { id: 'COUNT' as const, label: '2. Microscopic & Count', icon: <Microscope size={13} /> },
+            { id: 'VITALITY' as const, label: '3. Vitality & Curve', icon: <HeartPulse size={13} /> },
+            { id: 'MOTILITY' as const, label: '4. Motility & Comment', icon: <Activity size={13} /> },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                padding: '9px 12px',
+                border: 'none',
+                borderBottom: activeTab === tab.id ? '3px solid var(--accent-cyan)' : '3px solid transparent',
+                background: 'transparent',
+                color: activeTab === tab.id ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                fontSize: '12px',
+                fontWeight: activeTab === tab.id ? 800 : 600,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+              {tab.id === 'MOTILITY' && (
+                <span style={{
+                  fontSize: '10px',
+                  background: metrics.isAzoospermia
+                    ? 'rgba(100,116,139,0.18)'
+                    : metrics.motilitySum === 100
+                      ? 'rgba(16,185,129,0.15)'
+                      : 'rgba(239,68,68,0.15)',
+                  color: metrics.isAzoospermia
+                    ? 'var(--text-muted)'
+                    : metrics.motilitySum === 100
+                      ? '#10b981'
+                      : '#ef4444',
+                  padding: '1px 5px',
+                  borderRadius: '4px',
+                }}>
+                  {metrics.isAzoospermia ? 'Azoo' : `${metrics.motilitySum}%`}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
 
-        {/* WORKSPACE CONTENT + LIVE PREVIEW */}
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-          
-          {/* LEFT: FORM INPUTS */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {/* MAIN SPLIT WORKSPACE: LEFT INPUTS + RIGHT 2-PAGE LIVE REPORT PREVIEW */}
+        <div className="sfa-workspace-split" style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0 }}>
 
-            {/* TAB 1: PHYSICAL & MACROSCOPIC */}
-            {activeTab === 'PHYSICAL' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                
-                {/* Abstinence & Volume Row */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+          {/* LEFT: FORM INPUTS */}
+          <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+
+            {/* SECTION 1 & 2: COLLECTION & MACROSCOPIC */}
+            {(activeTab === 'ALL' || activeTab === 'PHYSICAL') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.5px', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                  1. Collection &amp; Macroscopic Examination
+                </div>
+
+                {/* Collection Row */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
-                    label="Abstinence Period"
-                    refRange="2 - 7 Days"
-                    value={data.abstinenceDays}
-                    onChange={(val) => setField('abstinenceDays', val)}
-                    options={['2 days', '3 days', '4 days', '5 days', '6-7 days', '> 7 days']}
+                    label="Sample obtained by"
+                    refRange="Masturbation"
+                    value={data.sampleObtainedBy}
+                    onChange={(val) => setField('sampleObtainedBy', val)}
+                    options={['Masturbation', 'Coitus Interruptus', 'Collection Condom', 'Surgical']}
+                    allowCustom={true}
+                    customPlaceholder="Method"
                   />
 
+                  <PillSelector
+                    label="Abstinence period"
+                    refRange="2 - 7 days"
+                    value={data.abstinenceDays}
+                    onChange={(val) => setField('abstinenceDays', val)}
+                    options={['2 days', '3 days', '3-5 days', '4 days', '5 days', '6-7 days', '> 7 days']}
+                    allowCustom={true}
+                    customPlaceholder="Days"
+                  />
+                </div>
+
+                {/* Volume & Liquefaction */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <div style={{
                     background: 'var(--bg-card)',
                     border: '1px solid var(--border-color)',
                     borderRadius: '8px',
                     padding: '10px 14px',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
                   }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
-                        Ejaculate Volume
-                      </span>
-                      <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                        WHO Ref: <span style={{ color: 'var(--accent-cyan)' }}>≥ 1.5 mL</span>
+                      <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>Volume (mL)</span>
+                      <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        Ref: <span style={{ color: 'var(--accent-cyan)' }}>≥ 1.5 mL</span>
                       </span>
                     </div>
-                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
                       {['1.0', '1.5', '2.0', '2.5', '3.0', '3.5', '4.0', '5.0'].map((vol) => (
                         <button
                           key={vol}
                           type="button"
                           onClick={() => setField('volume', vol)}
                           style={{
-                            padding: '4px 10px',
+                            padding: '4px 8px',
                             borderRadius: '6px',
-                            fontSize: '11.5px',
+                            fontSize: '11px',
                             fontWeight: data.volume === vol ? 800 : 600,
                             cursor: 'pointer',
                             border: data.volume === vol ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
@@ -806,7 +630,7 @@ export default function SemenFormModal({
                             color: data.volume === vol ? 'var(--accent-cyan)' : 'var(--text-main)',
                           }}
                         >
-                          {vol} mL
+                          {vol}
                         </button>
                       ))}
                       <input
@@ -814,12 +638,23 @@ export default function SemenFormModal({
                         step="0.1"
                         value={data.volume}
                         onChange={(e) => setField('volume', e.target.value)}
-                        placeholder="Custom"
+                        placeholder="mL"
                         className="input-control"
-                        style={{ width: '80px', height: '28px', fontSize: '12px', padding: '2px 6px', textAlign: 'center' }}
+                        style={{ width: '70px', height: '27px', fontSize: '12px', fontWeight: 800, padding: '2px 6px', textAlign: 'center' }}
                       />
                     </div>
                   </div>
+
+                  <PillSelector
+                    label="Liquefaction time"
+                    refRange="≤ 60 minutes"
+                    value={data.liquefactionTime}
+                    onChange={(val) => setField('liquefactionTime', val)}
+                    options={['15 minutes', '20 minutes', '30 minutes', '45 minutes', '60 minutes', 'Delayed (> 60 min)']}
+                    abnormalValues={['Delayed (> 60 min)']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. 25 min"
+                  />
                 </div>
 
                 {/* Color Swatches */}
@@ -827,19 +662,17 @@ export default function SemenFormModal({
                   background: 'var(--bg-card)',
                   border: '1px solid var(--border-color)',
                   borderRadius: '8px',
-                  padding: '12px 14px',
+                  padding: '10px 14px',
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
-                      Sample Color
-                    </span>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Normal Reference: <strong style={{ color: 'var(--accent-cyan)' }}>Greyish-White</strong>
+                    <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>Color</span>
+                    <span style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                      Ref: <strong style={{ color: 'var(--accent-cyan)' }}>Grayish white</strong>
                     </span>
                   </div>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap', alignItems: 'center' }}>
                     {COLOR_OPTIONS.map((c) => {
-                      const isSelected = data.color === c.name;
+                      const isSelected = data.color.toLowerCase() === c.name.toLowerCase();
                       return (
                         <button
                           key={c.name}
@@ -849,108 +682,93 @@ export default function SemenFormModal({
                             display: 'flex',
                             alignItems: 'center',
                             gap: '6px',
-                            padding: '5px 12px',
+                            padding: '4px 10px',
                             borderRadius: '6px',
                             cursor: 'pointer',
                             background: isSelected ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
                             border: isSelected ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                            fontSize: '12px',
+                            fontSize: '11.5px',
                             fontWeight: isSelected ? 800 : 600,
                             color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)',
                           }}
                         >
-                          <span style={{ width: '12px', height: '12px', borderRadius: '50%', background: c.hex, border: `1.5px solid ${c.border}` }} />
+                          <span style={{ width: '11px', height: '11px', borderRadius: '50%', background: c.hex, border: `1.5px solid ${c.border}` }} />
                           <span>{c.name}</span>
                         </button>
                       );
                     })}
+                    <input
+                      type="text"
+                      value={COLOR_OPTIONS.some((c) => c.name.toLowerCase() === data.color.toLowerCase()) ? '' : data.color}
+                      onChange={(e) => setField('color', e.target.value)}
+                      placeholder="Custom color"
+                      className="input-control"
+                      style={{ width: '105px', height: '27px', fontSize: '11px', padding: '2px 7px', textAlign: 'center' }}
+                    />
                   </div>
                 </div>
 
-                {/* Appearance & Liquefaction */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                {/* Reaction & Viscosity */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
-                    label="Appearance & Homogeneity"
-                    refRange="Homogeneous"
-                    value={data.appearance}
-                    onChange={(val) => setField('appearance', val)}
-                    options={['Homogeneous', 'Translucent', 'Turbid', 'Blood-tinged']}
-                  />
-
-                  <PillSelector
-                    label="Liquefaction Time"
-                    refRange="< 60 minutes"
-                    value={data.liquefactionTime}
-                    onChange={(val) => setField('liquefactionTime', val)}
-                    options={['15 min', '20 min', '30 min', '45 min', '60 min', 'Delayed (> 60 min)']}
-                    abnormalValues={['Delayed (> 60 min)']}
-                  />
-                </div>
-
-                {/* Viscosity & pH & Odor */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
-                  <PillSelector
-                    label="Viscosity"
-                    refRange="Normal / Small drops"
-                    value={data.viscosity}
-                    onChange={(val) => setField('viscosity', val)}
-                    options={['Normal', 'Slightly Viscous', 'High (+)', 'Very High (++)']}
-                    abnormalValues={['High (+)', 'Very High (++)']}
-                  />
-
-                  <PillSelector
-                    label="Reaction (pH)"
-                    refRange="≥ 7.2"
+                    label="Reaction"
+                    refRange="Alkaline (pH ≥ 7.2)"
                     value={data.reactionPh}
                     onChange={(val) => setField('reactionPh', val)}
-                    options={['7.2', '7.4', '7.6', '7.8', '8.0', '8.5', '< 7.0']}
-                    abnormalValues={['< 7.0']}
+                    options={['Alkaline', 'Slightly Alkaline', 'Neutral', 'Acidic', '7.4', '7.6', '7.8', '8.0']}
+                    abnormalValues={['Acidic']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. pH 7.5"
                   />
 
                   <PillSelector
-                    label="Odor"
-                    refRange="Characteristic"
-                    value={data.odor}
-                    onChange={(val) => setField('odor', val)}
-                    options={['Characteristic', 'Normal', 'Foul / Fishy']}
-                    abnormalValues={['Foul / Fishy']}
+                    label="Viscosity"
+                    refRange="Normal"
+                    value={data.viscosity}
+                    onChange={(val) => setField('viscosity', val)}
+                    options={['Normal', 'Slightly Viscous', 'Viscous, grade (1)', 'Viscous, grade (2)', 'Viscous, grade (3)', 'High (+)']}
+                    abnormalValues={['Viscous, grade (2)', 'Viscous, grade (3)', 'High (+)']}
+                    allowCustom={true}
+                    customPlaceholder="Custom"
                   />
                 </div>
-
               </div>
             )}
 
-            {/* TAB 2: SPERM COUNT & MICROSCOPY */}
-            {activeTab === 'COUNT' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                
-                {/* Concentration & Total Count Hero Card */}
+            {/* SECTION 3: MICROSCOPIC EXAMINATION */}
+            {(activeTab === 'ALL' || activeTab === 'COUNT') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.5px', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                  2. Microscopic Examination &amp; Total Sperm Count
+                </div>
+
+                {/* Hero Sperm Count Card */}
                 <div style={{
                   background: 'linear-gradient(135deg, var(--bg-card) 0%, rgba(6, 182, 212, 0.06) 100%)',
                   border: '1.5px solid rgba(6, 182, 212, 0.3)',
                   borderRadius: '10px',
-                  padding: '14px 18px',
+                  padding: '12px 16px',
                 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Zap size={16} color="var(--accent-cyan)" />
-                      <strong style={{ fontSize: '13.5px', color: 'var(--text-main)' }}>
-                        Sperm Concentration & Total Count
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                      <Zap size={15} color="var(--accent-cyan)" />
+                      <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>
+                        Total Sperm Count (Concentration × Volume)
                       </strong>
                     </div>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      WHO Reference: <strong style={{ color: 'var(--accent-cyan)' }}>≥ 15 M/mL | ≥ 39 M/ejaculate</strong>
+                    <span style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                      Ref: <strong style={{ color: 'var(--accent-cyan)' }}>≥ 16 million/mL | ≥ 39 million/ejaculate</strong>
                     </span>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '14px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: '12px', alignItems: 'center' }}>
                     <div>
-                      <label className="input-label" style={{ fontSize: '12px' }}>
-                        Sperm Concentration (Millions/mL):
+                      <label className="input-label" style={{ fontSize: '11.5px', marginBottom: '6px' }}>
+                        Concentration (million / mL):
                       </label>
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        {['0 (Azoo)', '5', '10', '15', '25', '45', '60', '80', '100'].map((c) => {
-                          const val = c.includes('0') ? '0' : c;
+                      <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        {['0 (Azoo)', '5', '10', '15', '25', '45', '60', '75', '100'].map((c) => {
+                          const val = c.startsWith('0') ? '0' : c;
                           const isSelected = data.concentration === val;
                           return (
                             <button
@@ -958,9 +776,9 @@ export default function SemenFormModal({
                               type="button"
                               onClick={() => setField('concentration', val)}
                               style={{
-                                padding: '4px 10px',
+                                padding: '4px 8px',
                                 borderRadius: '6px',
-                                fontSize: '11.5px',
+                                fontSize: '11px',
                                 fontWeight: isSelected ? 800 : 600,
                                 cursor: 'pointer',
                                 border: isSelected ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
@@ -974,10 +792,11 @@ export default function SemenFormModal({
                         })}
                         <input
                           type="number"
+                          step="0.5"
                           value={data.concentration}
                           onChange={(e) => setField('concentration', e.target.value)}
                           className="input-control"
-                          style={{ width: '85px', height: '28px', fontSize: '13px', fontWeight: 800, textAlign: 'center' }}
+                          style={{ width: '78px', height: '27px', fontSize: '13px', fontWeight: 900, textAlign: 'center' }}
                           placeholder="M/mL"
                         />
                       </div>
@@ -987,160 +806,322 @@ export default function SemenFormModal({
                       background: 'rgba(6, 182, 212, 0.08)',
                       border: '1px solid rgba(6, 182, 212, 0.25)',
                       borderRadius: '8px',
-                      padding: '10px 14px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'center',
+                      padding: '8px 12px',
                     }}>
-                      <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', display: 'block' }}>
-                        Total Sperm Count in Ejaculate (Calculated):
+                      <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', display: 'block' }}>
+                        Total Ejaculate Count (Auto):
                       </span>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '2px' }}>
-                        <strong style={{ fontSize: '20px', color: parseFloat(data.totalCount) >= 39 ? '#10b981' : '#ef4444' }}>
-                          {data.totalCount || '0'}
+                        <strong style={{ fontSize: '19px', color: metrics.abnormal.totalCount ? '#ef4444' : '#10b981' }}>
+                          {metrics.totalCountDisplay}
                         </strong>
-                        <span style={{ fontSize: '12px', color: 'var(--text-dim)' }}>Million / Ejaculate</span>
+                        <span style={{ fontSize: '11.5px', color: 'var(--text-dim)', fontWeight: 700 }}>million / ejaculate</span>
                       </div>
-                      <span style={{ fontSize: '10px', color: 'var(--text-dim)', marginTop: '2px' }}>
-                        = ({data.concentration} M/mL × {data.volume} mL)
+                      <span style={{ fontSize: '10px', color: 'var(--text-dim)' }}>
+                        = {data.concentration || '0'} million/mL × {data.volume || '0'} mL
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Pus & RBCs Row */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                {/* Pus & RBCs */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
-                    label="Pus Cells / Leukocytes (/HPF)"
-                    refRange="< 5 /HPF (< 1 M/mL)"
+                    label="Pus (/HPF)"
+                    refRange="< 5 /HPF"
                     value={data.pusCells}
                     onChange={(val) => setField('pusCells', val)}
-                    options={['0-2', '2-4', '4-6', '6-8', '8-10', '10-15', '15-20', '> 20 (Packed)']}
-                    abnormalValues={['6-8', '8-10', '10-15', '15-20', '> 20 (Packed)']}
+                    options={['Nil', '0-2', '2-4', '4-6', '6-8', '8-10', '10-15', '15-20', '> 20']}
+                    abnormalValues={['6-8', '8-10', '10-15', '15-20', '> 20']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. 2-4"
                   />
 
                   <PillSelector
-                    label="Red Blood Cells (RBCs /HPF)"
-                    refRange="0 - 1 /HPF"
+                    label="RBCs (/HPF)"
+                    refRange="0-1 /HPF"
                     value={data.rbcs}
                     onChange={(val) => setField('rbcs', val)}
                     options={['Nil', '0-1', '1-2', '2-4', '4-6', 'Packed']}
                     abnormalValues={['2-4', '4-6', 'Packed']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. 0-1"
                   />
                 </div>
 
-                {/* Agglutination & Aggregation */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                {/* Agglutination & Spermatogenic Cells */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
-                    label="Sperm Agglutination"
-                    refRange="Nil / None"
+                    label="Agglutination"
+                    refRange="0 % / Nil"
                     value={data.agglutination}
                     onChange={(val) => setField('agglutination', val)}
-                    options={['Nil', 'Isolated (+)', 'Head-to-Head (+)', 'Tail-to-Tail (+)', 'Mixed (++)', 'Severe (+++)']}
-                    abnormalValues={['Head-to-Head (+)', 'Tail-to-Tail (+)', 'Mixed (++)', 'Severe (+++)']}
+                    options={['0 %', '5 %', '10 %', '20 %', 'Nil', 'Isolated (+)', 'Mixed (++)', 'Severe (+++)']}
+                    abnormalValues={['10 %', '20 %', 'Mixed (++)', 'Severe (+++)']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. 5 %"
                   />
 
                   <PillSelector
-                    label="Sperm Aggregation"
-                    refRange="Nil"
-                    value={data.aggregation}
-                    onChange={(val) => setField('aggregation', val)}
-                    options={['Nil', 'Few (+)', 'Moderate (++)', 'Many (+++)']}
+                    label="Spermatogenic cells (/HPF)"
+                    refRange="0-3 /HPF"
+                    value={data.immatureGermCells}
+                    onChange={(val) => setField('immatureGermCells', val)}
+                    options={['Nil', '0-1', '1-3', '3-5', '5-8', 'Many']}
+                    abnormalValues={['5-8', 'Many']}
+                    allowCustom={true}
+                    customPlaceholder="e.g. 1-3"
                   />
                 </div>
 
-                {/* Epithelial, Germ Cells, Microorganisms */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
+                {/* Epithelial Cells & Optional Microorganisms */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
-                    label="Epithelial Cells"
-                    refRange="Few"
+                    label="Epithelial cells"
+                    refRange="Nil / Few"
                     value={data.epithelialCells}
                     onChange={(val) => setField('epithelialCells', val)}
-                    options={['Nil', 'Few', 'Moderate', 'Many']}
+                    options={['Nil', 'Few', '0-1', 'Moderate', 'Many']}
+                    abnormalValues={['Many']}
+                    allowCustom={true}
+                    customPlaceholder="Custom"
                   />
 
                   <PillSelector
-                    label="Immature Germ Cells"
-                    refRange="Nil / Few"
-                    value={data.immatureGermCells}
-                    onChange={(val) => setField('immatureGermCells', val)}
-                    options={['Nil', 'Few', 'Moderate', 'Many']}
-                  />
-
-                  <PillSelector
-                    label="Bacteria / Microorganisms"
+                    label="Microorganisms (Shown if present)"
                     refRange="Nil"
                     value={data.microorganisms}
                     onChange={(val) => setField('microorganisms', val)}
-                    options={['Nil', 'Few', 'Present (+)', 'Many (++)', 'Trichomonas seen']}
-                    abnormalValues={['Present (+)', 'Many (++)', 'Trichomonas seen']}
+                    options={['Nil', 'Few', 'Bacteria seen (+)', 'Many (++)', 'Trichomonas seen']}
+                    abnormalValues={['Bacteria seen (+)', 'Many (++)', 'Trichomonas seen']}
+                    allowCustom={true}
+                    customPlaceholder="Custom"
                   />
                 </div>
-
               </div>
             )}
 
-            {/* TAB 3: MOTILITY & VITALITY */}
-            {activeTab === 'MOTILITY' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                
-                {/* Motility Summary Bar with WHO Standards */}
+            {/* SECTION 4: SPERM VITALITY & TIME-COURSE CURVE */}
+            {(activeTab === 'ALL' || activeTab === 'VITALITY') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.5px', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                  3. Sperm Vitality &amp; Reactive Time-Course Curve
+                </div>
+
                 <div style={{
                   background: 'var(--bg-card)',
                   border: '1px solid var(--border-color)',
                   borderRadius: '10px',
-                  padding: '12px 16px',
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
                 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Activity size={16} color="var(--accent-cyan)" />
-                      <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>
-                        Motility Balance (Total 100%):
+                  {/* Primary: After 1 hour */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <div>
+                      <strong style={{ fontSize: '13px', color: 'var(--text-main)', display: 'block' }}>
+                        After 1 hour (% Live Sperm):
                       </strong>
+                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        Normal &gt;60% • Calculated: <strong style={{ color: 'var(--accent-cyan)' }}>{metrics.vitality1stMillion}</strong>
+                      </span>
                     </div>
-                    <div style={{ display: 'flex', gap: '12px', fontSize: '11.5px' }}>
+
+                    <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      {['40', '55', '60', '70', '75', '80', '85'].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setField('vitalityViability', v)}
+                          style={{
+                            padding: '4px 9px',
+                            borderRadius: '6px',
+                            fontSize: '11px',
+                            fontWeight: data.vitalityViability === v ? 800 : 600,
+                            cursor: 'pointer',
+                            border: data.vitalityViability === v ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                            background: data.vitalityViability === v ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
+                            color: data.vitalityViability === v ? 'var(--accent-cyan)' : 'var(--text-main)',
+                          }}
+                        >
+                          {v}%
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        value={data.vitalityViability}
+                        onChange={(e) => setField('vitalityViability', e.target.value)}
+                        className="input-control"
+                        style={{ width: '68px', height: '28px', fontSize: '14px', fontWeight: 900, textAlign: 'center', color: metrics.abnormal.vitality ? '#ef4444' : '#10b981' }}
+                        min="0"
+                        max="100"
+                      />
+                      <span style={{ fontSize: '12px', fontWeight: 700 }}>%</span>
+                    </div>
+                  </div>
+
+                  {/* Optional Additional Timepoints for Reactive Curve + Dead Forms */}
+                  <div style={{
+                    borderTop: '1px dashed var(--border-color)',
+                    paddingTop: '10px',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(5, 1fr)',
+                    gap: '8px',
+                  }}>
+                    <div>
+                      <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>30 min % (Opt.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={data.vitality30Min}
+                        onChange={(e) => setField('vitality30Min', e.target.value)}
+                        placeholder="0 / Opt."
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '28px', fontSize: '12px' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>2nd hr % (Opt.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={data.vitality2ndHour}
+                        onChange={(e) => setField('vitality2ndHour', e.target.value)}
+                        placeholder="0 / Opt."
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '28px', fontSize: '12px' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>3rd hr % (Opt.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={data.vitality3rdHour}
+                        onChange={(e) => setField('vitality3rdHour', e.target.value)}
+                        placeholder="0 / Opt."
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '28px', fontSize: '12px' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>4th hr % (Opt.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={data.vitality4thHour}
+                        onChange={(e) => setField('vitality4thHour', e.target.value)}
+                        placeholder="0 / Opt."
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '28px', fontSize: '12px' }}
+                      />
+                    </div>
+                    <div style={{ background: 'rgba(239, 68, 68, 0.06)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '6px', padding: '4px 6px' }}>
+                      <label className="input-label" style={{ fontSize: '10px', color: '#ef4444', marginBottom: '2px' }}>
+                        Dead (1st hr) %
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={data.deadFormsFirstHour}
+                        onChange={(e) => setField('deadFormsFirstHour', e.target.value)}
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 800, height: '26px', fontSize: '12px', color: '#ef4444' }}
+                      />
+                      <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', textAlign: 'center', marginTop: '2px' }}>
+                        {metrics.deadFormsMillion}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SECTION 5 & 6: SPERM MOTILITY & MORPHOLOGY / COMMENT */}
+            {(activeTab === 'ALL' || activeTab === 'MOTILITY') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.5px', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                  4. Sperm Motility (First Hour Profile) &amp; Morphology Comment
+                </div>
+
+                {/* Motility Summary & Auto-Balance Bar */}
+                <div style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Activity size={15} color="var(--accent-cyan)" />
+                      <strong style={{ fontSize: '12.5px', color: 'var(--text-main)' }}>
+                        First Hour Profile (100% Balance)
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() => setAutoBalanceD((prev) => !prev)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '2px 8px',
+                          borderRadius: '999px',
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: autoBalanceD ? '1px solid #10b981' : '1px solid var(--border-color)',
+                          background: autoBalanceD ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-input)',
+                          color: autoBalanceD ? '#10b981' : 'var(--text-muted)',
+                        }}
+                        title="Automatically adjusts Grade D = 100 - (A + B + C) whenever A, B, or C is entered"
+                      >
+                        {autoBalanceD ? <Lock size={10} /> : <Unlock size={10} />}
+                        <span>Auto Grade D: {autoBalanceD ? 'ON' : 'OFF'}</span>
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', gap: '12px', fontSize: '11px', flexWrap: 'wrap' }}>
                       <span>
-                        Progressive (PR): <strong style={{ color: parseFloat(data.totalProgressivePR) >= 32 ? '#10b981' : '#ef4444' }}>{data.totalProgressivePR}%</strong> (Ref: ≥ 32%)
+                        Grade A+B: <strong style={{ color: metrics.abnormal.gradeAB ? '#ef4444' : '#10b981' }}>{formatCleanDecimal(metrics.gradeABNum, 1)}%</strong> ({metrics.gradeABMillion})
                       </span>
                       <span>
-                        Total Motility: <strong style={{ color: parseFloat(data.totalMotility) >= 40 ? '#10b981' : '#ef4444' }}>{data.totalMotility}%</strong> (Ref: ≥ 40%)
+                        Total Motility: <strong>{formatCleanDecimal(metrics.totalMotilityNum, 1)}%</strong>
                       </span>
                     </div>
                   </div>
 
                   {/* Colored Visual Bar */}
-                  <div style={{ width: '100%', height: '14px', borderRadius: '7px', background: 'var(--bg-input)', display: 'flex', overflow: 'hidden' }}>
-                    <div style={{ width: `${data.rapidProgressivePR}%`, background: '#10b981' }} title={`Rapid PR: ${data.rapidProgressivePR}%`} />
-                    <div style={{ width: `${data.slowProgressivePR}%`, background: '#3b82f6' }} title={`Slow PR: ${data.slowProgressivePR}%`} />
-                    <div style={{ width: `${data.nonProgressiveNP}%`, background: '#f59e0b' }} title={`Non-Progressive: ${data.nonProgressiveNP}%`} />
-                    <div style={{ width: `${data.immotileIM}%`, background: '#64748b' }} title={`Immotile: ${data.immotileIM}%`} />
+                  <div style={{ width: '100%', height: '12px', borderRadius: '6px', background: 'var(--bg-input)', display: 'flex', overflow: 'hidden' }}>
+                    <div style={{ width: `${metrics.gradeANum}%`, background: '#10b981', transition: 'width 0.15s ease' }} title={`Grade A: ${metrics.gradeANum}%`} />
+                    <div style={{ width: `${metrics.gradeBNum}%`, background: '#3b82f6', transition: 'width 0.15s ease' }} title={`Grade B: ${metrics.gradeBNum}%`} />
+                    <div style={{ width: `${metrics.gradeCNum}%`, background: '#f59e0b', transition: 'width 0.15s ease' }} title={`Grade C: ${metrics.gradeCNum}%`} />
+                    <div style={{ width: `${metrics.gradeDNum}%`, background: '#64748b', transition: 'width 0.15s ease' }} title={`Grade D: ${metrics.gradeDNum}%`} />
                   </div>
 
-                  {motilitySum !== 100 && (
-                    <div style={{ marginTop: '6px', fontSize: '11px', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  {metrics.isAzoospermia ? (
+                    <div style={{ marginTop: '5px', fontSize: '11px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <Info size={12} />
+                      <span>Azoospermia detected: Motility grading is 0%.</span>
+                    </div>
+                  ) : metrics.motilitySum !== 100 && (
+                    <div style={{ marginTop: '5px', fontSize: '11px', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <AlertCircle size={12} />
-                      <span>Warning: Total motility sum ({motilitySum}%) does not equal 100%. Please adjust values.</span>
+                      <span>Warning: Total motility sum ({metrics.motilitySum}%) does not equal 100%. Please adjust values.</span>
                     </div>
                   )}
                 </div>
 
-                {/* 4 Motility Grades Inputs */}
+                {/* 4 Motility Grade Cards with live million/ml */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
-                  
-                  {/* Grade A: Rapid Progressive */}
-                  <div style={{
-                    background: 'var(--bg-card)',
-                    border: '1.5px solid #10b981',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    textAlign: 'center',
-                  }}>
-                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#10b981', display: 'block' }}>
-                      Grade A (Rapid PR)
-                    </span>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                      Rapid progressive / forward
-                    </span>
+                  {/* Grade A */}
+                  <div style={{ background: 'var(--bg-card)', border: '1.5px solid #10b981', borderRadius: '8px', padding: '9px 10px', textAlign: 'center' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#10b981', display: 'block' }}>Grade A</span>
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Rapid, straight line</span>
                     <input
                       type="number"
                       value={data.rapidProgressivePR}
@@ -1150,13 +1131,16 @@ export default function SemenFormModal({
                       min="0"
                       max="100"
                     />
-                    <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', marginTop: '6px' }}>
-                      {['25', '35', '45', '55'].map((v) => (
+                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {metrics.gradeAMillion}
+                    </div>
+                    <div style={{ display: 'flex', gap: '3px', justifyContent: 'center', marginTop: '5px' }}>
+                      {['15', '25', '35', '45'].map((v) => (
                         <button
                           key={v}
                           type="button"
                           onClick={() => setField('rapidProgressivePR', v)}
-                          style={{ padding: '2px 5px', fontSize: '10px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
+                          style={{ padding: '2px 4px', fontSize: '9.5px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
                         >
                           {v}%
                         </button>
@@ -1164,20 +1148,10 @@ export default function SemenFormModal({
                     </div>
                   </div>
 
-                  {/* Grade B: Slow Progressive */}
-                  <div style={{
-                    background: 'var(--bg-card)',
-                    border: '1.5px solid #3b82f6',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    textAlign: 'center',
-                  }}>
-                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3b82f6', display: 'block' }}>
-                      Grade B (Slow PR)
-                    </span>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                      Slow or sluggish progressive
-                    </span>
+                  {/* Grade B */}
+                  <div style={{ background: 'var(--bg-card)', border: '1.5px solid #3b82f6', borderRadius: '8px', padding: '9px 10px', textAlign: 'center' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3b82f6', display: 'block' }}>Grade B</span>
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Slower, lateral</span>
                     <input
                       type="number"
                       value={data.slowProgressivePR}
@@ -1187,13 +1161,16 @@ export default function SemenFormModal({
                       min="0"
                       max="100"
                     />
-                    <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', marginTop: '6px' }}>
-                      {['10', '15', '20', '25'].map((v) => (
+                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {metrics.gradeBMillion}
+                    </div>
+                    <div style={{ display: 'flex', gap: '3px', justifyContent: 'center', marginTop: '5px' }}>
+                      {['15', '20', '25', '30'].map((v) => (
                         <button
                           key={v}
                           type="button"
                           onClick={() => setField('slowProgressivePR', v)}
-                          style={{ padding: '2px 5px', fontSize: '10px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
+                          style={{ padding: '2px 4px', fontSize: '9.5px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
                         >
                           {v}%
                         </button>
@@ -1201,20 +1178,10 @@ export default function SemenFormModal({
                     </div>
                   </div>
 
-                  {/* Grade C: Non-Progressive */}
-                  <div style={{
-                    background: 'var(--bg-card)',
-                    border: '1.5px solid #f59e0b',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    textAlign: 'center',
-                  }}>
-                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#f59e0b', display: 'block' }}>
-                      Grade C (Non-Prog NP)
-                    </span>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                      Non-progressive motility
-                    </span>
+                  {/* Grade C */}
+                  <div style={{ background: 'var(--bg-card)', border: '1.5px solid #f59e0b', borderRadius: '8px', padding: '9px 10px', textAlign: 'center' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#f59e0b', display: 'block' }}>Grade C</span>
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>No forward prog.</span>
                     <input
                       type="number"
                       value={data.nonProgressiveNP}
@@ -1224,13 +1191,16 @@ export default function SemenFormModal({
                       min="0"
                       max="100"
                     />
-                    <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', marginTop: '6px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {metrics.gradeCMillion}
+                    </div>
+                    <div style={{ display: 'flex', gap: '3px', justifyContent: 'center', marginTop: '5px' }}>
                       {['10', '15', '20', '25'].map((v) => (
                         <button
                           key={v}
                           type="button"
                           onClick={() => setField('nonProgressiveNP', v)}
-                          style={{ padding: '2px 5px', fontSize: '10px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
+                          style={{ padding: '2px 4px', fontSize: '9.5px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
                         >
                           {v}%
                         </button>
@@ -1238,20 +1208,12 @@ export default function SemenFormModal({
                     </div>
                   </div>
 
-                  {/* Grade D: Immotile */}
-                  <div style={{
-                    background: 'var(--bg-card)',
-                    border: '1.5px solid #64748b',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    textAlign: 'center',
-                  }}>
+                  {/* Grade D */}
+                  <div style={{ background: 'var(--bg-card)', border: '1.5px solid #64748b', borderRadius: '8px', padding: '9px 10px', textAlign: 'center' }}>
                     <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#64748b', display: 'block' }}>
-                      Grade D (Immotile IM)
+                      Grade D {autoBalanceD ? '(Auto)' : ''}
                     </span>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                      Immotile / no movement
-                    </span>
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>No movement</span>
                     <input
                       type="number"
                       value={data.immotileIM}
@@ -1261,114 +1223,55 @@ export default function SemenFormModal({
                       min="0"
                       max="100"
                     />
-                    <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', marginTop: '6px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {metrics.gradeDMillion}
+                    </div>
+                    <div style={{ display: 'flex', gap: '3px', justifyContent: 'center', marginTop: '5px' }}>
                       {['20', '30', '40', '50'].map((v) => (
                         <button
                           key={v}
                           type="button"
                           onClick={() => setField('immotileIM', v)}
-                          style={{ padding: '2px 5px', fontSize: '10px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
+                          style={{ padding: '2px 4px', fontSize: '9.5px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
                         >
                           {v}%
                         </button>
                       ))}
                     </div>
                   </div>
-
                 </div>
 
-                {/* Vitality / Viability (Eosin Test) */}
-                <div style={{
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '12px 14px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '10px'
-                }}>
-                  <div>
-                    <strong style={{ fontSize: '13px', color: 'var(--text-main)', display: 'block' }}>
-                      Sperm Vitality / Viability (Eosin Test % Live):
-                    </strong>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      WHO Reference Standard: <strong style={{ color: 'var(--accent-cyan)' }}>≥ 58% Live Sperm</strong>
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                    {['60', '70', '78', '85'].map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => setField('vitalityViability', v)}
-                        style={{
-                          padding: '4px 10px',
-                          borderRadius: '6px',
-                          fontSize: '11px',
-                          fontWeight: data.vitalityViability === v ? 800 : 600,
-                          cursor: 'pointer',
-                          border: data.vitalityViability === v ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                          background: data.vitalityViability === v ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
-                          color: data.vitalityViability === v ? 'var(--accent-cyan)' : 'var(--text-main)',
-                        }}
-                      >
-                        {v}%
-                      </button>
-                    ))}
-                    <input
-                      type="number"
-                      value={data.vitalityViability}
-                      onChange={(e) => setField('vitalityViability', e.target.value)}
-                      className="input-control"
-                      style={{ width: '70px', height: '28px', fontSize: '13px', fontWeight: 800, textAlign: 'center' }}
-                      min="0"
-                      max="100"
-                    />
-                    <span style={{ fontSize: '12px', fontWeight: 700 }}>% Live</span>
-                  </div>
-                </div>
-
-              </div>
-            )}
-
-            {/* TAB 4: MORPHOLOGY & IMPRESSION */}
-            {activeTab === 'MORPHOLOGY' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                
-                {/* Normal vs Abnormal Morphology Box */}
+                {/* Morphology (Normal / Abnormal %) */}
                 <div style={{
                   background: 'var(--bg-card)',
                   border: '1px solid var(--border-color)',
                   borderRadius: '10px',
-                  padding: '14px 16px',
+                  padding: '12px 14px',
                 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <CheckCircle2 size={16} color="var(--accent-cyan)" />
-                      <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>
-                        Sperm Morphology (Kruger Strict Criteria / WHO)
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                      <CheckCircle2 size={15} color="var(--accent-cyan)" />
+                      <strong style={{ fontSize: '12.5px', color: 'var(--text-main)' }}>
+                        Sperm Morphology (Comment Section)
                       </strong>
                     </div>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      WHO Ref: <strong style={{ color: 'var(--accent-cyan)' }}>≥ 4% Normal Forms</strong>
+                    <span style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                      Auto: Abnormal = 100% − Normal
                     </span>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                    <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1.5px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', padding: '10px 14px' }}>
-                      <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 800, display: 'block' }}>
-                        Normal Sperm Forms (%):
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '10px' }}>
+                    <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1.5px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', padding: '8px 12px' }}>
+                      <span style={{ fontSize: '11.5px', color: '#10b981', fontWeight: 800, display: 'block' }}>
+                        Normal sperm (%):
                       </span>
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '6px' }}>
-                        {['4', '30', '50', '65', '75'].map((v) => (
+                      <div style={{ display: 'flex', gap: '5px', alignItems: 'center', marginTop: '5px', flexWrap: 'wrap' }}>
+                        {['4', '30', '50', '65', '70', '80'].map((v) => (
                           <button
                             key={v}
                             type="button"
                             onClick={() => setField('normalForms', v)}
-                            style={{ padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 700, border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
+                            style={{ padding: '3px 7px', borderRadius: '4px', fontSize: '10.5px', fontWeight: 700, border: '1px solid var(--border-color)', background: 'var(--bg-input)', cursor: 'pointer' }}
                           >
                             {v}%
                           </button>
@@ -1378,263 +1281,387 @@ export default function SemenFormModal({
                           value={data.normalForms}
                           onChange={(e) => setField('normalForms', e.target.value)}
                           className="input-control"
-                          style={{ width: '70px', height: '28px', fontSize: '14px', fontWeight: 900, textAlign: 'center', color: '#10b981' }}
+                          style={{ width: '64px', height: '27px', fontSize: '14px', fontWeight: 900, textAlign: 'center', color: '#10b981' }}
                         />
                       </div>
                     </div>
 
-                    <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1.5px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', padding: '10px 14px' }}>
-                      <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: 800, display: 'block' }}>
-                        Abnormal Forms (% Calculated):
+                    <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1.5px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', padding: '8px 12px' }}>
+                      <span style={{ fontSize: '11.5px', color: '#ef4444', fontWeight: 800, display: 'block' }}>
+                        Abnormal sperm (%):
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '6px' }}>
-                        <strong style={{ fontSize: '22px', color: '#ef4444' }}>
-                          {data.abnormalForms}%
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '5px' }}>
+                        <strong style={{ fontSize: '20px', color: '#ef4444' }}>
+                          {formatCleanDecimal(metrics.abnormalFormsNum, 1)} %
                         </strong>
-                        <span style={{ fontSize: '11px', color: 'var(--text-dim)' }}>= 100% - {data.normalForms}%</span>
+                        <span style={{ fontSize: '10.5px', color: 'var(--text-dim)' }}>= 100% − {formatCleanDecimal(metrics.normalFormsNum, 1)}%</span>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Detailed Defects Breakdown */}
-                <div style={{
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '12px 14px',
-                }}>
-                  <strong style={{ fontSize: '12.5px', color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>
-                    Defects Breakdown (%):
-                  </strong>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
+                  {/* Optional Detailed Defects */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
                     <div>
-                      <label className="input-label" style={{ fontSize: '11px' }}>Head Defects:</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Head Defects % (Opt.)</label>
                       <input
                         type="text"
                         value={data.headDefects}
                         onChange={(e) => setField('headDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700 }}
-                        placeholder="e.g. 20"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
+                        placeholder="Optional"
                       />
                     </div>
-
                     <div>
-                      <label className="input-label" style={{ fontSize: '11px' }}>Neck / Midpiece Defects:</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Neck Defects % (Opt.)</label>
                       <input
                         type="text"
                         value={data.neckDefects}
                         onChange={(e) => setField('neckDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700 }}
-                        placeholder="e.g. 8"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
+                        placeholder="Optional"
                       />
                     </div>
-
                     <div>
-                      <label className="input-label" style={{ fontSize: '11px' }}>Tail Defects:</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Tail Defects % (Opt.)</label>
                       <input
                         type="text"
                         value={data.tailDefects}
                         onChange={(e) => setField('tailDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700 }}
-                        placeholder="e.g. 7"
+                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
+                        placeholder="Optional"
                       />
                     </div>
-
                     <div>
-                      <label className="input-label" style={{ fontSize: '11px' }}>Excess Residual Cytoplasm (ERC):</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>ERC (Opt.)</label>
                       <input
                         type="text"
                         value={data.cytoplasmicDroplets}
                         onChange={(e) => setField('cytoplasmicDroplets', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700 }}
+                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
                         placeholder="Nil or %"
                       />
                     </div>
                   </div>
                 </div>
 
-                {/* Clinical Impression (Diagnosis) */}
+                {/* Additional Comment & Impression */}
                 <div style={{
                   background: 'var(--bg-card)',
                   border: '1px solid var(--border-color)',
                   borderRadius: '8px',
-                  padding: '12px 14px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
                 }}>
-                  <label className="input-label" style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)', marginBottom: '8px' }}>
-                    Clinical Diagnostic Impression:
-                  </label>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
-                    {[
-                      'Normozoospermia',
-                      'Asthenozoospermia',
-                      'Oligozoospermia',
-                      'Teratozoospermia',
-                      'Oligoasthenoteratozoospermia (OAT)',
-                      'Azoospermia',
-                      'Leukocytospermia / Pyospermia',
-                      'Hematospermia',
-                      'Necrozoospermia',
-                    ].map((diag) => {
-                      const isSelected = data.clinicalImpression === diag;
-                      return (
-                        <button
-                          key={diag}
-                          type="button"
-                          onClick={() => setField('clinicalImpression', diag)}
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: '6px',
-                            fontSize: '11.5px',
-                            fontWeight: isSelected ? 800 : 600,
-                            cursor: 'pointer',
-                            border: isSelected ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                            background: isSelected ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
-                            color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)',
-                          }}
-                        >
-                          {diag}
-                        </button>
-                      );
-                    })}
+                  <div>
+                    <label className="input-label" style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                      Additional Comment / Pathologist Notes (Printed under Comment:):
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={data.pathologistNotes}
+                      onChange={(e) => setField('pathologistNotes', e.target.value)}
+                      className="textarea-control"
+                      placeholder="Optional extra comments printed below Normal/Abnormal sperm lines..."
+                      style={{ fontSize: '12px', lineHeight: 1.45 }}
+                    />
                   </div>
-                  <input
-                    type="text"
-                    value={data.clinicalImpression}
-                    onChange={(e) => setField('clinicalImpression', e.target.value)}
-                    className="input-control"
-                    placeholder="Final Diagnosis / Clinical Impression..."
-                    style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-cyan)' }}
-                  />
+                  <div>
+                    <label className="input-label" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Clinical Impression (Internal metadata):
+                    </label>
+                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                      {[
+                        'Normozoospermia',
+                        'Asthenozoospermia',
+                        'Oligozoospermia',
+                        'Teratozoospermia',
+                        'Oligoasthenoteratozoospermia (OAT)',
+                        'Azoospermia',
+                        'Leukocytospermia',
+                      ].map((diag) => {
+                        const isSelected = data.clinicalImpression === diag;
+                        return (
+                          <button
+                            key={diag}
+                            type="button"
+                            onClick={() => setField('clinicalImpression', diag)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '5px',
+                              fontSize: '10.5px',
+                              fontWeight: isSelected ? 800 : 600,
+                              cursor: 'pointer',
+                              border: isSelected ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                              background: isSelected ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
+                              color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)',
+                            }}
+                          >
+                            {diag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-
-                {/* Pathologist Notes & Recommendations */}
-                <div style={{
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '12px 14px',
-                }}>
-                  <label className="input-label" style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>
-                    Pathologist Comments & Clinical Notes:
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={data.pathologistNotes}
-                    onChange={(e) => setField('pathologistNotes', e.target.value)}
-                    className="textarea-control"
-                    placeholder="Clinical notes or recommendations (e.g. repeat test after 2-4 weeks)..."
-                    style={{ fontSize: '12px', lineHeight: 1.5 }}
-                  />
-                </div>
-
               </div>
             )}
-
           </div>
 
-          {/* RIGHT: LIVE PREVIEW PANE */}
-          <div style={{
-            width: '380px',
-            borderRight: '1px solid var(--border-color)',
+          {/* RIGHT: LIVE 2-PAGE REPORT PREVIEW WITH REACTIVE CHARTS */}
+          <div className="sfa-preview-pane" style={{
+            width: '440px',
+            flexShrink: 0,
+            borderLeft: '1px solid var(--border-color)',
             background: 'var(--bg-input-deep)',
             display: 'flex',
             flexDirection: 'column',
-            overflow: 'hidden'
+            overflow: 'hidden',
           }}>
             <div style={{
-              padding: '10px 14px',
+              padding: '9px 12px',
               borderBottom: '1px solid var(--border-color)',
               background: 'var(--bg-card)',
               display: 'flex',
               justifyContent: 'space-between',
-              alignItems: 'center'
+              alignItems: 'center',
+              gap: '8px',
             }}>
-              <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <FileText size={14} color="var(--accent-cyan)" />
-                <span>Live Report Preview</span>
+              <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <FileText size={13} color="var(--accent-cyan)" />
+                <span>Live Print Preview (2 Pages)</span>
               </span>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Auto-Generated</span>
+              <div style={{ display: 'flex', gap: '4px' }}>
+                {[
+                  { id: 'BOTH' as const, label: 'Both' },
+                  { id: 'P1' as const, label: 'Page 1' },
+                  { id: 'P2' as const, label: 'Page 2' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPreviewPageMode(m.id)}
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: '5px',
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: previewPageMode === m.id ? '1px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                      background: previewPageMode === m.id ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
+                      color: previewPageMode === m.id ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: '12px', fontSize: '11px', fontFamily: 'monospace', lineHeight: 1.6 }}>
-              
-              <div style={{ background: 'var(--bg-card)', padding: '10px', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
-                <strong style={{ color: 'var(--accent-cyan)', display: 'block', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px', marginBottom: '6px' }}>
-                  1. PHYSICAL EXAMINATION
-                </strong>
-                <div>Abstinence: {data.abstinenceDays}</div>
-                <div>Volume: <strong>{data.volume} mL</strong></div>
-                <div>Color: {data.color}</div>
-                <div>Appearance: {data.appearance}</div>
-                <div>Liquefaction: {data.liquefactionTime}</div>
-                <div>Viscosity: {data.viscosity}</div>
-                <div>pH: {data.reactionPh}</div>
-              </div>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
 
-              <div style={{ background: 'var(--bg-card)', padding: '10px', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
-                <strong style={{ color: 'var(--accent-cyan)', display: 'block', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px', marginBottom: '6px' }}>
-                  2. COUNT & MICROSCOPIC
-                </strong>
-                <div>Concentration: <strong>{data.concentration} M/mL</strong></div>
-                <div>Total Count: <strong>{data.totalCount} M/ejaculate</strong></div>
-                <div>Pus Cells: {data.pusCells} /HPF</div>
-                <div>R.B.Cs: {data.rbcs} /HPF</div>
-                <div>Agglutination: {data.agglutination}</div>
-                <div>Bacteria: {data.microorganisms}</div>
-              </div>
+              {/* LIVE PAPER PREVIEW — PAGE 1 */}
+              {(previewPageMode === 'BOTH' || previewPageMode === 'P1') && (
+                <div style={{
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '6px',
+                  padding: '12px 14px',
+                  boxShadow: '0 2px 8px rgba(15,23,42,0.08)',
+                  fontSize: '10px',
+                  lineHeight: 1.45,
+                }}>
+                  {/* Title */}
+                  <div style={{ textAlign: 'center', marginBottom: '8px' }}>
+                    <span style={{
+                      display: 'inline-block',
+                      padding: '2px 16px',
+                      borderTop: '1.5px solid #0f766e',
+                      borderBottom: '1.5px solid #0f766e',
+                      fontWeight: 800,
+                      fontSize: '11.5px',
+                      color: '#0f172a',
+                    }}>
+                      Seminal Fluid Analysis
+                    </span>
+                  </div>
 
-              <div style={{ background: 'var(--bg-card)', padding: '10px', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
-                <strong style={{ color: 'var(--accent-cyan)', display: 'block', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px', marginBottom: '6px' }}>
-                  3. SPERM MOTILITY (WHO)
-                </strong>
-                <div>Grade A (Rapid PR): <strong>{data.rapidProgressivePR}%</strong></div>
-                <div>Grade B (Slow PR): <strong>{data.slowProgressivePR}%</strong></div>
-                <div>Grade C (Non-Prog): <strong>{data.nonProgressiveNP}%</strong></div>
-                <div>Grade D (Immotile): <strong>{data.immotileIM}%</strong></div>
-                <div style={{ borderTop: '1px dashed var(--border-color)', marginTop: '4px', paddingTop: '4px', color: '#10b981' }}>
-                  Total Progressive (PR): <strong>{data.totalProgressivePR}%</strong>
+                  {/* Collection */}
+                  <div style={{ marginBottom: '7px' }}>
+                    {previewSectionHead('Collection')}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '9.5px' }}>
+                      <div><strong>Sample obtained by:</strong> {data.sampleObtainedBy || 'Masturbation'}</div>
+                      <div><strong>Abstinence period:</strong> {data.abstinenceDays || '3 days'}</div>
+                    </div>
+                  </div>
+
+                  {/* Macroscopic */}
+                  <div style={{ marginBottom: '7px' }}>
+                    {previewSectionHead('Macroscopic Examination')}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 8px', fontSize: '9.5px' }}>
+                      <div>
+                        <strong>Volume:</strong>{' '}
+                        <span style={metrics.abnormal.volume ? { color: '#b91c1c', fontWeight: 800, fontStyle: 'italic', textDecoration: 'underline' } : { fontWeight: 600 }}>
+                          {data.volume} mL
+                        </span>
+                      </div>
+                      <div><strong>Liquefaction time:</strong> {data.liquefactionTime}</div>
+                      <div><strong>Color:</strong> {data.color}</div>
+                      <div><strong>Reaction:</strong> {data.reactionPh}</div>
+                      <div>
+                        <strong>Viscosity:</strong>{' '}
+                        <span style={metrics.abnormal.viscosity ? { color: '#b91c1c', fontWeight: 700 } : {}}>
+                          {data.viscosity}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Microscopic */}
+                  <div style={{ marginBottom: '7px' }}>
+                    {previewSectionHead('Microscopic Examination')}
+                    <div style={{ fontSize: '9.5px', marginBottom: '4px' }}>
+                      <strong>Total Sperm Count :</strong>{' '}
+                      <strong style={{ color: metrics.abnormal.concentration ? '#b91c1c' : '#0f172a' }}>{data.concentration || '0'}</strong> million / mL ={' '}
+                      <strong style={{ color: metrics.abnormal.totalCount ? '#b91c1c' : '#0f172a' }}>{metrics.totalCountDisplay}</strong> million / ejaculate
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2px 8px', fontSize: '9.5px' }}>
+                      <div><strong>Pus:</strong> {formatHpfDisplay(data.pusCells)}</div>
+                      <div><strong>RBCs:</strong> {formatHpfDisplay(data.rbcs)}</div>
+                      <div><strong>Agglutination:</strong> {data.agglutination}</div>
+                      <div><strong>Spermatogenic cells:</strong> {formatHpfDisplay(data.immatureGermCells)}</div>
+                      <div><strong>Epithelial cells:</strong> {data.epithelialCells || 'Nil'}</div>
+                    </div>
+                  </div>
+
+                  {/* Sperm Vitality + Live SVGs */}
+                  <div>
+                    {previewSectionHead('Sperm Vitality')}
+                    <div style={{ fontSize: '9.5px', marginBottom: '5px', display: 'flex', gap: '12px' }}>
+                      <span><strong>After 1 hour :</strong></span>
+                      <strong style={{ color: metrics.abnormal.vitality ? '#b91c1c' : '#0f172a' }}>{formatCleanDecimal(metrics.vitality1stNum, 1)} %</strong>
+                      <span style={{ color: '#334155', fontWeight: 600 }}>{metrics.vitality1stMillion}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ flex: 1.25, minWidth: 0 }} dangerouslySetInnerHTML={{ __html: vitalityCurveSvg }} />
+                      <div style={{ flex: 0.9, minWidth: 0 }} dangerouslySetInnerHTML={{ __html: vitalityOvumSvg }} />
+                    </div>
+                  </div>
+
+                  <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
+                    page 1 from 2
+                  </div>
                 </div>
-                <div style={{ color: 'var(--accent-cyan)' }}>
-                  Total Motility (PR+NP): <strong>{data.totalMotility}%</strong>
+              )}
+
+              {/* LIVE PAPER PREVIEW — PAGE 2 */}
+              {(previewPageMode === 'BOTH' || previewPageMode === 'P2') && (
+                <div style={{
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '6px',
+                  padding: '12px 14px',
+                  boxShadow: '0 2px 8px rgba(15,23,42,0.08)',
+                  fontSize: '10px',
+                  lineHeight: 1.45,
+                }}>
+                  {previewSectionHead('Sperm Motility')}
+                  <div style={{ marginBottom: '6px', display: 'inline-flex', alignItems: 'center', gap: '4px', borderBottom: '1px solid #0f766e', paddingRight: '8px', fontSize: '9.5px', fontWeight: 800 }}>
+                    <span style={{ color: '#0f766e' }}>&#9656;</span>
+                    <span>First hour profile</span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                    <div style={{ flex: 1.35, minWidth: 0, fontSize: '9px' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                        <tbody>
+                          <tr>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade A (Rapid, straight line)</td>
+                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeANum, 1)} %</td>
+                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeAMillion}</td>
+                          </tr>
+                          <tr>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade B (Slower, lateral)</td>
+                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeBNum, 1)} %</td>
+                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeBMillion}</td>
+                          </tr>
+                          <tr>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade C (No forward prog.)</td>
+                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeCNum, 1)} %</td>
+                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeCMillion}</td>
+                          </tr>
+                          <tr>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade D (No movement)</td>
+                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeDNum, 1)} %</td>
+                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeDMillion}</td>
+                          </tr>
+                          <tr>
+                            <td style={{ padding: '2px 0', fontWeight: 800 }}>Grade A+B</td>
+                            <td style={{ padding: '2px 3px', fontWeight: 800 }}>:</td>
+                            <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 800, color: metrics.abnormal.gradeAB ? '#b91c1c' : '#0f172a', whiteSpace: 'nowrap' }}>
+                              {formatCleanDecimal(metrics.gradeABNum, 1)} %
+                            </td>
+                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', fontWeight: 700, whiteSpace: 'nowrap' }}>{metrics.gradeABMillion}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      <div style={{ margin: '5px 0 4px', fontSize: '8.5px', fontWeight: 800, fontStyle: 'italic', color: '#1e293b' }}>
+                        Normal: Grade A &gt; 25%, or Grade (A+B) &gt; 50%
+                      </div>
+
+                      <div style={{ fontSize: '9px', display: 'flex', gap: '8px', alignItems: 'baseline' }}>
+                        <strong style={{ textDecoration: 'underline' }}>Dead forms in first hour:</strong>
+                        <strong style={{ color: metrics.abnormal.deadForms ? '#b91c1c' : '#0f172a' }}>{formatCleanDecimal(metrics.deadFormsNum, 1)} %</strong>
+                        <span style={{ color: '#334155' }}>{metrics.deadFormsMillion}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ flex: 0.95, minWidth: 0 }} dangerouslySetInnerHTML={{ __html: motilityBarSvg }} />
+                  </div>
+
+                  {/* Comment Preview */}
+                  <div style={{ marginTop: '10px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 900, fontStyle: 'italic', textDecoration: 'underline', marginBottom: '3px' }}>
+                      Comment:
+                    </div>
+                    <div style={{ paddingLeft: '14px', fontSize: '9.5px', lineHeight: 1.55 }}>
+                      <div>Normal sperm <strong>{formatCleanDecimal(metrics.normalFormsNum, 1)} %</strong></div>
+                      <div>Abnormal sperm <strong>{formatCleanDecimal(metrics.abnormalFormsNum, 1)} %</strong></div>
+                      {data.pathologistNotes.trim() && (
+                        <div style={{ marginTop: '3px', color: '#334155', whiteSpace: 'pre-wrap' }}>{data.pathologistNotes.trim()}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
+                    page 2 from 2
+                  </div>
                 </div>
-                <div>Vitality (Viability): <strong>{data.vitalityViability}% Live</strong></div>
-              </div>
-
-              <div style={{ background: 'var(--bg-card)', padding: '10px', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
-                <strong style={{ color: 'var(--accent-cyan)', display: 'block', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px', marginBottom: '6px' }}>
-                  4. MORPHOLOGY (KRUGER)
-                </strong>
-                <div>Normal Forms: <strong style={{ color: '#10b981' }}>{data.normalForms}%</strong></div>
-                <div>Abnormal Forms: <strong style={{ color: '#ef4444' }}>{data.abnormalForms}%</strong></div>
-                <div>Head Defects: {data.headDefects}%</div>
-                <div>Neck Defects: {data.neckDefects}%</div>
-                <div>Tail Defects: {data.tailDefects}%</div>
-              </div>
-
-              <div style={{ background: 'rgba(6, 182, 212, 0.1)', padding: '10px', borderRadius: '6px', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block' }}>IMPRESSION:</span>
-                <strong style={{ color: 'var(--accent-cyan)', fontSize: '12px' }}>
-                  {data.clinicalImpression}
-                </strong>
-              </div>
+              )}
 
             </div>
 
-            {/* Bottom Actions inside preview */}
-            <div style={{ padding: '10px 14px', borderTop: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
+            <div style={{ padding: '10px 12px', borderTop: '1px solid var(--border-color)', background: 'var(--bg-card)' }}>
               <button
                 type="button"
                 onClick={handleSaveAndApply}
                 className="btn-cyan-primary"
-                style={{ width: '100%', height: '36px', fontSize: '12.5px', fontWeight: 800, borderRadius: '8px' }}
+                style={{ width: '100%', height: '35px', fontSize: '12.5px', fontWeight: 800, borderRadius: '8px' }}
               >
                 <Check size={15} />
-                <span>Apply & Save Result Now</span>
+                <span>Apply &amp; Save 2-Page Report Now</span>
               </button>
             </div>
           </div>
@@ -1643,47 +1670,47 @@ export default function SemenFormModal({
 
         {/* BOTTOM STATUS BAR */}
         <div style={{
-          padding: '8px 18px',
+          padding: '7px 16px',
           background: 'var(--bg-card)',
           borderTop: '1px solid var(--border-color)',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          fontSize: '11.5px',
-          color: 'var(--text-muted)'
+          fontSize: '11px',
+          color: 'var(--text-muted)',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-            <span>WHO Guidelines (5th/6th Eds): Macroscopic, Count, Motility, Vitality, Kruger Morphology.</span>
+            <span>S.F.A 2-Page Clinical Report • Reactive Vitality Curve, Fertilization Visual &amp; Motility Bar Chart • Auto Grade D Balance</span>
           </div>
 
           <div style={{ display: 'flex', gap: '8px' }}>
-            {activeTab !== 'PHYSICAL' && (
+            {activeTab !== 'ALL' && activeTab !== 'PHYSICAL' && (
               <button
                 type="button"
                 onClick={() => {
-                  if (activeTab === 'MORPHOLOGY') setActiveTab('MOTILITY');
-                  else if (activeTab === 'MOTILITY') setActiveTab('COUNT');
+                  if (activeTab === 'MOTILITY') setActiveTab('VITALITY');
+                  else if (activeTab === 'VITALITY') setActiveTab('COUNT');
                   else if (activeTab === 'COUNT') setActiveTab('PHYSICAL');
                 }}
                 className="btn-secondary"
-                style={{ padding: '4px 10px', fontSize: '11px' }}
+                style={{ padding: '3px 10px', fontSize: '11px' }}
               >
                 <ChevronLeft size={13} />
                 <span>Previous</span>
               </button>
             )}
 
-            {activeTab !== 'MORPHOLOGY' && (
+            {activeTab !== 'ALL' && activeTab !== 'MOTILITY' && (
               <button
                 type="button"
                 onClick={() => {
                   if (activeTab === 'PHYSICAL') setActiveTab('COUNT');
-                  else if (activeTab === 'COUNT') setActiveTab('MOTILITY');
-                  else if (activeTab === 'MOTILITY') setActiveTab('MORPHOLOGY');
+                  else if (activeTab === 'COUNT') setActiveTab('VITALITY');
+                  else if (activeTab === 'VITALITY') setActiveTab('MOTILITY');
                 }}
                 className="btn-secondary"
-                style={{ padding: '4px 10px', fontSize: '11px', color: 'var(--accent-cyan)' }}
+                style={{ padding: '3px 10px', fontSize: '11px', color: 'var(--accent-cyan)' }}
               >
                 <span>Next</span>
                 <ChevronRight size={13} />
@@ -1691,7 +1718,6 @@ export default function SemenFormModal({
             )}
           </div>
         </div>
-
       </div>
     </div>
   );

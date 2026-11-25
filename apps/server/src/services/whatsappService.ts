@@ -1,5 +1,8 @@
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
+  fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   WASocket,
   proto,
@@ -81,6 +84,39 @@ export function cleanDisplayPhone(phone: string): string {
   return clean;
 }
 
+const MAX_SENT_CACHE = 500;
+const SENT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+class SimpleRetryCache {
+  private store = new Map<string, { value: any; expiresAt: number }>();
+
+  get<T>(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value as T;
+  }
+
+  set<T>(key: string, value: T): void {
+    if (this.store.size >= 1000 && !this.store.has(key)) {
+      const oldest = this.store.keys().next().value;
+      if (oldest !== undefined) this.store.delete(oldest);
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + 60 * 60 * 1000 });
+  }
+
+  del(key: string): void {
+    this.store.delete(key);
+  }
+
+  flushAll(): void {
+    this.store.clear();
+  }
+}
+
 class WhatsAppService {
   private sock: WASocket | null = null;
   private status: WhatsAppConnectionStatus = 'DISCONNECTED';
@@ -90,9 +126,67 @@ class WhatsAppService {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts: number = 0;
   private hasCheckedSession: boolean = false;
+  private msgRetryCounterCache = new SimpleRetryCache();
+  private sentMessagesByComposite = new Map<string, { message: proto.IMessage; storedAt: number }>();
+  private sentMessagesById = new Map<string, { message: proto.IMessage; storedAt: number }>();
+
+  private rememberSentMessage(key: proto.IMessageKey | null | undefined, message: proto.IMessage | null | undefined) {
+    const id = key?.id ? String(key.id).trim() : '';
+    if (!id || !message) return;
+    const entry = { message, storedAt: Date.now() };
+    if (this.sentMessagesById.size >= MAX_SENT_CACHE && !this.sentMessagesById.has(id)) {
+      const oldest = this.sentMessagesById.keys().next().value;
+      if (oldest !== undefined) this.sentMessagesById.delete(oldest);
+    }
+    this.sentMessagesById.set(id, entry);
+    const jid = key?.remoteJid ? String(key.remoteJid).trim() : '';
+    if (jid) {
+      const comp = `${jid}::${id}`;
+      if (this.sentMessagesByComposite.size >= MAX_SENT_CACHE && !this.sentMessagesByComposite.has(comp)) {
+        const oldest = this.sentMessagesByComposite.keys().next().value;
+        if (oldest !== undefined) this.sentMessagesByComposite.delete(oldest);
+      }
+      this.sentMessagesByComposite.set(comp, entry);
+    }
+  }
+
+  private getCachedMessage(key: proto.IMessageKey | undefined): proto.IMessage | undefined {
+    const id = key?.id ? String(key.id).trim() : '';
+    if (!id) return undefined;
+    const now = Date.now();
+    const jid = key?.remoteJid ? String(key.remoteJid).trim() : '';
+    if (jid) {
+      const comp = `${jid}::${id}`;
+      const hit = this.sentMessagesByComposite.get(comp);
+      if (hit) {
+        if (now - hit.storedAt <= SENT_CACHE_TTL_MS) return hit.message;
+        this.sentMessagesByComposite.delete(comp);
+      }
+    }
+    const idHit = this.sentMessagesById.get(id);
+    if (idHit) {
+      if (now - idHit.storedAt <= SENT_CACHE_TTL_MS) return idHit.message;
+      this.sentMessagesById.delete(id);
+    }
+    return undefined;
+  }
 
   constructor() {
     // Heavy Baileys socket initialization deferred to background after UI is ready or on-demand
+  }
+
+  private hasRegisteredCredentials(): boolean {
+    try {
+      const authDir = getWhatsAppAuthDir();
+      const credsPath = path.join(authDir, 'creds.json');
+      if (!fs.existsSync(credsPath)) return false;
+      const raw = fs.readFileSync(credsPath, 'utf8');
+      if (!raw || !raw.trim()) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed?.me?.id || parsed?.registered === true);
+    } catch {
+      return false;
+    }
   }
 
   public checkExistingSession() {
@@ -101,9 +195,7 @@ class WhatsAppService {
     const isBench = process.env.LABRYO_STARTUP_BENCHMARK === '1' || process.env.DEBUG_STARTUP_BENCHMARK === '1';
     const t0 = isBench ? process.hrtime.bigint() : 0n;
     try {
-      const authDir = getWhatsAppAuthDir();
-      const credsPath = path.join(authDir, 'creds.json');
-      if (fs.existsSync(credsPath)) {
+      if (this.hasRegisteredCredentials()) {
         console.log('[WhatsAppService] Existing session detected, auto-initiating socket...');
         this.initSocket().then(() => {
           if (isBench) {
@@ -142,22 +234,49 @@ class WhatsAppService {
     try {
       const authDir = getWhatsAppAuthDir();
       const { state, saveCreds } = await useMultiFileAuthState(authDir);
+      const logger = pino({ level: 'silent' });
+
+      let waVersion: [number, number, number] | undefined;
+      try {
+        const fetched = await Promise.race([
+          fetchLatestBaileysVersion(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ]);
+        if (fetched && Array.isArray(fetched.version) && fetched.version.length === 3) {
+          waVersion = fetched.version as [number, number, number];
+        }
+      } catch {}
 
       const socketConfig: any = {
-        auth: state,
+        ...(waVersion ? { version: waVersion } : {}),
+        auth: {
+          creds: state.creds,
+          keys: makeCacheableSignalKeyStore(state.keys, logger),
+        },
         printQRInTerminal: false,
-        logger: pino({ level: 'silent' }),
-        browser: ['Labryo Clinical LIS', 'Desktop', '1.0.0'],
+        logger,
+        browser: typeof Browsers?.appropriate === 'function' ? Browsers.appropriate('Desktop') : ['Labryo Clinical LIS', 'Desktop', '1.0.0'],
         syncFullHistory: false,
         connectTimeoutMs: 30000,
         keepAliveIntervalMs: 25000,
         defaultQueryTimeoutMs: 40000,
+        msgRetryCounterCache: this.msgRetryCounterCache,
+        getMessage: async (key: proto.IMessageKey) => this.getCachedMessage(key),
       };
 
       const sock = makeWASocket(socketConfig);
       this.sock = sock;
 
       sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('messages.upsert', (upsert) => {
+        try {
+          for (const msg of upsert?.messages || []) {
+            if (msg?.key?.fromMe && msg?.message) {
+              this.rememberSentMessage(msg.key, msg.message);
+            }
+          }
+        } catch {}
+      });
 
       sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
@@ -200,10 +319,10 @@ class WhatsAppService {
           if (isLoggedOut) {
             this.reconnectAttempts = 0;
             await this.logout();
-          } else {
+          } else if (this.hasRegisteredCredentials() && (this.reconnectAttempts || 0) < 8) {
             this.status = 'DISCONNECTED';
             this.sock = null;
-            const delay = Math.min(30000, 4000 * Math.pow(1.5, this.reconnectAttempts || 0));
+            const delay = Math.min(60000, 4000 * Math.pow(1.8, this.reconnectAttempts || 0));
             this.reconnectAttempts = (this.reconnectAttempts || 0) + 1;
             this.reconnectTimer = setTimeout(() => {
               console.log(`[WhatsAppService] Attempting reconnection (delay: ${Math.round(delay)}ms, attempt: ${this.reconnectAttempts})...`);
@@ -211,6 +330,10 @@ class WhatsAppService {
                 console.error('[WhatsAppService] Reconnect error:', e?.message);
               });
             }, delay);
+          } else {
+            this.status = 'DISCONNECTED';
+            this.sock = null;
+            this.qrDataUrl = null;
           }
         }
       });
@@ -288,6 +411,9 @@ class WhatsAppService {
     }
 
     const res = await this.sock.sendMessage(jid, { text });
+    if (res?.key && res?.message) {
+      this.rememberSentMessage(res.key, res.message);
+    }
     return {
       success: true,
       messageId: res?.key?.id || undefined,
@@ -333,6 +459,10 @@ class WhatsAppService {
       });
     } else {
       throw new Error(`نوع الوسائط غير مدعوم: ${params.type}`);
+    }
+
+    if (res?.key && res?.message) {
+      this.rememberSentMessage(res.key, res.message);
     }
 
     return {

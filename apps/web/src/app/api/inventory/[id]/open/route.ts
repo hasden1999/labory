@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server';
-import { openInventoryVial } from '../../../../../lib/serverStore';
+import { isSqlitePrimaryEnabled, openInventoryVialSql } from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(_request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
-    const updated = openInventoryVial(params.id);
+    const updated = await withAuditActor(request, () => openInventoryVialSql(params.id));
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'UPDATE', params.id);
+    }
     return NextResponse.json(updated);
   } catch (err: any) {
     return NextResponse.json(

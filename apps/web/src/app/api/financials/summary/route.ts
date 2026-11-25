@@ -1,9 +1,16 @@
 ﻿import { NextResponse } from 'next/server';
-import { getFinancialSummary } from '../../../../lib/serverStore';
+import { getFinancialSummarySql } from '../../../../lib/repos';
 
-export async function GET() {
+export const dynamic = 'force-dynamic';
+
+export async function GET(request: Request) {
   try {
-    const summary = getFinancialSummary();
+    const { searchParams } = new URL(request.url);
+    const rawTimeframe = (searchParams.get('timeframe') || 'all').toLowerCase();
+    const timeframe = (['today', 'week', 'month', 'year', 'all'].includes(rawTimeframe)
+      ? rawTimeframe
+      : 'all') as 'today' | 'week' | 'month' | 'year' | 'all';
+    const summary = await getFinancialSummarySql(timeframe);
     return NextResponse.json(summary);
   } catch (err: any) {
     return NextResponse.json(

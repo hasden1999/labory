@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -11,13 +11,47 @@ import {
   Sun,
   Cpu,
   Wallet,
-  ShieldCheck,
+  Headphones,
+  X,
 } from 'lucide-react';
 import { useTheme } from '../../../components/ThemeContext';
+import RemoteSupportModal from '../../../components/common/RemoteSupportModal';
 
 export default function ReceptionSidebar() {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
+  const [showSupportModal, setShowSupportModal] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const onToggle = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (typeof detail?.open === 'boolean') {
+        setMobileOpen(detail.open);
+      } else {
+        setMobileOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('labryo:toggle-mobile-nav', onToggle);
+    return () => window.removeEventListener('labryo:toggle-mobile-nav', onToggle);
+  }, []);
+
+  // Close drawer cleanly on route change or Escape key
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen]);
 
   const navItems = [
     { href: '/', label: 'الشاشة الرئيسية', icon: FlaskConical, matchPaths: ['/'] },
@@ -30,81 +64,103 @@ export default function ReceptionSidebar() {
   const isDark = theme === 'dark';
 
   return (
-    <aside
-      dir="rtl"
-      style={{
-        width: '190px',
-        minWidth: '190px',
-        maxWidth: '190px',
-        height: '100vh',
-        backgroundColor: 'var(--bg-card)',
-        borderLeft: '1px solid var(--border-color)',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        flexShrink: 0,
-        userSelect: 'none',
-        zIndex: 20,
-        boxSizing: 'border-box',
-        transition: 'background-color 0.15s ease, border-color 0.15s ease',
-      }}
-    >
-      {/* 1. Top Brand Logo & Subtitle */}
-      <div>
+    <>
+      {mobileOpen && (
         <div
-          style={{
-            padding: '16px 14px 12px 14px',
-            borderBottom: '1px solid var(--border-subtle)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-          }}
-        >
+          className="reception-drawer-backdrop"
+          onClick={() => setMobileOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        ref={sidebarRef}
+        dir="rtl"
+        aria-label="القائمة الرئيسية"
+        className={`reception-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}
+        style={{
+          width: '190px',
+          minWidth: '190px',
+          maxWidth: '190px',
+          height: '100%',
+          backgroundColor: 'var(--bg-card)',
+          borderLeft: '1px solid var(--border-color)',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          flexShrink: 0,
+          userSelect: 'none',
+          zIndex: 20,
+          boxSizing: 'border-box',
+          transition: 'background-color 0.15s ease, border-color 0.15s ease',
+        }}
+      >
+        {/* 1. Top Brand Logo & Subtitle */}
+        <div>
           <div
             style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '9px',
-              background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
+              padding: '16px 14px 12px 14px',
+              borderBottom: '1px solid var(--border-subtle)',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              color: '#ffffff',
-              boxShadow: '0 2px 6px rgba(15, 118, 110, 0.25)',
-              flexShrink: 0,
+              justifyContent: 'space-between',
+              gap: '10px',
             }}
           >
-            <FlaskConical size={20} />
-          </div>
-          <div style={{ overflow: 'hidden' }}>
-            <h1
-              style={{
-                margin: 0,
-                fontSize: '15px',
-                fontWeight: 900,
-                color: 'var(--text-main)',
-                lineHeight: 1.1,
-                letterSpacing: '-0.2px',
-              }}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <div
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '9px',
+                  background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#ffffff',
+                  boxShadow: '0 2px 6px rgba(15, 118, 110, 0.25)',
+                  flexShrink: 0,
+                }}
+              >
+                <FlaskConical size={20} />
+              </div>
+              <div style={{ overflow: 'hidden' }}>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: '15px',
+                    fontWeight: 900,
+                    color: 'var(--text-main)',
+                    lineHeight: 1.1,
+                    letterSpacing: '-0.2px',
+                  }}
+                >
+                  Labryo
+                </h1>
+                <span
+                  style={{
+                    fontSize: '9.5px',
+                    color: 'var(--text-muted)',
+                    fontWeight: 600,
+                    display: 'block',
+                    marginTop: '2px',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  نظام إدارة المختبرات الطبية
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileOpen(false)}
+              className="reception-drawer-close"
+              aria-label="إغلاق القائمة"
             >
-              Labryo
-            </h1>
-            <span
-              style={{
-                fontSize: '9.5px',
-                color: 'var(--text-muted)',
-                fontWeight: 600,
-                display: 'block',
-                marginTop: '2px',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              نظام إدارة المختبرات الطبية
-            </span>
+              <X size={18} />
+            </button>
           </div>
-        </div>
 
         {/* 2. Navigation Items List */}
         <nav
@@ -166,6 +222,45 @@ export default function ReceptionSidebar() {
           gap: '10px',
         }}
       >
+        {/* Remote Support Button */}
+        <button
+          type="button"
+          onClick={() => setShowSupportModal(true)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '7px 10px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-color)',
+            backgroundColor: 'var(--bg-input)',
+            color: 'var(--text-main)',
+            cursor: 'pointer',
+            fontSize: '11.5px',
+            fontWeight: 700,
+            transition: 'all 0.15s ease',
+          }}
+          title="طلب المساعدة والدعم الفني المباشر"
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Headphones size={14} color="#0f766e" />
+            <span>الدعم الفني</span>
+          </span>
+          <span
+            style={{
+              fontSize: '10px',
+              padding: '1px 5px',
+              borderRadius: '4px',
+              backgroundColor: 'rgba(15, 118, 110, 0.12)',
+              color: '#0f766e',
+              fontWeight: 800,
+            }}
+          >
+            مباشر
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={toggleTheme}
@@ -248,6 +343,10 @@ export default function ReceptionSidebar() {
           />
         </div>
       </div>
+
+      {/* Remote Support Modal */}
+      <RemoteSupportModal isOpen={showSupportModal} onClose={() => setShowSupportModal(false)} />
     </aside>
+    </>
   );
 }

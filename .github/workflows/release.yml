@@ -45,8 +45,20 @@ jobs:
       - name: Install Monorepo Dependencies
         run: npm ci
 
-      - name: Generate Prisma Client
-        run: npx prisma generate --schema=apps/server/prisma/schema.prisma
+      - name: Generate Prisma Clients (Server & Web)
+        shell: bash
+        run: |
+          npx prisma generate --schema=apps/server/prisma/schema.prisma
+          npx prisma generate --schema=apps/web/prisma/schema.prisma
+
+      - name: Verify Quality & Security Gates
+        shell: bash
+        run: |
+          npm run typecheck
+          npm run lint:boundaries
+          npm run test:domain
+          npm run test:unit
+          npm run test:security
 
       - name: Build Next.js Web Standalone Engine
         run: npm run build:web

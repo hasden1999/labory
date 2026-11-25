@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ShieldCheck, FileText, Printer, Building2, Clock, Calendar, AlertTriangle, User, Share2, ExternalLink, Check } from 'lucide-react';
 import Link from 'next/link';
-import { toEnglishDigits, formatEnglishDate, formatEnglishTime } from '../../../lib/formatters';
+import { toEnglishDigits, formatEnglishDate, formatEnglishTime, formatTestDisplayName } from '../../../lib/formatters';
 
 export default function VerifyPage({ params }: { params: { id: string } }) {
   const [sample, setSample] = useState<any | null>(null);
@@ -139,7 +139,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
           <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
             {(sample.tests || []).map((t: any, idx: number) => (
               <div key={idx} className="flex justify-between items-center p-2 rounded-xl bg-slate-800/40 border border-slate-800 text-xs">
-                <span className="font-bold text-slate-200 truncate">{t.test?.name || t.testCode || 'Test'}</span>
+                <span className="font-bold text-slate-200 truncate">{formatTestDisplayName(t.test?.name, t.testCode) || t.testCode || 'Test'}</span>
                 <span className="text-[11px] font-bold text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-900/50">
                   {t.status || 'COMPLETED'}
                 </span>

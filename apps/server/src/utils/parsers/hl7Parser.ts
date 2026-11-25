@@ -20,11 +20,29 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
 
   let sampleNumber: number | undefined = undefined;
   let sampleBarcode: string | undefined = undefined;
+  let pidSampleCandidate: string | undefined = undefined;
   let patientName: string | undefined = undefined;
   let patientId: string | undefined = undefined;
   let messageType = 'ORU^R01';
   const items: ParsedItem[] = [];
   const histograms: { wbc?: number[]; rbc?: number[]; plt?: number[] } = {};
+
+  const CODE_ALIAS_MAP: Record<string, string> = {
+    'LYMPH#': 'LYM#',
+    'LYMPH%': 'LYM%',
+    'GRAN#': 'GRAN#',
+    'GRAN%': 'GRAN%',
+    'MID#': 'MID#',
+    'MID%': 'MID%',
+    'NEUT#': 'NEU#',
+    'NEUT%': 'NEU%',
+    'MONO#': 'MON#',
+    'MONO%': 'MON%',
+    'BASO#': 'BAS#',
+    'BASO%': 'BAS%',
+  };
+  const CLINICAL_NUMERIC_CBC_IS_RE =
+    /^(WBC|RBC|HGB|HB|HCT|PCV|MCV|MCH|MCHC|PLT|LYM%|LYM#|MID%|MID#|GRAN%|GRAN#|GRA%|GRA#|MXD%|MXD#|NEU%|NEU#|MON%|MON#|EOS%|EOS#|BAS%|BAS#|RDW-CV|RDW-SD|RDW|MPV|PDW|PDW-CV|PDW-SD|PCT|P-LCR|P-LCC)$/;
 
   for (const line of lines) {
     if (!line.includes('|')) continue;
@@ -40,6 +58,10 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
       }
       case 'PID': {
         if (fields.length > 3 && fields[3]) patientId = fields[3].trim();
+        const rawPidSample = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
+        if (rawPidSample && !pidSampleCandidate) {
+          pidSampleCandidate = rawPidSample;
+        }
         if (fields.length > 5 && fields[5]) {
           const parts = fields[5].split('^').filter(Boolean);
           patientName = parts.join(' ').trim();
@@ -76,6 +98,8 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
 
         // Check for histogram curves (text or Mindray ED Base64 binary)
         const upperCode = testCode.toUpperCase().trim();
+        const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
+
         if (upperCode.includes('HISTOGRAM.BINARY') && value) {
           try {
             const b64Part = value.includes('^') ? (value.split('^').pop() || '') : value;
@@ -101,8 +125,14 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
           continue;
         }
 
+        const isDymindNumericIsResult =
+          valueType === 'IS' &&
+          /^[<>]?\s*\d+(?:\.\d+)?$/.test(value) &&
+          CLINICAL_NUMERIC_CBC_IS_RE.test(normalizedCode) &&
+          !/^(0800|0100|120|150|151)/.test(rawCodePart);
+
         if (
-          valueType === 'IS' ||
+          (valueType === 'IS' && !isDymindNumericIsResult) ||
           valueType === 'ED' ||
           upperCode.includes('HISTOGRAM') ||
           upperCode.includes('SCATTERGRAM') ||
@@ -120,22 +150,6 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         ) {
           continue;
         }
-
-        const CODE_ALIAS_MAP: Record<string, string> = {
-          'LYMPH#': 'LYM#',
-          'LYMPH%': 'LYM%',
-          'GRAN#': 'GRAN#',
-          'GRAN%': 'GRAN%',
-          'MID#': 'MID#',
-          'MID%': 'MID%',
-          'NEUT#': 'NEU#',
-          'NEUT%': 'NEU%',
-          'MONO#': 'MON#',
-          'MONO%': 'MON%',
-          'BASO#': 'BAS#',
-          'BASO%': 'BAS%',
-        };
-        const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
 
         if (normalizedCode && value) {
           const cleanFlag = flag.toUpperCase();
@@ -155,6 +169,12 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         break;
       }
     }
+  }
+
+  if (!sampleBarcode && pidSampleCandidate) {
+    sampleBarcode = pidSampleCandidate;
+    const num = pidSampleCandidate.match(/\d+/);
+    if (num) sampleNumber = parseInt(num[0], 10);
   }
 
   return {

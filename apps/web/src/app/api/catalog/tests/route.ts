@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../lib/serverStore';
+import { listCatalogTestsSql } from '../../../../lib/repos';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const store = getStore();
-  return NextResponse.json(store.tests);
+  const tests = await listCatalogTestsSql();
+  return NextResponse.json(tests);
 }

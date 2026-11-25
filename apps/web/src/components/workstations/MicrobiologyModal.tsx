@@ -71,7 +71,7 @@ export const DEFAULT_MICROBIOLOGY_DATA: MicrobiologyData = {
     zoneMm: undefined,
     interpretation: '-'
   })),
-  notes: 'Isolate sensitive to Carbapenems, Nitrofurantoin, and Aminoglycosides.'
+  notes: ''
 };
 
 export const SPECIMEN_PILLS = [
@@ -276,7 +276,7 @@ export default function MicrobiologyModal({
           zoneMm: undefined,
           interpretation: '-'
         })),
-        notes: 'Negative aerobic culture. No significant bacteriuria detected.'
+        notes: ''
       });
       toast.success('تم تطبيق نتيجة زراعة سالبة / عقيمة (Sterile / No Growth)');
     } else if (presetName === 'ECOLI') {
@@ -306,7 +306,7 @@ export default function MicrobiologyModal({
           interpretation: list[a.antibiotic]?.interp || '-',
           zoneMm: list[a.antibiotic]?.zone,
         })),
-        notes: 'Multidrug-resistant ESBL strain isolated. Sensitive to Carbapenems, Nitrofurantoin, and Aminoglycosides.'
+        notes: ''
       }));
       toast.success('تم تطبيق نموذج عزل بكتيريا القولون (ESBL E. coli)');
     } else if (presetName === 'MRSA') {
@@ -333,7 +333,7 @@ export default function MicrobiologyModal({
           interpretation: list[a.antibiotic]?.interp || '-',
           zoneMm: list[a.antibiotic]?.zone,
         })),
-        notes: 'Methicillin-Resistant Staphylococcus aureus (MRSA) confirmed. Sensitive to Glycopeptides (Vancomycin) and Linezolid.'
+        notes: ''
       }));
       toast.success('تم تطبيق نموذج عزل المكورات العنقودية (MRSA)');
     } else if (presetName === 'PSEUDOMONAS') {
@@ -361,7 +361,7 @@ export default function MicrobiologyModal({
           interpretation: list[a.antibiotic]?.interp || '-',
           zoneMm: list[a.antibiotic]?.zone,
         })),
-        notes: 'Pseudomonas aeruginosa isolated with typical pigment and odor. Antipseudomonal sensitivity tested.'
+        notes: ''
       }));
       toast.success('تم تطبيق نموذج عزل الزائفة الزنجارية (Pseudomonas)');
     }

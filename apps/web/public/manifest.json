@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "Labryo Clinical LIMS - نظام إدارة المختبرات الطبية",
   "short_name": "Labryo LIMS",
   "description": "نظام إدارة المختبرات الطبية والتحاليل السريرية السحابي والمحلي",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0f172a",
@@ -11,10 +13,22 @@
   "lang": "ar",
   "icons": [
     {
-      "src": "/logo.png",
-      "sizes": "192x192 512x512",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

@@ -43,7 +43,8 @@ async function runAcceptanceSuite() {
   // 2. catalog_reference_coverage
   // -----------------------------------------------------------------
   console.log('▶ [2/9] Testing catalog_reference_coverage...');
-  assert.ok(INITIAL_TESTS_CATALOG.length >= 1390, `Catalog must contain all tests (found: ${INITIAL_TESTS_CATALOG.length})`);
+  // Consolidated 26 duplicate/stub entries (1,393 -> 1,367) + added PREG-QUAL, CRP-LATEX, RF-LATEX, ASO-LATEX (1,371 unique tests)
+  assert.ok(INITIAL_TESTS_CATALOG.length >= 1370, `Catalog must contain all tests (found: ${INITIAL_TESTS_CATALOG.length})`);
   const rawNormalCount = INITIAL_TESTS_CATALOG.filter(t => t.normalRange === 'Normal').length;
   assert.strictEqual(rawNormalCount, 0, `normalRange === 'Normal' must be 0 (found: ${rawNormalCount})`);
 
@@ -193,6 +194,7 @@ DIFFERENTIAL: Neut: 65 % | Lymph: 25 % | Mono: 6 % | Eos: 3 % | Baso: 1 %`;
   console.log('\n====================================================');
   console.log(`🎉 ALL ${passed}/9 ACCEPTANCE CRITERIA PASSED 100%!`);
   console.log('====================================================');
+  process.exit(0);
 }
 
 runAcceptanceSuite().catch((err) => {

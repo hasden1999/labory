@@ -6,7 +6,9 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   try {
     const status = getServerStatus();
-    const url = status.lanUrl;
+    const useIp = req.nextUrl?.searchParams?.get('mode') === 'ip';
+    // Prefer hostUrl (http://<COMPUTER-NAME>:8080) on Windows LANs so daily DHCP IP changes don't break shortcuts
+    const url = !useIp && status.hostUrl ? status.hostUrl : status.lanUrl;
     const content = `[InternetShortcut]\r\nURL=${url}\r\nIconIndex=0\r\n`;
 
     return new Response(content, {

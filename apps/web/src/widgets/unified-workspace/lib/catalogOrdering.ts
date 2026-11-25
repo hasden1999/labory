@@ -44,6 +44,7 @@ export const RECEPTION_CATEGORIES = [
   { id: 'BIOCHEMISTRY', label: 'Biochemistry' },
   { id: 'HEMATOLOGY', label: 'Hematology' },
   { id: 'HORMONES', label: 'Hormones' },
+  { id: 'SEROLOGY', label: 'Serology' },
   { id: 'VIROLOGY', label: 'Virology' },
   { id: 'IMMUNOLOGY', label: 'Immunology' },
   { id: 'URINE_STOOL', label: 'GUE & GSE' },
@@ -105,6 +106,14 @@ const NORMALIZE_CATEGORY_CACHE = new Map<string, string>();
 const MAX_NORMALIZE_CATEGORY_CACHE_SIZE = 500;
 
 function normalizeCategoryUncached(c: string): string {
+  // 0. Dedicated Serology (الفحوصات السيرولوجية)
+  if (
+    c.includes('سيرولوج') ||
+    c.includes('serology')
+  ) {
+    return 'SEROLOGY';
+  }
+
   // 1. Virology & Infectious Disease
   if (
     c.includes('فايروس') ||
@@ -262,13 +271,74 @@ export function normalizeCategory(categoryName?: string): string {
   return result;
 }
 
+const SEROLOGY_EXACT_CODES = new Set([
+  'HBSAG', 'HBSAB', 'ANTI-HBS', 'HBCAB-T', 'ANTI-HBC-TOT', 'HBCAB-M', 'ANTI-HBC-IGM',
+  'HBEAG', 'HBEAB', 'ANTI-HBE', 'HCV', 'HCVAB', 'HCVAG', 'HDVAB',
+  'HAVIGM', 'HAV-IGM', 'HAVIGG', 'HAV-IGG', 'HEVIGM', 'HEV-IGM', 'HEVIGG',
+  'HIV', 'HIV-AB', 'HIV-CONF', 'HTLV',
+  'VDRL', 'RPR', 'TPHA', 'FTA-ABS', 'TPPA', 'SYPH-EIA',
+  'ROSE', 'ROSE-BENGAL', 'BRUC-ROSE', 'WRIGHT', 'BRUC-STA', 'BRUC-2ME', 'BRUC-COOMBS', 'BRUC-IGM',
+  'WIDAL', 'TYPHI-IGM', 'TYPH-RAPID', 'TUBEX',
+  'HPYLORI-AB', 'HP-IGG', 'HP-IGM', 'HP-AG', 'HPYLORI-STOOL', 'H-PYLORI-AB', 'H-PYLORI-AG',
+  'TORCH', 'TOXIGG', 'TOXIGM', 'TOX-AVID', 'TOXO-G', 'TOXO-M', 'TOXO-IGG', 'TOXO-IGM',
+  'RUBIGG', 'RUBIGM', 'RUB-AVID', 'RUB-G', 'RUB-M', 'RUBELLA-IGG', 'RUBELLA-IGM',
+  'CMVIGG', 'CMVIGM', 'CMV-AVID', 'CMV-G', 'CMV-M',
+  'HSV1-IGG', 'HSV2-IGG', 'HSV-IGM', 'HSV-G', 'HSV-M',
+  'EBV-VCAG', 'EBV-VCAM', 'EBV-EBNA', 'EBV-EA', 'EBV-VCA', 'EBV-VCA-M', 'MONO',
+  'VZV-IGG', 'VZV-IGM', 'MEAS-G', 'MEAS-M', 'MUMPS-G', 'MUMPS-M', 'POLIO',
+  'INFL-AG', 'COVID-AG', 'COVID-IGG', 'COVID-IGM', 'ROTA',
+  'DENGUE', 'DENGUE-NS1', 'DENGUE-IGM', 'WNV', 'RABIES', 'PARVO-B19-G', 'PARVO-B19-M',
+  'CRP', 'CRP-Q', 'RF', 'ASO', 'ASOT', 'ADNASEB',
+  'WEIL', 'RICKETT', 'QFEVER', 'LEPTO', 'BORREL', 'TULAR',
+  'CHLAM-AG', 'CHLAM-IGG', 'CHLAM-IGM', 'CPN', 'MYCO-PN', 'MYCO-PN-G', 'MYCO-PN-M',
+  'LEGION-AG', 'PNEUMO-AG', 'STREP-A', 'TETANUS', 'CDIFF-TOX',
+  'LEISH-RK39', 'LEISH-IFAT', 'CHAGAS', 'SCHIST-AB', 'ECHINO-AB', 'CYSTI-AB',
+  'TOXO-CAN', 'STRONGY', 'FILAR-AB', 'TRICHIN', 'ENTAM-AB', 'GIARD-AG', 'CRYPTO-AG',
+]);
+
+/** Identifies routine Serology tests while excluding PCR, cultures, and wellness panels */
+export function isSerologyTest(t: TestCatalogItem): boolean {
+  if (!t) return false;
+  if (normalizeCategory(t.category) === 'SEROLOGY') return true;
+  if ((t as any).categoryUserEdited) return false;
+
+  const code = (t.code || '').toUpperCase().trim();
+  if (code.startsWith('CHECKUP-') || code.includes('PCR') || code.includes('DNA') || code.includes('RNA')) {
+    return false;
+  }
+  return SEROLOGY_EXACT_CODES.has(code);
+}
+
 /**
  * Checks whether a test belongs to a specific Reception Category (including clinical sub-profiles like DIABETIC, LIPID, RENAL, LIVER, etc.).
  */
 export function matchesReceptionCategory(t: TestCatalogItem, categoryId: string): boolean {
   if (!t || !categoryId) return false;
   const key = categoryId.toUpperCase().trim();
+  const normalizedCat = normalizeCategory(t.category);
   const canonical = classifyTestCanonical(t);
+
+  // Respect manual section/category edits made by the lab inside Catalog Settings
+  if ((t as any).categoryUserEdited) {
+    switch (key) {
+      case 'DIABETIC':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-diabetes';
+      case 'LIPID':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-lipid';
+      case 'RENAL':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-renal';
+      case 'ELECTROLYTES':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-electrolytes';
+      case 'LIVER':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-liver';
+      case 'CARDIAC':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-cardiac';
+      case 'VITAMINS':
+        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-vitamins';
+      default:
+        return normalizedCat === key;
+    }
+  }
 
   switch (key) {
     case 'DIABETIC':
@@ -285,20 +355,22 @@ export function matchesReceptionCategory(t: TestCatalogItem, categoryId: string)
       return canonical.groupId === 'grp-cardiac';
     case 'VITAMINS':
       return canonical.groupId === 'grp-vitamins';
+    case 'SEROLOGY':
+      return isSerologyTest(t);
     case 'BIOCHEMISTRY':
-      return canonical.specialtyId === 'spec-chemistry' || normalizeCategory(t.category) === 'BIOCHEMISTRY';
+      return canonical.specialtyId === 'spec-chemistry' || normalizedCat === 'BIOCHEMISTRY';
     case 'HEMATOLOGY':
-      return canonical.specialtyId === 'spec-hematology' || normalizeCategory(t.category) === 'HEMATOLOGY';
+      return canonical.specialtyId === 'spec-hematology' || normalizedCat === 'HEMATOLOGY';
     case 'HORMONES':
-      return canonical.specialtyId === 'spec-hormones' || normalizeCategory(t.category) === 'HORMONES';
+      return canonical.specialtyId === 'spec-hormones' || normalizedCat === 'HORMONES';
     case 'TUMOR_MARKERS':
-      return canonical.specialtyId === 'spec-tumor' || normalizeCategory(t.category) === 'TUMOR_MARKERS';
+      return canonical.specialtyId === 'spec-tumor' || normalizedCat === 'TUMOR_MARKERS';
     case 'URINE_STOOL':
-      return canonical.groupId === 'grp-micro-general' || normalizeCategory(t.category) === 'URINE_STOOL';
+      return canonical.groupId === 'grp-micro-general' || normalizedCat === 'URINE_STOOL';
     case 'MICROBIOLOGY':
-      return canonical.groupId === 'grp-culture' || normalizeCategory(t.category) === 'MICROBIOLOGY';
+      return canonical.groupId === 'grp-culture' || normalizedCat === 'MICROBIOLOGY';
     default:
-      return normalizeCategory(t.category) === key;
+      return normalizedCat === key;
   }
 }
 
@@ -457,6 +529,44 @@ export const CLINICAL_FALLBACK_TOP_CODES: Record<string, string[]> = {
     'ACTH',
     'GH',
     'INSULIN',
+  ],
+  SEROLOGY: [
+    'WIDAL',
+    'ROSE',
+    'ROSE-BENGAL',
+    'WRIGHT',
+    'BRUC-STA',
+    'CRP',
+    'CRP-Q',
+    'RF',
+    'ASO',
+    'ASOT',
+    'HBSAG',
+    'HCV',
+    'HCVAB',
+    'HIV',
+    'VDRL',
+    'RPR',
+    'TPHA',
+    'HPYLORI-AB',
+    'HPYLORI-STOOL',
+    'HP-IGG',
+    'HP-IGM',
+    'TORCH',
+    'TOXO-IGG',
+    'TOXO-IGM',
+    'TOXIGG',
+    'TOXIGM',
+    'RUBELLA-IGG',
+    'RUBELLA-IGM',
+    'RUBIGG',
+    'RUBIGM',
+    'CMVIGG',
+    'CMVIGM',
+    'HSV-G',
+    'HSV-M',
+    'TYPHI-IGM',
+    'DENGUE',
   ],
   IMMUNOLOGY: [
     'CRP',

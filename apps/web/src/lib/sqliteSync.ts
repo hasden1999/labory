@@ -1,8 +1,299 @@
 import { prisma, initDbWAL } from './prisma';
 import { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
+import { resolveLabSupervisors } from './supervisors';
+import { SYSTEM_KV_KEYS, normalizeArabic, normalizePhone } from './dbMigration';
+import { withSqliteRetry } from './sqliteLock';
+import {
+  hydrateSettingsFromRow,
+  readLicenseFromKvWithClient,
+} from './repos/settingsLicenseRepo';
+import {
+  INITIAL_TESTS_CATALOG,
+  CATALOG_SYNC_VERSION,
+  LEGACY_TEST_ID_ALIASES,
+  computeMissingCatalogTests,
+  computeCatalogRangeUpdates,
+  toCatalogDbRecord,
+  toReferenceRangeDbRecord,
+} from './catalogData';
+
+const CATALOG_RANGES_SYNC_KV_KEY = 'catalog:rangesSyncVersion';
+let syncedCatalogVersionInSqlite: string | null = null;
+let activeCatalogSyncPromise: Promise<{ inserted: number; updatedRanges?: number }> | null = null;
+
+async function syncTestReferenceRangesToSqlite(
+  t: any,
+  db: any = prisma,
+  purgeRemoved = true
+): Promise<void> {
+  if (!Array.isArray(t.referenceRanges)) return;
+  const activeIds: string[] = [];
+  for (const rr of t.referenceRanges) {
+    const rrId = rr.id || `rr-${t.id}-${rr.sortOrder || 0}`;
+    activeIds.push(rrId);
+    const rrFields = toReferenceRangeDbRecord(rr);
+    await (db as any).referenceRange
+      .upsert({
+        where: { id: rrId },
+        update: rrFields,
+        create: { id: rrId, testId: t.id, ...rrFields },
+      })
+      .catch((err: any) =>
+        console.warn('[SQLite Sync] ReferenceRange upsert warning:', err?.message)
+      );
+  }
+
+  if (purgeRemoved) {
+    if (activeIds.length > 0) {
+      await (db as any).referenceRange
+        .deleteMany({ where: { testId: t.id, id: { notIn: activeIds } } })
+        .catch(() => {});
+    } else {
+      await (db as any).referenceRange
+        .deleteMany({ where: { testId: t.id } })
+        .catch(() => {});
+    }
+  }
+}
+
+/**
+ * Non-destructively inserts any missing canonical catalog tests into SQLite lab.db
+ * and synchronizes normal ranges for non-user-edited tests once per CATALOG_SYNC_VERSION.
+ * Never overwrites existing user prices, custom edits (`isUserEdited`), or deactivated (`active: false`) tests.
+ */
+export async function ensureSqliteCatalogSynced(
+  db: any = prisma,
+  catalog: readonly any[] = INITIAL_TESTS_CATALOG
+): Promise<{ inserted: number; updatedRanges?: number }> {
+  const isDefaultPrisma = db === prisma;
+  const isDefaultCatalog = catalog === INITIAL_TESTS_CATALOG;
+  if (
+    isDefaultPrisma &&
+    (process.arch === 'ia32' ||
+      process.env.LAB_LAN_CLIENT_MODE === '1' ||
+      process.env.NEXT_PHASE === 'phase-production-build')
+  ) {
+    return { inserted: 0 };
+  }
+  if (isDefaultPrisma && isDefaultCatalog && syncedCatalogVersionInSqlite === CATALOG_SYNC_VERSION) {
+    return { inserted: 0 };
+  }
+  if (isDefaultPrisma && isDefaultCatalog && activeCatalogSyncPromise) {
+    return activeCatalogSyncPromise;
+  }
+
+  const runSync = async (): Promise<{ inserted: number; updatedRanges?: number }> => {
+    try {
+      if (isDefaultPrisma) await initDbWAL();
+
+      // Fast ~0.1ms check: skip full catalog scan if SystemKV already recorded this CATALOG_SYNC_VERSION
+      if (isDefaultCatalog && db.systemKV?.findUnique) {
+        try {
+          const kv = await db.systemKV.findUnique({
+            where: { key: CATALOG_RANGES_SYNC_KV_KEY },
+          });
+          if (kv?.valueJson === JSON.stringify(CATALOG_SYNC_VERSION)) {
+            if (isDefaultPrisma) syncedCatalogVersionInSqlite = CATALOG_SYNC_VERSION;
+            return { inserted: 0, updatedRanges: 0 };
+          }
+        } catch {
+          // Proceed safely if SystemKV is unavailable on a minimal/mock DB
+        }
+      }
+
+      const existingRows = await db.testCatalog.findMany({
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          active: true,
+          refRangeLow: true,
+          refRangeHigh: true,
+          normalMaleLow: true,
+          normalMaleHigh: true,
+          normalFemaleLow: true,
+          normalFemaleHigh: true,
+          refRangeText: true,
+        },
+      });
+      const missing = computeMissingCatalogTests(existingRows, catalog);
+
+      if (missing.length > 0) {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
+          const batch = missing.slice(i, i + CHUNK_SIZE);
+          try {
+            await db.$transaction(
+              batch.map((t) => {
+                const fields = toCatalogDbRecord(t);
+                return db.testCatalog.upsert({
+                  where: { id: t.id },
+                  update: {},
+                  create: { id: t.id, ...fields },
+                });
+              })
+            );
+          } catch {
+            for (const t of batch) {
+              const fields = toCatalogDbRecord(t);
+              await db.testCatalog
+                .upsert({
+                  where: { id: t.id },
+                  update: {},
+                  create: { id: t.id, ...fields },
+                })
+                .catch((err: any) =>
+                  console.warn(`[SQLite Sync] Skipped test ${t.id}:`, err?.message)
+                );
+            }
+          }
+        }
+
+        for (const t of missing) {
+          if (Array.isArray(t.referenceRanges) && t.referenceRanges.length > 0) {
+            await syncTestReferenceRangesToSqlite(t, db, false);
+          }
+        }
+      }
+
+      const existingRanges = db.referenceRange?.findMany
+        ? await db.referenceRange.findMany({
+            select: {
+              id: true,
+              testId: true,
+              label: true,
+              sex: true,
+              ageMin: true,
+              ageMax: true,
+              ageUnit: true,
+              low: true,
+              high: true,
+              text: true,
+              unit: true,
+              sortOrder: true,
+              isUserEdited: true,
+            },
+            orderBy: { sortOrder: 'asc' },
+          })
+        : [];
+
+      const userEditedTestIds = new Set<string>();
+      const existingRangesByTestId = new Map<string, any[]>();
+      for (const rr of existingRanges) {
+        if (rr.isUserEdited) userEditedTestIds.add(rr.testId);
+        const arr = existingRangesByTestId.get(rr.testId) || [];
+        arr.push(rr);
+        existingRangesByTestId.set(rr.testId, arr);
+      }
+
+      if (typeof db.$queryRawUnsafe === 'function') {
+        try {
+          const cols: Array<{ name: string }> = await db.$queryRawUnsafe(
+            'PRAGMA table_info("TestCatalog")'
+          );
+          if (Array.isArray(cols) && cols.some((c) => c.name === 'isUserEdited')) {
+            const editedRows: Array<{ id: string }> = await db.$queryRawUnsafe(
+              'SELECT "id" FROM "TestCatalog" WHERE "isUserEdited" = 1'
+            );
+            for (const row of editedRows) {
+              if (row?.id) userEditedTestIds.add(String(row.id));
+            }
+          }
+        } catch {
+          // Ignore PRAGMA errors on mocked clients
+        }
+      }
+
+      const rangeUpdates = computeCatalogRangeUpdates(
+        existingRows,
+        existingRangesByTestId,
+        userEditedTestIds,
+        catalog,
+        LEGACY_TEST_ID_ALIASES
+      );
+
+      if (rangeUpdates.length > 0 || (isDefaultCatalog && db.systemKV?.upsert)) {
+        await withSqliteRetry(
+          () =>
+            db.$transaction(
+              async (tx: any) => {
+                for (const item of rangeUpdates) {
+                  if (item.scalarChanged) {
+                    await tx.testCatalog.update({
+                      where: { id: item.testId },
+                      data: item.scalarData,
+                    });
+                  }
+                  if (item.rangesChanged && tx.referenceRange) {
+                    await tx.referenceRange.deleteMany({
+                      where: { testId: item.testId, isUserEdited: false },
+                    });
+                    for (let idx = 0; idx < item.targetRanges.length; idx++) {
+                      const rr = item.targetRanges[idx];
+                      const rrId = rr.id || `rr-${item.testId}-${rr.sortOrder ?? idx}`;
+                      const rrFields = toReferenceRangeDbRecord({
+                        ...rr,
+                        sortOrder: rr.sortOrder ?? idx,
+                      });
+                      await tx.referenceRange.upsert({
+                        where: { id: rrId },
+                        update: { testId: item.testId, ...rrFields, isUserEdited: false },
+                        create: { id: rrId, testId: item.testId, ...rrFields, isUserEdited: false },
+                      });
+                    }
+                  }
+                }
+
+                if (isDefaultCatalog && tx.systemKV?.upsert) {
+                  await tx.systemKV.upsert({
+                    where: { key: CATALOG_RANGES_SYNC_KV_KEY },
+                    update: { valueJson: JSON.stringify(CATALOG_SYNC_VERSION) },
+                    create: {
+                      key: CATALOG_RANGES_SYNC_KV_KEY,
+                      valueJson: JSON.stringify(CATALOG_SYNC_VERSION),
+                    },
+                  });
+                }
+              },
+              { maxWait: 10000, timeout: 30000 }
+            ),
+          'sqlite-catalog-range-sync'
+        );
+      }
+
+      if (isDefaultPrisma && isDefaultCatalog) {
+        syncedCatalogVersionInSqlite = CATALOG_SYNC_VERSION;
+      }
+      if (missing.length > 0 || rangeUpdates.length > 0) {
+        console.log(
+          `🧩 [SQLite Sync] Reconciled catalog (${CATALOG_SYNC_VERSION}): +${missing.length} tests, ~${rangeUpdates.length} normal-range updates.`
+        );
+      }
+      return { inserted: missing.length, updatedRanges: rangeUpdates.length };
+    } catch (err: any) {
+      console.warn('[SQLite Sync] Catalog reconciliation warning:', err?.message);
+      return { inserted: 0, updatedRanges: 0 };
+    }
+  };
+
+  if (isDefaultPrisma && isDefaultCatalog) {
+    activeCatalogSyncPromise = runSync().finally(() => {
+      activeCatalogSyncPromise = null;
+    });
+    return activeCatalogSyncPromise;
+  }
+
+  return runSync();
+}
 
 export async function loadStoreFromSqlite(): Promise<any | null> {
-  if (process.arch === 'ia32') return null;
+  if (
+    process.arch === 'ia32' ||
+    process.env.LAB_LAN_CLIENT_MODE === '1' ||
+    process.env.NEXT_PHASE === 'phase-production-build'
+  ) {
+    return null;
+  }
   try {
     await initDbWAL();
 
@@ -12,40 +303,38 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       return null;
     }
 
+    await ensureSqliteCatalogSynced(prisma);
+
+    // Phase 2 Strangler Mode: hydrate ONLY <5K configuration/catalog/small operational tables.
+    // High-volume transactional tables (Patient, Sample, Debtor, Expense, FinancialTransaction,
+    // AuditLog, DeviceRawLog) are queried exclusively via SQLite repos and never loaded into RAM,
+    // and lab_store.json is never read here.
     const [
       dbTests,
       dbPanels,
       dbDoctors,
-      dbPatients,
-      dbSamples,
       dbSettings,
       dbDevices,
-      dbDebtors,
-      dbExpenses,
       dbSpecialties,
-      dbGroups
+      dbGroups,
+      dbInventoryItems,
+      dbStaff,
+      license,
     ] = await Promise.all([
-      prisma.testCatalog.findMany({ where: { active: true }, include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } }, orderBy: { name: 'asc' } }),
+      prisma.testCatalog.findMany({
+        where: { active: true },
+        include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } },
+        orderBy: { name: 'asc' },
+      }),
       prisma.testPanel.findMany({ include: { items: true }, orderBy: { name: 'asc' } }),
       prisma.referringDoctor.findMany({ orderBy: { name: 'asc' } }),
-      prisma.patient.findMany({ where: { isDeleted: false }, orderBy: { createdAt: 'desc' } }),
-      prisma.sample.findMany({
-        where: { isDeleted: false },
-        include: {
-          tests: {
-            include: { test: true }
-          },
-          patient: true,
-          doctor: true,
-        },
-        orderBy: { sampleNumber: 'desc' },
-      }),
       prisma.settings.findUnique({ where: { id: 'singleton' } }),
       prisma.labDevice.findMany({ include: { mappings: true } }),
-      prisma.debtor.findMany({ include: { transactions: true } }),
-      prisma.expense.findMany({ orderBy: { date: 'desc' } }),
       prisma.specialty.findMany({ include: { groups: true }, orderBy: { sortOrder: 'asc' } }),
       prisma.testGroup.findMany({ orderBy: { sortOrder: 'asc' } }),
+      prisma.inventoryItem.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
+      prisma.staff.findMany({ orderBy: { name: 'asc' } }),
+      readLicenseFromKvWithClient(prisma).catch(() => null),
     ]);
 
     // Format tests
@@ -70,6 +359,7 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       normalRange: t.refRangeText,
       unit: t.unit,
       sampleType: t.sampleType || 'Serum',
+      tubeType: t.tubeType ?? null,
       active: t.active,
       specialtyId: t.specialtyId || null,
       groupId: t.groupId || null,
@@ -98,151 +388,19 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       isActive: (d as any).isActive !== false,
     }));
 
-    // Format patients
-    const patients = dbPatients.map((p) => ({
-      id: p.id,
-      name: p.name,
-      phone: p.phone || '',
-      age: p.age,
-      gender: (p.gender === 'FEMALE' || p.gender === 'أنثى') ? 'FEMALE' : 'MALE',
-      birthDate: p.birthDate ? p.birthDate.toISOString() : null,
-      birthDateEstimated: p.birthDateEstimated ?? null,
-      referringDoctorId: p.referringDoctorId || null,
-      address: '',
-      notes: '',
-      createdAt: p.createdAt.toISOString(),
-      updatedAt: p.createdAt.toISOString(),
-    }));
-
-    // Format samples
-    const samples = dbSamples.map((s) => {
-      const sampleTests = s.tests.map((st) => ({
-        id: st.id,
-        sampleId: st.sampleId,
-        testId: st.testId,
-        test: st.test ? {
-          id: st.test.id,
-          code: st.test.code,
-          name: st.test.name,
-          arabicName: st.test.arabicName,
-          category: st.test.category,
-          price: st.test.price,
-          unit: st.test.unit,
-          refRangeLow: st.test.refRangeLow,
-          refRangeHigh: st.test.refRangeHigh,
-          refRangeText: st.test.refRangeText,
-        } : null,
-        resultValue: st.resultValue,
-        value: st.resultValue,
-        notes: st.notes,
-        isAbnormal: !!st.isAbnormal,
-        isCritical: !!st.isCritical,
-        interpretation: st.interpretation,
-        priceAtTime: st.priceAtTime,
-        costAtTime: st.costAtTime,
-        refRangeLow: st.refRangeLow,
-        refRangeHigh: st.refRangeHigh,
-        refRangeText: st.refRangeText,
-        normalRange: st.refRangeText,
-        unit: st.unit,
-        createdAt: st.createdAt.toISOString(),
-      }));
-
-      return {
-        id: s.id,
-        sampleNumber: s.sampleNumber,
-        patientId: s.patientId,
-        patient: s.patient ? {
-          id: s.patient.id,
-          name: s.patient.name,
-          phone: s.patient.phone || '',
-          age: s.patient.age,
-          gender: (s.patient.gender === 'FEMALE' || s.patient.gender === 'أنثى') ? 'FEMALE' : 'MALE',
-        } : null,
-        doctorId: s.doctorId,
-        doctor: s.doctor ? {
-          id: s.doctor.id,
-          name: s.doctor.name,
-          phone: s.doctor.phone || '',
-          specialty: s.doctor.specialty || '',
-          commissionPercent: s.doctor.commissionPercent,
-        } : null,
-        status: s.status,
-        isUrgent: s.isUrgent,
-        priceTotal: s.priceTotal,
-        totalPrice: s.priceTotal,
-        discount: s.discount,
-        discountPercent: s.discountPercent,
-        paidAmount: s.paidAmount,
-        remainingAmount: s.remainingAmount,
-        paymentMethod: s.paymentMethod,
-        notes: s.notes,
-        createdById: s.createdById,
-        collectionTime: s.collectionTime.toISOString(),
-        createdAt: s.createdAt.toISOString(),
-        tests: sampleTests,
-      };
-    });
-
-    // Format settings (preserve extended settings like cbcDemographicMatrix and showPreviousResults from lab_store.json)
-    let fallbackSettings: Record<string, any> = {};
-    try {
-      if ((global as any).__labStore?.settings) {
-        fallbackSettings = (global as any).__labStore.settings;
-      } else {
-        const fs = require('fs');
-        const path = require('path');
-        const dataDir = process.env.LABRYO_DATA_DIR
-          ? path.resolve(process.env.LABRYO_DATA_DIR)
-          : (process.env.VERCEL
-              ? path.join('/tmp', 'labryo_data')
-              : path.resolve(process.cwd().includes('apps') ? process.cwd() : path.join(process.cwd(), 'apps', 'web'), 'data'));
-        const dataFile = path.join(dataDir, 'lab_store.json');
-        if (fs.existsSync(dataFile)) {
-          const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
-          if (parsed?.settings) {
-            fallbackSettings = parsed.settings;
+    // Format settings exclusively from Settings row + extendedJson (never reading lab_store.json)
+    const settings = dbSettings
+      ? (() => {
+          const hydrated = hydrateSettingsFromRow(dbSettings) as any;
+          if (!hydrated.headerStyle && hydrated.reportTemplate) {
+            hydrated.headerStyle = TEMPLATE_TO_HEADER_STYLE_MAP[hydrated.reportTemplate] || 'default';
           }
-        }
-      }
-    } catch {}
-
-    const settings = dbSettings ? {
-      labName: dbSettings.labName,
-      labSubtitle: dbSettings.labSubtitle || '',
-      doctorName: dbSettings.doctorName || '',
-      doctorTitle: dbSettings.doctorTitle || '',
-      labLicense: dbSettings.labLicense === 'MOH-IQ-2026-8842' ? '' : (dbSettings.labLicense || ''),
-      phone: dbSettings.phone || '',
-      whatsappNumber: dbSettings.whatsappNumber || '',
-      address: dbSettings.address || '',
-      currency: dbSettings.currency || 'د.ع',
-      reportHeader: dbSettings.reportHeader || dbSettings.labName,
-      reportFooter: dbSettings.reportFooter || '',
-      reportTemplate: (dbSettings.reportTemplate as any) || 'CLASSIC',
-      headerStyle: (dbSettings.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[dbSettings.reportTemplate] : 'default') || 'default',
-      cbcLayoutTemplate: (dbSettings.cbcLayoutTemplate as any) || 'WITH_HISTOGRAMS',
-      ...(fallbackSettings.cbcDemographicMatrix !== undefined
-        ? { cbcDemographicMatrix: fallbackSettings.cbcDemographicMatrix }
-        : ((dbSettings as any).cbcDemographicMatrix !== undefined ? { cbcDemographicMatrix: (dbSettings as any).cbcDemographicMatrix } : {})),
-      showPanicFlags: dbSettings.showPanicFlags,
-      showClinicalComments: dbSettings.showClinicalComments,
-      showReferenceRanges: dbSettings.showReferenceRanges,
-      showPreviousResults:
-        (dbSettings as any).showPreviousResults !== undefined
-          ? Boolean((dbSettings as any).showPreviousResults)
-          : (fallbackSettings.showPreviousResults !== undefined ? Boolean(fallbackSettings.showPreviousResults) : true),
-      fontFamily: dbSettings.fontFamily || 'Tajawal',
-      fontSize: (dbSettings.fontSize as any) || 'MEDIUM',
-      installedVersion: dbSettings.installedVersion || 'v1.0.9',
-      isConfigured: !!(dbSettings.labName && dbSettings.labName.trim().length > 0),
-      groupByCategory: (dbSettings as any).groupByCategory !== false,
-      groupingStyle: (dbSettings as any).groupingStyle || 'specialty',
-      logoWidthMm: (dbSettings as any).logoWidthMm ?? null,
-      logoAlign: (dbSettings as any).logoAlign ?? null,
-      logoOffsetXMm: (dbSettings as any).logoOffsetXMm ?? null,
-      logoOffsetYMm: (dbSettings as any).logoOffsetYMm ?? null,
-    } : null;
+          hydrated.isConfigured = Boolean(
+            hydrated.isConfigured || (hydrated.labName && String(hydrated.labName).trim().length > 0)
+          );
+          return hydrated;
+        })()
+      : null;
 
     // Format devices
     const devices = dbDevices.map((d) => ({
@@ -258,6 +416,7 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       comPort: d.comPort,
       baudRate: d.baudRate,
       apiKey: d.apiKey,
+      isActive: d.isActive !== false,
       status: d.status as any,
       autoMatchSample: d.autoMatchSample,
       mappings: d.mappings.map((m) => ({
@@ -301,19 +460,62 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       createdAt: g.createdAt ? g.createdAt.toISOString() : undefined,
     }));
 
-    console.log('⚡ [SQLite Store] Successfully loaded and cached state from lab.db');
-    console.log(`   Patients: ${patients.length}, Samples: ${samples.length}, Tests: ${tests.length}, Panels: ${panels.length}`);
+    const inventoryItems = (dbInventoryItems || []).map((item: any) => ({
+      id: item.id,
+      catalogCode: item.catalogCode || null,
+      name: item.name,
+      category: item.category,
+      unit: item.unit,
+      quantity: Number(item.quantity || 0),
+      reorderThreshold: Number(item.reorderThreshold || 0),
+      minStockLevel: Number(item.reorderThreshold || 0),
+      expiryDate: item.expiryDate ? item.expiryDate.toISOString() : null,
+      receivedDate: item.receivedDate ? item.receivedDate.toISOString() : undefined,
+      openVialDays: item.openVialDays ?? null,
+      onBoardStabilityDays: item.openVialDays ?? null,
+      openedAt: item.openedAt ? item.openedAt.toISOString() : null,
+      alertThresholdDays: Number(item.alertThresholdDays || 30),
+      storageCondition: item.storageCondition || '2-8°C',
+      supplier: item.supplier || null,
+      supplierName: item.supplier || '',
+      costPerUnit: Number(item.costPerUnit || 0),
+      lotNumber: item.lotNumber || null,
+      isActive: item.isActive !== false,
+      calculatedStabilityExpiry: item.calculatedStabilityExpiry
+        ? item.calculatedStabilityExpiry.toISOString()
+        : null,
+    }));
+
+    const staff = (dbStaff || []).map((s: any) => ({
+      id: s.id,
+      name: s.name,
+      username: s.username,
+      email: s.email || '',
+      passwordHash: s.passwordHash,
+      role: s.role,
+      phone: s.phone || '',
+      active: s.active !== false,
+      createdAt: s.createdAt ? s.createdAt.toISOString() : new Date().toISOString(),
+    }));
+
+    console.log('⚡ [SQLite Store] Successfully hydrated small tables from lab.db');
+    console.log(
+      `   Tests: ${tests.length}, Panels: ${panels.length}, Doctors: ${doctors.length}, Devices: ${devices.length}, Inventory: ${inventoryItems.length}, Staff: ${staff.length}`
+    );
 
     return {
       tests,
       panels,
       doctors,
-      patients,
-      samples,
+      patients: [],
+      samples: [],
       settings,
       devices,
-      debtors: dbDebtors,
-      expenses: dbExpenses,
+      debtors: [],
+      expenses: [],
+      inventoryItems,
+      staff,
+      ...(license ? { license } : {}),
       specialties,
       testGroups,
     };
@@ -327,45 +529,64 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
 // Asynchronous Write Synchronization to SQLite lab.db
 // -------------------------------------------------------------
 
-export async function syncPatientToSqlite(pat: any): Promise<void> {
+export async function syncPatientToSqlite(pat: any, db: any = prisma, strict = false): Promise<void> {
   if (!pat || !pat.id) return;
   try {
-    await initDbWAL();
+    if (db === prisma) await initDbWAL();
     const gender = (pat.gender === 'FEMALE' || pat.gender === 'أنثى') ? 'أنثى' : 'ذكر';
-    await prisma.patient.upsert({
+    const normalizedName = pat.normalizedName || normalizeArabic(pat.name || '') || null;
+    const normalizedPhone = pat.normalizedPhone || normalizePhone(pat.phone || '') || null;
+    await db.patient.upsert({
       where: { id: pat.id },
       update: {
         name: pat.name,
+        normalizedName,
         phone: pat.phone || null,
+        normalizedPhone,
         age: pat.age != null ? Number(pat.age) : null,
+        ageMonths: pat.ageMonths != null ? Number(pat.ageMonths) : null,
+        ageDays: pat.ageDays != null ? Number(pat.ageDays) : null,
         gender,
         birthDate: pat.birthDate ? new Date(pat.birthDate) : null,
         birthDateEstimated: pat.birthDateEstimated != null ? Boolean(pat.birthDateEstimated) : null,
         referringDoctorId: pat.referringDoctorId || null,
+        referringDoctorName: pat.referringDoctorName || null,
+        companyName: pat.companyName || null,
+        address: pat.address || null,
+        notes: pat.notes || null,
         isDeleted: false,
       },
       create: {
         id: pat.id,
         name: pat.name,
+        normalizedName,
         phone: pat.phone || null,
+        normalizedPhone,
         age: pat.age != null ? Number(pat.age) : null,
+        ageMonths: pat.ageMonths != null ? Number(pat.ageMonths) : null,
+        ageDays: pat.ageDays != null ? Number(pat.ageDays) : null,
         gender,
         birthDate: pat.birthDate ? new Date(pat.birthDate) : null,
         birthDateEstimated: pat.birthDateEstimated != null ? Boolean(pat.birthDateEstimated) : null,
         referringDoctorId: pat.referringDoctorId || null,
+        referringDoctorName: pat.referringDoctorName || null,
+        companyName: pat.companyName || null,
+        address: pat.address || null,
+        notes: pat.notes || null,
         createdAt: pat.createdAt ? new Date(pat.createdAt) : new Date(),
       }
     });
   } catch (e: any) {
+    if (strict) throw e;
     console.error('[SQLite Sync] Failed to sync patient:', e?.message);
   }
 }
 
-export async function syncDoctorToSqlite(doc: any): Promise<void> {
+export async function syncDoctorToSqlite(doc: any, db: any = prisma, strict = false): Promise<void> {
   if (!doc || !doc.id) return;
   try {
-    await initDbWAL();
-    await prisma.referringDoctor.upsert({
+    if (db === prisma) await initDbWAL();
+    await db.referringDoctor.upsert({
       where: { id: doc.id },
       update: {
         name: doc.name,
@@ -386,62 +607,83 @@ export async function syncDoctorToSqlite(doc: any): Promise<void> {
       }
     });
   } catch (e: any) {
+    if (strict) throw e;
     console.error('[SQLite Sync] Failed to sync doctor:', e?.message);
   }
 }
 
-export async function syncSampleToSqlite(smp: any): Promise<void> {
+export async function syncSampleToSqlite(smp: any, db: any = prisma, strict = false): Promise<void> {
   if (!smp || !smp.id) return;
   try {
-    await initDbWAL();
+    if (db === prisma) await initDbWAL();
     const sampleNum = Number(smp.sampleNumber || smp.sampleNum || 0);
 
     // Guarantee patient exists in SQLite first
-    let patientId = smp.patientId || smp.patient?.id;
+    const patientId = smp.patientId || smp.patient?.id;
     if (patientId) {
-      const pRecord = await prisma.patient.findUnique({ where: { id: patientId } });
-      if (!pRecord && smp.patient) {
-        await syncPatientToSqlite(smp.patient);
+      let pRecord = await db.patient.findUnique({ where: { id: patientId }, select: { id: true } });
+      if (!pRecord && smp.patient?.id) {
+        await syncPatientToSqlite(smp.patient, db, strict);
+        pRecord = await db.patient.findUnique({ where: { id: patientId }, select: { id: true } });
+      }
+      if (!pRecord && !strict) {
+        // Synthetic / in-memory sample whose patient is absent from SQLite: skip sync without FK failure.
+        return;
       }
     }
 
+    let validDoctorId: string | null = smp.doctorId || null;
+    if (validDoctorId) {
+      const docExists = await db.referringDoctor.findUnique({ where: { id: validDoctorId }, select: { id: true } });
+      if (!docExists) validDoctorId = null;
+    }
+
     // Upsert sample by sampleNumber
-    const existing = await prisma.sample.findUnique({ where: { sampleNumber: sampleNum } });
+    const existing = await db.sample.findUnique({ where: { sampleNumber: sampleNum } });
     let sampleRecord;
 
+    const criticalCallLogsJson = Array.isArray(smp.criticalCallLogs)
+      ? JSON.stringify(smp.criticalCallLogs)
+      : (typeof smp.criticalCallLogsJson === 'string' ? smp.criticalCallLogsJson : null);
+    const sharedSampleFields = {
+      doctorId: validDoctorId,
+      referringDoctorName: smp.referringDoctorName || smp.doctor?.name || null,
+      companyName: smp.companyName || null,
+      doctorCommission: Number(smp.doctorCommission || 0),
+      status: smp.status || 'RECEIVED',
+      isUrgent: Boolean(smp.isUrgent),
+      priceTotal: Number(smp.totalPrice || smp.priceTotal || 0),
+      discount: Number(smp.discount || 0),
+      discountPercent: Number(smp.discountPercent || 0),
+      paidAmount: Number(smp.paidAmount || 0),
+      remainingAmount: Number(smp.remainingAmount || 0),
+      paymentStatus: smp.paymentStatus || null,
+      paymentMethod: smp.paymentMethod || 'نقداً',
+      notes: smp.notes || null,
+      rejectionReason: smp.rejectionReason || null,
+      rejectionNotes: smp.rejectionNotes || null,
+      rejectedAt: smp.rejectedAt ? new Date(smp.rejectedAt) : null,
+      rejectedBy: smp.rejectedBy || null,
+      criticalCallLogsJson,
+      createdById: smp.createdById || 'single_operator',
+      deliveredAt: smp.deliveredAt ? new Date(smp.deliveredAt) : null,
+    };
+
     if (existing) {
-      sampleRecord = await prisma.sample.update({
+      sampleRecord = await db.sample.update({
         where: { sampleNumber: sampleNum },
         data: {
           patientId: patientId || existing.patientId,
-          doctorId: smp.doctorId || null,
-          status: smp.status || 'RECEIVED',
-          isUrgent: Boolean(smp.isUrgent),
-          priceTotal: Number(smp.totalPrice || smp.priceTotal || 0),
-          discount: Number(smp.discount || 0),
-          discountPercent: Number(smp.discountPercent || 0),
-          paidAmount: Number(smp.paidAmount || 0),
-          remainingAmount: Number(smp.remainingAmount || 0),
-          paymentMethod: smp.paymentMethod || 'نقداً',
-          notes: smp.notes || null,
+          ...sharedSampleFields,
         }
       });
     } else {
-      sampleRecord = await prisma.sample.create({
+      sampleRecord = await db.sample.create({
         data: {
           id: smp.id,
           sampleNumber: sampleNum,
           patientId: patientId || 'pat-unknown',
-          doctorId: smp.doctorId || null,
-          status: smp.status || 'RECEIVED',
-          isUrgent: Boolean(smp.isUrgent),
-          priceTotal: Number(smp.totalPrice || smp.priceTotal || 0),
-          discount: Number(smp.discount || 0),
-          discountPercent: Number(smp.discountPercent || 0),
-          paidAmount: Number(smp.paidAmount || 0),
-          remainingAmount: Number(smp.remainingAmount || 0),
-          paymentMethod: smp.paymentMethod || 'نقداً',
-          notes: smp.notes || null,
+          ...sharedSampleFields,
           collectionTime: smp.collectionTime ? new Date(smp.collectionTime) : new Date(),
           createdAt: smp.createdAt ? new Date(smp.createdAt) : new Date(),
         }
@@ -455,9 +697,9 @@ export async function syncSampleToSqlite(smp: any): Promise<void> {
         if (!testId) continue;
 
         // Ensure testCatalog exists
-        const testCat = await prisma.testCatalog.findUnique({ where: { id: testId } });
+        const testCat = await db.testCatalog.findUnique({ where: { id: testId } });
         if (!testCat) {
-          await prisma.testCatalog.create({
+          await db.testCatalog.create({
             data: {
               id: testId,
               name: t.name || testId,
@@ -469,36 +711,34 @@ export async function syncSampleToSqlite(smp: any): Promise<void> {
         }
 
         const stId = t.sampleTestId || `${sampleRecord.id}_${testId}`;
-        await prisma.sampleTest.upsert({
+        const rawVal = t.resultValue != null ? String(t.resultValue) : (t.value != null ? String(t.value) : null);
+        const testFields = {
+          resultValue: rawVal,
+          status: t.status || (rawVal !== null && rawVal.trim() !== '' ? 'COMPLETED' : 'PENDING'),
+          notes: t.notes || null,
+          isAbnormal: Boolean(t.isAbnormal),
+          isCritical: Boolean(t.isCritical),
+          interpretation: t.interpretation || null,
+          technicianNotes: t.technicianNotes || null,
+          crystals: t.crystals || null,
+          includePrevious: t.includePrevious !== false,
+          isCalculated: Boolean(t.isCalculated),
+          isDirectOverride: Boolean(t.isDirectOverride),
+          priceAtTime: Number(t.priceAtTime || t.price || 0),
+          costAtTime: Number(t.costAtTime || t.cost || 0),
+          refRangeLow: t.refRangeLow != null ? Number(t.refRangeLow) : null,
+          refRangeHigh: t.refRangeHigh != null ? Number(t.refRangeHigh) : null,
+          refRangeText: t.refRangeText || t.normalRange || null,
+          unit: t.unit || null,
+        };
+        await db.sampleTest.upsert({
           where: { id: stId },
-          update: {
-            resultValue: t.resultValue != null ? String(t.resultValue) : (t.value != null ? String(t.value) : null),
-            notes: t.notes || null,
-            isAbnormal: Boolean(t.isAbnormal),
-            isCritical: Boolean(t.isCritical),
-            interpretation: t.interpretation || null,
-            priceAtTime: Number(t.priceAtTime || t.price || 0),
-            costAtTime: Number(t.costAtTime || t.cost || 0),
-            refRangeLow: t.refRangeLow != null ? Number(t.refRangeLow) : null,
-            refRangeHigh: t.refRangeHigh != null ? Number(t.refRangeHigh) : null,
-            refRangeText: t.refRangeText || t.normalRange || null,
-            unit: t.unit || null,
-          },
+          update: testFields,
           create: {
             id: stId,
             sampleId: sampleRecord.id,
             testId,
-            resultValue: t.resultValue != null ? String(t.resultValue) : (t.value != null ? String(t.value) : null),
-            notes: t.notes || null,
-            isAbnormal: Boolean(t.isAbnormal),
-            isCritical: Boolean(t.isCritical),
-            interpretation: t.interpretation || null,
-            priceAtTime: Number(t.priceAtTime || t.price || 0),
-            costAtTime: Number(t.costAtTime || t.cost || 0),
-            refRangeLow: t.refRangeLow != null ? Number(t.refRangeLow) : null,
-            refRangeHigh: t.refRangeHigh != null ? Number(t.refRangeHigh) : null,
-            refRangeText: t.refRangeText || t.normalRange || null,
-            unit: t.unit || null,
+            ...testFields,
             createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
           }
         });
@@ -508,7 +748,7 @@ export async function syncSampleToSqlite(smp: any): Promise<void> {
       try {
         const remainingTestIds = smp.tests.map((t: any) => t.testId || t.id).filter(Boolean);
         const remainingStIds = smp.tests.map((t: any) => t.sampleTestId || t.id).filter(Boolean);
-        await prisma.sampleTest.deleteMany({
+        await db.sampleTest.deleteMany({
           where: {
             sampleId: sampleRecord.id,
             NOT: {
@@ -520,77 +760,72 @@ export async function syncSampleToSqlite(smp: any): Promise<void> {
           },
         });
       } catch (cleanErr: any) {
+        if (strict) throw cleanErr;
         console.warn('[SQLite Sync] Sample tests cleanup notice:', cleanErr?.message);
       }
     }
   } catch (e: any) {
+    if (strict) throw e;
     console.error('[SQLite Sync] Failed to sync sample:', e?.message);
   }
 }
 
-export async function syncSettingsToSqlite(s: any): Promise<void> {
+export async function syncSettingsToSqlite(s: any, db: any = prisma, strict = false): Promise<void> {
   if (!s) return;
   try {
-    await initDbWAL();
-    await prisma.settings.upsert({
+    if (db === prisma) await initDbWAL();
+    const primarySupervisor = resolveLabSupervisors(s)[0];
+    const resolvedDoctorName = primarySupervisor?.name || s.doctorName || '';
+    const resolvedDoctorTitle = primarySupervisor?.title || s.doctorTitle || '';
+    const cleanedLabLicense = s.labLicense === 'MOH-IQ-2026-8842' ? '' : (s.labLicense || '');
+    const extendedJson = JSON.stringify({
+      ...s,
+      doctorName: resolvedDoctorName,
+      doctorTitle: resolvedDoctorTitle,
+      labLicense: cleanedLabLicense,
+    });
+    const sharedSettingsFields = {
+      labName: s.labName || '',
+      labSubtitle: s.labSubtitle || '',
+      doctorName: resolvedDoctorName,
+      doctorTitle: resolvedDoctorTitle,
+      labLicense: cleanedLabLicense,
+      phone: s.phone || '',
+      whatsappNumber: s.whatsappNumber || '',
+      address: s.address || '',
+      currency: s.currency || 'د.ع',
+      logoPath: s.logoPath ?? null,
+      logoUrl: s.logoUrl ?? null,
+      enableWatermark: Boolean(s.enableWatermark),
+      reportHeader: s.reportHeader || s.labName || '',
+      reportFooter: s.reportFooter || '',
+      reportTemplate: s.reportTemplate || (s.headerStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[s.headerStyle] : null) || 'CLASSIC',
+      cbcLayoutTemplate: s.cbcLayoutTemplate || 'WITH_HISTOGRAMS',
+      showPanicFlags: s.showPanicFlags !== false,
+      showClinicalComments: s.showClinicalComments !== false,
+      showReferenceRanges: s.showReferenceRanges !== false,
+      fontFamily: s.fontFamily || 'Tajawal',
+      fontSize: s.fontSize || 'MEDIUM',
+      installedVersion: s.installedVersion || 'v1.0.9',
+      printRangeScope: s.printRangeScope || 'ALL',
+      groupingStyle: s.groupingStyle || 'category',
+      logoWidthMm: s.logoWidthMm != null ? Number(s.logoWidthMm) : null,
+      logoAlign: s.logoAlign || null,
+      logoOffsetXMm: s.logoOffsetXMm != null ? Number(s.logoOffsetXMm) : null,
+      logoOffsetYMm: s.logoOffsetYMm != null ? Number(s.logoOffsetYMm) : null,
+      extendedJson,
+    };
+
+    await db.settings.upsert({
       where: { id: 'singleton' },
-      update: {
-        labName: s.labName || '',
-        labSubtitle: s.labSubtitle || '',
-        doctorName: s.doctorName || '',
-        doctorTitle: s.doctorTitle || '',
-        labLicense: s.labLicense === 'MOH-IQ-2026-8842' ? '' : (s.labLicense || ''),
-        phone: s.phone || '',
-        whatsappNumber: s.whatsappNumber || '',
-        address: s.address || '',
-        currency: s.currency || 'د.ع',
-        reportHeader: s.reportHeader || s.labName || '',
-        reportFooter: s.reportFooter || '',
-        reportTemplate: s.reportTemplate || (s.headerStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[s.headerStyle] : null) || 'CLASSIC',
-        cbcLayoutTemplate: s.cbcLayoutTemplate || 'WITH_HISTOGRAMS',
-        showPanicFlags: s.showPanicFlags !== false,
-        showClinicalComments: s.showClinicalComments !== false,
-        showReferenceRanges: s.showReferenceRanges !== false,
-        fontFamily: s.fontFamily || 'Tajawal',
-        fontSize: s.fontSize || 'MEDIUM',
-        installedVersion: s.installedVersion || 'v1.0.9',
-        printRangeScope: s.printRangeScope || 'ALL',
-        groupingStyle: s.groupingStyle || 'category',
-        logoWidthMm: s.logoWidthMm != null ? Number(s.logoWidthMm) : null,
-        logoAlign: s.logoAlign || null,
-        logoOffsetXMm: s.logoOffsetXMm != null ? Number(s.logoOffsetXMm) : null,
-        logoOffsetYMm: s.logoOffsetYMm != null ? Number(s.logoOffsetYMm) : null,
-      },
+      update: sharedSettingsFields,
       create: {
         id: 'singleton',
-        labName: s.labName || '',
-        labSubtitle: s.labSubtitle || '',
-        doctorName: s.doctorName || '',
-        doctorTitle: s.doctorTitle || '',
-        labLicense: s.labLicense === 'MOH-IQ-2026-8842' ? '' : (s.labLicense || ''),
-        phone: s.phone || '',
-        whatsappNumber: s.whatsappNumber || '',
-        address: s.address || '',
-        currency: s.currency || 'د.ع',
-        reportHeader: s.reportHeader || s.labName || '',
-        reportFooter: s.reportFooter || '',
-        reportTemplate: s.reportTemplate || (s.headerStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[s.headerStyle] : null) || 'CLASSIC',
-        cbcLayoutTemplate: s.cbcLayoutTemplate || 'WITH_HISTOGRAMS',
-        showPanicFlags: s.showPanicFlags !== false,
-        showClinicalComments: s.showClinicalComments !== false,
-        showReferenceRanges: s.showReferenceRanges !== false,
-        fontFamily: s.fontFamily || 'Tajawal',
-        fontSize: s.fontSize || 'MEDIUM',
-        installedVersion: s.installedVersion || 'v1.0.9',
-        printRangeScope: s.printRangeScope || 'ALL',
-        groupingStyle: s.groupingStyle || 'category',
-        logoWidthMm: s.logoWidthMm != null ? Number(s.logoWidthMm) : null,
-        logoAlign: s.logoAlign || null,
-        logoOffsetXMm: s.logoOffsetXMm != null ? Number(s.logoOffsetXMm) : null,
-        logoOffsetYMm: s.logoOffsetYMm != null ? Number(s.logoOffsetYMm) : null,
-      }
+        ...sharedSettingsFields,
+      },
     });
   } catch (e: any) {
+    if (strict) throw e;
     console.error('[SQLite Sync] Failed to sync settings:', e?.message);
   }
 }
@@ -633,11 +868,11 @@ export async function deleteSampleFromSqlite(id: string): Promise<void> {
   }
 }
 
-export async function syncExpenseToSqlite(exp: any): Promise<void> {
+export async function syncExpenseToSqlite(exp: any, db: any = prisma, strict = false): Promise<void> {
   if (!exp || !exp.id) return;
   try {
-    await initDbWAL();
-    await prisma.expense.upsert({
+    if (db === prisma) await initDbWAL();
+    await db.expense.upsert({
       where: { id: exp.id },
       update: {
         description: exp.description || '',
@@ -656,6 +891,7 @@ export async function syncExpenseToSqlite(exp: any): Promise<void> {
       },
     });
   } catch (e: any) {
+    if (strict) throw e;
     console.error('[SQLite Sync] Failed to sync expense:', e?.message);
   }
 }
@@ -676,115 +912,17 @@ export async function syncTestToSqlite(t: any): Promise<void> {
   if (!t || !t.id) return;
   try {
     await initDbWAL();
+    const fields = toCatalogDbRecord(t);
     await prisma.testCatalog.upsert({
       where: { id: t.id },
-      update: {
-        code: t.code || null,
-        name: t.name,
-        arabicName: t.arabicName || null,
-        category: t.category || 'عام',
-        price: Number(t.price) || 0,
-        costEstimate: t.costEstimate !== undefined && t.costEstimate !== null ? Number(t.costEstimate) : 0,
-        refRangeLow: t.refRangeLow !== undefined && t.refRangeLow !== null && t.refRangeLow !== '' ? Number(t.refRangeLow) : null,
-        refRangeHigh: t.refRangeHigh !== undefined && t.refRangeHigh !== null && t.refRangeHigh !== '' ? Number(t.refRangeHigh) : null,
-        normalMaleLow: t.normalMaleLow !== undefined && t.normalMaleLow !== null && t.normalMaleLow !== '' ? Number(t.normalMaleLow) : null,
-        normalMaleHigh: t.normalMaleHigh !== undefined && t.normalMaleHigh !== null && t.normalMaleHigh !== '' ? Number(t.normalMaleHigh) : null,
-        normalFemaleLow: t.normalFemaleLow !== undefined && t.normalFemaleLow !== null && t.normalFemaleLow !== '' ? Number(t.normalFemaleLow) : null,
-        normalFemaleHigh: t.normalFemaleHigh !== undefined && t.normalFemaleHigh !== null && t.normalFemaleHigh !== '' ? Number(t.normalFemaleHigh) : null,
-        criticalLow: t.criticalLow !== undefined && t.criticalLow !== null && t.criticalLow !== '' ? Number(t.criticalLow) : null,
-        criticalHigh: t.criticalHigh !== undefined && t.criticalHigh !== null && t.criticalHigh !== '' ? Number(t.criticalHigh) : null,
-        refRangeText: t.refRangeText || null,
-        unit: t.unit || null,
-        sampleType: t.sampleType || 'مصل الدم (Serum)',
-        active: t.active !== undefined ? Boolean(t.active) : true,
-        specialtyId: t.specialtyId || null,
-        groupId: t.groupId || null,
-        sortOrder: t.sortOrder !== undefined && t.sortOrder !== null ? Number(t.sortOrder) : null,
-      },
+      update: fields,
       create: {
         id: t.id,
-        code: t.code || null,
-        name: t.name,
-        arabicName: t.arabicName || null,
-        category: t.category || 'عام',
-        price: Number(t.price) || 0,
-        costEstimate: t.costEstimate !== undefined && t.costEstimate !== null ? Number(t.costEstimate) : 0,
-        refRangeLow: t.refRangeLow !== undefined && t.refRangeLow !== null && t.refRangeLow !== '' ? Number(t.refRangeLow) : null,
-        refRangeHigh: t.refRangeHigh !== undefined && t.refRangeHigh !== null && t.refRangeHigh !== '' ? Number(t.refRangeHigh) : null,
-        normalMaleLow: t.normalMaleLow !== undefined && t.normalMaleLow !== null && t.normalMaleLow !== '' ? Number(t.normalMaleLow) : null,
-        normalMaleHigh: t.normalMaleHigh !== undefined && t.normalMaleHigh !== null && t.normalMaleHigh !== '' ? Number(t.normalMaleHigh) : null,
-        normalFemaleLow: t.normalFemaleLow !== undefined && t.normalFemaleLow !== null && t.normalFemaleLow !== '' ? Number(t.normalFemaleLow) : null,
-        normalFemaleHigh: t.normalFemaleHigh !== undefined && t.normalFemaleHigh !== null && t.normalFemaleHigh !== '' ? Number(t.normalFemaleHigh) : null,
-        criticalLow: t.criticalLow !== undefined && t.criticalLow !== null && t.criticalLow !== '' ? Number(t.criticalLow) : null,
-        criticalHigh: t.criticalHigh !== undefined && t.criticalHigh !== null && t.criticalHigh !== '' ? Number(t.criticalHigh) : null,
-        refRangeText: t.refRangeText || null,
-        unit: t.unit || null,
-        sampleType: t.sampleType || 'مصل الدم (Serum)',
-        active: t.active !== undefined ? Boolean(t.active) : true,
-        specialtyId: t.specialtyId || null,
-        groupId: t.groupId || null,
-        sortOrder: t.sortOrder !== undefined && t.sortOrder !== null ? Number(t.sortOrder) : null,
+        ...fields,
       },
     });
 
-    if (Array.isArray(t.referenceRanges)) {
-      const activeIds: string[] = [];
-      for (const rr of t.referenceRanges) {
-        const rrId = rr.id || `rr-${t.id}-${rr.sortOrder || 0}`;
-        activeIds.push(rrId);
-        await (prisma as any).referenceRange.upsert({
-          where: { id: rrId },
-          update: {
-            label: rr.label || 'المعدل العام',
-            sex: rr.sex || 'any',
-            ageMin: rr.ageMin != null ? Number(rr.ageMin) : null,
-            ageMax: rr.ageMax != null ? Number(rr.ageMax) : null,
-            ageUnit: rr.ageUnit || 'years',
-            low: rr.low != null ? Number(rr.low) : null,
-            high: rr.high != null ? Number(rr.high) : null,
-            text: rr.text || null,
-            unit: rr.unit || null,
-            note: rr.note || null,
-            source: rr.source || null,
-            sourceUrl: rr.sourceUrl || null,
-            isUserEdited: Boolean(rr.isUserEdited),
-            sortOrder: Number(rr.sortOrder || 0),
-          },
-          create: {
-            id: rrId,
-            testId: t.id,
-            label: rr.label || 'المعدل العام',
-            sex: rr.sex || 'any',
-            ageMin: rr.ageMin != null ? Number(rr.ageMin) : null,
-            ageMax: rr.ageMax != null ? Number(rr.ageMax) : null,
-            ageUnit: rr.ageUnit || 'years',
-            low: rr.low != null ? Number(rr.low) : null,
-            high: rr.high != null ? Number(rr.high) : null,
-            text: rr.text || null,
-            unit: rr.unit || null,
-            note: rr.note || null,
-            source: rr.source || null,
-            sourceUrl: rr.sourceUrl || null,
-            isUserEdited: Boolean(rr.isUserEdited),
-            sortOrder: Number(rr.sortOrder || 0),
-          }
-        }).catch((err: any) => console.warn('[SQLite Sync] ReferenceRange upsert warning:', err?.message));
-      }
-
-      // Purge deleted/removed reference ranges for this test
-      if (activeIds.length > 0) {
-        await (prisma as any).referenceRange.deleteMany({
-          where: {
-            testId: t.id,
-            id: { notIn: activeIds }
-          }
-        }).catch(() => {});
-      } else {
-        await (prisma as any).referenceRange.deleteMany({
-          where: { testId: t.id }
-        }).catch(() => {});
-      }
-    }
+    await syncTestReferenceRangesToSqlite(t, prisma, true);
   } catch (e: any) {
     console.error('[SQLite Sync] Failed to sync test to SQLite:', e?.message);
   }
@@ -988,6 +1126,260 @@ export async function deleteSampleTestFromSqlite(
     console.warn('[SQLite Sync] deleteSampleTestFromSqlite warning:', err?.message);
   }
 }
+
+/**
+ * Restores the complete in-memory store into SQLite atomically.
+ *
+ * The previous implementation ran one independent transaction per row and
+ * swallowed every error, so a failed restore could leave the database half
+ * written while the API still reported success. This version runs inside a
+ * single interactive transaction, propagates errors, removes rows that are no
+ * longer present in the backup, and logs progress.
+ */
+export async function syncFullStoreToSqlite(store: any): Promise<{ success: boolean; sampleCount: number; deleted?: number; error?: string }> {
+  if (process.arch === 'ia32' || !store) return { success: true, sampleCount: 0 };
+
+  const samples = Array.isArray(store.samples) ? store.samples : [];
+  const patients = Array.isArray(store.patients) ? store.patients : [];
+  const doctors = Array.isArray(store.doctors) ? store.doctors : [];
+  const expenses = Array.isArray(store.expenses) ? store.expenses : [];
+
+  const keepSampleNumbers = new Set<number>();
+  samples.forEach((s: any) => {
+    const n = Number(s?.sampleNumber);
+    if (Number.isFinite(n) && n > 0) keepSampleNumbers.add(n);
+  });
+  const keepPatientIds = new Set<string>(patients.map((p: any) => String(p?.id || '')).filter(Boolean));
+  const keepDoctorIds = new Set<string>(doctors.map((d: any) => String(d?.id || '')).filter(Boolean));
+  const keepExpenseIds = new Set<string>(expenses.map((e: any) => String(e?.id || '')).filter(Boolean));
+
+  // Samples can embed a patient that is missing from the patients array.
+  const embeddedPatients = new Map<string, any>();
+  samples.forEach((s: any) => {
+    const pid = s?.patientId || s?.patient?.id;
+    if (pid && !keepPatientIds.has(String(pid)) && s.patient && !embeddedPatients.has(String(pid))) {
+      embeddedPatients.set(String(pid), { ...s.patient, id: String(pid) });
+    }
+  });
+
+  const chunkArray = <T>(items: T[], size: number): T[][] => {
+    const parts: T[][] = [];
+    for (let i = 0; i < items.length; i += size) parts.push(items.slice(i, i + size));
+    return parts;
+  };
+
+  const deleteMissingById = async (db: any, model: string, keep: Set<string>): Promise<number> => {
+    const rows: Array<{ id: string }> = await db[model].findMany({ select: { id: true } });
+    const toDelete = rows.map((r) => r.id).filter((id) => !keep.has(id));
+    for (const part of chunkArray(toDelete, 400)) {
+      await db[model].deleteMany({ where: { id: { in: part } } });
+    }
+    return toDelete.length;
+  };
+
+  const deleteMissingSamples = async (db: any): Promise<number> => {
+    const rows: Array<{ id: string; sampleNumber: number }> = await db.sample.findMany({ select: { id: true, sampleNumber: true } });
+    const toDelete = rows.filter((r) => !keepSampleNumbers.has(Number(r.sampleNumber))).map((r) => r.id);
+    for (const part of chunkArray(toDelete, 400)) {
+      await db.sample.deleteMany({ where: { id: { in: part } } });
+    }
+    return toDelete.length;
+  };
+
+  try {
+    await initDbWAL();
+    let deleted = 0;
+
+    await prisma.$transaction(async (tx) => {
+      if (store.settings) {
+        await syncSettingsToSqlite(store.settings, tx, true);
+      }
+      for (const doc of doctors) {
+        await syncDoctorToSqlite(doc, tx, true);
+      }
+      for (const pat of patients) {
+        await syncPatientToSqlite(pat, tx, true);
+      }
+      for (const pat of Array.from(embeddedPatients.values())) {
+        await syncPatientToSqlite(pat, tx, true);
+      }
+
+      // Make sure every referenced test exists before inserting sample tests.
+      // Doing this once (instead of per sample) removes thousands of lookups.
+      const testRefs = new Map<string, any>();
+      samples.forEach((smp: any) => {
+        (smp.tests || []).forEach((t: any) => {
+          const testId = t?.testId || t?.test?.id || t?.id;
+          if (testId && !testRefs.has(String(testId))) {
+            testRefs.set(String(testId), t.test || t);
+          }
+        });
+      });
+      const allTestIds = Array.from(testRefs.keys());
+      const existingTestIds = new Set<string>();
+      for (const part of chunkArray(allTestIds, 400)) {
+        const rows = await tx.testCatalog.findMany({ where: { id: { in: part } }, select: { id: true } });
+        rows.forEach((r: any) => existingTestIds.add(String(r.id)));
+      }
+      const missingTests = allTestIds
+        .filter((id) => !existingTestIds.has(id))
+        .map((id) => {
+          const t = testRefs.get(id) || {};
+          return {
+            id,
+            name: t.name || id,
+            code: t.code || id.toUpperCase(),
+            category: t.category || 'عام',
+            price: Number(t.price) || 0,
+          };
+        });
+      for (const part of chunkArray(missingTests, 400)) {
+        await tx.testCatalog.createMany({ data: part });
+      }
+
+      // Preload existing sample ids so each sample needs a single write query.
+      const existingSamples = await tx.sample.findMany({ select: { id: true, sampleNumber: true } });
+      const sampleIdByNumber = new Map<number, string>();
+      existingSamples.forEach((r: any) => sampleIdByNumber.set(Number(r.sampleNumber), String(r.id)));
+
+      const SAMPLE_CHUNK = 200;
+      let processed = 0;
+      for (const chunkSamples of chunkArray(samples, SAMPLE_CHUNK)) {
+        const chunkSampleIds: string[] = [];
+
+        for (const smp of chunkSamples as any[]) {
+          const sampleNum = Number(smp.sampleNumber || smp.sampleNum || 0);
+          const patientId = smp.patientId || smp.patient?.id || 'pat-unknown';
+          const sampleData = {
+            patientId,
+            doctorId: smp.doctorId || null,
+            status: smp.status || 'RECEIVED',
+            isUrgent: Boolean(smp.isUrgent),
+            priceTotal: Number(smp.totalPrice || smp.priceTotal || 0),
+            discount: Number(smp.discount || 0),
+            discountPercent: Number(smp.discountPercent || 0),
+            paidAmount: Number(smp.paidAmount || 0),
+            remainingAmount: Number(smp.remainingAmount || 0),
+            paymentMethod: smp.paymentMethod || 'نقداً',
+            notes: smp.notes || null,
+          };
+
+          let sampleRecord: any;
+          if (sampleIdByNumber.has(sampleNum)) {
+            sampleRecord = await tx.sample.update({ where: { sampleNumber: sampleNum }, data: sampleData });
+          } else {
+            sampleRecord = await tx.sample.create({
+              data: {
+                id: smp.id,
+                sampleNumber: sampleNum,
+                ...sampleData,
+                collectionTime: smp.collectionTime ? new Date(smp.collectionTime) : new Date(),
+                createdAt: smp.createdAt ? new Date(smp.createdAt) : new Date(),
+              },
+            });
+            sampleIdByNumber.set(sampleNum, String(sampleRecord.id));
+          }
+          chunkSampleIds.push(String(sampleRecord.id));
+        }
+
+        // Replace the tests of this chunk in two bulk statements instead of
+        // one upsert per test.
+        await tx.sampleTest.deleteMany({ where: { sampleId: { in: chunkSampleIds } } });
+        const rows: any[] = [];
+        const seenRows = new Set<string>();
+        const seenIds = new Set<string>();
+        for (let i = 0; i < chunkSamples.length; i++) {
+          const smp: any = chunkSamples[i];
+          const sampleId = chunkSampleIds[i];
+          (smp.tests || []).forEach((t: any) => {
+            const testId = t?.testId || t?.test?.id || t?.id;
+            if (!testId) return;
+            const dedupeKey = `${sampleId}:${testId}`;
+            if (seenRows.has(dedupeKey)) return;
+            // A backup may reuse a sampleTestId across samples; fall back to a
+            // deterministic per-sample id so no test row is silently dropped.
+            let rowId = t.sampleTestId || `${sampleId}_${testId}`;
+            if (seenIds.has(rowId)) rowId = `${sampleId}_${testId}`;
+            if (seenIds.has(rowId)) return;
+            seenRows.add(dedupeKey);
+            seenIds.add(rowId);
+            rows.push({
+              id: rowId,
+              sampleId,
+              testId,
+              resultValue: t.resultValue != null ? String(t.resultValue) : (t.value != null ? String(t.value) : null),
+              notes: t.notes || null,
+              isAbnormal: Boolean(t.isAbnormal),
+              isCritical: Boolean(t.isCritical),
+              interpretation: t.interpretation || null,
+              priceAtTime: Number(t.priceAtTime || t.price || 0),
+              costAtTime: Number(t.costAtTime || t.cost || 0),
+              refRangeLow: t.refRangeLow != null ? Number(t.refRangeLow) : null,
+              refRangeHigh: t.refRangeHigh != null ? Number(t.refRangeHigh) : null,
+              refRangeText: t.refRangeText || t.normalRange || null,
+              unit: t.unit || null,
+              createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
+            });
+          });
+        }
+        for (const part of chunkArray(rows, 400)) {
+          await tx.sampleTest.createMany({ data: part });
+        }
+
+        processed += chunkSamples.length;
+        if (processed % 1000 === 0 || processed === samples.length) {
+          console.log(`[SQLite Sync] Restore progress: ${processed}/${samples.length} samples`);
+        }
+      }
+
+      for (const exp of expenses) {
+        await syncExpenseToSqlite(exp, tx, true);
+      }
+
+      // Remove records that existed before the restore but are absent from the
+      // backup. Samples first (cascade), then patients, doctors and expenses.
+      deleted += await deleteMissingSamples(tx);
+      deleted += await deleteMissingById(tx, 'patient', keepPatientIds);
+      deleted += await deleteMissingById(tx, 'referringDoctor', keepDoctorIds);
+      deleted += await deleteMissingById(tx, 'expense', keepExpenseIds);
+    }, { maxWait: 15000, timeout: 30 * 60 * 1000 });
+
+    console.log(`💎 [SQLite Sync] Full store restoration committed (${samples.length} samples, ${deleted} stale rows removed).`);
+    return { success: true, sampleCount: samples.length, deleted };
+  } catch (err: any) {
+    console.error('[SQLite Sync] Full store restore failed and was rolled back:', err?.message);
+    return { success: false, sampleCount: 0, error: err?.message };
+  }
+}
+
+export async function recordAuditLogToSqlite(params: {
+  action: string;
+  entity: string;
+  entityId: string;
+  details?: string;
+  userId?: string | null;
+  userName?: string | null;
+  ipAddress?: string | null;
+}): Promise<void> {
+  if (process.arch === 'ia32') return;
+  try {
+    await initDbWAL();
+    await prisma.auditLog.create({
+      data: {
+        action: params.action,
+        entity: params.entity.toUpperCase(),
+        entityId: String(params.entityId),
+        details: params.details || null,
+        userId: params.userId || null,
+        userName: params.userName || null,
+        ipAddress: params.ipAddress || null,
+      },
+    });
+  } catch (err: any) {
+    console.warn('[SQLite Sync] Failed to record audit log:', err?.message);
+  }
+}
+
 
 
 

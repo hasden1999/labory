@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
-import { getStaffList, addStaffMember } from '../../../lib/serverStore';
+import {
+  addStaffMemberSql,
+  isSqlitePrimaryEnabled,
+  listStaffSql,
+} from '../../../lib/repos';
+import { withAuditActor } from '../../../lib/auditContext';
+import { broadcastEvent } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const staff = getStaffList();
+    const staff = await listStaffSql();
     return NextResponse.json(staff);
   } catch (err: any) {
     return NextResponse.json(
@@ -24,12 +30,19 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const created = addStaffMember({
-      name: String(body.name),
-      email: body.email ? String(body.email) : undefined,
-      role: body.role ? String(body.role) : 'TECH',
-      phone: body.phone ? String(body.phone) : undefined,
-    });
+    const created = await withAuditActor(request, () =>
+      addStaffMemberSql({
+        name: String(body.name),
+        username: body.username ? String(body.username) : undefined,
+        email: body.email ? String(body.email) : undefined,
+        passwordHash: body.passwordHash ? String(body.passwordHash) : undefined,
+        role: body.role ? String(body.role) : 'TECH',
+        phone: body.phone ? String(body.phone) : undefined,
+      })
+    );
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'CREATE', created.id);
+    }
     return NextResponse.json(created, { status: 201 });
   } catch (err: any) {
     return NextResponse.json(

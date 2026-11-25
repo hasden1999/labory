@@ -1,34 +1,46 @@
-import { NextResponse } from 'next/server';
-import {
-  createBackupSnapshot,
-  listBackupSnapshots,
-  restoreBackupFromFile,
-  getStore,
-} from '../../../lib/serverStore';
-import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../lib/backupSecurity';
 import fs from 'fs';
 import path from 'path';
+import { NextResponse } from 'next/server';
+import {
+  createBackupSnapshotUnified,
+  getBackupStatusSnapshot,
+  listBackupSnapshotsUnified,
+  readLabbakHeader,
+  resolveSafeBackupSnapshotPath,
+  restoreBackupUnified,
+  triggerAsyncBackupJob,
+} from '../../../lib/backupEngine';
+import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../lib/backupSecurity';
+import { startRetentionScheduler } from '../../../lib/retention';
 
+export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const DATA_DIR = process.env.LABRYO_DATA_DIR
-  ? path.resolve(process.env.LABRYO_DATA_DIR)
-  : process.env.VERCEL
-    ? path.join('/tmp', 'labryo_data')
-    : path.resolve(
-        process.cwd().includes('apps')
-          ? process.cwd()
-          : path.join(process.cwd(), 'apps', 'web'),
-        'data'
-      );
-const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-
-function resolveSafeBackupPath(fileName: string): string | null {
-  const clean = path.basename(String(fileName || '').trim());
-  if (!clean || !clean.endsWith('.json') || clean.includes('..')) return null;
-  const fullPath = path.join(BACKUP_DIR, clean);
-  if (!fs.existsSync(fullPath)) return null;
-  return fullPath;
+function createFileWebStream(filePath: string): ReadableStream<Uint8Array> {
+  const nodeStream = fs.createReadStream(filePath, { highWaterMark: 64 * 1024 });
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      nodeStream.on('data', (chunk: string | Buffer) => {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+      });
+      nodeStream.on('end', () => {
+        try {
+          controller.close();
+        } catch {}
+      });
+      nodeStream.on('error', (err) => {
+        try {
+          controller.error(err);
+        } catch {}
+      });
+    },
+    cancel() {
+      try {
+        nodeStream.destroy();
+      } catch {}
+    },
+  });
 }
 
 export async function POST(request: Request) {
@@ -37,35 +49,119 @@ export async function POST(request: Request) {
       return forbiddenLoopbackResponse();
     }
 
+    try {
+      startRetentionScheduler();
+    } catch {}
+
     let body: any = {};
     try {
       body = await request.json();
     } catch {}
 
-    // Support restoring a specific snapshot by fileName cleanly without touching /api/backup/restore
-    if (body?.action === 'restore' && body?.fileName) {
-      const fullPath = resolveSafeBackupPath(body.fileName);
-      if (!fullPath) {
+    // Support restoring a specific snapshot or inline backup payload cleanly (.labbak or .json)
+    if (body?.action === 'restore') {
+      const password =
+        request.headers.get('x-backup-passphrase')?.trim() ||
+        (typeof body?.password === 'string' && body.password.trim()
+          ? body.password.trim()
+          : undefined);
+
+      if (body?.fileName) {
+        const fullPath = resolveSafeBackupSnapshotPath(String(body.fileName));
+        if (!fullPath) {
+          return NextResponse.json(
+            { success: false, message: 'ملف النسخة الاحتياطية المطلوب غير موجود' },
+            { status: 404 }
+          );
+        }
+
+        const result = await restoreBackupUnified({
+          kind: 'fileName',
+          fileName: path.basename(fullPath),
+          password,
+        });
+        if (!result.success) {
+          return NextResponse.json(result, { status: 400 });
+        }
+        return NextResponse.json(result);
+      }
+
+      const inlineJsonText =
+        typeof body?.data === 'string'
+          ? body.data
+          : body?.data && typeof body.data === 'object'
+            ? JSON.stringify(body.data)
+            : Array.isArray(body?.patients) && Array.isArray(body?.samples)
+              ? JSON.stringify(body)
+              : null;
+
+      if (!inlineJsonText) {
         return NextResponse.json(
-          { success: false, message: 'ملف النسخة الاحتياطية المطلوب غير موجود' },
-          { status: 404 }
+          { success: false, message: 'مطلوب تحديد اسم ملف النسخة أو بيانات الاستعادة' },
+          { status: 400 }
         );
       }
-      const jsonContent = fs.readFileSync(fullPath, 'utf-8');
-      const result = restoreBackupFromFile(jsonContent);
+
+      const result = await restoreBackupUnified({
+        kind: 'jsonText',
+        jsonText: inlineJsonText,
+        password,
+      });
       if (!result.success) {
         return NextResponse.json(result, { status: 400 });
       }
       return NextResponse.json(result);
     }
 
-    const label = body?.label || '';
-    const fileName = createBackupSnapshot(label || 'user_manual');
-    const snapshots = listBackupSnapshots();
-    const snap = snapshots.find((s) => s.fileName === fileName) || {
-      fileName,
-      sizeBytes: 0,
-      createdAt: new Date().toISOString(),
+    const label = typeof body?.label === 'string' && body.label.trim() ? body.label.trim() : 'user_manual';
+    const encrypt = Boolean(body?.encrypt || body?.password);
+    const password =
+      request.headers.get('x-backup-passphrase')?.trim() ||
+      (typeof body?.password === 'string' && body.password.trim()
+        ? body.password.trim()
+        : undefined);
+    const maxKeep = typeof body?.maxKeep === 'number' ? body.maxKeep : undefined;
+
+    if (body?.async === true) {
+      const triggered = triggerAsyncBackupJob({
+        label,
+        trigger: 'api',
+        encrypt,
+        password,
+        maxKeep,
+      });
+      return NextResponse.json(
+        {
+          success: true,
+          async: true,
+          deduplicated: triggered.deduplicated,
+          jobId: triggered.job.id,
+          status: triggered.job.status,
+          job: triggered.job,
+          statusUrl: `/api/backup/status?jobId=${encodeURIComponent(triggered.job.id)}`,
+          message: 'تم بدء إنشاء النسخة الاحتياطية في الخلفية.',
+        },
+        { status: 202 }
+      );
+    }
+
+    const result = await createBackupSnapshotUnified({
+      label,
+      trigger: 'manual',
+      encrypt,
+      password,
+      maxKeep,
+    });
+
+    const snapshots = listBackupSnapshotsUnified();
+    const snap = snapshots.find((s) => s.fileName === result.fileName) || {
+      fileName: result.fileName,
+      sizeBytes: result.sizeBytes,
+      createdAt: result.createdAt,
+      format: result.format,
+      encrypted: result.encrypted,
+      quickCheck: result.quickCheck,
+      counts: result.counts,
     };
 
     return NextResponse.json({
@@ -74,6 +170,11 @@ export async function POST(request: Request) {
       fileName: snap.fileName,
       sizeBytes: snap.sizeBytes,
       createdAt: snap.createdAt,
+      format: snap.format,
+      encrypted: snap.encrypted,
+      quickCheck: result.quickCheck,
+      counts: result.counts,
+      prunedCount: result.prunedCount,
       message: 'تم إنشاء النسخة الاحتياطية بنجاح',
     });
   } catch (err: any) {
@@ -93,40 +194,85 @@ export async function GET(request: Request) {
   }
 
   try {
+    try {
+      startRetentionScheduler();
+    } catch {}
+
     const url = new URL(request.url);
+    if (url.searchParams.get('status') === '1') {
+      const jobId = url.searchParams.get('jobId') || undefined;
+      return NextResponse.json({
+        success: true,
+        ...getBackupStatusSnapshot(jobId),
+      });
+    }
+
     const fileNameParam = url.searchParams.get('fileName');
     const downloadParam = url.searchParams.get('download');
 
     if (fileNameParam) {
-      const fullPath = resolveSafeBackupPath(fileNameParam);
+      const fullPath = resolveSafeBackupSnapshotPath(fileNameParam);
       if (!fullPath) {
         return NextResponse.json(
           { success: false, message: 'ملف النسخة الاحتياطية غير موجود' },
           { status: 404 }
         );
       }
-      const content = fs.readFileSync(fullPath, 'utf-8');
+
       const cleanName = path.basename(fullPath);
-      if (downloadParam === '1') {
-        return new NextResponse(content, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Disposition': `attachment; filename="${encodeURIComponent(cleanName)}"`,
-            'Cache-Control': 'no-store, no-cache, must-revalidate',
+      const stat = fs.statSync(fullPath);
+
+      if (cleanName.toLowerCase().endsWith('.labbak')) {
+        const acceptBinary = (request.headers.get('accept') || '').includes('application/octet-stream');
+        if (downloadParam === '1' || acceptBinary) {
+          const stream = createFileWebStream(fullPath);
+          return new NextResponse(stream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(stat.size),
+              ...(downloadParam === '1'
+                ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(cleanName)}"` }
+                : {}),
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            },
+          });
+        }
+
+        // Preserve compatibility with UI callers that fetch `.text()` and immediately POST JSON to `/api/backup/restore`
+        const parsed = readLabbakHeader(fullPath);
+        return NextResponse.json(
+          {
+            format: 'labbak-ref',
+            fileName: cleanName,
+            sizeBytes: stat.size,
+            encrypted: Boolean(parsed?.encrypted),
+            quickCheck: parsed?.header?.quickCheck || null,
+            counts: parsed?.header?.counts || null,
           },
-        });
+          {
+            headers: {
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            },
+          }
+        );
       }
-      return new NextResponse(content, {
+
+      const stream = createFileWebStream(fullPath);
+      return new NextResponse(stream, {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
+          'Content-Length': String(stat.size),
+          ...(downloadParam === '1'
+            ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(cleanName)}"` }
+            : {}),
           'Cache-Control': 'no-store, no-cache, must-revalidate',
         },
       });
     }
 
-    const snapshots = listBackupSnapshots();
+    const snapshots = listBackupSnapshotsUnified();
     return NextResponse.json(snapshots);
   } catch (err: any) {
     return NextResponse.json(

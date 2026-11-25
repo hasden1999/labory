@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Check, 
@@ -22,6 +22,7 @@ import { useToast } from './Toast';
 import MultiEntryCombobox, { MultiEntryItem, generateUniqueId } from './common/MultiEntryCombobox';
 import { DEFAULT_CLINICAL_TEMPLATES, ClinicalTemplates } from '../lib/clinicalTemplatesConfig';
 import { applyReplacements } from '../lib/clinicalIntelligence';
+import { evaluateGueParameter, type GueSection } from '../lib/gueEvaluation';
 
 /**
  * Item 1: Normalize graded chemical options 1+ -> +, 2+ -> ++, 3+ -> +++
@@ -204,6 +205,8 @@ export const PillSelector = ({
   allowCustomInput = false,
   customInputPlaceholder = 'أو اكتب يدوياً (مثال: 6-8)...',
   isNumericOnly = false,
+  evalKey,
+  evalSection,
 }: {
   label: string;
   refRange?: string;
@@ -214,14 +217,28 @@ export const PillSelector = ({
   allowCustomInput?: boolean;
   customInputPlaceholder?: string;
   isNumericOnly?: boolean;
+  evalKey?: string;
+  evalSection?: GueSection;
 }) => {
+  const getValEval = (candidate: string) => {
+    if (evalKey) {
+      return evaluateGueParameter(evalKey, candidate, evalSection);
+    }
+    if (abnormalValues.includes(candidate)) {
+      return { flag: 'HIGH' as const, isAbnormal: true, isHigh: true, isLow: false, color: '#dc2626', arrow: '↑' as const };
+    }
+    return { flag: 'NORMAL' as const, isAbnormal: false, isHigh: false, isLow: false, color: '', arrow: '' as const };
+  };
+
+  const currentEval = getValEval(value);
+
   return (
     <div style={{
       background: 'var(--bg-card)',
       border: '1px solid var(--border-color)',
       borderRadius: '8px',
       padding: '10px 14px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+      boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
         <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
@@ -229,7 +246,7 @@ export const PillSelector = ({
         </span>
         {refRange && (
           <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
-            Ref: <span style={{ color: 'var(--accent-cyan)' }}>{refRange}</span>
+            Ref: <span style={{ color: 'var(--text-main)', fontWeight: 700 }}>{refRange}</span>
           </span>
         )}
       </div>
@@ -238,41 +255,57 @@ export const PillSelector = ({
       {allowCustomInput && (
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', width: '100%' }}>
           <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 700, whiteSpace: 'nowrap' }}>إدخال حر:</span>
-          <input
-            type="text"
-            data-testid={`freetext-${label}`}
-            placeholder={customInputPlaceholder}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onBlur={(e) => {
-              e.target.style.borderColor = 'var(--border-color)';
-              const replaced = applyReplacements(e.target.value);
-              if (replaced !== e.target.value) {
-                onChange(replaced);
-              }
-            }}
-            style={{
-              flex: 1,
-              padding: '6px 12px',
-              borderRadius: '6px',
-              border: '1.5px solid var(--accent-cyan)',
-              background: 'var(--bg-input)',
-              color: 'var(--text-main)',
-              fontSize: '13px',
-              fontWeight: 800,
-              fontFamily: 'JetBrains Mono, monospace',
-              outline: 'none',
-              boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-            }}
-            onFocus={(e) => (e.target.style.borderColor = 'var(--accent-cyan)')}
-          />
+          <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
+            <input
+              type="text"
+              data-testid={`freetext-${label}`}
+              placeholder={customInputPlaceholder}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              onBlur={(e) => {
+                e.target.style.borderColor = currentEval.isAbnormal ? currentEval.color : 'var(--border-color)';
+                const replaced = applyReplacements(e.target.value);
+                if (replaced !== e.target.value) {
+                  onChange(replaced);
+                }
+              }}
+              style={{
+                width: '100%',
+                padding: currentEval.isAbnormal ? '6px 28px 6px 12px' : '6px 12px',
+                borderRadius: '6px',
+                border: currentEval.isAbnormal ? `1.5px solid ${currentEval.color}` : '1px solid var(--border-color)',
+                background: 'var(--bg-input)',
+                color: currentEval.isAbnormal ? currentEval.color : 'var(--text-main)',
+                fontSize: '13px',
+                fontWeight: currentEval.isAbnormal ? 900 : 700,
+                fontFamily: 'JetBrains Mono, monospace',
+                outline: 'none',
+              }}
+              onFocus={(e) => (e.target.style.borderColor = currentEval.isAbnormal ? currentEval.color : '#475569')}
+            />
+            {currentEval.isAbnormal && currentEval.arrow && (
+              <span
+                style={{
+                  position: 'absolute',
+                  right: '9px',
+                  color: currentEval.color,
+                  fontWeight: 900,
+                  fontSize: '14px',
+                  fontFamily: 'Arial, sans-serif',
+                  pointerEvents: 'none',
+                }}
+              >
+                {currentEval.arrow}
+              </span>
+            )}
+          </div>
         </div>
       )}
 
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
         {((value && !options.includes(value) && !allowCustomInput) ? [...options, value] : options).map((opt) => {
           const isSelected = value === opt;
-          const isAbnormal = abnormalValues.includes(opt);
+          const optEval = getValEval(opt);
           return (
             <button
               key={opt}
@@ -284,20 +317,26 @@ export const PillSelector = ({
                 fontSize: '12px',
                 fontWeight: isSelected ? 800 : 600,
                 cursor: 'pointer',
-                border: isSelected 
-                  ? isAbnormal ? '1.5px solid #dc2626' : '1.5px solid var(--accent-cyan)'
+                border: isSelected
+                  ? optEval.isAbnormal
+                    ? `1.5px solid ${optEval.color}`
+                    : '1.5px solid #334155'
                   : '1px solid var(--border-color)',
-                background: isSelected 
-                  ? isAbnormal ? 'rgba(239, 68, 68, 0.2)' : 'var(--accent-cyan-subtle)'
+                background: isSelected
+                  ? optEval.isAbnormal
+                    ? 'var(--bg-card)'
+                    : 'var(--bg-card-subtle)'
                   : 'var(--bg-input)',
-                color: isSelected 
-                  ? isAbnormal ? '#ef4444' : 'var(--accent-cyan)'
+                color: isSelected
+                  ? optEval.isAbnormal
+                    ? optEval.color
+                    : 'var(--text-main)'
                   : 'var(--text-main)',
-                boxShadow: isSelected ? '0 1px 4px rgba(37, 99, 235, 0.2)' : 'none',
                 transition: 'all 0.12s ease',
               }}
             >
               {opt}
+              {isSelected && optEval.isAbnormal && optEval.arrow ? ` ${optEval.arrow}` : ''}
             </button>
           );
         })}
@@ -320,7 +359,6 @@ export const CrystalSelectorRow = ({
 }) => {
   const levels = ['Nil', '+', '++', '+++', '++++', 'Full Field'];
   const isPositive = value && value !== 'Nil';
-  const isSevere = ['+++', '++++', 'Full Field'].includes(value);
 
   return (
     <div style={{
@@ -332,14 +370,14 @@ export const CrystalSelectorRow = ({
       borderBottom: '1px dashed var(--border-color)'
     }}>
       <div style={{ minWidth: '150px' }}>
-        <span style={{ fontSize: '12px', fontWeight: 700, color: isPositive ? (isSevere ? '#dc2626' : 'var(--accent-cyan)') : 'var(--text-main)' }}>
-          • {name} {isPositive && <span style={{ fontWeight: 800 }}>({value})</span>}
+        <span style={{ fontSize: '12px', fontWeight: 700, color: isPositive ? '#dc2626' : 'var(--text-main)' }}>
+          • {name} {isPositive && <span style={{ fontWeight: 800 }}>({value}) ↑</span>}
         </span>
       </div>
       <div style={{ display: 'flex', gap: '4px', flex: 1, maxWidth: '340px' }}>
         {levels.map((lvl) => {
           const isSelected = value === lvl;
-          const isLvlHeavy = ['+++', '++++', 'Full Field'].includes(lvl);
+          const isLvlPositive = lvl !== 'Nil';
           return (
             <button
               key={lvl}
@@ -352,16 +390,15 @@ export const CrystalSelectorRow = ({
                 fontSize: lvl === 'Full Field' ? '10px' : '11px',
                 fontWeight: isSelected ? 800 : 600,
                 cursor: 'pointer',
-                border: isSelected 
-                  ? (isLvlHeavy ? '1.5px solid #dc2626' : '1.5px solid var(--accent-cyan)')
+                border: isSelected
+                  ? (isLvlPositive ? '1.5px solid #dc2626' : '1.5px solid #334155')
                   : '1px solid var(--border-color)',
-                background: isSelected 
-                  ? (lvl === 'Nil' ? 'var(--accent-cyan)' : isLvlHeavy ? 'rgba(239, 68, 68, 0.2)' : 'var(--accent-cyan-subtle)') 
+                background: isSelected
+                  ? (isLvlPositive ? 'var(--bg-card)' : 'var(--bg-card-subtle)')
                   : 'var(--bg-input)',
-                color: isSelected 
-                  ? (lvl === 'Nil' ? 'var(--text-inverse)' : isLvlHeavy ? '#ef4444' : 'var(--accent-cyan)') 
+                color: isSelected
+                  ? (isLvlPositive ? '#dc2626' : 'var(--text-main)')
                   : 'var(--text-main)',
-                boxShadow: isSelected ? '0 1px 3px rgba(37,99,235,0.2)' : 'none',
                 whiteSpace: 'nowrap',
                 transition: 'all 0.12s ease',
               }}
@@ -601,7 +638,7 @@ export default function UrineFormModal({
         epithelialCells: 'Moderate',
         bacteria: '+++',
         mucus: 'Few',
-        otherNotes: 'Acute Urinary Tract Infection (UTI) pattern with significant bacteriuria.',
+        otherNotes: '',
       });
       toast.warning('تم تطبيق نموذج التهاب المسالك البولية (UTI / Pus)', 'تم التحميل');
     } else if (presetName === 'OXALATE') {
@@ -615,7 +652,7 @@ export default function UrineFormModal({
           { id: generateUniqueId(), name: 'Uric acid', secondValue: '+' }
         ],
         mucus: 'Few',
-        otherNotes: 'Significant Calcium Oxalate Crystalluria (Renal Colic pattern).',
+        otherNotes: '',
       });
       toast.info('تم تطبيق نموذج ترسبات أملاح الأوكزالات (Ca. Oxalate)', 'تم التحميل');
     } else if (presetName === 'HEMATURIA') {
@@ -630,7 +667,7 @@ export default function UrineFormModal({
         castsList: [
           { id: generateUniqueId(), name: 'RBC cast', secondValue: 'Seen' }
         ],
-        otherNotes: 'Gross Hematuria with intact red blood cells and RBC casts.',
+        otherNotes: '',
       });
       toast.error('تم تطبيق نموذج البيلة الدموية (Gross Hematuria)', 'تم التحميل');
     }
@@ -714,34 +751,22 @@ export default function UrineFormModal({
 
 
 
-  // Determine abnormal flags for Live Preview
-  const isPusAbnormal = useMemo(() => {
-    if (!data.pusCells) return false;
-    const trimmed = data.pusCells.trim();
-    if (['0-2', '2-4', '0-1', '1-2', '0-5', 'Nil', 'None'].includes(trimmed)) return false;
-    const match = trimmed.match(/(\d+)/g);
-    if (match) {
-      const maxVal = Math.max(...match.map(Number));
-      return maxVal > 5;
-    }
-    return true;
-  }, [data.pusCells]);
-
-  const isRbcAbnormal = useMemo(() => {
-    if (!data.rbcs) return false;
-    const trimmed = data.rbcs.trim();
-    if (['0-2', '0-1', '1-2', 'Nil', 'None'].includes(trimmed)) return false;
-    const match = trimmed.match(/(\d+)/g);
-    if (match) {
-      const maxVal = Math.max(...match.map(Number));
-      return maxVal > 2;
-    }
-    return true;
-  }, [data.rbcs]);
-  const isProteinAbnormal = data.protein !== 'Nil';
-  const isGlucoseAbnormal = data.glucose !== 'Nil';
-  const isBloodAbnormal = data.blood !== 'Negative';
-  const isNitriteAbnormal = data.nitrite.includes('Positive');
+  // Unified result renderer for Live Preview matching Ready/General & PrintBody (Black=Normal, Red+↑=High/Abnormal, Blue+↓=Low, no pills)
+  const renderPreviewValue = (evalKey: string, rawVal: string, section: GueSection, displayText?: string) => {
+    const evalRes = evaluateGueParameter(evalKey, rawVal, section);
+    const shown = displayText ?? rawVal;
+    const textColor = evalRes.isAbnormal ? evalRes.color : '#0f172a';
+    return (
+      <span style={{ fontWeight: evalRes.isAbnormal ? 900 : 700, color: textColor }}>
+        {shown}
+        {evalRes.isAbnormal && evalRes.arrow && (
+          <strong style={{ color: evalRes.color, fontWeight: 900, marginLeft: '4px', fontFamily: 'Arial, sans-serif' }}>
+            {evalRes.arrow}
+          </strong>
+        )}
+      </span>
+    );
+  };
 
   return (
     <div style={{
@@ -794,8 +819,9 @@ export default function UrineFormModal({
               width: '40px',
               height: '40px',
               borderRadius: '10px',
-              background: 'var(--accent-cyan-subtle)',
-              color: 'var(--accent-cyan)',
+              background: 'var(--bg-input)',
+              border: '1px solid var(--border-color)',
+              color: 'var(--text-main)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -831,11 +857,11 @@ export default function UrineFormModal({
                 fontSize: '11.5px',
                 padding: '6px 12px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #10b981',
-                background: '#ecfdf5',
-                color: '#047857',
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-input)',
+                color: 'var(--text-main)',
               }}
             >
               [Normal G.U.E]
@@ -848,11 +874,11 @@ export default function UrineFormModal({
                 fontSize: '11.5px',
                 padding: '6px 12px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #f59e0b',
-                background: '#fffbeb',
-                color: '#b45309',
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-input)',
+                color: 'var(--text-main)',
               }}
             >
               [UTI / Pus]
@@ -865,11 +891,11 @@ export default function UrineFormModal({
                 fontSize: '11.5px',
                 padding: '6px 12px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #8b5cf6',
-                background: '#f5f3ff',
-                color: '#6d28d9',
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-input)',
+                color: 'var(--text-main)',
               }}
             >
               [Ca. Oxalate]
@@ -882,11 +908,11 @@ export default function UrineFormModal({
                 fontSize: '11.5px',
                 padding: '6px 12px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #ef4444',
-                background: '#fef2f2',
-                color: '#b91c1c',
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-input)',
+                color: 'var(--text-main)',
               }}
             >
               [Hematuria]
@@ -954,7 +980,7 @@ export default function UrineFormModal({
                   cursor: 'pointer',
                   border: 'none',
                   background: activeTab === 'PHYSICAL' ? '#ffffff' : 'transparent',
-                  color: activeTab === 'PHYSICAL' ? '#0284c7' : '#64748b',
+                  color: activeTab === 'PHYSICAL' ? '#0f172a' : '#64748b',
                   boxShadow: activeTab === 'PHYSICAL' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
@@ -979,7 +1005,7 @@ export default function UrineFormModal({
                   cursor: 'pointer',
                   border: 'none',
                   background: activeTab === 'CHEMICAL' ? '#ffffff' : 'transparent',
-                  color: activeTab === 'CHEMICAL' ? '#0284c7' : '#64748b',
+                  color: activeTab === 'CHEMICAL' ? '#0f172a' : '#64748b',
                   boxShadow: activeTab === 'CHEMICAL' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
@@ -1004,7 +1030,7 @@ export default function UrineFormModal({
                   cursor: 'pointer',
                   border: 'none',
                   background: activeTab === 'MICROSCOPIC' ? '#ffffff' : 'transparent',
-                  color: activeTab === 'MICROSCOPIC' ? '#0284c7' : '#64748b',
+                  color: activeTab === 'MICROSCOPIC' ? '#0f172a' : '#64748b',
                   boxShadow: activeTab === 'MICROSCOPIC' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
@@ -1028,19 +1054,20 @@ export default function UrineFormModal({
                   border: '1px solid var(--border-color)',
                   borderRadius: '8px',
                   padding: '12px 14px',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                     <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
                       Color
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: 'var(--accent-cyan)' }}>Yellow / Pale Yellow</strong>
+                      Ref: <strong style={{ color: 'var(--text-main)' }}>Yellow / Pale Yellow</strong>
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
                     {COLOR_OPTIONS.map((c) => {
                       const isSelected = data.color === c.name;
+                      const colorEval = evaluateGueParameter('color', c.name, 'physical');
                       return (
                         <button
                           key={c.name}
@@ -1053,24 +1080,32 @@ export default function UrineFormModal({
                             padding: '8px 10px',
                             borderRadius: '8px',
                             cursor: 'pointer',
-                            border: isSelected ? '2px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                            background: isSelected ? 'var(--accent-cyan-subtle)' : 'var(--bg-input)',
+                            border: isSelected
+                              ? colorEval.isAbnormal
+                                ? `1.5px solid ${colorEval.color}`
+                                : '1.5px solid #334155'
+                              : '1px solid var(--border-color)',
+                            background: isSelected
+                              ? colorEval.isAbnormal
+                                ? 'var(--bg-card)'
+                                : 'var(--bg-card-subtle)'
+                              : 'var(--bg-input)',
                             fontWeight: isSelected ? 800 : 600,
                             fontSize: '11.5px',
-                            color: 'var(--text-main)',
-                            boxShadow: isSelected ? '0 2px 6px rgba(37,99,235,0.2)' : 'none',
+                            color: isSelected && colorEval.isAbnormal ? colorEval.color : 'var(--text-main)',
                           }}
                         >
                           <span style={{
-                            width: '16px',
-                            height: '16px',
+                            width: '14px',
+                            height: '14px',
                             borderRadius: '50%',
                             background: c.hex,
-                            border: `1.5px solid ${c.border}`,
+                            border: `1px solid ${c.border}`,
                             flexShrink: 0,
                           }} />
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {c.name}
+                            {isSelected && colorEval.isAbnormal ? ' ↑' : ''}
                           </span>
                         </button>
                       );
@@ -1085,7 +1120,9 @@ export default function UrineFormModal({
                   value={data.appearance}
                   onChange={(v) => setField('appearance', v)}
                   options={['Clear', 'Slightly Turbid', 'Turbid', 'Milky']}
-                  abnormalValues={['Turbid', 'Milky']}
+                  abnormalValues={['Slightly Turbid', 'Turbid', 'Milky']}
+                  evalKey="appearance"
+                  evalSection="physical"
                 />
 
                 {/* Specific Gravity & pH */}
@@ -1096,6 +1133,10 @@ export default function UrineFormModal({
                     value={data.spGravity}
                     onChange={(v) => setField('spGravity', v)}
                     options={['1.005', '1.010', '1.015', '1.020', '1.025', '1.030']}
+                    allowCustomInput={true}
+                    customInputPlaceholder="مثال: 1.002 أو 1.035..."
+                    evalKey="spGravity"
+                    evalSection="physical"
                   />
 
                   <PillSelector
@@ -1104,6 +1145,10 @@ export default function UrineFormModal({
                     value={data.reactionPh}
                     onChange={(v) => setField('reactionPh', v)}
                     options={['5.0', '5.5', '6.0', '6.5', '7.0', '7.5', '8.0']}
+                    allowCustomInput={true}
+                    customInputPlaceholder="مثال: 4.0 أو 8.5..."
+                    evalKey="ph"
+                    evalSection="physical"
                   />
                 </div>
 
@@ -1115,6 +1160,8 @@ export default function UrineFormModal({
                     value={data.volume}
                     onChange={(v) => setField('volume', v)}
                     options={['Random', 'Morning', '24 Hours']}
+                    evalKey="volume"
+                    evalSection="physical"
                   />
 
                   <PillSelector
@@ -1124,6 +1171,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('odor', v)}
                     options={['Normal', 'Aromatic', 'Ammoniacal', 'Foul / Offensive']}
                     abnormalValues={['Ammoniacal', 'Foul / Offensive']}
+                    evalKey="odor"
+                    evalSection="physical"
                   />
                 </div>
 
@@ -1142,7 +1191,9 @@ export default function UrineFormModal({
                     value={data.protein}
                     onChange={(v) => setField('protein', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
-                    abnormalValues={['+', '++', '+++']}
+                    abnormalValues={['Trace', '+', '++', '+++']}
+                    evalKey="protein"
+                    evalSection="chemical"
                   />
 
                   <PillSelector
@@ -1151,7 +1202,9 @@ export default function UrineFormModal({
                     value={data.glucose}
                     onChange={(v) => setField('glucose', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
-                    abnormalValues={['+', '++', '+++']}
+                    abnormalValues={['Trace', '+', '++', '+++']}
+                    evalKey="glucose"
+                    evalSection="chemical"
                   />
                 </div>
 
@@ -1163,7 +1216,9 @@ export default function UrineFormModal({
                     value={data.ketones}
                     onChange={(v) => setField('ketones', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
-                    abnormalValues={['+', '++', '+++']}
+                    abnormalValues={['Trace', '+', '++', '+++']}
+                    evalKey="ketones"
+                    evalSection="chemical"
                   />
 
                   <PillSelector
@@ -1173,6 +1228,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('blood', normalizeGradedChemical(v))}
                     options={['Negative', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
+                    evalKey="blood"
+                    evalSection="chemical"
                   />
                 </div>
 
@@ -1185,6 +1242,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('nitrite', v)}
                     options={['Negative', 'Positive (+)']}
                     abnormalValues={['Positive (+)']}
+                    evalKey="nitrite"
+                    evalSection="chemical"
                   />
 
                   <PillSelector
@@ -1193,7 +1252,9 @@ export default function UrineFormModal({
                     value={data.leukocyteEsterase}
                     onChange={(v) => setField('leukocyteEsterase', normalizeGradedChemical(v))}
                     options={['Negative', 'Trace', '+', '++', '+++']}
-                    abnormalValues={['+', '++', '+++']}
+                    abnormalValues={['Trace', '+', '++', '+++']}
+                    evalKey="leukocytes"
+                    evalSection="chemical"
                   />
                 </div>
 
@@ -1206,6 +1267,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('bilirubin', v)}
                     options={clinicalTemplates.urine.bilirubin.options}
                     abnormalValues={clinicalTemplates.urine.bilirubin.abnormalValues}
+                    evalKey="bilirubin"
+                    evalSection="chemical"
                   />
 
                   <PillSelector
@@ -1215,6 +1278,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('urobilinogen', v)}
                     options={clinicalTemplates.urine.urobilinogen.options}
                     abnormalValues={clinicalTemplates.urine.urobilinogen.abnormalValues}
+                    evalKey="urobilinogen"
+                    evalSection="chemical"
                   />
                 </div>
 
@@ -1237,6 +1302,8 @@ export default function UrineFormModal({
                     allowCustomInput={true}
                     customInputPlaceholder={clinicalTemplates.urine.pusCells.customInputPlaceholder || "اكتب أي قيمة (مثال: 2-4 أو 10-15 أو many)..."}
                     isNumericOnly={clinicalTemplates.urine.pusCells.isNumericOnly ?? false}
+                    evalKey="pus"
+                    evalSection="microscopic"
                   />
 
                   <PillSelector
@@ -1249,6 +1316,8 @@ export default function UrineFormModal({
                     allowCustomInput={true}
                     customInputPlaceholder={clinicalTemplates.urine.rbcs.customInputPlaceholder || "اكتب أي قيمة (مثال: 0-2 أو 10-15 أو packed)..."}
                     isNumericOnly={clinicalTemplates.urine.rbcs.isNumericOnly ?? false}
+                    evalKey="rbc"
+                    evalSection="microscopic"
                   />
                 </div>
 
@@ -1261,6 +1330,8 @@ export default function UrineFormModal({
                     onChange={(v) => setField('epithelialCells', v)}
                     options={['Nil', 'Few', 'Moderate', 'Many']}
                     abnormalValues={['Moderate', 'Many']}
+                    evalKey="epith"
+                    evalSection="microscopic"
                   />
                 </div>
 
@@ -1276,9 +1347,9 @@ export default function UrineFormModal({
                   secondPlaceholder="الكمية (Few, +, ++...)"
                   addButtonText="+ إضافة بلورة"
                   emptyStateText="لا توجد بلورات مضافة (Nil / Not Seen)"
-                  badgeColor="#0284c7"
-                  badgeBg="#f0f9ff"
-                  badgeBorder="#bae6fd"
+                  badgeColor="#dc2626"
+                  badgeBg="var(--bg-input)"
+                  badgeBorder="#cbd5e1"
                 />
 
                 {/* Microorganisms Grid: Bacteria & Mucus Threads */}
@@ -1289,9 +1360,11 @@ export default function UrineFormModal({
                     value={data.bacteria}
                     onChange={(v) => setField('bacteria', v)}
                     options={['Nil', 'Few', '+', '++', '+++']}
-                    abnormalValues={['+', '++', '+++']}
+                    abnormalValues={['Few', '+', '++', '+++']}
                     allowCustomInput={true}
                     customInputPlaceholder="كتابة يدوية (مثال: Few rods / Occasional)..."
+                    evalKey="bacteria"
+                    evalSection="microscopic"
                   />
 
                   <PillSelector
@@ -1300,9 +1373,11 @@ export default function UrineFormModal({
                     value={data.mucus}
                     onChange={(v) => setField('mucus', v)}
                     options={['Nil', 'Few', '+', '++', '+++']}
-                    abnormalValues={['++', '+++']}
+                    abnormalValues={['+', '++', '+++']}
                     allowCustomInput={true}
                     customInputPlaceholder="كتابة يدوية (مثال: Strands / Strips)..."
+                    evalKey="mucus"
+                    evalSection="microscopic"
                   />
                 </div>
 
@@ -1319,9 +1394,9 @@ export default function UrineFormModal({
                     secondPlaceholder="الكمية..."
                     addButtonText="+ إضافة أسطوانة"
                     emptyStateText="لا توجد أسطوانات مسجلة (Nil / Not Seen)"
-                    badgeColor="#7c3aed"
-                    badgeBg="#f5f3ff"
-                    badgeBorder="#ddd6fe"
+                    badgeColor="#dc2626"
+                    badgeBg="var(--bg-input)"
+                    badgeBorder="#cbd5e1"
                   />
 
                   <MultiEntryCombobox
@@ -1335,9 +1410,9 @@ export default function UrineFormModal({
                     secondPlaceholder="الكمية..."
                     addButtonText="+ إضافة خمائر"
                     emptyStateText="لا توجد خمائر مسجلة (Nil / Not Seen)"
-                    badgeColor="#d97706"
-                    badgeBg="#fffbeb"
-                    badgeBorder="#fde68a"
+                    badgeColor="#dc2626"
+                    badgeBg="var(--bg-input)"
+                    badgeBorder="#cbd5e1"
                   />
                 </div>
 
@@ -1428,186 +1503,213 @@ export default function UrineFormModal({
             }}
           >
             
-            {/* Header of Preview */}
+            {/* Header of Preview (Unified Clean Clinical Style) */}
             <div
               dir="ltr"
               style={{
                 direction: 'ltr',
+                background: '#1e293b',
+                color: '#ffffff',
+                borderRadius: '6px',
+                padding: '8px 12px',
+                marginBottom: '10px',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                borderBottom: '2px solid #0284c7',
-                paddingBottom: '10px',
-                marginBottom: '12px',
                 textAlign: 'left',
               }}
             >
               <div style={{ textAlign: 'left' }}>
-                <span style={{ fontSize: '10px', background: '#0284c7', color: '#ffffff', padding: '2px 6px', borderRadius: '4px', fontWeight: 800 }}>
-                  A4 REPORT PREVIEW
-                </span>
-                <h4 style={{ fontSize: '14px', fontWeight: 900, color: '#0f172a', margin: '4px 0 0 0', textAlign: 'left' }}>
-                  General Urine Examination (G.U.E)
-                </h4>
+                <div style={{ fontSize: '12px', fontWeight: 800, letterSpacing: '0.3px' }}>
+                  GENERAL URINE EXAMINATION (G.U.E)
+                </div>
+                <div style={{ fontSize: '9.5px', opacity: 0.88, fontWeight: 600 }}>
+                  COMPLETE URINALYSIS REPORT
+                </div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>
-                  Sample #{sampleNumber}
+                <span style={{ fontSize: '10px', background: 'rgba(255,255,255,0.16)', padding: '2px 7px', borderRadius: '4px', fontWeight: 700 }}>
+                  #{sampleNumber}
                 </span>
               </div>
             </div>
 
-            {/* Preview Mini Tables */}
-            <div dir="ltr" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '11px', direction: 'ltr', textAlign: 'left' }}>
-              
-              {/* Section 1: Physical */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  PHYSICAL EXAMINATION
-                </div>
-                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
+            {/* Unified 3-Column Preview Table (Black=Normal, Red+↑=High/Abnormal, Blue+↓=Low, No Pills) */}
+            <div dir="ltr" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '10.5px', direction: 'ltr', textAlign: 'left' }}>
+              <div style={{ border: '1px solid #cbd5e1', borderRadius: '6px', overflow: 'hidden' }}>
+                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: '10.5px' }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', color: '#0f172a', borderBottom: '1.5px solid #94a3b8' }}>
+                      <th style={{ padding: '5px 8px', textAlign: 'left', width: '40%', fontWeight: 800, fontSize: '9.5px' }}>PARAMETER</th>
+                      <th style={{ padding: '5px 8px', textAlign: 'center', width: '32%', fontWeight: 800, fontSize: '9.5px' }}>RESULT</th>
+                      <th style={{ padding: '5px 8px', textAlign: 'center', width: '28%', fontWeight: 800, fontSize: '9.5px' }}>NORMAL RANGE</th>
+                    </tr>
+                  </thead>
                   <tbody>
+                    {/* 1. Physical Examination */}
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Color:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.color}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Clarity:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.appearance}</td>
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 8px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10px' }}>
+                        1. PHYSICAL EXAMINATION
+                      </td>
                     </tr>
-                    <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Sp. Gravity:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.spGravity}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Reaction (pH):</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.reactionPh}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+                    {[
+                      { key: 'color', label: 'Color', val: data.color, norm: 'Pale - Yellow' },
+                      { key: 'appearance', label: 'Appearance / Clarity', val: data.appearance, norm: 'Clear' },
+                      { key: 'spGravity', label: 'Specific Gravity', val: data.spGravity, norm: '1.005 - 1.030' },
+                      { key: 'ph', label: 'Reaction (pH)', val: data.reactionPh, norm: '4.5 - 8.0' },
+                      { key: 'volume', label: 'Volume', val: data.volume, norm: 'Random / Morning' },
+                      { key: 'odor', label: 'Odor', val: data.odor, norm: 'Normal' },
+                    ].map((row, idx) => (
+                      <tr key={row.key} style={{ background: idx % 2 === 1 ? '#f8fafc' : '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>{row.label}</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>{renderPreviewValue(row.key, row.val, 'physical')}</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{row.norm}</td>
+                      </tr>
+                    ))}
 
-              {/* Section 2: Chemical */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  CHEMICAL EXAMINATION
-                </div>
-                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
-                  <tbody>
+                    {/* 2. Chemical Examination */}
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Protein:</td>
-                      <td style={{ fontWeight: 700, color: isProteinAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.protein}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Glucose:</td>
-                      <td style={{ fontWeight: 700, color: isGlucoseAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.glucose}</td>
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 8px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10px' }}>
+                        2. CHEMICAL EXAMINATION
+                      </td>
                     </tr>
-                    <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Ketones:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.ketones}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Blood:</td>
-                      <td style={{ fontWeight: 700, color: isBloodAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.blood}</td>
-                    </tr>
-                    <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Nitrite:</td>
-                      <td style={{ fontWeight: 700, color: isNitriteAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.nitrite}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Leukocytes:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.leukocyteEsterase}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+                    {[
+                      { key: 'protein', label: 'Protein (Albumin)', val: data.protein, norm: 'Nil' },
+                      { key: 'glucose', label: 'Glucose (Sugar)', val: data.glucose, norm: 'Nil' },
+                      { key: 'ketones', label: 'Ketone Bodies', val: data.ketones, norm: 'Negative' },
+                      { key: 'bilirubin', label: 'Bilirubin', val: data.bilirubin, norm: 'Negative' },
+                      { key: 'urobilinogen', label: 'Urobilinogen', val: data.urobilinogen, norm: 'Normal' },
+                      { key: 'nitrite', label: 'Nitrite', val: data.nitrite, norm: 'Negative' },
+                      { key: 'blood', label: 'Blood', val: data.blood, norm: 'Negative' },
+                      { key: 'leukocytes', label: 'Leukocyte Esterase', val: data.leukocyteEsterase, norm: 'Negative' },
+                    ].map((row, idx) => (
+                      <tr key={row.key} style={{ background: idx % 2 === 1 ? '#f8fafc' : '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>{row.label}</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>{renderPreviewValue(row.key, row.val, 'chemical')}</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{row.norm}</td>
+                      </tr>
+                    ))}
 
-              {/* Section 3: Microscopic */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  MICROSCOPIC EXAMINATION (HPF)
-                </div>
-                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
-                  <tbody>
+                    {/* 3. Microscopic Examination */}
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Pus Cells:</td>
-                      <td style={{ fontWeight: 700, color: isPusAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.pusCells} /HPF</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>RBCs:</td>
-                      <td style={{ fontWeight: 700, color: isRbcAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.rbcs} /HPF</td>
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 8px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10px' }}>
+                        3. MICROSCOPIC EXAMINATION
+                      </td>
                     </tr>
-                    <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Epithelial:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.epithelialCells}</td>
-                      {data.bacteria !== 'Nil' ? (
-                        <>
-                          <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Bacteria:</td>
-                          <td style={{ fontWeight: 700, color: '#dc2626', width: '25%', textAlign: 'left' }}>{data.bacteria}</td>
-                        </>
-                      ) : (
-                        <td colSpan={2}></td>
-                      )}
+                    <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Pus Cells (WBCs)</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                        {renderPreviewValue('pus', data.pusCells, 'microscopic', `${data.pusCells} /HPF`)}
+                      </td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 5 /HPF</td>
+                    </tr>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Red Blood Cells (RBCs)</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                        {renderPreviewValue('rbc', data.rbcs, 'microscopic', `${data.rbcs} /HPF`)}
+                      </td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 2 /HPF</td>
+                    </tr>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Epithelial Cells</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                        {renderPreviewValue('epith', data.epithelialCells, 'microscopic')}
+                      </td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Few /HPF</td>
                     </tr>
 
-                    {/* Crystals: Only display selected / positive crystals, or clean Crystals: Nil */}
+                    {data.bacteria !== 'Nil' && (
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Bacteria</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          {renderPreviewValue('bacteria', data.bacteria, 'microscopic')}
+                        </td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                      </tr>
+                    )}
+
                     {(() => {
                       const activeCrystals = (data.crystalsList || []).filter(c => c.name && c.name.trim());
-                      if (activeCrystals.length === 0) {
-                        return (
-                          <tr>
-                            <td style={{ color: '#64748b', padding: '2px 0' }}>Crystals:</td>
-                            <td colSpan={3} style={{ fontWeight: 600, color: '#64748b' }}>Nil (Not Seen)</td>
-                          </tr>
-                        );
-                      }
-
+                      if (activeCrystals.length === 0) return null;
+                      const formattedCrystals = activeCrystals
+                        .map(c => c.secondValue?.trim() ? `${c.name.trim()} (${c.secondValue.trim()})` : c.name.trim())
+                        .join(', ');
                       return (
-                        <tr>
-                          <td style={{ color: '#64748b', padding: '2px 0' }}>Crystals:</td>
-                          <td colSpan={3} style={{ fontWeight: 800, color: '#0284c7' }}>
-                            {activeCrystals.map(c => c.secondValue?.trim() ? `${c.name.trim()} (${c.secondValue.trim()})` : c.name.trim()).join(', ')}
+                        <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Crystals</td>
+                          <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                            {renderPreviewValue('crystals', formattedCrystals, 'microscopic')}
                           </td>
+                          <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
                         </tr>
                       );
                     })()}
 
-                    {/* Microorganisms, Casts, Mucus, Other */}
                     {data.mucus !== 'Nil' && (
-                      <tr>
-                        <td style={{ color: '#64748b', padding: '2px 0' }}>Mucus:</td>
-                        <td colSpan={3} style={{ fontWeight: 600, color: '#0f172a' }}>{data.mucus}</td>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Mucus Threads</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          {renderPreviewValue('mucus', data.mucus, 'microscopic')}
+                        </td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
                       </tr>
                     )}
+
                     {(data.castsList || []).length > 0 && (
-                      <tr>
-                        <td style={{ color: '#64748b', padding: '2px 0' }}>Casts:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#dc2626' }}>
-                          {data.castsList.map(c => c.secondValue?.trim() ? `${c.name.trim()} (${c.secondValue.trim()})` : c.name.trim()).join(', ')}
+                      <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Casts</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          {renderPreviewValue(
+                            'casts',
+                            data.castsList.map(c => c.secondValue?.trim() ? `${c.name.trim()} (${c.secondValue.trim()})` : c.name.trim()).join(', '),
+                            'microscopic'
+                          )}
                         </td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
                       </tr>
                     )}
+
                     {(data.yeastsList || []).length > 0 && (
-                      <tr>
-                        <td style={{ color: '#64748b', padding: '2px 0' }}>Yeast:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#dc2626' }}>
-                          {data.yeastsList.map(y => y.secondValue?.trim() ? `${y.name.trim()} (${y.secondValue.trim()})` : y.name.trim()).join(', ')}
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Yeast Cells</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          {renderPreviewValue(
+                            'yeast',
+                            data.yeastsList.map(y => y.secondValue?.trim() ? `${y.name.trim()} (${y.secondValue.trim()})` : y.name.trim()).join(', '),
+                            'microscopic'
+                          )}
                         </td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
                       </tr>
                     )}
+
                     {data.microscopicOther && data.microscopicOther.trim() && (
-                      <tr>
-                        <td style={{ color: '#64748b', padding: '2px 0' }}>Other:</td>
-                        <td colSpan={3} style={{ fontWeight: 600, color: '#0f172a', whiteSpace: 'pre-wrap' }}>
-                          {data.microscopicOther.trim()}
+                      <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Other Findings</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
+                          {renderPreviewValue('other', data.microscopicOther.trim(), 'microscopic')}
                         </td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>-</td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
 
-              {/* Notes part */}
-              {data.otherNotes && (
+              {data.otherNotes && data.otherNotes.trim() && (
                 <div style={{
-                  background: '#f1f5f9',
-                  padding: '6px 10px',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderLeft: '3px solid #475569',
                   borderRadius: '6px',
-                  fontSize: '10.5px',
-                  color: '#334155',
+                  padding: '6px 10px',
+                  fontSize: '10px',
+                  color: '#1e293b',
                 }}>
-                  <strong>Note:</strong> {data.otherNotes}
+                  <strong style={{ color: '#0f172a', display: 'block', marginBottom: '2px' }}>Laboratory Notes &amp; Remarks:</strong>
+                  <span>{data.otherNotes.trim()}</span>
                 </div>
               )}
-
             </div>
 
             {/* Stamp / verification text */}

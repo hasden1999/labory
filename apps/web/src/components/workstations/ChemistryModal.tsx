@@ -380,67 +380,240 @@ export default function ChemistryModal({
     }
   };
 
+  const chemCardStyle: React.CSSProperties = {
+    padding: '16px',
+    borderRadius: '12px',
+    border: '1px solid var(--border-color, #e2e8f0)',
+    background: 'var(--bg-card-subtle, #f8fafc)',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '12px',
+  };
+
+  const chemLabelStyle: React.CSSProperties = {
+    display: 'block',
+    fontSize: '12px',
+    fontWeight: 700,
+    color: 'var(--text-muted, #475569)',
+    marginBottom: '5px',
+  };
+
+  const chemInputStyle: React.CSSProperties = {
+    width: '100%',
+    height: '36px',
+    padding: '0 10px',
+    borderRadius: '8px',
+    border: '1px solid var(--border-color, #cbd5e1)',
+    background: 'var(--bg-input, #ffffff)',
+    color: 'var(--text-main, #0f172a)',
+    fontWeight: 700,
+    fontSize: '12.5px',
+    outline: 'none',
+    boxSizing: 'border-box',
+  };
+
+  const chemRefStyle: React.CSSProperties = {
+    display: 'block',
+    marginTop: '3px',
+    fontSize: '10.5px',
+    color: 'var(--text-muted, #94a3b8)',
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm animate-fadeIn">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden text-slate-800 dark:text-slate-100">
-        
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 99999,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+        background: 'rgba(15, 23, 42, 0.78)',
+        backdropFilter: 'blur(6px)',
+      }}
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: 'var(--bg-card, #ffffff)',
+          color: 'var(--text-main, #0f172a)',
+          borderRadius: '16px',
+          boxShadow: '0 25px 60px -12px rgba(15, 23, 42, 0.45)',
+          border: '1px solid var(--border-color, #e2e8f0)',
+          width: '100%',
+          maxWidth: '1120px',
+          maxHeight: '94vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          fontFamily: 'inherit',
+        }}
+      >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center font-bold">
-              <Zap className="w-5 h-5" />
+        <div
+          style={{
+            padding: '14px 22px',
+            borderBottom: '1px solid var(--border-color, #e2e8f0)',
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '12px',
+                background: 'rgba(37, 99, 235, 0.12)',
+                color: '#2563eb',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                flexShrink: 0,
+              }}
+            >
+              <Zap size={20} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-black tracking-tight">محطة الكيمياء السريرية والغدد الصماء (Chemistry Workstation)</h2>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: 'var(--text-main, #0f172a)' }}>
+                  محطة الكيمياء السريرية والغدد الصماء (Chemistry Workstation)
+                </h2>
                 {hasCriticalPanic ? (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-rose-600 text-white animate-pulse">
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2px 10px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      background: '#e11d48',
+                      color: '#ffffff',
+                    }}
+                  >
                     <AlertOctagon size={12} /> قيمة خطيرة مهددة للحياة (PANIC VALUE)
                   </span>
                 ) : isAbnormal ? (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-500/10 text-amber-600 border border-amber-200">
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2px 10px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      background: 'rgba(217, 119, 6, 0.12)',
+                      color: '#d97706',
+                      border: '1px solid rgba(217, 119, 6, 0.3)',
+                    }}
+                  >
                     <AlertTriangle size={12} /> غير طبيعي (Abnormal)
                   </span>
                 ) : (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-emerald-500/10 text-emerald-600 border border-emerald-200">
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2px 10px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      background: 'rgba(5, 150, 105, 0.12)',
+                      color: '#059669',
+                      border: '1px solid rgba(5, 150, 105, 0.3)',
+                    }}
+                  >
                     <Check size={12} /> طبيعي (Normal)
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                المريض: <strong className="text-slate-700 dark:text-slate-200">{sample?.patient?.name || 'غير محدد'}</strong> | 
-                العمر: <strong className="text-slate-700 dark:text-slate-200">{patientAge} سنة ({patientGender === 'FEMALE' ? 'أنثى' : 'ذكر'})</strong>
+              <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
+                المريض: <strong style={{ color: 'var(--text-main, #1e293b)' }}>{sample?.patient?.name || 'غير محدد'}</strong> |{' '}
+                العمر: <strong style={{ color: 'var(--text-main, #1e293b)' }}>{patientAge} سنة ({patientGender === 'FEMALE' ? 'أنثى' : 'ذكر'})</strong>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               onClick={() => {
                 setData({ ...DEFAULT_CHEMISTRY_DATA });
                 toast.success('تمت إعادة الضبط للقيم الافتراضية', 'تطبيق سريع');
               }}
               type="button"
-              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 flex items-center gap-1 transition-all"
+              style={{
+                padding: '7px 12px',
+                borderRadius: '8px',
+                fontSize: '12px',
+                fontWeight: 700,
+                background: 'var(--bg-card, #ffffff)',
+                color: 'var(--text-main, #334155)',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: 'pointer',
+              }}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              افتراضي
+              <RotateCcw size={14} />
+              <span>افتراضي</span>
             </button>
             <button
               onClick={onClose}
               type="button"
-              className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="إغلاق"
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                background: 'var(--bg-card, #ffffff)',
+                color: 'var(--text-muted, #64748b)',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
             >
-              <X className="w-5 h-5" />
+              <X size={16} />
             </button>
           </div>
         </div>
 
         {/* Panic Alert Banner */}
         {hasCriticalPanic && (
-          <div className="bg-rose-600 text-white px-6 py-2.5 flex items-center justify-between text-xs font-bold shadow-inner">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-300 animate-bounce" />
+          <div
+            style={{
+              background: '#e11d48',
+              color: '#ffffff',
+              padding: '10px 22px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              fontSize: '12px',
+              fontWeight: 700,
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={16} color="#fde68a" />
               <span>
                 تنبيه سريري فوري (Critical Panic Value):
                 {fbsPanic.isPanic && ` [FBS: ${data.fbs} mg/dL (حد الخطر: < 45 أو > 450)]`}
@@ -449,495 +622,670 @@ export default function ChemistryModal({
                 {caPanic.isPanic && ` [Calcium: ${data.calcium} mg/dL (حد الخطر: < 6.5 أو > 13.0)]`}
               </span>
             </div>
-            <span className="bg-white/20 px-2 py-0.5 rounded text-[10px] uppercase">Urgent</span>
+            <span style={{ background: 'rgba(255, 255, 255, 0.2)', padding: '2px 8px', borderRadius: '4px', fontSize: '10px', textTransform: 'uppercase' }}>
+              Urgent
+            </span>
           </div>
         )}
 
         {/* Form Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 text-sm">
-          
+        <div
+          style={{
+            padding: '20px 22px',
+            overflowY: 'auto',
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '18px',
+            fontSize: '13px',
+          }}
+        >
           {/* Section 1: Renal Function & eGFR */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-              <h3 className="font-black text-slate-800 dark:text-slate-100 flex items-center gap-2 text-sm">
-                <span className="w-6 h-6 rounded-lg bg-blue-500/10 text-blue-600 flex items-center justify-center text-xs">1</span>
-                وظائف الكلى والمعادلة التقديرية (Renal Panel & eGFR 2021 CKD-EPI)
+          <div style={chemCardStyle}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '8px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontWeight: 900, color: 'var(--text-main, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+                <span style={{ width: '24px', height: '24px', borderRadius: '6px', background: 'rgba(37, 99, 235, 0.12)', color: '#2563eb', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}>
+                  1
+                </span>
+                <span>وظائف الكلى والمعادلة التقديرية (Renal Panel &amp; eGFR 2021 CKD-EPI)</span>
               </h3>
               {calcs.egfr && (
-                <div className="text-xs px-3 py-1 rounded-lg bg-blue-600 text-white font-bold shadow-sm">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#2563eb', color: '#ffffff', fontWeight: 700 }}>
                   معدل الفلترة الكلوية (eGFR): <strong>{calcs.egfr.value} mL/min</strong> ({calcs.egfr.stage})
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Serum Creatinine (mg/dL)</label>
+                <label style={chemLabelStyle}>Serum Creatinine (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[0] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.creatinine}
                   onChange={e => setData({ ...data, creatinine: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 0)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 0.6 - 1.2 mg/dL</span>
+                <span style={chemRefStyle}>Ref: 0.6 - 1.2 mg/dL</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Blood Urea (mg/dL)</label>
+                <label style={chemLabelStyle}>Blood Urea (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[1] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.urea}
                   onChange={e => setData({ ...data, urea: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 1)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 15 - 45 mg/dL</span>
+                <span style={chemRefStyle}>Ref: 15 - 45 mg/dL</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Uric Acid (mg/dL)</label>
+                <label style={chemLabelStyle}>Uric Acid (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[2] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.uricAcid}
                   onChange={e => setData({ ...data, uricAcid: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 2)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 3.5 - 7.2 mg/dL</span>
+                <span style={chemRefStyle}>Ref: 3.5 - 7.2 mg/dL</span>
               </div>
             </div>
           </div>
 
           {/* Section 2: Lipid Profile & Friedewald Equation */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-              <h3 className="font-black text-slate-800 dark:text-slate-100 flex items-center gap-2 text-sm">
-                <span className="w-6 h-6 rounded-lg bg-amber-500/10 text-amber-600 flex items-center justify-center text-xs">2</span>
-                فحص الدهون ومعادلة فرايدفالد (Lipid Profile & Friedewald Equation)
+          <div style={chemCardStyle}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '8px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontWeight: 900, color: 'var(--text-main, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+                <span style={{ width: '24px', height: '24px', borderRadius: '6px', background: 'rgba(217, 119, 6, 0.12)', color: '#d97706', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}>
+                  2
+                </span>
+                <span>فحص الدهون ومعادلة فرايدفالد (Lipid Profile &amp; Friedewald Equation)</span>
               </h3>
               {data.ldl ? (
-                <div className="text-xs px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold shadow-sm">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#059669', color: '#ffffff', fontWeight: 700 }}>
                   الكوليسترول الضار (LDL): <strong>{data.ldl} mg/dL</strong>
                 </div>
               ) : calcs.ldl?.value !== undefined && calcs.ldl?.value !== null ? (
-                <div className="text-xs px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold shadow-sm">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#059669', color: '#ffffff', fontWeight: 700 }}>
                   الكوليسترول الضار المحسوب (Calc LDL): <strong>{calcs.ldl.value} mg/dL</strong>
                 </div>
               ) : calcs.ldl?.invalidReason ? (
-                <div className="text-xs px-3 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold border border-rose-200">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#ffe4e6', color: '#be123c', fontWeight: 700, border: '1px solid #fecdd3', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                   <AlertTriangle size={12} /> يتعذر حساب LDL: {calcs.ldl.invalidReason}
                 </div>
               ) : null}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Total Cholesterol (mg/dL)</label>
+                <label style={chemLabelStyle}>Total Cholesterol (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[3] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.totalCholesterol}
                   onChange={e => handleLipidChange('totalCholesterol', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 3)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Desirable: &lt; 200</span>
+                <span style={chemRefStyle}>Desirable: &lt; 200</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Triglycerides (mg/dL)</label>
+                <label style={chemLabelStyle}>Triglycerides (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[4] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.triglycerides}
                   onChange={e => handleLipidChange('triglycerides', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 4)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Normal: &lt; 150</span>
+                <span style={chemRefStyle}>Normal: &lt; 150</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">HDL Cholesterol (mg/dL)</label>
+                <label style={chemLabelStyle}>HDL Cholesterol (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[5] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.hdl}
                   onChange={e => handleLipidChange('hdl', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 5)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: &gt; 40 mg/dL</span>
+                <span style={chemRefStyle}>Ref: &gt; 40 mg/dL</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">LDL (Calc / Measured)</label>
+                <label style={chemLabelStyle}>LDL (Calc / Measured)</label>
                 <input
                   ref={el => { inputRefs.current[6] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.ldl}
                   onChange={e => handleLipidChange('ldl', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 6)}
                   onFocus={e => e.target.select()}
                   placeholder="محسوب / مباشر"
-                  className="w-full px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/30 dark:bg-emerald-950/20 font-bold text-xs text-emerald-800 dark:text-emerald-300 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: 'rgba(16, 185, 129, 0.45)',
+                    background: 'rgba(16, 185, 129, 0.08)',
+                    color: '#047857',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Optimal: &lt; 100</span>
+                <span style={chemRefStyle}>Optimal: &lt; 100</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">VLDL (TG / 5)</label>
+                <label style={chemLabelStyle}>VLDL (TG / 5)</label>
                 <input
                   ref={el => { inputRefs.current[7] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.vldl}
                   onChange={e => handleLipidChange('vldl', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 7)}
                   onFocus={e => e.target.select()}
                   placeholder="TG / 5"
-                  className="w-full px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/20 font-bold text-xs text-amber-800 dark:text-amber-300 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    background: 'rgba(245, 158, 11, 0.08)',
+                    color: '#b45309',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Ref: &lt; 30 mg/dL</span>
+                <span style={chemRefStyle}>Ref: &lt; 30 mg/dL</span>
               </div>
             </div>
           </div>
 
           {/* Section 3: Electrolytes & Anion Gap */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-              <h3 className="font-black text-slate-800 dark:text-slate-100 flex items-center gap-2 text-sm">
-                <span className="w-6 h-6 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center text-xs">3</span>
-                الأملاح والفجوة الأيونية (Electrolytes & Anion Gap)
+          <div style={chemCardStyle}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '8px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontWeight: 900, color: 'var(--text-main, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+                <span style={{ width: '24px', height: '24px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.12)', color: '#059669', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}>
+                  3
+                </span>
+                <span>الأملاح والفجوة الأيونية (Electrolytes &amp; Anion Gap)</span>
               </h3>
               {calcs.anionGap?.value !== undefined && (
-                <div className="text-xs px-3 py-1 rounded-lg bg-purple-600 text-white font-bold shadow-sm">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#7c3aed', color: '#ffffff', fontWeight: 700 }}>
                   الفجوة الأيونية (Anion Gap): <strong>{calcs.anionGap.value} mmol/L</strong> ({calcs.anionGap.interpretation || 'Normal'})
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Sodium Na+ (mmol/L)</label>
+                <label style={chemLabelStyle}>Sodium Na+ (mmol/L)</label>
                 <input
                   ref={el => { inputRefs.current[8] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.sodium}
                   onChange={e => setData({ ...data, sodium: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 8)}
                   onFocus={e => e.target.select()}
-                  className={`w-full px-3 py-2 rounded-lg border font-bold text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
-                    naPanic.isPanic ? 'border-rose-500 bg-rose-50 text-rose-700 font-black' : 'border-slate-200 bg-white dark:bg-slate-900'
-                  }`}
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: naPanic.isPanic ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                    background: naPanic.isPanic ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-input, #ffffff)',
+                    color: naPanic.isPanic ? '#be123c' : 'var(--text-main, #0f172a)',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 135 - 145</span>
+                <span style={chemRefStyle}>Ref: 135 - 145</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Potassium K+ (mmol/L)</label>
+                <label style={chemLabelStyle}>Potassium K+ (mmol/L)</label>
                 <input
                   ref={el => { inputRefs.current[9] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.potassium}
                   onChange={e => setData({ ...data, potassium: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 9)}
                   onFocus={e => e.target.select()}
-                  className={`w-full px-3 py-2 rounded-lg border font-bold text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
-                    kPanic.isPanic ? 'border-rose-500 bg-rose-50 text-rose-700 font-black' : 'border-slate-200 bg-white dark:bg-slate-900'
-                  }`}
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: kPanic.isPanic ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                    background: kPanic.isPanic ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-input, #ffffff)',
+                    color: kPanic.isPanic ? '#be123c' : 'var(--text-main, #0f172a)',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 3.5 - 5.1</span>
+                <span style={chemRefStyle}>Ref: 3.5 - 5.1</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Chloride Cl- (mmol/L)</label>
+                <label style={chemLabelStyle}>Chloride Cl- (mmol/L)</label>
                 <input
                   ref={el => { inputRefs.current[10] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.chloride}
                   onChange={e => setData({ ...data, chloride: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 10)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 98 - 107</span>
+                <span style={chemRefStyle}>Ref: 98 - 107</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Bicarbonate HCO3-</label>
+                <label style={chemLabelStyle}>Bicarbonate HCO3-</label>
                 <input
                   ref={el => { inputRefs.current[11] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.bicarbonate}
                   onChange={e => setData({ ...data, bicarbonate: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 11)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 22 - 29</span>
+                <span style={chemRefStyle}>Ref: 22 - 29</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Calcium Total (mg/dL)</label>
+                <label style={chemLabelStyle}>Calcium Total (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[12] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.calcium}
                   onChange={e => setData({ ...data, calcium: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 12)}
                   onFocus={e => e.target.select()}
-                  className={`w-full px-3 py-2 rounded-lg border font-bold text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
-                    caPanic.isPanic ? 'border-rose-500 bg-rose-50 text-rose-700 font-black' : 'border-slate-200 bg-white dark:bg-slate-900'
-                  }`}
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: caPanic.isPanic ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                    background: caPanic.isPanic ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-input, #ffffff)',
+                    color: caPanic.isPanic ? '#be123c' : 'var(--text-main, #0f172a)',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 8.5 - 10.5</span>
+                <span style={chemRefStyle}>Ref: 8.5 - 10.5</span>
               </div>
             </div>
           </div>
 
           {/* Section 4: Liver Functions (LFT) & De Ritis */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-              <h3 className="font-black text-slate-800 dark:text-slate-100 flex items-center gap-2 text-sm">
-                <span className="w-6 h-6 rounded-lg bg-rose-500/10 text-rose-600 flex items-center justify-center text-xs">4</span>
-                وظائف الكبد ونسبة ديريتيس (Liver Function Panel & De Ritis AST/ALT)
+          <div style={chemCardStyle}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '8px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontWeight: 900, color: 'var(--text-main, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+                <span style={{ width: '24px', height: '24px', borderRadius: '6px', background: 'rgba(225, 29, 72, 0.12)', color: '#e11d48', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}>
+                  4
+                </span>
+                <span>وظائف الكبد ونسبة ديريتيس (Liver Function Panel &amp; De Ritis AST/ALT)</span>
               </h3>
               {(data.indirectBilirubin || calcs.indirectBilirubin?.value !== undefined) && (
-                <div className="text-xs px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border border-slate-200">
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: 'var(--bg-card, #ffffff)', color: 'var(--text-main, #334155)', fontWeight: 700, border: '1px solid var(--border-color, #cbd5e1)' }}>
                   البيليروبين غير المباشر: <strong>{data.indirectBilirubin || calcs.indirectBilirubin?.value} mg/dL</strong>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-3">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '10px' }}>
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Total Bilirubin</label>
+                <label style={chemLabelStyle}>Total Bilirubin</label>
                 <input
                   ref={el => { inputRefs.current[13] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.totalBilirubin}
                   onChange={e => handleBilirubinChange('totalBilirubin', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 13)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 0.2 - 1.2</span>
+                <span style={chemRefStyle}>Ref: 0.2 - 1.2</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Direct Bilirubin</label>
+                <label style={chemLabelStyle}>Direct Bilirubin</label>
                 <input
                   ref={el => { inputRefs.current[14] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.directBilirubin}
                   onChange={e => handleBilirubinChange('directBilirubin', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 14)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 0.0 - 0.3</span>
+                <span style={chemRefStyle}>Ref: 0.0 - 0.3</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Indir Bil (محسوب)</label>
+                <label style={chemLabelStyle}>Indir Bil (محسوب)</label>
                 <input
                   ref={el => { inputRefs.current[15] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.indirectBilirubin}
                   onChange={e => handleBilirubinChange('indirectBilirubin', e.target.value)}
                   onKeyDown={e => handleKeyDown(e, 15)}
                   onFocus={e => e.target.select()}
                   placeholder="TB - DB"
-                  className="w-full px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/20 font-bold text-xs text-amber-800 dark:text-amber-300 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  style={{
+                    ...chemInputStyle,
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    background: 'rgba(245, 158, 11, 0.08)',
+                    color: '#b45309',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 0.2 - 0.8</span>
+                <span style={chemRefStyle}>Ref: 0.2 - 0.8</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">AST / GOT (U/L)</label>
+                <label style={chemLabelStyle}>AST / GOT (U/L)</label>
                 <input
                   ref={el => { inputRefs.current[16] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.ast}
                   onChange={e => setData({ ...data, ast: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 16)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: &lt; 38</span>
+                <span style={chemRefStyle}>Ref: &lt; 38</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">ALT / GPT (U/L)</label>
+                <label style={chemLabelStyle}>ALT / GPT (U/L)</label>
                 <input
                   ref={el => { inputRefs.current[17] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.alt}
                   onChange={e => setData({ ...data, alt: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 17)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: &lt; 41</span>
+                <span style={chemRefStyle}>Ref: &lt; 41</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">ALP (U/L)</label>
+                <label style={chemLabelStyle}>ALP (U/L)</label>
                 <input
                   ref={el => { inputRefs.current[18] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.alp}
                   onChange={e => setData({ ...data, alp: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 18)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 40 - 130</span>
+                <span style={chemRefStyle}>Ref: 40 - 130</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Total Protein</label>
+                <label style={chemLabelStyle}>Total Protein</label>
                 <input
                   ref={el => { inputRefs.current[19] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.totalProtein}
                   onChange={e => setData({ ...data, totalProtein: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 19)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 6.4 - 8.3</span>
+                <span style={chemRefStyle}>Ref: 6.4 - 8.3</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Albumin (g/dL)</label>
+                <label style={chemLabelStyle}>Albumin (g/dL)</label>
                 <input
                   ref={el => { inputRefs.current[20] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.albumin}
                   onChange={e => setData({ ...data, albumin: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 20)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 3.5 - 5.0</span>
+                <span style={chemRefStyle}>Ref: 3.5 - 5.0</span>
               </div>
             </div>
           </div>
 
           {/* Section 5: Glucose & Diabetes Monitoring */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-              <h3 className="font-black text-slate-800 dark:text-slate-100 flex items-center gap-2 text-sm">
-                <span className="w-6 h-6 rounded-lg bg-teal-500/10 text-teal-600 flex items-center justify-center text-xs">5</span>
-                فحوصات السكري والغدد الصماء (Metabolic, Diabetes & Thyroid)
+          <div style={chemCardStyle}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '8px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontWeight: 900, color: 'var(--text-main, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+                <span style={{ width: '24px', height: '24px', borderRadius: '6px', background: 'rgba(13, 148, 136, 0.12)', color: '#0d9488', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}>
+                  5
+                </span>
+                <span>فحوصات السكري والغدد الصماء (Metabolic, Diabetes &amp; Thyroid)</span>
               </h3>
-              {calcs.eag?.value && (
-                <div className="text-xs px-2.5 py-1 rounded-lg bg-teal-600 text-white font-bold shadow-sm">
-                  السكر التقديري (eAG): <strong>{calcs.eag.value} mg/dL</strong>
-                </div>
-              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                {calcs.eag?.value ? (
+                  <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#0d9488', color: '#ffffff', fontWeight: 700 }}>
+                    السكر التقديري (eAG): <strong>{calcs.eag.value} mg/dL</strong>
+                  </div>
+                ) : null}
+                {calcs.homaIr && calcs.homaIr.value > 0 ? (
+                  <div
+                    style={{
+                      fontSize: '12px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      fontWeight: 700,
+                      color: '#ffffff',
+                      background:
+                        calcs.homaIr.value >= 2.5
+                          ? '#e11d48'
+                          : calcs.homaIr.value >= 2.0
+                          ? '#d97706'
+                          : '#059669',
+                    }}
+                    title={calcs.homaIr.interpretation}
+                  >
+                    مقاومة الأنسولين (HOMA-IR): <strong dir="ltr">{calcs.homaIr.value.toFixed(2)}</strong>
+                  </div>
+                ) : null}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Fasting Blood Sugar (mg/dL)</label>
+                <label style={chemLabelStyle}>Fasting Blood Sugar (mg/dL)</label>
                 <input
                   ref={el => { inputRefs.current[21] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.fbs}
                   onChange={e => setData({ ...data, fbs: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 21)}
                   onFocus={e => e.target.select()}
-                  className={`w-full px-3 py-2 rounded-lg border font-black text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none ${
-                    fbsPanic.isPanic ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white dark:bg-slate-900'
-                  }`}
+                  style={{
+                    ...chemInputStyle,
+                    fontWeight: 800,
+                    borderColor: fbsPanic.isPanic ? '#ef4444' : 'var(--border-color, #cbd5e1)',
+                    background: fbsPanic.isPanic ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-input, #ffffff)',
+                    color: fbsPanic.isPanic ? '#be123c' : 'var(--text-main, #0f172a)',
+                  }}
                 />
-                <span className="text-[10px] text-slate-400">Normal: 70 - 110</span>
+                <span style={chemRefStyle}>Normal: 70 - 110</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">HbA1c (%)</label>
+                <label style={chemLabelStyle}>HbA1c (%)</label>
                 <input
                   ref={el => { inputRefs.current[22] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.hba1c}
                   onChange={e => setData({ ...data, hba1c: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 22)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Normal: &lt; 5.7 %</span>
+                <span style={chemRefStyle}>Normal: &lt; 5.7 %</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Fasting Insulin (uIU/mL)</label>
+                <label style={chemLabelStyle}>Fasting Insulin (uIU/mL)</label>
                 <input
                   ref={el => { inputRefs.current[23] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.fastingInsulin}
                   onChange={e => setData({ ...data, fastingInsulin: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 23)}
                   onFocus={e => e.target.select()}
                   placeholder="اختياري"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 2.6 - 24.9</span>
+                <span style={chemRefStyle}>Ref: 2.6 - 24.9</span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">TSH (uIU/mL)</label>
+                <label style={chemLabelStyle}>TSH (uIU/mL)</label>
                 <input
                   ref={el => { inputRefs.current[24] = el; }}
                   type="text"
+                  dir="ltr"
                   value={data.tsh}
                   onChange={e => setData({ ...data, tsh: e.target.value })}
                   onKeyDown={e => handleKeyDown(e, 24)}
                   onFocus={e => e.target.select()}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  style={chemInputStyle}
                 />
-                <span className="text-[10px] text-slate-400">Ref: 0.4 - 4.2</span>
+                <span style={chemRefStyle}>Ref: 0.4 - 4.2</span>
               </div>
             </div>
           </div>
 
           {/* Notes */}
           <div>
-            <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+            <label style={chemLabelStyle}>
               ملاحظات وتوصيات أخصائي الكيمياء السريرية (Biochemist Notes)
             </label>
             <textarea
               rows={2}
               value={data.notes}
               onChange={e => setData({ ...data, notes: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+              style={{
+                ...chemInputStyle,
+                height: 'auto',
+                padding: '10px',
+                fontWeight: 500,
+                resize: 'vertical',
+              }}
               placeholder="اكتب أي ملاحظات أو تعليقات هنا..."
             />
           </div>
-
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 flex items-center justify-between">
-          <div className="text-xs text-slate-500">
-            الحالة عند الحفظ: <strong className={isAbnormal ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}>{isAbnormal ? 'غير طبيعي (Abnormal)' : 'طبيعي (Normal)'}</strong>
+        <div
+          style={{
+            padding: '14px 22px',
+            borderTop: '1px solid var(--border-color, #e2e8f0)',
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
+            الحالة عند الحفظ:{' '}
+            <strong style={{ color: isAbnormal ? '#e11d48' : '#059669', fontWeight: 800 }}>
+              {isAbnormal ? 'غير طبيعي (Abnormal)' : 'طبيعي (Normal)'}
+            </strong>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+              style={{
+                padding: '8px 16px',
+                borderRadius: '10px',
+                fontSize: '12px',
+                fontWeight: 700,
+                color: 'var(--text-main, #475569)',
+                background: 'var(--bg-card, #ffffff)',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                cursor: 'pointer',
+              }}
             >
               إلغاء
             </button>
@@ -945,14 +1293,27 @@ export default function ChemistryModal({
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20 flex items-center gap-1.5 transition-all disabled:opacity-50"
+              style={{
+                padding: '9px 20px',
+                borderRadius: '10px',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                background: '#2563eb',
+                color: '#ffffff',
+                border: 'none',
+                boxShadow: '0 2px 8px rgba(37, 99, 235, 0.28)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: saving ? 'not-allowed' : 'pointer',
+                opacity: saving ? 0.6 : 1,
+              }}
             >
-              <Check className="w-4 h-4" />
-              {saving ? 'جارٍ الحفظ...' : 'حفظ نتائج الكيمياء (Save Chemistry)'}
+              <Check size={16} />
+              <span>{saving ? 'جارٍ الحفظ...' : 'حفظ نتائج الكيمياء (Save Chemistry)'}</span>
             </button>
           </div>
         </div>
-
       </div>
     </div>
   );

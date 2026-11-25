@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server';
-import { getStore, updateTestInStore, deleteTestInStore } from '../../../../lib/serverStore';
+import {
+  deleteTestSql,
+  getCatalogTestByIdOrCodeSql,
+  isSqlitePrimaryEnabled,
+  updateTestSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const test = (store.tests || []).find((t: any) => t.id === params.id || t.code === params.id);
+  const test = await getCatalogTestByIdOrCodeSql(params.id);
   if (!test) {
     return NextResponse.json({ message: 'الفحص غير موجود' }, { status: 404 });
   }
@@ -13,9 +21,12 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   try {
     const data = await req.json();
-    const updated = updateTestInStore(params.id, data);
+    const updated = await withAuditActor(req, () => updateTestSql(params.id, data));
     if (!updated) {
       return NextResponse.json({ message: 'الفحص غير موجود' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'UPDATE', updated.id);
     }
     return NextResponse.json(updated);
   } catch (err: any) {
@@ -30,9 +41,12 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
   try {
-    const success = deleteTestInStore(params.id);
+    const success = await withAuditActor(req, () => deleteTestSql(params.id));
     if (!success) {
       return NextResponse.json({ message: 'الفحص غير موجود' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'DELETE', params.id);
     }
     return NextResponse.json({ success: true, message: 'تم حذف الفحص بنجاح' });
   } catch (err: any) {

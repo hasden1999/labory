@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getMachineHWID, verifyLicenseKey, createLicenseTamperSeal } from '../../../../lib/licensing';
-import { updateLicenseStore } from '../../../../lib/serverStore';
-import { prisma } from '../../../../lib/prisma';
+import { recordLicenseRowSql, updateLicenseStoreSql } from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,33 +31,31 @@ export async function POST(request: Request) {
       maxMonotonicTime: nowIso,
     });
 
-    // Save activated license to persistent store
-    const saved = updateLicenseStore({
-      isActivated: true,
-      hardwareId: currentHwid,
-      licenseKey,
-      tier: verification.payload.tier,
-      expiryDate: verification.payload.expiryDate,
-      labName: verification.payload.labName,
-      activatedAt: nowIso,
-      maxMonotonicTime: nowIso,
-      tamperSeal: seal,
-      isTampered: false,
-      isClockTampered: false,
-    });
+    // Save activated license to persistent store (KV + License table)
+    const saved = await withAuditActor(request, () =>
+      updateLicenseStoreSql({
+        isActivated: true,
+        hardwareId: currentHwid,
+        licenseKey,
+        tier: verification.payload!.tier,
+        expiryDate: verification.payload!.expiryDate,
+        labName: verification.payload!.labName,
+        activatedAt: nowIso,
+        maxMonotonicTime: nowIso,
+        tamperSeal: seal,
+        isTampered: false,
+        isClockTampered: false,
+      })
+    );
 
-    // Mirror to SQLite if available
+    // Mirror to SQLite License table explicitly if available
     try {
-      if (prisma && prisma.license) {
-        await prisma.license.create({
-          data: {
-            hardwareId: currentHwid,
-            signature: licenseKey,
-            expiryDate: new Date(verification.payload.expiryDate),
-            tier: String(verification.payload.tier),
-          },
-        });
-      }
+      await recordLicenseRowSql({
+        hardwareId: currentHwid,
+        signature: licenseKey,
+        expiryDate: verification.payload.expiryDate,
+        tier: String(verification.payload.tier),
+      });
     } catch {
       // Ignored if duplicate or non-fatal
     }

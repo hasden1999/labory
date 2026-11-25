@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('electronDesktop', {
   maximize: () => ipcRenderer.send('window-maximize'),
   close: () => ipcRenderer.send('window-close'),
   printDocument: (url, printOptions) => ipcRenderer.invoke('print-document', { url, printOptions }),
+  getPrinters: () => ipcRenderer.invoke('get-printers'),
   generateReportImage: (params) => ipcRenderer.invoke('report:generate-image', params),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   openExternal: (url) => ipcRenderer.send('open-external', url),

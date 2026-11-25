@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerStatus, logNetworkEvent } from '@/lib/networkDeviceManager';
-import { getStore } from '@/lib/serverStore';
+import { getSettingsSql } from '@/lib/repos';
+import { resolveLabSupervisors } from '@/lib/supervisors';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
 export const dynamic = 'force-dynamic';
+
+const globalForNetworkQr = globalThis as unknown as {
+  __labryoNetworkQrCache?: { connectUrl: string; qrDataUrl: string } | null;
+};
 
 function getStartupShortcutPath(): string | null {
   if (process.platform !== 'win32') return null;
@@ -19,7 +24,7 @@ function getStartupShortcutPath(): string | null {
 export async function GET(req: NextRequest) {
   try {
     const status = getServerStatus();
-    const store = getStore();
+    const settings = (await getSettingsSql()) || ({} as any);
 
     // Check Windows startup shortcut existence
     let hasStartupShortcut = false;
@@ -31,11 +36,23 @@ export async function GET(req: NextRequest) {
     }
 
     let qrDataUrl = '';
-    try {
-      // @ts-ignore
-      const QRCode = await import('qrcode');
-      qrDataUrl = await QRCode.toDataURL(`${status.lanUrl}/connect`, { margin: 1, width: 260, color: { dark: '#0284c7', light: '#ffffff' } });
-    } catch {}
+    const connectUrl = `${status.lanUrl}/connect`;
+    if (
+      globalForNetworkQr.__labryoNetworkQrCache &&
+      globalForNetworkQr.__labryoNetworkQrCache.connectUrl === connectUrl &&
+      globalForNetworkQr.__labryoNetworkQrCache.qrDataUrl
+    ) {
+      qrDataUrl = globalForNetworkQr.__labryoNetworkQrCache.qrDataUrl;
+    } else {
+      try {
+        // @ts-ignore
+        const QRCode = await import('qrcode');
+        qrDataUrl = await QRCode.toDataURL(connectUrl, { margin: 1, width: 260, color: { dark: '#0284c7', light: '#ffffff' } });
+        if (qrDataUrl) {
+          globalForNetworkQr.__labryoNetworkQrCache = { connectUrl, qrDataUrl };
+        }
+      } catch {}
+    }
 
     return NextResponse.json({
       success: true,
@@ -43,14 +60,15 @@ export async function GET(req: NextRequest) {
       qrDataUrl,
       hasStartupShortcut,
       labIdentity: {
-        labName: store.settings?.labName || '',
-        labSubtitle: store.settings?.labSubtitle || '',
-        doctorName: store.settings?.doctorName || '',
-        doctorTitle: store.settings?.doctorTitle || '',
-        phone: store.settings?.phone || '',
-        address: store.settings?.address || '',
-        logoUrl: (store.settings as any)?.logoUrl || (store.settings as any)?.logoPath || '',
-        isConfigured: Boolean(store.settings?.isConfigured || store.settings?.labName?.trim()),
+        labName: settings?.labName || '',
+        labSubtitle: settings?.labSubtitle || '',
+        doctorName: settings?.doctorName || '',
+        doctorTitle: settings?.doctorTitle || '',
+        supervisors: resolveLabSupervisors(settings),
+        phone: settings?.phone || '',
+        address: settings?.address || '',
+        logoUrl: (settings as any)?.logoUrl || (settings as any)?.logoPath || '',
+        isConfigured: Boolean(settings?.isConfigured || settings?.labName?.trim()),
       },
     });
   } catch (err: any) {

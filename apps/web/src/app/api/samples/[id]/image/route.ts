@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../../lib/serverStore';
+import { lookupSampleByIdOrNumber } from '../../../../../lib/repos';
 import { generateReportImages } from '../../../../../lib/puppeteerImageGenerator';
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const sample = store.samples.find(s => s.id === params.id || String(s.sampleNumber) === params.id);
+  const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
     return new Response('Sample not found', { status: 404 });
@@ -15,6 +14,12 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const format = (searchParams.get('format') || 'png').toLowerCase();
   const pageParam = searchParams.get('page');
   const returnAllJson = searchParams.get('all') === 'true' || format === 'json';
+  const paperSize = searchParams.get('paperSize') || undefined;
+  const hidePrevious = searchParams.get('hidePrevious') === 'true' || searchParams.get('hidePrevious') === '1';
+  const testIds = (searchParams.get('testIds') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const requestedPageIndex = pageParam !== null && pageParam !== undefined && pageParam !== ''
     ? parseInt(pageParam, 10)
@@ -26,6 +31,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
       section,
       format: isPng ? 'png' : 'jpeg',
       pageIndex: requestedPageIndex,
+      paperSize,
+      hidePrevious,
+      testIds: testIds.length > 0 ? testIds : undefined,
     });
 
     if (returnAllJson) {

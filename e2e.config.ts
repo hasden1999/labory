@@ -6,7 +6,7 @@ export default {
     {
       engine: web(),
       app: {
-        url: 'http://127.0.0.1:3000',
+        url: 'http://127.0.0.1:8080',
         command: { executable: 'npm', args: ['run', 'dev:web'], log: '.e2e/logs/app.log' },
       },
     },

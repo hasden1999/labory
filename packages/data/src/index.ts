@@ -6,3 +6,4 @@
 export const MODULE_NAME = 'data';
 
 export * from './catalog/catalogData';
+export * from './catalog/catalogSync';

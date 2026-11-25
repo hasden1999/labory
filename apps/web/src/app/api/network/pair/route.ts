@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'requestId is required' }, { status: 400 });
       }
       const check = checkPairingStatus(requestId);
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         status: check.status,
         device: check.device ? {
@@ -86,12 +86,21 @@ export async function POST(req: NextRequest) {
           token: check.device.token,
           role: check.device.role,
         } : undefined,
+        server: check.status === 'APPROVED' ? getServerStatus() : undefined,
       });
+      if (check.status === 'APPROVED' && check.device?.token) {
+        res.cookies.set('labryo_device_token', check.device.token, {
+          path: '/',
+          maxAge: 31536000,
+          sameSite: 'lax',
+        });
+      }
+      return res;
     }
 
     if (action === 'verify') {
       const verification = verifyDeviceToken(token, clientIp);
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         valid: verification.valid,
         isLoopback: verification.isLoopback,
@@ -99,8 +108,18 @@ export async function POST(req: NextRequest) {
           id: verification.device.id,
           name: verification.device.name,
           role: verification.device.role,
+          token: verification.device.token,
         } : undefined,
+        server: verification.valid ? getServerStatus() : undefined,
       });
+      if (verification.valid && verification.device?.token) {
+        res.cookies.set('labryo_device_token', verification.device.token, {
+          path: '/',
+          maxAge: 31536000,
+          sameSite: 'lax',
+        });
+      }
+      return res;
     }
 
     return NextResponse.json({ success: false, error: 'Invalid action' }, { status: 400 });

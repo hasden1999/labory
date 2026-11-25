@@ -89,10 +89,15 @@ export default function GlobalQuickBar() {
       try {
         const [patients, samples] = await Promise.all([
           apiRequest(`/patients/search?q=${encodeURIComponent(searchQuery.trim())}`),
-          apiRequest(`/samples?query=${encodeURIComponent(searchQuery.trim())}`)
+          apiRequest(`/samples?query=${encodeURIComponent(searchQuery.trim())}&limit=5&page=1`)
         ]);
+        const sampleList = Array.isArray(samples)
+          ? samples
+          : Array.isArray(samples?.samples)
+            ? samples.samples
+            : [];
         setPatientResults(Array.isArray(patients) ? patients.slice(0, 5) : []);
-        setSampleResults(Array.isArray(samples) ? samples.slice(0, 5) : []);
+        setSampleResults(sampleList.slice(0, 5));
         setShowSearchDropdown(true);
       } catch (err) {
         // ignore

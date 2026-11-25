@@ -1,37 +1,47 @@
 import { NextResponse } from 'next/server';
-import { getStore, updateSettings, getLocalIpAddress } from '../../../lib/serverStore';
-import { broadcastEvent } from '../../../lib/networkDeviceManager';
+import {
+  getSettingsSql,
+  isSqlitePrimaryEnabled,
+  updateSettingsSql,
+} from '../../../lib/repos';
+import { withAuditActor } from '../../../lib/auditContext';
+import { broadcastEvent, getLocalIpAddress } from '../../../lib/networkDeviceManager';
+import { hasConfiguredSupervisor } from '../../../lib/supervisors';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const store = getStore();
+  const settings = (await getSettingsSql()) || ({} as any);
   const localIp = getLocalIpAddress();
   const port = 8080;
   const detectedLanUrl = `http://${localIp}:${port}`;
   const hasServerIdentity = Boolean(
-    store.settings?.isConfigured ||
-    (store.settings?.labName && store.settings.labName.trim().length > 0) ||
-    (store.settings?.doctorName && store.settings.doctorName.trim().length > 0) ||
-    (store.settings?.phone && store.settings.phone.trim().length > 0)
+    settings?.isConfigured ||
+    (settings?.labName && settings.labName.trim().length > 0) ||
+    hasConfiguredSupervisor(settings) ||
+    (settings?.phone && settings.phone.trim().length > 0)
   );
 
   return NextResponse.json({
-    ...store.settings,
+    ...settings,
     isConfigured: hasServerIdentity,
     detectedLanIp: localIp,
     detectedPort: port,
     detectedLanUrl,
-    activeBaseUrl: store.settings.serverBaseUrl?.trim() || detectedLanUrl,
+    activeBaseUrl: settings.serverBaseUrl?.trim() || detectedLanUrl,
   });
 }
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const updated = updateSettings(body);
+    const updated = await withAuditActor(request, () => updateSettingsSql(body));
     try {
-      broadcastEvent('SETTING', 'UPDATE', 'lab_settings', updated);
+      if (isSqlitePrimaryEnabled()) {
+        broadcastEvent('SETTING', 'UPDATE', 'lab_settings', updated);
+      } else {
+        broadcastEvent('SETTING', 'UPDATE', 'lab_settings', updated);
+      }
     } catch {}
     return NextResponse.json(updated);
   } catch (err: any) {

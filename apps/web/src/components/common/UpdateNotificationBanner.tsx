@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Sparkles, Download, CheckCircle2, AlertTriangle, RefreshCw, X, ArrowRight, ShieldCheck, Zap } from 'lucide-react';
+import { Sparkles, Download, CheckCircle2, AlertTriangle, RefreshCw, X, Zap } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmModal';
 
 interface UpdaterState {
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
@@ -21,6 +22,7 @@ interface UpdaterState {
 }
 
 export default function UpdateNotificationBanner() {
+  const { confirm, confirmModal } = useConfirmDialog();
   const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [showNotesModal, setShowNotesModal] = useState(false);
@@ -74,16 +76,27 @@ export default function UpdateNotificationBanner() {
 
   const handleRestartNow = async () => {
     // Check for unsaved intake draft in localStorage
+    let hasUnsavedDraft = false;
     try {
       const draft = localStorage.getItem('labryo_intake_draft');
       if (draft) {
         const parsed = JSON.parse(draft);
         if (parsed.patientName && parsed.patientName.trim()) {
-          const confirm = window.confirm('يوجد بيانات مريض غير محفوظة في شاشة الاستقبال. هل تود حفظها واستكمال إعادة التشغيل للتحديث؟');
-          if (!confirm) return;
+          hasUnsavedDraft = true;
         }
       }
     } catch (e) {}
+
+    if (hasUnsavedDraft) {
+      const confirmed = await confirm({
+        title: 'تأكيد إعادة التشغيل للتحديث',
+        message: 'يوجد بيانات مريض غير محفوظة في شاشة الاستقبال. هل تود حفظها واستكمال إعادة التشغيل للتحديث؟',
+        confirmText: 'متابعة وإعادة التشغيل',
+        cancelText: 'إلغاء',
+        variant: 'warning',
+      });
+      if (!confirmed) return;
+    }
 
     setIsRestarting(true);
     const desktop = (window as any).electronDesktop;
@@ -476,6 +489,8 @@ export default function UpdateNotificationBanner() {
           </div>
         </div>
       )}
+
+      {confirmModal}
     </>
   );
 }

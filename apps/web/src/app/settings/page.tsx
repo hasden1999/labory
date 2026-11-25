@@ -1,6 +1,5 @@
 'use client';
 
-export const dynamic = 'force-dynamic';
 
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { usePathname } from 'next/navigation';
@@ -8,6 +7,7 @@ import dynamicImport from 'next/dynamic';
 import { apiRequest } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
+import ConfirmModal from '../../components/ConfirmModal';
 import NetworkSettingsPanel from '../../components/network/NetworkSettingsPanel';
 import {
   Layout,
@@ -24,7 +24,7 @@ import {
   Users,
   Database,
 } from 'lucide-react';
-import { toEnglishDigits } from '../../lib/formatters';
+import { toEnglishDigits, formatTestDisplayName } from '../../lib/formatters';
 import { catalogCache } from '../../lib/catalogCache';
 import type { ReferenceRangeItem } from '../../components/catalog/ReferenceRangesEditor';
 
@@ -56,6 +56,19 @@ function UnifiedSettingsCatalogView({
   const currency = labProfile?.currency || 'د.ع';
 
   const [activeTab, setActiveTab] = useState<'PAPER_DESIGN' | 'CATALOG' | 'WHATSAPP' | 'SYSTEM'>(initialTab);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText?: string;
+    type?: 'danger' | 'warning' | 'info' | 'success';
+    onConfirm: () => void | Promise<void>;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
 
   // Catalog State
   const [tests, setTests] = useState<any[]>(() => {
@@ -66,10 +79,14 @@ function UnifiedSettingsCatalogView({
     return [];
   });
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [catalogCategory, setCatalogCategory] = useState('ALL');
+  const [catalogPage, setCatalogPage] = useState(1);
+  const CATALOG_PAGE_SIZE = 50;
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [editingTestId, setEditingTestId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editRefRange, setEditRefRange] = useState('');
   const [editUnit, setEditUnit] = useState('');
@@ -79,7 +96,7 @@ function UnifiedSettingsCatalogView({
   const [showAddTestModal, setShowAddTestModal] = useState(false);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState('Biochemistry');
+  const [newCategory, setNewCategory] = useState('الكيمياء السريرية والسكري');
   const [newPrice, setNewPrice] = useState('10000');
   const [newUnit, setNewUnit] = useState('mg/dL');
   const [newRef, setNewRef] = useState('');
@@ -229,11 +246,58 @@ function UnifiedSettingsCatalogView({
     }
   };
 
+  const pendingSettingsPatchRef = useRef<Record<string, any>>({});
+  const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const queueSettingsPatchSave = useCallback((patch: Record<string, any>) => {
+    pendingSettingsPatchRef.current = {
+      ...pendingSettingsPatchRef.current,
+      ...patch,
+    };
+    if (settingsSaveTimerRef.current) {
+      clearTimeout(settingsSaveTimerRef.current);
+    }
+    return new Promise<void>((resolve, reject) => {
+      settingsSaveTimerRef.current = setTimeout(async () => {
+        settingsSaveTimerRef.current = null;
+        const payload = { ...pendingSettingsPatchRef.current };
+        pendingSettingsPatchRef.current = {};
+        try {
+          await apiRequest('/settings', 'POST', payload);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      }, 250);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (settingsSaveTimerRef.current) {
+        clearTimeout(settingsSaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!catalogSearch.trim()) {
+      setDebouncedCatalogSearch('');
+      setCatalogPage(1);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedCatalogSearch(catalogSearch);
+      setCatalogPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [catalogSearch]);
+
   const handleToggleWaAutoSend = async (nextVal: boolean) => {
     setWaAutoSend(nextVal);
     try {
-      updateLabProfile({ whatsappAutoSendEnabled: nextVal });
-      await apiRequest('/settings', 'POST', { whatsappAutoSendEnabled: nextVal });
+      await updateLabProfile({ whatsappAutoSendEnabled: nextVal }, false);
+      await queueSettingsPatchSave({ whatsappAutoSendEnabled: nextVal });
       if (nextVal) {
         toast.success('تم تفعيل الإرسال التلقائي للنتائج عبر واتساب فور اكتمالها وحفظها ✓');
       } else {
@@ -244,8 +308,11 @@ function UnifiedSettingsCatalogView({
     }
   };
 
-  const loadCatalog = useCallback(async () => {
-    setLoadingCatalog(true);
+  const loadCatalog = useCallback(async (silent = false) => {
+    const hasCachedRows = Array.isArray(catalogCache.getTests()) && catalogCache.getTests()!.length > 0;
+    if (!silent && !hasCachedRows) {
+      setLoadingCatalog(true);
+    }
     try {
       const res = await apiRequest('/tests');
       const list = Array.isArray(res)
@@ -256,7 +323,9 @@ function UnifiedSettingsCatalogView({
         catalogCache.update(list);
       }
     } catch (err: any) {
-      toast.error(err.message || 'تعذر تحميل دليل التحاليل');
+      if (!silent) {
+        toast.error(err.message || 'تعذر تحميل دليل التحاليل');
+      }
     } finally {
       setLoadingCatalog(false);
     }
@@ -350,8 +419,43 @@ function UnifiedSettingsCatalogView({
     return ['ALL', ...Array.from(set)];
   }, [tests]);
 
+  const availableCategoryOptions = useMemo(() => {
+    const defaults = [
+      'الكيمياء السريرية والسكري',
+      'أمراض الدم والتخثر',
+      'الغدة الدرقية والهرمونات',
+      'الفحوصات السيرولوجية',
+      'الأمراض المعدية والفيروسات',
+      'المناعة والأمصال',
+      'أمراض المناعة الذاتية والروماتيزم',
+      'البول وسوائل الجسم',
+      'الطفيليات والفطريات',
+      'الفحص المجهري العام',
+      'الأحياء المجهرية والمزارع',
+      'دلالات الأورام',
+      'الوراثة والبيولوجيا الجزيئية',
+      'السموم والمخدرات',
+      'بنك الدم',
+      'الأنسجة والخلايا المرضية',
+      'باقات الفحص الشامل والصحي',
+      'فحوص الحمل والولادة',
+      'وظائف الكبد والمرارة',
+      'وظائف الكلى والأملاح',
+      'دهون الدم وصحة القلب',
+      'المعادن والفيتامينات',
+      'فحوصات حديثي الولادة والوراثة',
+      'اختبارات وظيفية خاصة',
+    ];
+    const set = new Set<string>(defaults);
+    tests.forEach((t) => {
+      if (t.category) set.add(t.category);
+    });
+    if (editCategory) set.add(editCategory);
+    return Array.from(set);
+  }, [tests, editCategory]);
+
   const filteredTests = useMemo(() => {
-    const q = catalogSearch.toLowerCase().trim();
+    const q = debouncedCatalogSearch.toLowerCase().trim();
     return tests.filter((t) => {
       if (catalogCategory !== 'ALL' && t.category !== catalogCategory) return false;
       if (!q) return true;
@@ -362,11 +466,20 @@ function UnifiedSettingsCatalogView({
         (t.category || '').toLowerCase().includes(q)
       );
     });
-  }, [tests, catalogSearch, catalogCategory]);
+  }, [tests, debouncedCatalogSearch, catalogCategory]);
+
+  const totalCatalogPages = Math.max(1, Math.ceil(filteredTests.length / CATALOG_PAGE_SIZE));
+  const safeCatalogPage = Math.min(catalogPage, totalCatalogPages);
+
+  const paginatedTests = useMemo(() => {
+    const startIdx = (safeCatalogPage - 1) * CATALOG_PAGE_SIZE;
+    return filteredTests.slice(startIdx, startIdx + CATALOG_PAGE_SIZE);
+  }, [filteredTests, safeCatalogPage, CATALOG_PAGE_SIZE]);
 
   const handleStartEditTest = (t: any) => {
     setEditingTestId(t.id);
     setEditName(t.name || '');
+    setEditCategory(t.category || 'الكيمياء السريرية والسكري');
     setEditPrice(String(t.price ?? 0));
     setEditRefRange(t.referenceRange || t.refRangeText || t.normalRange || '');
     setEditUnit(t.unit || '');
@@ -645,9 +758,13 @@ function UnifiedSettingsCatalogView({
         }
       }
 
+      const nextCategory = editCategory.trim() || t.category;
+      const categoryChanged = Boolean(nextCategory && nextCategory !== t.category);
       const payload = {
         ...t,
         name: trimmedName,
+        category: nextCategory,
+        categoryUserEdited: categoryChanged ? true : Boolean(t.categoryUserEdited),
         price: Number(toEnglishDigits(editPrice)) || 0,
         referenceRange: cleanRef,
         refRangeText: cleanRef,
@@ -666,16 +783,13 @@ function UnifiedSettingsCatalogView({
         catalogCache.update(nextList);
         return nextList;
       });
-      await loadCatalog();
+      void loadCatalog(true);
     } catch (err: any) {
       toast.error(err.message || 'تعذر حفظ تعديل التحليل');
     }
   };
 
-  const handleDeleteTest = async (t: any) => {
-    const confirmMsg = `هل أنت متأكد من حذف التحليل "${t.name}" (${t.code || 'بدون كود'}) من الكتالوج؟\n\nلن يؤثر ذلك على نتائج العينات المحفوظة سابقاً.`;
-    if (!window.confirm(confirmMsg)) return;
-
+  const executeDeleteTest = async (t: any) => {
     setDeletingTestId(t.id);
     try {
       await apiRequest(`/tests/${t.id}`, 'DELETE');
@@ -693,6 +807,21 @@ function UnifiedSettingsCatalogView({
     } finally {
       setDeletingTestId(null);
     }
+  };
+
+  const handleDeleteTest = (t: any) => {
+    const confirmMsg = `هل أنت متأكد من حذف التحليل "${t.name}" (${t.code || 'بدون كود'}) من الكتالوج؟\n\nلن يؤثر ذلك على نتائج العينات المحفوظة سابقاً.`;
+    setConfirmDialog({
+      isOpen: true,
+      title: 'حذف تحليل من الكتالوج',
+      message: confirmMsg,
+      confirmText: 'نعم، احذف التحليل',
+      type: 'danger',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        await executeDeleteTest(t);
+      },
+    });
   };
 
   const handleAddNewTest = async (e: React.FormEvent) => {
@@ -831,12 +960,7 @@ function UnifiedSettingsCatalogView({
     }
   };
 
-  const handleRestoreSnapshot = async (fileName: string) => {
-    const confirmed = window.confirm(
-      `هل أنت متأكد من استعادة النسخة الاحتياطية (${fileName})؟\nسيتم أخذ نسخة أمان تلقائية للوضع الحالي قبل الاستعادة.`
-    );
-    if (!confirmed) return;
-
+  const executeRestoreSnapshot = async (fileName: string) => {
     setRestoringBackupFile(fileName);
     try {
       const token = await fetchBackupToken();
@@ -870,16 +994,21 @@ function UnifiedSettingsCatalogView({
     }
   };
 
-  const handleRestoreFromExternalFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleRestoreSnapshot = (fileName: string) => {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'استعادة نسخة احتياطية',
+      message: `هل أنت متأكد من استعادة النسخة الاحتياطية (${fileName})؟\nسيتم أخذ نسخة أمان تلقائية للوضع الحالي قبل الاستعادة.`,
+      confirmText: 'نعم، استعد النسخة',
+      type: 'warning',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        await executeRestoreSnapshot(fileName);
+      },
+    });
+  };
 
-    const confirmed = window.confirm(
-      `هل أنت متأكد من استعادة قاعدة البيانات من الملف الخارجي (${file.name})؟\nسيتم أخذ نسخة أمان تلقائية للبيانات الحالية قبل الاستعادة.`
-    );
-    if (!confirmed) return;
-
+  const executeRestoreFromExternalFile = async (file: File) => {
     setRestoringBackupFile(file.name);
     try {
       const rawJson = await file.text();
@@ -904,6 +1033,24 @@ function UnifiedSettingsCatalogView({
     } finally {
       setRestoringBackupFile(null);
     }
+  };
+
+  const handleRestoreFromExternalFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setConfirmDialog({
+      isOpen: true,
+      title: 'استعادة قاعدة البيانات من ملف خارجي',
+      message: `هل أنت متأكد من استعادة قاعدة البيانات من الملف الخارجي (${file.name})؟\nسيتم أخذ نسخة أمان تلقائية للبيانات الحالية قبل الاستعادة.`,
+      confirmText: 'نعم، استعد البيانات',
+      type: 'warning',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        await executeRestoreFromExternalFile(file);
+      },
+    });
   };
 
   const handleCheckUpdate = async () => {
@@ -1014,9 +1161,9 @@ function UnifiedSettingsCatalogView({
             type="button"
             onClick={async () => {
               const nextVal = !(labProfile?.showPreviousResults !== false);
-              updateLabProfile({ ...labProfile, showPreviousResults: nextVal });
+              await updateLabProfile({ ...labProfile, showPreviousResults: nextVal }, false);
               try {
-                await apiRequest('/settings', 'POST', { showPreviousResults: nextVal });
+                await queueSettingsPatchSave({ showPreviousResults: nextVal });
               } catch {}
               if (nextVal) {
                 toast.success('تم تفعيل إظهار النتيجة السابقة افتراضياً في التقارير المطبوعة ✓');
@@ -1396,7 +1543,10 @@ function UnifiedSettingsCatalogView({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCatalogCategory(cat)}
+                    onClick={() => {
+                      setCatalogCategory(cat);
+                      setCatalogPage(1);
+                    }}
                     style={{
                       padding: '5px 12px',
                       borderRadius: '999px',
@@ -1463,8 +1613,14 @@ function UnifiedSettingsCatalogView({
                         جاري تحميل دليل التحاليل...
                       </td>
                     </tr>
+                  ) : paginatedTests.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 700 }}>
+                        لا توجد تحاليل مطابقة للبحث الحالي
+                      </td>
+                    </tr>
                   ) : (
-                    filteredTests.map((t) => {
+                    paginatedTests.map((t) => {
                       const isEditing = editingTestId === t.id;
                       const hasMultiRanges = Array.isArray(t.referenceRanges) && t.referenceRanges.length > 1;
                       const hasMfRanges = !hasMultiRanges && (t.normalMaleLow != null || t.normalFemaleLow != null);
@@ -1492,10 +1648,38 @@ function UnifiedSettingsCatalogView({
                                 }}
                               />
                             ) : (
-                              t.name
+                              formatTestDisplayName(t.name, t.code)
                             )}
                           </td>
-                          <td style={{ padding: '9px 8px', color: 'var(--text-muted)', fontWeight: 600 }}>{t.category}</td>
+                          <td style={{ padding: '9px 8px', color: 'var(--text-muted)', fontWeight: 600 }}>
+                            {isEditing ? (
+                              <select
+                                value={editCategory}
+                                onChange={(e) => setEditCategory(e.target.value)}
+                                aria-label="تغيير قسم الفحص"
+                                style={{
+                                  width: '100%',
+                                  minWidth: '160px',
+                                  height: '30px',
+                                  padding: '0 6px',
+                                  borderRadius: '6px',
+                                  border: '1.5px solid #0f766e',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  color: 'var(--text-main)',
+                                  backgroundColor: 'var(--bg-input)',
+                                }}
+                              >
+                                {availableCategoryOptions.map((catOpt) => (
+                                  <option key={catOpt} value={catOpt}>
+                                    {catOpt}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              t.category
+                            )}
+                          </td>
                           <td style={{ padding: '9px 8px', textAlign: 'center' }} dir="ltr">
                             {isEditing ? (
                               <input
@@ -1673,6 +1857,123 @@ function UnifiedSettingsCatalogView({
                 </tbody>
               </table>
             </div>
+
+            {/* Pagination Footer Bar (50 tests per page to keep DOM lightweight) */}
+            {!loadingCatalog && filteredTests.length > 0 && (
+              <div
+                style={{
+                  padding: '10px 16px',
+                  borderTop: '1px solid var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  flexShrink: 0,
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                }}
+              >
+                <div style={{ color: 'var(--text-muted)' }}>
+                  عرض{' '}
+                  <b style={{ color: 'var(--text-main)' }}>
+                    {(safeCatalogPage - 1) * CATALOG_PAGE_SIZE + 1}
+                  </b>
+                  {' – '}
+                  <b style={{ color: 'var(--text-main)' }}>
+                    {Math.min(safeCatalogPage * CATALOG_PAGE_SIZE, filteredTests.length)}
+                  </b>{' '}
+                  من أصل <b style={{ color: '#0f766e' }}>{filteredTests.length}</b> تحليل
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <button
+                    type="button"
+                    disabled={safeCatalogPage <= 1}
+                    onClick={() => setCatalogPage(1)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: safeCatalogPage <= 1 ? 'var(--text-muted)' : 'var(--text-main)',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: safeCatalogPage <= 1 ? 'not-allowed' : 'pointer',
+                      opacity: safeCatalogPage <= 1 ? 0.5 : 1,
+                    }}
+                  >
+                    الأولى
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeCatalogPage <= 1}
+                    onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: safeCatalogPage <= 1 ? 'var(--text-muted)' : 'var(--text-main)',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: safeCatalogPage <= 1 ? 'not-allowed' : 'pointer',
+                      opacity: safeCatalogPage <= 1 ? 0.5 : 1,
+                    }}
+                  >
+                    السابق
+                  </button>
+                  <span
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      backgroundColor: 'rgba(15, 118, 110, 0.1)',
+                      color: '#0f766e',
+                      fontSize: '12px',
+                      fontWeight: 900,
+                    }}
+                  >
+                    صفحة {safeCatalogPage} من {totalCatalogPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeCatalogPage >= totalCatalogPages}
+                    onClick={() => setCatalogPage((p) => Math.min(totalCatalogPages, p + 1))}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: safeCatalogPage >= totalCatalogPages ? 'var(--text-muted)' : 'var(--text-main)',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: safeCatalogPage >= totalCatalogPages ? 'not-allowed' : 'pointer',
+                      opacity: safeCatalogPage >= totalCatalogPages ? 0.5 : 1,
+                    }}
+                  >
+                    التالي
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeCatalogPage >= totalCatalogPages}
+                    onClick={() => setCatalogPage(totalCatalogPages)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: safeCatalogPage >= totalCatalogPages ? 'var(--text-muted)' : 'var(--text-main)',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: safeCatalogPage >= totalCatalogPages ? 'not-allowed' : 'pointer',
+                      opacity: safeCatalogPage >= totalCatalogPages ? 0.5 : 1,
+                    }}
+                  >
+                    الأخيرة
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2410,6 +2711,30 @@ function UnifiedSettingsCatalogView({
                 />
               </div>
             </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>القسم / التخصص</label>
+              <select
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value)}
+                style={{
+                  width: '100%',
+                  height: '36px',
+                  padding: '0 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-main)',
+                  fontWeight: 700,
+                  boxSizing: 'border-box',
+                }}
+              >
+                {availableCategoryOptions.map((catOpt) => (
+                  <option key={catOpt} value={catOpt}>
+                    {catOpt}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div style={{ display: 'flex', gap: '10px' }}>
               <div style={{ flex: 1 }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>السعر ({currency})</label>
@@ -2589,7 +2914,7 @@ function UnifiedSettingsCatalogView({
                     تخصيص المعدلات الطبيعية والشرائح (رجال / نساء / أطفال)
                   </h3>
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    الفحص: <b style={{ color: 'var(--text-main)' }}>{rangesModalTest.name}</b> ({rangesModalTest.code || 'بدون كود'}) — الوحدة:{' '}
+                    الفحص: <b style={{ color: 'var(--text-main)' }}>{formatTestDisplayName(rangesModalTest.name, rangesModalTest.code)}</b> ({rangesModalTest.code || 'بدون كود'}) — الوحدة:{' '}
                     <b style={{ color: 'var(--text-main)' }} dir="ltr">{rangesModalTest.unit || 'بدون وحدة'}</b>
                   </span>
                 </div>
@@ -2613,7 +2938,7 @@ function UnifiedSettingsCatalogView({
             {/* Modal Body: Scrollable ReferenceRangesEditor */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
               <ReferenceRangesEditor
-                testName={rangesModalTest.name || rangesModalTest.code}
+                testName={formatTestDisplayName(rangesModalTest.name, rangesModalTest.code) || rangesModalTest.code}
                 unit={rangesModalTest.unit || ''}
                 ranges={activeRanges}
                 onChange={setActiveRanges}
@@ -2681,6 +3006,18 @@ function UnifiedSettingsCatalogView({
           </div>
         </div>
       )}
+      <ConfirmModal
+        isOpen={confirmDialog.isOpen}
+        title={confirmDialog.title}
+        message={confirmDialog.message}
+        confirmText={confirmDialog.confirmText}
+        cancelText="إلغاء"
+        type={confirmDialog.type || 'warning'}
+        onConfirm={() => {
+          void confirmDialog.onConfirm();
+        }}
+        onCancel={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 }

@@ -4,7 +4,8 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { apiRequest } from '../../lib/api';
 import { useToast } from '../Toast';
 import { useLab } from '../LabContext';
-import { toEnglishDigits, formatEnglishDate, formatEnglishTime, formatClinicalAge } from '../../lib/formatters';
+import PrintPreviewModal from '../common/PrintPreviewModal';
+import { toEnglishDigits, formatEnglishDate, formatEnglishTime, formatClinicalAge, formatTestDisplayName } from '../../lib/formatters';
 import { INITIAL_TESTS_CATALOG } from '../../lib/catalogData';
 import {
   Search,
@@ -94,6 +95,7 @@ export default function TechnicianCommandCenter({
   const [loading, setLoading] = useState(true);
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'PENDING' | 'READY'>('ALL');
 
   // Active Results Form State
@@ -113,40 +115,74 @@ export default function TechnicianCommandCenter({
   const [testSearch, setTestSearch] = useState('');
   const [creatingSample, setCreatingSample] = useState(false);
   const [intakeError, setIntakeError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   // References for keyboard navigation
   const searchInputRef = useRef<HTMLInputElement>(null);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // 1. Load Samples
   const loadSamples = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const res = await apiRequest('/samples?dateFilter=TODAY');
-      if (Array.isArray(res)) {
-        setSamples(res);
-        // If no sample selected or previous selection updated, keep selected
-        setSelectedSample((prev) => {
-          if (!prev) return res[0] || null;
-          const found = res.find((s) => s.id === prev.id);
-          return found || res[0] || null;
-        });
-      }
+      const qParam = debouncedSearch ? `&query=${encodeURIComponent(debouncedSearch)}` : '';
+      const res = await apiRequest(`/samples?dateFilter=TODAY&limit=100&page=1${qParam}`);
+      const list: Sample[] = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.samples)
+          ? res.samples
+          : [];
+      setSamples(list);
+      // If no sample selected or previous selection updated, keep selected
+      setSelectedSample((prev) => {
+        if (!prev) return list[0] || null;
+        const found = list.find((s) => s.id === prev.id);
+        return found || list[0] || null;
+      });
     } catch (err: any) {
       console.warn('Failed to load samples', err?.message);
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [debouncedSearch]);
 
   // 2. Load Tests Catalog for Quick Intake
   useEffect(() => {
     loadSamples();
     apiRequest('/tests')
       .then((res) => {
-        if (Array.isArray(res)) setAvailableTests(res);
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.tests) ? res.tests : null);
+        if (Array.isArray(list)) setAvailableTests(list);
       })
       .catch(() => {});
+  }, [loadSamples]);
+
+  // 2b. Real-time SSE sync for samples/results/reconnect
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        loadSamples(true);
+      }, 250);
+    };
+    window.addEventListener('labryo:sample', scheduleRefresh);
+    window.addEventListener('labryo:result', scheduleRefresh);
+    window.addEventListener('labryo:sync-reconnect', scheduleRefresh);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('labryo:sample', scheduleRefresh);
+      window.removeEventListener('labryo:result', scheduleRefresh);
+      window.removeEventListener('labryo:sync-reconnect', scheduleRefresh);
+    };
   }, [loadSamples]);
 
   // 3. Sync Results when Selected Sample changes
@@ -299,12 +335,13 @@ export default function TechnicianCommandCenter({
     }
   };
 
-  // 9. Quick Print Report
+  // 9. Quick Print Report (always opens Print Preview Modal)
   const handlePrintReport = (sampleId: string) => {
     if (onOpenReport) {
       onOpenReport(sampleId);
     } else {
-      window.open(`/api/samples/${sampleId}/print?autoprint=true&force=true`, '_blank');
+      const paperSize = labProfile?.paperSize || 'A4';
+      setPreviewUrl(`/api/samples/${encodeURIComponent(sampleId)}/print?force=true&paperSize=${paperSize}&_t=${Date.now()}`);
     }
   };
 
@@ -879,13 +916,8 @@ export default function TechnicianCommandCenter({
                                 </span>
                                 <div>
                                   <strong style={{ fontSize: '13.5px', color: 'var(--text-main)', display: 'block' }}>
-                                    {st.test?.name}
+                                    {formatTestDisplayName(st.test?.name, st.test?.code)}
                                   </strong>
-                                  {st.test?.arabicName && (
-                                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                      {st.test.arabicName}
-                                    </span>
-                                  )}
                                 </div>
                               </div>
                             </td>
@@ -1276,7 +1308,7 @@ export default function TechnicianCommandCenter({
                           }}
                         >
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {t.name}
+                            {formatTestDisplayName(t.name, t.code)}
                           </span>
                           {isSel && <Check size={12} />}
                         </button>
@@ -1330,6 +1362,12 @@ export default function TechnicianCommandCenter({
           </div>
         </div>
       )}
+      <PrintPreviewModal
+        previewUrl={previewUrl}
+        onClose={() => setPreviewUrl(null)}
+        onChangeUrl={setPreviewUrl}
+        defaultPaperSize={labProfile?.paperSize || 'A4'}
+      />
     </div>
   );
 }

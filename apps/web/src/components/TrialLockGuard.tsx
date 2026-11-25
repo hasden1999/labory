@@ -396,10 +396,27 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
     );
   }
 
+  const showTrialBanner = Boolean(licenseStatus?.isTrial && !licenseStatus?.isExpired);
+
+  if (!showTrialBanner) {
+    return <>{children}</>;
+  }
+
   return (
-    <>
-      {licenseStatus?.isTrial && !licenseStatus?.isExpired && (
-        <div style={{
+    <div
+      className="trial-shell-frame"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: 'var(--app-viewport-h, 100vh)',
+        maxHeight: 'var(--app-viewport-h, 100vh)',
+        width: 'var(--app-viewport-w, 100vw)',
+        maxWidth: 'var(--app-viewport-w, 100vw)',
+        overflow: 'hidden',
+      }}
+    >
+      <div
+        style={{
           background: 'linear-gradient(90deg, #0284c7 0%, #0369a1 100%)',
           color: '#ffffff',
           padding: '6px 16px',
@@ -409,40 +426,53 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
           alignItems: 'center',
           justifyContent: 'space-between',
           zIndex: 9999,
-          position: 'sticky',
-          top: 0,
+          flexShrink: 0,
           boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Sparkles size={16} color="#38bdf8" />
-            <span>فترة تجريبية مجانية للنظام — {licenseStatus.hoursLeft ? (licenseStatus.hoursLeft > 24 ? 'متبقي يومان (48 ساعة)' : `متبقي ${licenseStatus.hoursLeft} ساعة على الانتهاء`) : `متبقي ${licenseStatus.daysLeft} ${licenseStatus.daysLeft === 1 ? 'يوم واحد' : 'يومين'}`}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <span>للتفعيل الدائم: <strong>{DEVELOPER_PHONE}</strong></span>
-            <button
-              type="button"
-              onClick={handleCopyHWID}
-              style={{
-                background: 'rgba(255,255,255,0.2)',
-                border: '1px solid rgba(255,255,255,0.4)',
-                borderRadius: '6px',
-                color: '#fff',
-                padding: '4px 10px',
-                fontSize: '11px',
-                cursor: 'pointer',
-                fontWeight: 800,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              <Copy size={13} />
-              <span>نسخ كود الجهاز ({licenseStatus.hardwareId})</span>
-            </button>
-          </div>
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap' }}>
+          <Sparkles size={16} color="#38bdf8" />
+          <span>فترة تجريبية مجانية للنظام — {licenseStatus.hoursLeft ? (licenseStatus.hoursLeft > 24 ? 'متبقي يومان (48 ساعة)' : `متبقي ${licenseStatus.hoursLeft} ساعة على الانتهاء`) : `متبقي ${licenseStatus.daysLeft} ${licenseStatus.daysLeft === 1 ? 'يوم واحد' : 'يومين'}`}</span>
         </div>
-      )}
-      {children}
-    </>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', whiteSpace: 'nowrap' }}>
+          <span>للتفعيل الدائم: <strong>{DEVELOPER_PHONE}</strong></span>
+          <button
+            type="button"
+            onClick={handleCopyHWID}
+            style={{
+              background: 'rgba(255,255,255,0.2)',
+              border: '1px solid rgba(255,255,255,0.4)',
+              borderRadius: '6px',
+              color: '#fff',
+              padding: '4px 10px',
+              fontSize: '11px',
+              cursor: 'pointer',
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Copy size={13} />
+            <span>نسخ كود الجهاز ({licenseStatus.hardwareId})</span>
+          </button>
+        </div>
+      </div>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          ['--app-viewport-h' as any]: '100%',
+          ['--app-viewport-w' as any]: '100%',
+        }}
+      >
+        {children}
+      </div>
+    </div>
   );
 }

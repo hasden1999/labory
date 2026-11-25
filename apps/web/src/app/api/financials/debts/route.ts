@@ -1,28 +1,20 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../lib/serverStore';
+import { getDebtorsSummarySql } from '../../../../lib/repos';
 
-export async function GET() {
+export const dynamic = 'force-dynamic';
+
+export async function GET(request: Request) {
   try {
-    const store = getStore();
-    const debtors = store.debtors || [];
-    const transactions = store.debtTransactions || [];
+    const { searchParams } = new URL(request.url);
+    const type = searchParams.get('type') || undefined;
+    const status = searchParams.get('status') || undefined;
+    const query = searchParams.get('query') || undefined;
 
-    const result = debtors.map((d) => {
-      let totalDebt = 0;
-      let totalPaid = 0;
-      transactions.filter((t) => t.debtorId === d.id).forEach((t) => {
-        if (t.type === 'DEBT') totalDebt += t.amount;
-        if (t.type === 'PAYMENT') totalPaid += t.amount;
-      });
-      const balance = Math.max(0, totalDebt - totalPaid);
-      return {
-        ...d,
-        totalDebt,
-        totalPaid,
-        balance,
-        transactions: transactions.filter((t) => t.debtorId === d.id),
-      };
-    });
+    const res = await getDebtorsSummarySql(type, status, query);
+    const result = (res.debtors || []).map((d: any) => ({
+      ...d,
+      balance: Number(d.remainingBalance ?? d.balance ?? 0),
+    }));
 
     return NextResponse.json(result);
   } catch (err: any) {

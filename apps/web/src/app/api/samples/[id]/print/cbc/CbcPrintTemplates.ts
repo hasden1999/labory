@@ -346,6 +346,7 @@ export interface RenderCbcTemplateContext {
   generateHistogramSvg: (type: 'WBC' | 'RBC' | 'PLT', points?: number[], width?: number, height?: number) => string;
   sample?: any;
   patient?: any;
+  paperSize?: 'A4' | 'A5';
 }
 
 function evalFlag(val: string, low: number, high: number) {
@@ -391,25 +392,8 @@ function buildRangeBarHtml(val: string, low: number, high: number, widthPx = 90)
   `;
 }
 
-function buildMentzerHtml(parsed: ParsedCbc, specialFormFontSize: number): string {
-  const rbcNum = parseFloat(parsed.rbc);
-  const mcvNum = parseFloat(parsed.mcv);
-  if (!isNaN(rbcNum) && !isNaN(mcvNum) && rbcNum > 0 && mcvNum > 0) {
-    const mIdx = Math.round((mcvNum / rbcNum) * 10) / 10;
-    if (mcvNum < 80) {
-      const isThal = mIdx < 13;
-      const desc = isThal
-        ? 'Mentzer Index < 13: Suggests Beta-Thalassemia Trait'
-        : 'Mentzer Index ≥ 13: Suggests Iron Deficiency Anemia';
-      const badgeBg = isThal ? '#eff6ff' : '#fefce8';
-      const badgeBdr = isThal ? '#bfdbfe' : '#fef08a';
-      const badgeCol = isThal ? '#1d4ed8' : '#854d0e';
-      return `
-        <div style="background: ${badgeBg}; border: 1px solid ${badgeBdr}; color: ${badgeCol}; padding: 6px 10px; border-radius: 6px; font-size: ${specialFormFontSize}px; margin-top: 6px; text-align: left;" dir="ltr">
-          <strong>Mentzer Index (MCV/RBC):</strong> ${mIdx} &bull; <em>${desc}</em>
-        </div>`;
-    }
-  }
+function buildMentzerHtml(_parsed: ParsedCbc, _specialFormFontSize: number): string {
+  // Removed per user requirement to omit bottom interpretive commentary boxes below CBC results
   return '';
 }
 
@@ -426,15 +410,26 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     priorCbcParsed,
     priorCbcDate,
     isFemale,
-    specialFormFontSize,
-    customCellPadding,
+    specialFormFontSize: rawSpecialFormFontSize,
+    customCellPadding: rawCustomCellPadding,
     textColor,
     headerBgColor,
     settings,
-    generateHistogramSvg,
+    generateHistogramSvg: rawGenerateHistogramSvg,
     sample,
     patient,
+    paperSize,
   } = ctx;
+
+  const isA5 = (paperSize || settings?.paperSize) === 'A5';
+  const specialFormFontSize = isA5 ? Math.max(8.5, rawSpecialFormFontSize - 2.5) : rawSpecialFormFontSize;
+  const customCellPadding = isA5 ? '2px 5px' : rawCustomCellPadding;
+  const generateHistogramSvg = (
+    type: 'WBC' | 'RBC' | 'PLT',
+    points?: number[],
+    width?: number,
+    height?: number
+  ) => rawGenerateHistogramSvg(type, points, isA5 ? (width ?? 160) : width, isA5 ? (height ?? 42) : height);
 
   const isZebra = Boolean(settings?.tableZebraStriping || settings?.tableStyle === 'zebra');
   const zebraColor = '#edf2f7';
@@ -443,7 +438,12 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   let diffRowCounter = 0;
 
   const effectivePatient = patient || sample?.patient;
-  const patientRanges = getPatientCbcDemographicRanges(effectivePatient, settings?.cbcDemographicMatrix);
+  const cbcRangeMode = settings?.cbcRangeMode === 'GENERAL' ? 'GENERAL' : 'DEMOGRAPHIC';
+  const patientRanges = getPatientCbcDemographicRanges(
+    effectivePatient,
+    settings?.cbcDemographicMatrix,
+    cbcRangeMode
+  );
   const demographicBracket = patientRanges.bracket;
 
   const rbcR = patientRanges.getRange('rbc');
@@ -510,15 +510,21 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     for (const k of keys) {
       const r = patientRanges?.getRange ? patientRanges.getRange(k as any) : null;
       if (r && (r.min != null || r.max != null)) {
-        const low = r.min ?? defMin;
-        const high = r.max ?? defMax;
-        return { min: low, max: high, formatted: r.formatted || `${low} - ${high}` };
+        if (r.min === 0 && r.max === 0 && (defMin > 0 || defMax > 0)) {
+          // Uninitialized 0-0 range, continue to next key or fallback
+        } else {
+          const low = r.min ?? defMin;
+          const high = r.max ?? defMax;
+          return { min: low, max: high, formatted: r.formatted || `${low} - ${high}` };
+        }
       }
       const direct = (patientRanges as any)?.[k];
       if (direct && (direct.min != null || direct.max != null || direct.low != null || direct.high != null)) {
         const low = direct.min ?? direct.low ?? defMin;
         const high = direct.max ?? direct.high ?? defMax;
-        return { min: low, max: high, formatted: direct.formatted || `${low} - ${high}` };
+        if (!(low === 0 && high === 0 && (defMin > 0 || defMax > 0))) {
+          return { min: low, max: high, formatted: direct.formatted || `${low} - ${high}` };
+        }
       }
     }
     return { min: defMin, max: defMax, formatted: defFmt };
@@ -529,13 +535,11 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   const plcrR = resolveExtRange(['plcr', 'P-LCR', 'PLCR'], 13.0, 43.0, '13.0 - 43.0');
   const plcrMindrayR = resolveExtRange(['plcr', 'P-LCR', 'PLCR'], 11.0, 45.0, '11.0 - 45.0');
   const plccR = resolveExtRange(['plcc', 'P-LCC', 'PLCC'], 30, 90, '30 - 90');
-  const swelabRdwSdR = resolveExtRange(['rdwSd', 'RDW-SD', 'rdwa', 'RDWa'], 0.1, 250.0, '0.1 : 250.0');
-  const swelabPctR = (patientRanges as any)?.PCT
-    ? resolveExtRange(['PCT'], 0.01, 9.99, '0.01 : 9.99')
-    : { min: 0.01, max: 9.99, formatted: '0.01 : 9.99' };
-  const swelabPdwSdR = resolveExtRange(['pdwSd', 'PDW-SD', 'pdwa', 'PDWa'], 0.1, 30.0, '0.1 : 30.0');
-  const swelabPlcrR = resolveExtRange(['plcr', 'P-LCR', 'PLCR'], 0.1, 99.9, '0.1 : 99.9');
-  const swelabPlccR = resolveExtRange(['plcc', 'P-LCC', 'PLCC'], 1, 1999, '1 : 1999');
+  const swelabRdwSdR = resolveExtRange(['rdwSd', 'RDW-SD', 'rdwa', 'RDWa'], 35.0, 56.0, '35.0 - 56.0');
+  const swelabPctR = { min: pctLow, max: pctHigh, formatted: pctRef };
+  const swelabPdwSdR = resolveExtRange(['pdwSd', 'PDW-SD', 'pdwa', 'PDWa'], 9.0, 17.0, '9.0 - 17.0');
+  const swelabPlcrR = resolveExtRange(['plcr', 'P-LCR', 'PLCR'], 11.0, 45.0, '11.0 - 45.0');
+  const swelabPlccR = resolveExtRange(['plcc', 'P-LCC', 'PLCC'], 30, 90, '30 - 90');
 
   const graPctR = patientRanges.getRange('graPct');
   const graAbsR = patientRanges.getRange('graAbs');
@@ -834,7 +838,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
                   ${renderSwelabRow('PLT', parsed.plt, '10^9/l', pltLow, pltHigh, false, pltRef)}
                   ${renderSwelabRow('MPV', parsed.mpv, 'fl', mpvLow, mpvHigh, false, mpvRef)}
                   ${parsed.pct && parsed.pct !== '-' ? renderSwelabRow('PCT', parsed.pct, '%', swelabPctR.min, swelabPctR.max, true, swelabPctR.formatted) : ''}
-                  ${parsed.pdw && parsed.pdw !== '-' ? renderSwelabRow('PDW%', parsed.pdw, '%', 0.1, 99.9, true, '0.1 : 99.9') : ''}
+                  ${parsed.pdw && parsed.pdw !== '-' ? renderSwelabRow('PDW%', parsed.pdw, '%', pdwLow, pdwHigh, true, pdwRef) : ''}
                   ${parsed.pdwSd && parsed.pdwSd !== '-' ? renderSwelabRow('PDWa', parsed.pdwSd, 'fl', swelabPdwSdR.min, swelabPdwSdR.max, true, swelabPdwSdR.formatted) : ''}
                   ${parsed.plcr && parsed.plcr !== '-' ? renderSwelabRow('P-LCR', parsed.plcr, '%', swelabPlcrR.min, swelabPlcrR.max, true, swelabPlcrR.formatted) : ''}
                   ${parsed.plcc && parsed.plcc !== '-' ? renderSwelabRow('P-LCC', parsed.plcc, '10^9/l', swelabPlccR.min, swelabPlccR.max, true, swelabPlccR.formatted) : ''}
@@ -1168,21 +1172,21 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
               </tr>
             </thead>
             <tbody>
-              ${renderBarRow('WBC (Leukocytes)', parsed.wbc, '10^9/L', 4.0, 11.0, '4.0 - 11.0')}
+              ${renderBarRow('WBC (Leukocytes)', parsed.wbc, '10^9/L', wbcLow, wbcHigh, wbcRef)}
               ${renderBarRow('RBC (Erythrocytes)', parsed.rbc, '10^12/L', rbcLow, rbcHigh, rbcRef)}
               ${renderBarRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbLow, hgbHigh, hgbRef)}
               ${renderBarRow('HCT (Hematocrit)', parsed.hct, '%', hctLow, hctHigh, hctRef)}
-              ${renderBarRow('MCV', parsed.mcv, 'fL', 75.0, 100.0, '75.0 - 100.0')}
-              ${renderBarRow('MCH', parsed.mch, 'pg', 25.0, 35.0, '25.0 - 35.0')}
-              ${renderBarRow('MCHC', parsed.mchc, 'g/dL', 31.0, 38.0, '31.0 - 38.0')}
-              ${renderBarRow('RDW-CV', parsed.rdw, '%', 11.0, 16.0, '11.0 - 16.0')}
-              ${renderBarRow('PLT (Platelets)', parsed.plt, '10^9/L', 150, 450, '150 - 450')}
-              ${renderBarRow('MPV', parsed.mpv, 'fL', 6.5, 11.0, '6.5 - 11.0')}
-              ${renderBarRow('Neutrophils / GRA%', parsed.neutrophils !== '-' ? parsed.neutrophils : parsed.graPct, '%', 40.0, 75.0, '40.0 - 75.0')}
-              ${renderBarRow('Lymphocytes / LYM%', parsed.lymphocytes !== '-' ? parsed.lymphocytes : parsed.lymPct, '%', 20.0, 45.0, '20.0 - 45.0')}
-              ${renderBarRow('Monocytes / MID%', parsed.monocytes !== '-' ? parsed.monocytes : parsed.midPct, '%', 2.0, 10.0, '2.0 - 10.0')}
-              ${renderBarRow('Eosinophils', parsed.eosinophils, '%', 1.0, 6.0, '1.0 - 6.0')}
-              ${renderBarRow('Basophils', parsed.basophils, '%', 0.0, 1.0, '0.0 - 1.0')}
+              ${renderBarRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, mcvRef)}
+              ${renderBarRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, mchRef)}
+              ${renderBarRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, mchcRef)}
+              ${renderBarRow('RDW-CV', parsed.rdw, '%', rdwLow, rdwHigh, rdwRef)}
+              ${renderBarRow('PLT (Platelets)', parsed.plt, '10^9/L', pltLow, pltHigh, pltRef)}
+              ${renderBarRow('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh, mpvRef)}
+              ${renderBarRow('Neutrophils / GRA%', parsed.neutrophils !== '-' ? parsed.neutrophils : parsed.graPct, '%', neutR.min ?? 40.0, neutR.max ?? 75.0, neutR.formatted || '40.0 - 75.0')}
+              ${renderBarRow('Lymphocytes / LYM%', parsed.lymphocytes !== '-' ? parsed.lymphocytes : parsed.lymPct, '%', lymphR.min ?? 20.0, lymphR.max ?? 45.0, lymphR.formatted || '20.0 - 45.0')}
+              ${renderBarRow('Monocytes / MID%', parsed.monocytes !== '-' ? parsed.monocytes : parsed.midPct, '%', monoR.min ?? 2.0, monoR.max ?? 10.0, monoR.formatted || '2.0 - 10.0')}
+              ${renderBarRow('Eosinophils', parsed.eosinophils, '%', eosR.min ?? 1.0, eosR.max ?? 6.0, eosR.formatted || '1.0 - 6.0')}
+              ${renderBarRow('Basophils', parsed.basophils, '%', basoR.min ?? 0.0, basoR.max ?? 1.0, basoR.formatted || '0.0 - 1.0')}
             </tbody>
           </table>
         </div>
@@ -1234,12 +1238,12 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
               ${renderCompactRow('RBC', parsed.rbc, '10^12/L', rbcLow, rbcHigh, rbcRef)}
               ${renderCompactRow('HGB', parsed.hgb, 'g/dL', hgbLow, hgbHigh, hgbRef)}
               ${renderCompactRow('HCT', parsed.hct, '%', hctLow, hctHigh, hctRef)}
-              ${renderCompactRow('MCV', parsed.mcv, 'fL', 75.0, 100.0, '75-100')}
-              ${renderCompactRow('MCH', parsed.mch, 'pg', 25.0, 35.0, '25-35')}
-              ${renderCompactRow('MCHC', parsed.mchc, 'g/dL', 31.0, 38.0, '31-38')}
-              ${renderCompactRow('RDW%', parsed.rdw, '%', 11.0, 16.0, '11-16')}
-              ${renderCompactRow('PLT', parsed.plt, '10^9/L', 150, 450, '150-450')}
-              ${renderCompactRow('MPV / PCT', `${parsed.mpv} / ${parsed.pct}`, 'fL / %', 6.5, 11.0, '6.5-11.0')}
+              ${renderCompactRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, mcvRef)}
+              ${renderCompactRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, mchRef)}
+              ${renderCompactRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, mchcRef)}
+              ${renderCompactRow('RDW%', parsed.rdw, '%', rdwLow, rdwHigh, rdwRef)}
+              ${renderCompactRow('PLT', parsed.plt, '10^9/L', pltLow, pltHigh, pltRef)}
+              ${renderCompactRow('MPV / PCT', `${parsed.mpv} / ${parsed.pct}`, 'fL / %', mpvLow, mpvHigh, mpvRef)}
             </tbody>
           </table>
 
@@ -1253,15 +1257,15 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
               </tr>
             </thead>
             <tbody>
-              ${renderCompactRow('Total WBC', parsed.wbc, '10^9/L', 4.0, 11.0, '4.0-11.0')}
-              ${renderCompactRow('GRA% / Neut%', parsed.graPct !== '-' ? parsed.graPct : parsed.neutrophils, '%', 35.0, 80.0, '35-80')}
-              ${renderCompactRow('GRA# / Neut#', parsed.graAbs !== '-' ? parsed.graAbs : parsed.neutrophilsAbs, '10^9/L', 1.2, 8.0, '1.2-8.0')}
-              ${renderCompactRow('LYM% / Lymph%', parsed.lymPct !== '-' ? parsed.lymPct : parsed.lymphocytes, '%', 15.0, 50.0, '15-50')}
-              ${renderCompactRow('LYM# / Lymph#', parsed.lymAbs !== '-' ? parsed.lymAbs : parsed.lymphocytesAbs, '10^9/L', 0.9, 5.0, '0.9-5.0')}
-              ${renderCompactRow('MID% / Mono%', parsed.midPct !== '-' ? parsed.midPct : parsed.monocytes, '%', 2.0, 15.0, '2-15')}
-              ${renderCompactRow('MID# / Mono#', parsed.midAbs !== '-' ? parsed.midAbs : parsed.monocytesAbs, '10^9/L', 0.1, 1.5, '0.1-1.5')}
-              ${renderCompactRow('Eosinophils', parsed.eosinophils, '%', 1.0, 6.0, '1-6')}
-              ${renderCompactRow('Basophils', parsed.basophils, '%', 0.0, 1.0, '0-1')}
+              ${renderCompactRow('Total WBC', parsed.wbc, '10^9/L', wbcLow, wbcHigh, wbcRef)}
+              ${renderCompactRow('GRA% / Neut%', parsed.graPct !== '-' ? parsed.graPct : parsed.neutrophils, '%', graPctR.min ?? 35.0, graPctR.max ?? 80.0, graPctR.formatted || '35-80')}
+              ${renderCompactRow('GRA# / Neut#', parsed.graAbs !== '-' ? parsed.graAbs : parsed.neutrophilsAbs, '10^9/L', graAbsR.min ?? 1.2, graAbsR.max ?? 8.0, graAbsR.formatted || '1.2-8.0')}
+              ${renderCompactRow('LYM% / Lymph%', parsed.lymPct !== '-' ? parsed.lymPct : parsed.lymphocytes, '%', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, lymPctR.formatted || '15-50')}
+              ${renderCompactRow('LYM# / Lymph#', parsed.lymAbs !== '-' ? parsed.lymAbs : parsed.lymphocytesAbs, '10^9/L', lymAbsR.min ?? 0.9, lymAbsR.max ?? 5.0, lymAbsR.formatted || '0.9-5.0')}
+              ${renderCompactRow('MID% / Mono%', parsed.midPct !== '-' ? parsed.midPct : parsed.monocytes, '%', midPctR.min ?? 2.0, midPctR.max ?? 15.0, midPctR.formatted || '2-15')}
+              ${renderCompactRow('MID# / Mono#', parsed.midAbs !== '-' ? parsed.midAbs : parsed.monocytesAbs, '10^9/L', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5, midAbsR.formatted || '0.1-1.5')}
+              ${renderCompactRow('Eosinophils', parsed.eosinophils, '%', eosR.min ?? 1.0, eosR.max ?? 6.0, eosR.formatted || '1-6')}
+              ${renderCompactRow('Basophils', parsed.basophils, '%', basoR.min ?? 0.0, basoR.max ?? 1.0, basoR.formatted || '0-1')}
             </tbody>
           </table>
         </div>
@@ -1285,18 +1289,18 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse;">
             <tbody>
-              ${renderCbcRow('RBC Count', parsed.rbc, '10^12/L', '3.50 - 5.50', 3.5, 5.5, priorCbcParsed?.rbc)}
-              ${renderCbcRow('Hemoglobin (HGB)', parsed.hgb, 'g/dL', '11.5 - 16.5', 11.5, 16.5, priorCbcParsed?.hgb)}
-              ${renderCbcRow('Hematocrit (HCT)', parsed.hct, '%', '35.0 - 55.0', 35.0, 55.0, priorCbcParsed?.hct)}
-              ${renderCbcRow('MCV', parsed.mcv, 'fL', '75.0 - 100.0', 75.0, 100.0, priorCbcParsed?.mcv)}
-              ${renderCbcRow('MCH', parsed.mch, 'pg', '25.0 - 35.0', 25.0, 35.0, priorCbcParsed?.mch)}
-              ${renderCbcRow('MCHC', parsed.mchc, 'g/dL', '31.0 - 38.0', 31.0, 38.0, priorCbcParsed?.mchc)}
-              ${renderCbcRow('RDW-CV (RDW%)', parsed.rdw, '%', '11.0 - 16.0', 11.0, 16.0, priorCbcParsed?.rdw)}
+              ${renderCbcRow('RBC Count', parsed.rbc, '10^12/L', rbcRef, rbcLow, rbcHigh, priorCbcParsed?.rbc)}
+              ${renderCbcRow('Hemoglobin (HGB)', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh, priorCbcParsed?.hgb)}
+              ${renderCbcRow('Hematocrit (HCT)', parsed.hct, '%', hctRef, hctLow, hctHigh, priorCbcParsed?.hct)}
+              ${renderCbcRow('MCV', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh, priorCbcParsed?.mcv)}
+              ${renderCbcRow('MCH', parsed.mch, 'pg', mchRef, mchLow, mchHigh, priorCbcParsed?.mch)}
+              ${renderCbcRow('MCHC', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh, priorCbcParsed?.mchc)}
+              ${renderCbcRow('RDW-CV (RDW%)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh, priorCbcParsed?.rdw)}
               ${parsed.rdwSd !== '-' ? renderCbcRow('RDW-SD (RDWa)', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max) : ''}
-              ${renderCbcRow('Platelets (PLT)', parsed.plt, '10^9/L', '150 - 450', 150, 450, priorCbcParsed?.plt)}
-              ${renderCbcRow('MPV', parsed.mpv, 'fL', '6.5 - 11.0', 6.5, 11.0, priorCbcParsed?.mpv)}
+              ${renderCbcRow('Platelets (PLT)', parsed.plt, '10^9/L', pltRef, pltLow, pltHigh, priorCbcParsed?.plt)}
+              ${renderCbcRow('MPV', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh, priorCbcParsed?.mpv)}
               ${renderCbcRow('PCT', parsed.pct, '%', pctRef, pctLow, pctHigh, priorCbcParsed?.pct)}
-              ${renderCbcRow('PDW%', parsed.pdw, '%', '9.0 - 17.0', 9.0, 17.0, priorCbcParsed?.pdw)}
+              ${renderCbcRow('PDW%', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh, priorCbcParsed?.pdw)}
             </tbody>
           </table>
         </div>
@@ -1307,13 +1311,13 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse;">
             <tbody>
-              ${renderCbcRow('Total WBC', parsed.wbc, '10^9/L', '4.0 - 11.0', 4.0, 11.0, priorCbcParsed?.wbc)}
-              ${renderDiffRow('GRA% (Granulocytes)', parsed.graPct, '35.0 - 80.0 %', 35.0, 80.0, wbcNum, undefined, parsed.graAbs)}
-              ${renderDiffRow('LYM% (Lymphocytes)', parsed.lymPct, '15.0 - 50.0 %', 15.0, 50.0, wbcNum, undefined, parsed.lymAbs)}
-              ${renderDiffRow('MID% (Mid-Size Cells)', parsed.midPct, '2.0 - 15.0 %', 2.0, 15.0, wbcNum, undefined, parsed.midAbs)}
-              ${renderDiffRow('Neutrophils', parsed.neutrophils, '40.0 - 75.0 %', 40.0, 75.0, wbcNum, priorCbcParsed?.neutrophils, parsed.neutrophilsAbs)}
-              ${renderDiffRow('Eosinophils', parsed.eosinophils, '1.0 - 6.0 %', 1.0, 6.0, wbcNum, priorCbcParsed?.eosinophils, parsed.eosinophilsAbs)}
-              ${renderDiffRow('Basophils', parsed.basophils, '0.0 - 1.0 %', 0.0, 1.0, wbcNum, priorCbcParsed?.basophils, parsed.basophilsAbs)}
+              ${renderCbcRow('Total WBC', parsed.wbc, '10^9/L', wbcRef, wbcLow, wbcHigh, priorCbcParsed?.wbc)}
+              ${renderDiffRow('GRA% (Granulocytes)', parsed.graPct, graPctR.formatted ? `${graPctR.formatted} %` : '35.0 - 80.0 %', graPctR.min ?? 35.0, graPctR.max ?? 80.0, wbcNum, undefined, parsed.graAbs)}
+              ${renderDiffRow('LYM% (Lymphocytes)', parsed.lymPct, lymPctR.formatted ? `${lymPctR.formatted} %` : '15.0 - 50.0 %', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, wbcNum, undefined, parsed.lymAbs)}
+              ${renderDiffRow('MID% (Mid-Size Cells)', parsed.midPct, midPctR.formatted ? `${midPctR.formatted} %` : '2.0 - 15.0 %', midPctR.min ?? 2.0, midPctR.max ?? 15.0, wbcNum, undefined, parsed.midAbs)}
+              ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted ? `${neutR.formatted} %` : '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, priorCbcParsed?.neutrophils, parsed.neutrophilsAbs)}
+              ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted ? `${eosR.formatted} %` : '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, priorCbcParsed?.eosinophils, parsed.eosinophilsAbs)}
+              ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted ? `${basoR.formatted} %` : '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, priorCbcParsed?.basophils, parsed.basophilsAbs)}
             </tbody>
           </table>
           ${mentzerHtml ? `<div style="padding: 8px;">${mentzerHtml}</div>` : ''}
@@ -1354,29 +1358,29 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${renderCardItem('RBC Count', parsed.rbc, '10^12/L', rbcLow, rbcHigh, rbcRef)}
           ${renderCardItem('Hemoglobin (HGB)', parsed.hgb, 'g/dL', hgbLow, hgbHigh, hgbRef)}
           ${renderCardItem('Hematocrit (HCT)', parsed.hct, '%', hctLow, hctHigh, hctRef)}
-          ${renderCardItem('MCV', parsed.mcv, 'fL', 75, 100, '75 - 100')}
-          ${renderCardItem('MCH', parsed.mch, 'pg', 25, 35, '25 - 35')}
-          ${renderCardItem('MCHC', parsed.mchc, 'g/dL', 31, 38, '31 - 38')}
-          ${renderCardItem('RDW%', parsed.rdw, '%', 11, 16, '11 - 16')}
+          ${renderCardItem('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, mcvRef)}
+          ${renderCardItem('MCH', parsed.mch, 'pg', mchLow, mchHigh, mchRef)}
+          ${renderCardItem('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, mchcRef)}
+          ${renderCardItem('RDW%', parsed.rdw, '%', rdwLow, rdwHigh, rdwRef)}
         </div>
 
         <div style="background: #f0f9ff; border: 1.5px solid #bae6fd; border-radius: 12px; padding: 10px;">
           <div style="font-weight: 900; color: #0369a1; font-size: ${specialFormFontSize}px; margin-bottom: 8px;">🛡️ IMMUNE &amp; WHITE CELLS</div>
-          ${renderCardItem('Total WBC', parsed.wbc, '10^9/L', 4.0, 11.0, '4.0 - 11.0')}
-          ${renderCardItem('GRA% (Granulocytes)', parsed.graPct, '%', 35, 80, '35 - 80')}
-          ${renderCardItem('LYM% (Lymphocytes)', parsed.lymPct, '%', 15, 50, '15 - 50')}
-          ${renderCardItem('MID% (Monocytes)', parsed.midPct, '%', 2, 15, '2 - 15')}
-          ${renderCardItem('GRA# (Absolute)', parsed.graAbs, '10^9/L', 1.2, 8.0, '1.2 - 8.0')}
-          ${renderCardItem('LYM# (Absolute)', parsed.lymAbs, '10^9/L', 0.9, 5.0, '0.9 - 5.0')}
-          ${renderCardItem('MID# (Absolute)', parsed.midAbs, '10^9/L', 0.1, 1.5, '0.1 - 1.5')}
+          ${renderCardItem('Total WBC', parsed.wbc, '10^9/L', wbcLow, wbcHigh, wbcRef)}
+          ${renderCardItem('GRA% (Granulocytes)', parsed.graPct, '%', graPctR.min ?? 35, graPctR.max ?? 80, graPctR.formatted || '35 - 80')}
+          ${renderCardItem('LYM% (Lymphocytes)', parsed.lymPct, '%', lymPctR.min ?? 15, lymPctR.max ?? 50, lymPctR.formatted || '15 - 50')}
+          ${renderCardItem('MID% (Monocytes)', parsed.midPct, '%', midPctR.min ?? 2, midPctR.max ?? 15, midPctR.formatted || '2 - 15')}
+          ${renderCardItem('GRA# (Absolute)', parsed.graAbs, '10^9/L', graAbsR.min ?? 1.2, graAbsR.max ?? 8.0, graAbsR.formatted || '1.2 - 8.0')}
+          ${renderCardItem('LYM# (Absolute)', parsed.lymAbs, '10^9/L', lymAbsR.min ?? 0.9, lymAbsR.max ?? 5.0, lymAbsR.formatted || '0.9 - 5.0')}
+          ${renderCardItem('MID# (Absolute)', parsed.midAbs, '10^9/L', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5, midAbsR.formatted || '0.1 - 1.5')}
         </div>
 
         <div style="background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 12px; padding: 10px;">
           <div style="font-weight: 900; color: #b45309; font-size: ${specialFormFontSize}px; margin-bottom: 8px;">🟡 PLATELETS &amp; CLOTTING</div>
-          ${renderCardItem('Platelets (PLT)', parsed.plt, '10^9/L', 150, 450, '150 - 450')}
-          ${renderCardItem('MPV', parsed.mpv, 'fL', 6.5, 11.0, '6.5 - 11.0')}
+          ${renderCardItem('Platelets (PLT)', parsed.plt, '10^9/L', pltLow, pltHigh, pltRef)}
+          ${renderCardItem('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh, mpvRef)}
           ${renderCardItem('PCT', parsed.pct, '%', pctLow, pctHigh, pctRef)}
-          ${renderCardItem('PDW%', parsed.pdw, '%', 9.0, 17.0, '9.0 - 17.0')}
+          ${renderCardItem('PDW%', parsed.pdw, '%', pdwLow, pdwHigh, pdwRef)}
           ${parsed.plcr !== '-' ? renderCardItem('P-LCR', parsed.plcr, '%', plcrR.min, plcrR.max, plcrR.formatted) : ''}
           ${parsed.plcc !== '-' ? renderCardItem('P-LCC', parsed.plcc, '10^9/L', plccR.min, plccR.max, plccR.formatted) : ''}
           ${mentzerHtml}
@@ -1420,16 +1424,16 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </tr>
           </thead>
           <tbody>
-            ${renderMinRow('RBC', parsed.rbc, '10^12/L', 3.5, 5.5, '3.50 - 5.50')}
-            ${renderMinRow('HGB', parsed.hgb, 'g/dL', 11.5, 16.5, '11.5 - 16.5')}
-            ${renderMinRow('HCT', parsed.hct, '%', 35.0, 55.0, '35.0 - 55.0')}
-            ${renderMinRow('MCV', parsed.mcv, 'fL', 75.0, 100.0, '75.0 - 100.0')}
-            ${renderMinRow('MCH', parsed.mch, 'pg', 25.0, 35.0, '25.0 - 35.0')}
-            ${renderMinRow('MCHC', parsed.mchc, 'g/dL', 31.0, 38.0, '31.0 - 38.0')}
-            ${renderMinRow('RDW%', parsed.rdw, '%', 11.0, 16.0, '11.0 - 16.0')}
+            ${renderMinRow('RBC', parsed.rbc, '10^12/L', rbcLow, rbcHigh, rbcRef)}
+            ${renderMinRow('HGB', parsed.hgb, 'g/dL', hgbLow, hgbHigh, hgbRef)}
+            ${renderMinRow('HCT', parsed.hct, '%', hctLow, hctHigh, hctRef)}
+            ${renderMinRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, mcvRef)}
+            ${renderMinRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, mchRef)}
+            ${renderMinRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, mchcRef)}
+            ${renderMinRow('RDW%', parsed.rdw, '%', rdwLow, rdwHigh, rdwRef)}
             ${renderMinRow('RDWa', parsed.rdwSd, 'fL', rdwSdR.min, rdwSdR.max, rdwSdR.formatted)}
-            ${renderMinRow('PLT', parsed.plt, '10^9/L', 150, 450, '150 - 450')}
-            ${renderMinRow('MPV', parsed.mpv, 'fL', 6.5, 11.0, '6.5 - 11.0')}
+            ${renderMinRow('PLT', parsed.plt, '10^9/L', pltLow, pltHigh, pltRef)}
+            ${renderMinRow('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh, mpvRef)}
             ${renderMinRow('PCT', parsed.pct, '%', pctLow, pctHigh, pctRef)}
           </tbody>
         </table>
@@ -1444,14 +1448,14 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </tr>
           </thead>
           <tbody>
-            ${renderMinRow('WBC', parsed.wbc, '10^9/L', 4.0, 11.0, '4.0 - 11.0')}
-            ${renderMinRow('GRA%', parsed.graPct, '%', 35.0, 80.0, '35.0 - 80.0')}
-            ${renderMinRow('GRA#', parsed.graAbs, '10^9/L', 1.2, 8.0, '1.2 - 8.0')}
-            ${renderMinRow('LYM%', parsed.lymPct, '%', 15.0, 50.0, '15.0 - 50.0')}
-            ${renderMinRow('LYM#', parsed.lymAbs, '10^9/L', 0.9, 5.0, '0.9 - 5.0')}
-            ${renderMinRow('MID%', parsed.midPct, '%', 2.0, 15.0, '2.0 - 15.0')}
-            ${renderMinRow('MID#', parsed.midAbs, '10^9/L', 0.1, 1.5, '0.1 - 1.5')}
-            ${renderMinRow('PDW%', parsed.pdw, '%', 9.0, 17.0, '9.0 - 17.0')}
+            ${renderMinRow('WBC', parsed.wbc, '10^9/L', wbcLow, wbcHigh, wbcRef)}
+            ${renderMinRow('GRA%', parsed.graPct, '%', graPctR.min ?? 35.0, graPctR.max ?? 80.0, graPctR.formatted || '35.0 - 80.0')}
+            ${renderMinRow('GRA#', parsed.graAbs, '10^9/L', graAbsR.min ?? 1.2, graAbsR.max ?? 8.0, graAbsR.formatted || '1.2 - 8.0')}
+            ${renderMinRow('LYM%', parsed.lymPct, '%', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, lymPctR.formatted || '15.0 - 50.0')}
+            ${renderMinRow('LYM#', parsed.lymAbs, '10^9/L', lymAbsR.min ?? 0.9, lymAbsR.max ?? 5.0, lymAbsR.formatted || '0.9 - 5.0')}
+            ${renderMinRow('MID%', parsed.midPct, '%', midPctR.min ?? 2.0, midPctR.max ?? 15.0, midPctR.formatted || '2.0 - 15.0')}
+            ${renderMinRow('MID#', parsed.midAbs, '10^9/L', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5, midAbsR.formatted || '0.1 - 1.5')}
+            ${renderMinRow('PDW%', parsed.pdw, '%', pdwLow, pdwHigh, pdwRef)}
             ${renderMinRow('PDWa', parsed.pdwSd, 'fL', pdwSdR.min, pdwSdR.max, pdwSdR.formatted)}
             ${renderMinRow('P-LCR', parsed.plcr, '%', plcrR.min, plcrR.max, plcrR.formatted)}
             ${renderMinRow('P-LCC', parsed.plcc, '10^9/L', plccR.min, plccR.max, plccR.formatted)}
@@ -1496,20 +1500,20 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </tr>
           </thead>
           <tbody>
-            ${renderBandRow('WBC (Leukocytes)', parsed.wbc, '10^9/L', 4.0, 11.0, '4.0 - 11.0')}
-            ${renderBandRow('GRA% (Granulocytes %)', parsed.graPct, '%', 35.0, 80.0, '35.0 - 80.0')}
-            ${renderBandRow('LYM% (Lymphocytes %)', parsed.lymPct, '%', 15.0, 50.0, '15.0 - 50.0')}
-            ${renderBandRow('MID% (Monocytes %)', parsed.midPct, '%', 2.0, 15.0, '2.0 - 15.0')}
-            ${renderBandRow('RBC (Erythrocytes)', parsed.rbc, '10^12/L', 3.5, 5.5, '3.50 - 5.50')}
-            ${renderBandRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', 11.5, 16.5, '11.5 - 16.5')}
-            ${renderBandRow('HCT (Hematocrit)', parsed.hct, '%', 35.0, 55.0, '35.0 - 55.0')}
-            ${renderBandRow('MCV', parsed.mcv, 'fL', 75.0, 100.0, '75.0 - 100.0')}
-            ${renderBandRow('MCH', parsed.mch, 'pg', 25.0, 35.0, '25.0 - 35.0')}
-            ${renderBandRow('MCHC', parsed.mchc, 'g/dL', 31.0, 38.0, '31.0 - 38.0')}
-            ${renderBandRow('RDW%', parsed.rdw, '%', 11.0, 16.0, '11.0 - 16.0')}
-            ${renderBandRow('PLT (Platelets)', parsed.plt, '10^9/L', 150, 450, '150 - 450')}
-            ${renderBandRow('MPV', parsed.mpv, 'fL', 6.5, 11.0, '6.5 - 11.0')}
-            ${renderBandRow('PCT', parsed.pct, '%', 0.15, 0.40, '0.15 - 0.40')}
+            ${renderBandRow('WBC (Leukocytes)', parsed.wbc, '10^9/L', wbcLow, wbcHigh, wbcRef)}
+            ${renderBandRow('GRA% (Granulocytes %)', parsed.graPct, '%', graPctR.min ?? 35.0, graPctR.max ?? 80.0, graPctR.formatted || '35.0 - 80.0')}
+            ${renderBandRow('LYM% (Lymphocytes %)', parsed.lymPct, '%', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, lymPctR.formatted || '15.0 - 50.0')}
+            ${renderBandRow('MID% (Monocytes %)', parsed.midPct, '%', midPctR.min ?? 2.0, midPctR.max ?? 15.0, midPctR.formatted || '2.0 - 15.0')}
+            ${renderBandRow('RBC (Erythrocytes)', parsed.rbc, '10^12/L', rbcLow, rbcHigh, rbcRef)}
+            ${renderBandRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbLow, hgbHigh, hgbRef)}
+            ${renderBandRow('HCT (Hematocrit)', parsed.hct, '%', hctLow, hctHigh, hctRef)}
+            ${renderBandRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, mcvRef)}
+            ${renderBandRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, mchRef)}
+            ${renderBandRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, mchcRef)}
+            ${renderBandRow('RDW%', parsed.rdw, '%', rdwLow, rdwHigh, rdwRef)}
+            ${renderBandRow('PLT (Platelets)', parsed.plt, '10^9/L', pltLow, pltHigh, pltRef)}
+            ${renderBandRow('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh, mpvRef)}
+            ${renderBandRow('PCT', parsed.pct, '%', pctLow, pctHigh, pctRef)}
           </tbody>
         </table>
       </div>
@@ -1522,24 +1526,24 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   // =========================================================================
   if (layout === 'FLAG_FOCUS') {
     const items = [
-      { label: 'WBC', val: parsed.wbc, unit: '10^9/L', low: 4.0, high: 11.0, ref: '4.0 - 11.0' },
-      { label: 'GRA%', val: parsed.graPct, unit: '%', low: 35.0, high: 80.0, ref: '35.0 - 80.0' },
-      { label: 'GRA#', val: parsed.graAbs, unit: '10^9/L', low: 1.2, high: 8.0, ref: '1.2 - 8.0' },
-      { label: 'LYM%', val: parsed.lymPct, unit: '%', low: 15.0, high: 50.0, ref: '15.0 - 50.0' },
-      { label: 'LYM#', val: parsed.lymAbs, unit: '10^9/L', low: 0.9, high: 5.0, ref: '0.9 - 5.0' },
-      { label: 'MID%', val: parsed.midPct, unit: '%', low: 2.0, high: 15.0, ref: '2.0 - 15.0' },
-      { label: 'MID#', val: parsed.midAbs, unit: '10^9/L', low: 0.1, high: 1.5, ref: '0.1 - 1.5' },
-      { label: 'RBC', val: parsed.rbc, unit: '10^12/L', low: 3.5, high: 5.5, ref: '3.50 - 5.50' },
-      { label: 'HGB', val: parsed.hgb, unit: 'g/dL', low: 11.5, high: 16.5, ref: '11.5 - 16.5' },
-      { label: 'HCT', val: parsed.hct, unit: '%', low: 35.0, high: 55.0, ref: '35.0 - 55.0' },
-      { label: 'MCV', val: parsed.mcv, unit: 'fL', low: 75.0, high: 100.0, ref: '75.0 - 100.0' },
-      { label: 'MCH', val: parsed.mch, unit: 'pg', low: 25.0, high: 35.0, ref: '25.0 - 35.0' },
-      { label: 'MCHC', val: parsed.mchc, unit: 'g/dL', low: 31.0, high: 38.0, ref: '31.0 - 38.0' },
-      { label: 'RDW%', val: parsed.rdw, unit: '%', low: 11.0, high: 16.0, ref: '11.0 - 16.0' },
-      { label: 'PLT', val: parsed.plt, unit: '10^9/L', low: 150, high: 450, ref: '150 - 450' },
-      { label: 'MPV', val: parsed.mpv, unit: 'fL', low: 6.5, high: 11.0, ref: '6.5 - 11.0' },
-      { label: 'PCT', val: parsed.pct, unit: '%', low: 0.15, high: 0.40, ref: '0.15 - 0.40' },
-      { label: 'PDW%', val: parsed.pdw, unit: '%', low: 9.0, high: 17.0, ref: '9.0 - 17.0' },
+      { label: 'WBC', val: parsed.wbc, unit: '10^9/L', low: wbcLow, high: wbcHigh, ref: wbcRef },
+      { label: 'GRA%', val: parsed.graPct, unit: '%', low: graPctR.min ?? 35.0, high: graPctR.max ?? 80.0, ref: graPctR.formatted || '35.0 - 80.0' },
+      { label: 'GRA#', val: parsed.graAbs, unit: '10^9/L', low: graAbsR.min ?? 1.2, high: graAbsR.max ?? 8.0, ref: graAbsR.formatted || '1.2 - 8.0' },
+      { label: 'LYM%', val: parsed.lymPct, unit: '%', low: lymPctR.min ?? 15.0, high: lymPctR.max ?? 50.0, ref: lymPctR.formatted || '15.0 - 50.0' },
+      { label: 'LYM#', val: parsed.lymAbs, unit: '10^9/L', low: lymAbsR.min ?? 0.9, high: lymAbsR.max ?? 5.0, ref: lymAbsR.formatted || '0.9 - 5.0' },
+      { label: 'MID%', val: parsed.midPct, unit: '%', low: midPctR.min ?? 2.0, high: midPctR.max ?? 15.0, ref: midPctR.formatted || '2.0 - 15.0' },
+      { label: 'MID#', val: parsed.midAbs, unit: '10^9/L', low: midAbsR.min ?? 0.1, high: midAbsR.max ?? 1.5, ref: midAbsR.formatted || '0.1 - 1.5' },
+      { label: 'RBC', val: parsed.rbc, unit: '10^12/L', low: rbcLow, high: rbcHigh, ref: rbcRef },
+      { label: 'HGB', val: parsed.hgb, unit: 'g/dL', low: hgbLow, high: hgbHigh, ref: hgbRef },
+      { label: 'HCT', val: parsed.hct, unit: '%', low: hctLow, high: hctHigh, ref: hctRef },
+      { label: 'MCV', val: parsed.mcv, unit: 'fL', low: mcvLow, high: mcvHigh, ref: mcvRef },
+      { label: 'MCH', val: parsed.mch, unit: 'pg', low: mchLow, high: mchHigh, ref: mchRef },
+      { label: 'MCHC', val: parsed.mchc, unit: 'g/dL', low: mchcLow, high: mchcHigh, ref: mchcRef },
+      { label: 'RDW%', val: parsed.rdw, unit: '%', low: rdwLow, high: rdwHigh, ref: rdwRef },
+      { label: 'PLT', val: parsed.plt, unit: '10^9/L', low: pltLow, high: pltHigh, ref: pltRef },
+      { label: 'MPV', val: parsed.mpv, unit: 'fL', low: mpvLow, high: mpvHigh, ref: mpvRef },
+      { label: 'PCT', val: parsed.pct, unit: '%', low: pctLow, high: pctHigh, ref: pctRef },
+      { label: 'PDW%', val: parsed.pdw, unit: '%', low: pdwLow, high: pdwHigh, ref: pdwRef },
     ];
 
     const flagged = items.filter((it) => evalFlag(it.val, it.low, it.high).isAbnormal);
@@ -1623,13 +1627,13 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </div>
             <table style="width: 100%; border-collapse: collapse;">
               <tbody>
-                ${renderCbcRow('RBC', parsed.rbc, '10^12/L', '3.50 - 5.50', 3.5, 5.5)}
-                ${renderCbcRow('HGB', parsed.hgb, 'g/dL', '11.5 - 16.5', 11.5, 16.5)}
-                ${renderCbcRow('HCT', parsed.hct, '%', '35.0 - 55.0', 35.0, 55.0)}
-                ${renderCbcRow('MCV', parsed.mcv, 'fL', '75.0 - 100.0', 75.0, 100.0)}
-                ${renderCbcRow('MCH', parsed.mch, 'pg', '25.0 - 35.0', 25.0, 35.0)}
-                ${renderCbcRow('MCHC', parsed.mchc, 'g/dL', '31.0 - 38.0', 31.0, 38.0)}
-                ${renderCbcRow('RDW% (RDW-CV)', parsed.rdw, '%', '11.0 - 16.0', 11.0, 16.0)}
+                ${renderCbcRow('RBC', parsed.rbc, '10^12/L', rbcRef, rbcLow, rbcHigh)}
+                ${renderCbcRow('HGB', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh)}
+                ${renderCbcRow('HCT', parsed.hct, '%', hctRef, hctLow, hctHigh)}
+                ${renderCbcRow('MCV', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh)}
+                ${renderCbcRow('MCH', parsed.mch, 'pg', mchRef, mchLow, mchHigh)}
+                ${renderCbcRow('MCHC', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh)}
+                ${renderCbcRow('RDW% (RDW-CV)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh)}
                 ${renderCbcRow('RDWa (RDW-SD)', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max)}
               </tbody>
             </table>
@@ -1641,10 +1645,10 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </div>
             <table style="width: 100%; border-collapse: collapse;">
               <tbody>
-                ${renderCbcRow('PLT', parsed.plt, '10^9/L', '150 - 450', 150, 450)}
-                ${renderCbcRow('MPV', parsed.mpv, 'fL', '6.5 - 11.0', 6.5, 11.0)}
+                ${renderCbcRow('PLT', parsed.plt, '10^9/L', pltRef, pltLow, pltHigh)}
+                ${renderCbcRow('MPV', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh)}
                 ${renderCbcRow('PCT', parsed.pct, '%', pctRef, pctLow, pctHigh)}
-                ${renderCbcRow('PDW% (PDW-CV)', parsed.pdw, '%', '9.0 - 17.0', 9.0, 17.0)}
+                ${renderCbcRow('PDW% (PDW-CV)', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh)}
                 ${renderCbcRow('PDWa (PDW-SD)', parsed.pdwSd, 'fL', pdwSdR.formatted, pdwSdR.min, pdwSdR.max)}
                 ${renderCbcRow('P-LCR', parsed.plcr, '%', plcrR.formatted, plcrR.min, plcrR.max)}
                 ${renderCbcRow('P-LCC', parsed.plcc, '10^9/L', plccR.formatted, plccR.min, plccR.max)}
@@ -1661,15 +1665,15 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </div>
             <table style="width: 100%; border-collapse: collapse;">
               <tbody>
-                ${renderCbcRow('Total WBC', parsed.wbc, '10^9/L', '4.0 - 11.0', 4.0, 11.0)}
-                ${renderDiffRow('GRA% / GRA#', parsed.graPct, '35.0 - 80.0 %', 35.0, 80.0, wbcNum, undefined, parsed.graAbs)}
-                ${renderDiffRow('LYM% / LYM#', parsed.lymPct, '15.0 - 50.0 %', 15.0, 50.0, wbcNum, undefined, parsed.lymAbs)}
-                ${renderDiffRow('MID% / MID#', parsed.midPct, '2.0 - 15.0 %', 2.0, 15.0, wbcNum, undefined, parsed.midAbs)}
-                ${renderDiffRow('Neutrophils', parsed.neutrophils, '40.0 - 75.0 %', 40.0, 75.0, wbcNum, undefined, parsed.neutrophilsAbs)}
-                ${renderDiffRow('Lymphocytes', parsed.lymphocytes, '20.0 - 45.0 %', 20.0, 45.0, wbcNum, undefined, parsed.lymphocytesAbs)}
-                ${renderDiffRow('Monocytes', parsed.monocytes, '2.0 - 10.0 %', 2.0, 10.0, wbcNum, undefined, parsed.monocytesAbs)}
-                ${renderDiffRow('Eosinophils', parsed.eosinophils, '1.0 - 6.0 %', 1.0, 6.0, wbcNum, undefined, parsed.eosinophilsAbs)}
-                ${renderDiffRow('Basophils', parsed.basophils, '0.0 - 1.0 %', 0.0, 1.0, wbcNum, undefined, parsed.basophilsAbs)}
+                ${renderCbcRow('Total WBC', parsed.wbc, '10^9/L', wbcRef, wbcLow, wbcHigh)}
+                ${renderDiffRow('GRA% / GRA#', parsed.graPct, graPctR.formatted ? `${graPctR.formatted} %` : '35.0 - 80.0 %', graPctR.min ?? 35.0, graPctR.max ?? 80.0, wbcNum, undefined, parsed.graAbs)}
+                ${renderDiffRow('LYM% / LYM#', parsed.lymPct, lymPctR.formatted ? `${lymPctR.formatted} %` : '15.0 - 50.0 %', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, wbcNum, undefined, parsed.lymAbs)}
+                ${renderDiffRow('MID% / MID#', parsed.midPct, midPctR.formatted ? `${midPctR.formatted} %` : '2.0 - 15.0 %', midPctR.min ?? 2.0, midPctR.max ?? 15.0, wbcNum, undefined, parsed.midAbs)}
+                ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted ? `${neutR.formatted} %` : '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, undefined, parsed.neutrophilsAbs)}
+                ${renderDiffRow('Lymphocytes', parsed.lymphocytes, lymphR.formatted ? `${lymphR.formatted} %` : '20.0 - 45.0 %', lymphR.min ?? 20.0, lymphR.max ?? 45.0, wbcNum, undefined, parsed.lymphocytesAbs)}
+                ${renderDiffRow('Monocytes', parsed.monocytes, monoR.formatted ? `${monoR.formatted} %` : '2.0 - 10.0 %', monoR.min ?? 2.0, monoR.max ?? 10.0, wbcNum, undefined, parsed.monocytesAbs)}
+                ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted ? `${eosR.formatted} %` : '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, undefined, parsed.eosinophilsAbs)}
+                ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted ? `${basoR.formatted} %` : '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, undefined, parsed.basophilsAbs)}
               </tbody>
             </table>
           </div>

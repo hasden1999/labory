@@ -6,19 +6,26 @@
  */
 
 import {
+  CbcRangeMode,
   CbcDemographicBracketId,
+  CBC_GENERAL_BRACKET,
   CBC_DEMOGRAPHIC_BRACKETS,
   DEFAULT_CBC_DEMOGRAPHIC_MATRIX,
+  normalizeCbcRangeMode,
   resolveCbcDemographicBracket,
+  getCbcDemographicBracketMeta,
   getCbcParamDemographicRange,
   getPatientCbcDemographicRanges,
 } from '@lab-manager/domain';
 
-export type { CbcDemographicBracketId };
+export type { CbcRangeMode, CbcDemographicBracketId };
 export {
+  CBC_GENERAL_BRACKET,
   CBC_DEMOGRAPHIC_BRACKETS,
   DEFAULT_CBC_DEMOGRAPHIC_MATRIX,
+  normalizeCbcRangeMode,
   resolveCbcDemographicBracket,
+  getCbcDemographicBracketMeta,
   getCbcParamDemographicRange,
   getPatientCbcDemographicRanges,
 };
@@ -255,7 +262,40 @@ const STORAGE_KEYS = {
   CUSTOM_RANGES_PREFIX: 'labryo_cbc_custom_profile_',
   ACTIVE_FIELDS_PREFIX: 'labryo_cbc_active_fields_',
   DEMOGRAPHIC_MATRIX: 'labryo_cbc_demographic_matrix',
+  RANGE_MODE: 'labryo_cbc_range_mode',
 };
+
+/**
+ * Retrieves the persisted CBC reference range mode ('DEMOGRAPHIC' | 'GENERAL') from LocalStorage.
+ */
+export function getSavedCbcRangeMode(): CbcRangeMode {
+  if (typeof window === 'undefined') return 'DEMOGRAPHIC';
+  try {
+    return normalizeCbcRangeMode(localStorage.getItem(STORAGE_KEYS.RANGE_MODE));
+  } catch {
+    return 'DEMOGRAPHIC';
+  }
+}
+
+/**
+ * Persists the CBC range mode ('DEMOGRAPHIC' | 'GENERAL') to LocalStorage and server settings.
+ */
+export function saveCbcRangeMode(mode: CbcRangeMode): void {
+  if (typeof window === 'undefined') return;
+  const normalized = normalizeCbcRangeMode(mode);
+  try {
+    localStorage.setItem(STORAGE_KEYS.RANGE_MODE, normalized);
+    fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cbcRangeMode: normalized }),
+    }).catch(() => {
+      // Graceful offline fallback
+    });
+  } catch (err) {
+    console.error('Failed to save CBC range mode:', err);
+  }
+}
 
 /**
  * Retrieves user-customized demographic ranges matrix from LocalStorage.
@@ -267,6 +307,66 @@ export function getSavedCbcDemographicMatrix(): Record<string, Record<string, { 
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
+  }
+}
+
+/**
+ * Atomically persists both the customized ranges matrix and the active range mode
+ * to LocalStorage and synchronizes with central server settings in a single request.
+ */
+export function saveCbcRangeConfig(
+  matrix: Record<string, Record<string, { min?: number; max?: number }>>,
+  rangeMode: CbcRangeMode
+): void {
+  if (typeof window === 'undefined') return;
+  const normalized = normalizeCbcRangeMode(rangeMode);
+  try {
+    localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(matrix));
+    localStorage.setItem(STORAGE_KEYS.RANGE_MODE, normalized);
+    fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cbcDemographicMatrix: matrix, cbcRangeMode: normalized }),
+    }).catch(() => {
+      // Graceful offline fallback
+    });
+  } catch (err) {
+    console.error('Failed to save CBC range configuration:', err);
+  }
+}
+
+/**
+ * Hydrates the latest CBC range configuration (mode + custom matrix) from central /api/settings
+ * so LAN workstations and printed reports stay synchronized.
+ */
+export async function fetchCbcRangeConfigFromServer(): Promise<{
+  rangeMode: CbcRangeMode;
+  matrix: Record<string, Record<string, { min?: number; max?: number }>>;
+} | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const res = await fetch('/api/settings', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const settings = await res.json();
+    const hasServerMode = typeof settings?.cbcRangeMode === 'string';
+    const hasServerMatrix = settings?.cbcDemographicMatrix && typeof settings.cbcDemographicMatrix === 'object';
+
+    const rangeMode = hasServerMode
+      ? normalizeCbcRangeMode(settings.cbcRangeMode)
+      : getSavedCbcRangeMode();
+    const matrix = hasServerMatrix
+      ? (settings.cbcDemographicMatrix as Record<string, Record<string, { min?: number; max?: number }>>)
+      : getSavedCbcDemographicMatrix();
+
+    if (hasServerMode) {
+      localStorage.setItem(STORAGE_KEYS.RANGE_MODE, rangeMode);
+    }
+    if (hasServerMatrix) {
+      localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(matrix));
+    }
+    return { rangeMode, matrix };
+  } catch {
+    return null;
   }
 }
 
@@ -300,10 +400,11 @@ export function resetCbcDemographicMatrix(bracketId?: CbcDemographicBracketId): 
   try {
     if (!bracketId) {
       localStorage.removeItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX);
+      localStorage.setItem(STORAGE_KEYS.RANGE_MODE, 'DEMOGRAPHIC');
       fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cbcDemographicMatrix: {} }),
+        body: JSON.stringify({ cbcDemographicMatrix: {}, cbcRangeMode: 'DEMOGRAPHIC' }),
       }).catch(() => {});
     } else {
       const current = getSavedCbcDemographicMatrix();
@@ -316,16 +417,19 @@ export function resetCbcDemographicMatrix(bracketId?: CbcDemographicBracketId): 
 }
 
 /**
- * Returns device CBC fields with reference ranges dynamically resolved for a specific patient's demographic bracket.
+ * Returns device CBC fields with reference ranges dynamically resolved for a specific patient's
+ * demographic bracket, or universal GENERAL ranges when rangeMode === 'GENERAL'.
  */
 export function getPatientDeviceCbcFields(
   deviceId: CbcDeviceId,
   patient?: any,
-  customMatrix?: Record<string, Record<string, { min?: number; max?: number }>>
+  customMatrix?: Record<string, Record<string, { min?: number; max?: number }>>,
+  rangeMode?: CbcRangeMode
 ): CbcFieldMeta[] {
   const baseFields = getDeviceCbcFields(deviceId);
   const matrix = customMatrix || getSavedCbcDemographicMatrix();
-  const bracketId = resolveCbcDemographicBracket(patient);
+  const mode = rangeMode ?? getSavedCbcRangeMode();
+  const bracketId = resolveCbcDemographicBracket(patient, mode);
 
   return baseFields.map((f) => {
     const range = getCbcParamDemographicRange(bracketId, f.key, matrix);

@@ -1,5 +1,3 @@
-import { INITIAL_TESTS_CATALOG, INITIAL_PANELS, INITIAL_DOCTORS } from './catalogData';
-
 const DEFAULT_SETTINGS = {
   labName: '',
   labSubtitle: 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل',
@@ -15,17 +13,19 @@ const DEFAULT_SETTINGS = {
   isConfigured: false,
 };
 
-function handleClientFallback(endpoint: string) {
+async function handleClientFallback(endpoint: string) {
   const clean = endpoint.toLowerCase();
-  
+
   if (clean.includes('/tests')) {
+    const { INITIAL_TESTS_CATALOG, INITIAL_PANELS } = await import('./catalogData');
     return {
       tests: INITIAL_TESTS_CATALOG,
       panels: INITIAL_PANELS,
     };
   }
-  
+
   if (clean.includes('/doctors')) {
+    const { INITIAL_DOCTORS } = await import('./catalogData');
     return INITIAL_DOCTORS;
   }
 
@@ -141,10 +141,29 @@ function getCurrentUser_unused() {
   }
 }
 
+export interface ApiRequestOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+const DEFAULT_API_TIMEOUT_MS = 20_000;
+const HEAVY_API_TIMEOUT_MS = 90_000;
+
+function resolveTimeoutMs(cleanEndpoint: string, options?: ApiRequestOptions): number {
+  if (typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)) {
+    return Math.max(0, options.timeoutMs);
+  }
+  if (/\/backup\b|\/print\b|\/pdf\b|\/images\b|\/receipt\b|\/whatsapp\b|\/archive\/restore\b/i.test(cleanEndpoint)) {
+    return HEAVY_API_TIMEOUT_MS;
+  }
+  return DEFAULT_API_TIMEOUT_MS;
+}
+
 export async function apiRequest<T = any>(
   endpoint: string,
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
-  body?: any
+  body?: any,
+  options?: ApiRequestOptions
 ): Promise<T> {
   const token = getAuthToken();
   const headers: Record<string, string> = {};
@@ -183,17 +202,51 @@ export async function apiRequest<T = any>(
     }
   }
 
+  const timeoutMs = resolveTimeoutMs(cleanEndpoint, options);
+  const controller = new AbortController();
+  let didTimeout = false;
+  const externalSignal = options?.signal;
+
+  const onExternalAbort = () => {
+    try {
+      controller.abort((externalSignal as any)?.reason);
+    } catch {
+      controller.abort();
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timeoutId =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          didTimeout = true;
+          try {
+            controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+          } catch {
+            controller.abort();
+          }
+        }, timeoutMs)
+      : null;
+
   try {
     const response = await fetch(url, {
       method,
       headers,
       cache: 'no-store',
+      signal: controller.signal,
       body: body ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
     });
 
     if (!response.ok) {
       if (method === 'GET') {
-        const fallback = handleClientFallback(cleanEndpoint);
+        const fallback = await handleClientFallback(cleanEndpoint);
         if (fallback !== null) return fallback as unknown as T;
       }
 
@@ -253,7 +306,7 @@ export async function apiRequest<T = any>(
         return null as unknown as T;
       }
       if (method === 'GET' && cleanEndpoint.includes('/tests') && (!jsonRes?.tests || jsonRes.tests.length === 0)) {
-        return handleClientFallback(cleanEndpoint) as unknown as T;
+        return (await handleClientFallback(cleanEndpoint)) as unknown as T;
       }
       if (method === 'GET' && typeof window !== 'undefined') {
         _apiGetCache.set(cleanEndpoint, { data: jsonRes, timestamp: Date.now() });
@@ -262,11 +315,30 @@ export async function apiRequest<T = any>(
     }
     return (await response.text()) as unknown as T;
   } catch (err: any) {
-    if (method === 'GET') {
-      const fallback = handleClientFallback(cleanEndpoint);
+    if (didTimeout) {
+      const timeoutErr: any = new Error('انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى.');
+      timeoutErr.name = 'TimeoutError';
+      timeoutErr.isTimeout = true;
+      timeoutErr.status = 408;
+      if (method === 'GET') {
+        const fallback = await handleClientFallback(cleanEndpoint);
+        if (fallback !== null) return fallback as unknown as T;
+      }
+      console.error(`[API Timeout] ${method} ${cleanEndpoint} (${timeoutMs}ms)`);
+      throw timeoutErr;
+    }
+    if (method === 'GET' && !externalSignal?.aborted) {
+      const fallback = await handleClientFallback(cleanEndpoint);
       if (fallback !== null) return fallback as unknown as T;
     }
     console.error(`[API Network Error] ${method} ${cleanEndpoint}:`, err?.message || err);
     throw err;
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }

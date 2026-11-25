@@ -355,10 +355,28 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
 
   let sampleNumber: number | undefined = undefined;
   let sampleBarcode: string | undefined = undefined;
+  let pidSampleCandidate: string | undefined = undefined;
   let patientName: string | undefined = undefined;
   let patientId: string | undefined = undefined;
   let messageType = 'ORU^R01';
   const items: ParsedItem[] = [];
+
+  const CODE_ALIAS_MAP: Record<string, string> = {
+    'LYMPH#': 'LYM#',
+    'LYMPH%': 'LYM%',
+    'GRAN#': 'GRAN#',
+    'GRAN%': 'GRAN%',
+    'MID#': 'MID#',
+    'MID%': 'MID%',
+    'NEUT#': 'NEU#',
+    'NEUT%': 'NEU%',
+    'MONO#': 'MON#',
+    'MONO%': 'MON%',
+    'BASO#': 'BAS#',
+    'BASO%': 'BAS%',
+  };
+  const CLINICAL_NUMERIC_CBC_IS_RE =
+    /^(WBC|RBC|HGB|HB|HCT|PCV|MCV|MCH|MCHC|PLT|LYM%|LYM#|MID%|MID#|GRAN%|GRAN#|GRA%|GRA#|MXD%|MXD#|NEU%|NEU#|MON%|MON#|EOS%|EOS#|BAS%|BAS#|RDW-CV|RDW-SD|RDW|MPV|PDW|PDW-CV|PDW-SD|PCT|P-LCR|P-LCC)$/;
 
   for (const line of lines) {
     if (!line.includes('|')) continue;
@@ -374,6 +392,10 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
       }
       case 'PID': {
         if (fields.length > 3 && fields[3]) patientId = fields[3].trim();
+        const rawPidSample = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
+        if (rawPidSample && !pidSampleCandidate) {
+          pidSampleCandidate = rawPidSample;
+        }
         if (fields.length > 5 && fields[5]) {
           const parts = fields[5].split('^').filter(Boolean);
           patientName = parts.join(' ').trim();
@@ -381,7 +403,7 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         break;
       }
       case 'OBR': {
-        // Mindray BC-30s/BC-5000 places Sample ID in OBR-3 (Filler Order Number) or OBR-2 (Placer Order Number)
+        // Mindray / Dymind places Sample ID in OBR-3 (Filler Order Number) or OBR-2 (Placer Order Number)
         const rawOrder = (fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '');
         if (rawOrder && !sampleBarcode) {
           sampleBarcode = rawOrder;
@@ -399,7 +421,7 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         const testParts = testIdentifier.split('^').map((p) => p.trim());
         const rawCodePart = testParts[0] || '';
 
-        // Mindray HL7 sends LOINC / 99MRC numeric codes in OBX-3.1 and symbol in OBX-3.2 (e.g. 6690-2^WBC^LN, 10027^Mid#^99MRC)
+        // Mindray/Dymind HL7 sends LOINC / 99MRC numeric codes in OBX-3.1 and symbol in OBX-3.2 (e.g. 6690-2^WBC^LN, 10027^Mid#^99MRC)
         let testCode = rawCodePart;
         if (testParts.length >= 2 && !/^[A-Za-z]/.test(rawCodePart)) {
           testCode = testParts[3] || testParts[1] || rawCodePart;
@@ -410,10 +432,18 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         const flag = fields[8]?.trim() || '';
 
         const upperCode = testCode.toUpperCase().trim();
+        const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
 
-        // Skip Mindray system metadata OBX segments (Take Mode, Blood Mode, Test Mode, Ref Group, Age, Remark, Histogram lines, Alarm flags)
+        // Dymind DH33/DH36 occasionally emits numeric clinical CBC values with OBX-2 = IS instead of NM
+        const isDymindNumericIsResult =
+          valueType === 'IS' &&
+          /^[<>]?\s*\d+(?:\.\d+)?$/.test(value) &&
+          CLINICAL_NUMERIC_CBC_IS_RE.test(normalizedCode) &&
+          !/^(0800|0100|120|150|151)/.test(rawCodePart);
+
+        // Skip analyzer system metadata OBX segments (Take Mode, Blood Mode, Test Mode, Ref Group, Age, Remark, Histogram lines, Alarm flags)
         if (
-          valueType === 'IS' ||
+          (valueType === 'IS' && !isDymindNumericIsResult) ||
           valueType === 'ED' ||
           upperCode.includes('HISTOGRAM') ||
           upperCode.includes('SCATTERGRAM') ||
@@ -433,23 +463,6 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
           continue;
         }
 
-        // Normalize Mindray 3-Part / 5-Part differential codes to canonical preset codes
-        const CODE_ALIAS_MAP: Record<string, string> = {
-          'LYMPH#': 'LYM#',
-          'LYMPH%': 'LYM%',
-          'GRAN#': 'GRAN#',
-          'GRAN%': 'GRAN%',
-          'MID#': 'MID#',
-          'MID%': 'MID%',
-          'NEUT#': 'NEU#',
-          'NEUT%': 'NEU%',
-          'MONO#': 'MON#',
-          'MONO%': 'MON%',
-          'BASO#': 'BAS#',
-          'BASO%': 'BAS%',
-        };
-        const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
-
         if (normalizedCode && value) {
           const cleanFlag = flag.toUpperCase();
           const isAbnormal = ['H', 'L', 'A', 'AA', 'HH', 'LL', 'POS', 'POSITIVE', '+', '-'].includes(cleanFlag);
@@ -468,6 +481,13 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
         break;
       }
     }
+  }
+
+  // Fallback for analyzers (like Dymind DH33) that send Sample ID in PID-3 with empty OBR-2/OBR-3
+  if (!sampleBarcode && pidSampleCandidate) {
+    sampleBarcode = pidSampleCandidate;
+    const num = pidSampleCandidate.match(/\d+/);
+    if (num) sampleNumber = parseInt(num[0], 10);
   }
 
   return {

@@ -121,6 +121,8 @@ export interface SendMediaParams {
   caption?: string;
   fileName?: string;
   mimetype?: string;
+  maxAttempts?: number;
+  waitForSocketMs?: number;
 }
 
 export interface SendMediaResult {
@@ -162,6 +164,43 @@ export function cleanDisplayPhone(phone: string): string {
   return clean;
 }
 
+const MAX_SENT_MESSAGE_CACHE = 500;
+const SENT_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_RETRY_CACHE_ENTRIES = 1000;
+const RETRY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export class BaileysMemoryCache {
+  private store = new Map<string, { value: any; expiresAt: number }>();
+
+  constructor(private readonly maxEntries = MAX_RETRY_CACHE_ENTRIES, private readonly ttlMs = RETRY_CACHE_TTL_MS) {}
+
+  get<T>(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value as T;
+  }
+
+  set<T>(key: string, value: T): void {
+    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) this.store.delete(oldestKey);
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+
+  del(key: string): void {
+    this.store.delete(key);
+  }
+
+  flushAll(): void {
+    this.store.clear();
+  }
+}
+
 class WhatsAppWebEngine {
   private sock: any = null;
   private socketGeneration: number = 0;
@@ -177,12 +216,69 @@ class WhatsAppWebEngine {
   private hasCheckedSession: boolean = false;
   private lastInitError: string | null = null;
   private lastError: string | null = null;
+  private msgRetryCounterCache = new BaileysMemoryCache();
+  private sentMessagesByComposite = new Map<string, { message: any; storedAt: number }>();
+  private sentMessagesById = new Map<string, { message: any; storedAt: number }>();
+
+  public rememberSentMessage(key: { id?: string | null; remoteJid?: string | null } | undefined, message: any): void {
+    const id = key?.id ? String(key.id).trim() : '';
+    if (!id || !message) return;
+    const now = Date.now();
+    const entry = { message, storedAt: now };
+
+    if (this.sentMessagesById.size >= MAX_SENT_MESSAGE_CACHE && !this.sentMessagesById.has(id)) {
+      const oldest = this.sentMessagesById.keys().next().value;
+      if (oldest !== undefined) this.sentMessagesById.delete(oldest);
+    }
+    this.sentMessagesById.set(id, entry);
+
+    const jid = key?.remoteJid ? String(key.remoteJid).trim() : '';
+    if (jid) {
+      const compositeKey = `${jid}::${id}`;
+      if (
+        this.sentMessagesByComposite.size >= MAX_SENT_MESSAGE_CACHE &&
+        !this.sentMessagesByComposite.has(compositeKey)
+      ) {
+        const oldest = this.sentMessagesByComposite.keys().next().value;
+        if (oldest !== undefined) this.sentMessagesByComposite.delete(oldest);
+      }
+      this.sentMessagesByComposite.set(compositeKey, entry);
+    }
+  }
+
+  public getCachedMessage(key: { id?: string | null; remoteJid?: string | null } | undefined): any | undefined {
+    const id = key?.id ? String(key.id).trim() : '';
+    if (!id) return undefined;
+    const now = Date.now();
+    const jid = key?.remoteJid ? String(key.remoteJid).trim() : '';
+
+    if (jid) {
+      const compositeKey = `${jid}::${id}`;
+      const compositeEntry = this.sentMessagesByComposite.get(compositeKey);
+      if (compositeEntry) {
+        if (now - compositeEntry.storedAt <= SENT_MESSAGE_TTL_MS) {
+          return compositeEntry.message;
+        }
+        this.sentMessagesByComposite.delete(compositeKey);
+      }
+    }
+
+    const idEntry = this.sentMessagesById.get(id);
+    if (idEntry) {
+      if (now - idEntry.storedAt <= SENT_MESSAGE_TTL_MS) {
+        return idEntry.message;
+      }
+      this.sentMessagesById.delete(id);
+    }
+    return undefined;
+  }
 
   private cleanupSocket(sockInstance: any) {
     if (!sockInstance) return;
     try {
       sockInstance.ev?.removeAllListeners?.('connection.update');
       sockInstance.ev?.removeAllListeners?.('creds.update');
+      sockInstance.ev?.removeAllListeners?.('messages.upsert');
       sockInstance.end?.(undefined);
     } catch {}
   }
@@ -218,7 +314,12 @@ class WhatsAppWebEngine {
   public hasSavedCredentials(): boolean {
     try {
       const authDir = getWhatsAppAuthDir();
-      return fs.existsSync(path.join(authDir, 'creds.json'));
+      const credsPath = path.join(authDir, 'creds.json');
+      if (!fs.existsSync(credsPath)) return false;
+      const raw = fs.readFileSync(credsPath, 'utf8');
+      if (!raw || !raw.trim()) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed?.me?.id || parsed?.registered === true);
     } catch {
       return false;
     }
@@ -227,6 +328,12 @@ class WhatsAppWebEngine {
   public checkExistingSession() {
     if (this.hasCheckedSession) return;
     this.hasCheckedSession = true;
+    if (
+      typeof process !== 'undefined' &&
+      (process.env.NEXT_PHASE === 'phase-production-build' || process.env.LAB_LAN_CLIENT_MODE === '1')
+    ) {
+      return;
+    }
     try {
       if (this.hasSavedCredentials()) {
         console.log('[WhatsAppWebEngine] Saved session detected, auto-reconnecting in background...');
@@ -245,6 +352,9 @@ class WhatsAppWebEngine {
       this.lastError = null;
       this.lastInitError = null;
     } else {
+      if (this.reconnectAttempts >= 8) {
+        return this.getStatus();
+      }
       if (this.sock && this.status === 'CONNECTED') {
         return this.getStatus();
       }
@@ -299,6 +409,18 @@ class WhatsAppWebEngine {
           baileysMod.DisconnectReason ||
           baileysMod.default?.DisconnectReason ||
           baileysMod.default?.default?.DisconnectReason;
+        const makeCacheableSignalKeyStore =
+          baileysMod.makeCacheableSignalKeyStore ||
+          baileysMod.default?.makeCacheableSignalKeyStore ||
+          baileysMod.default?.default?.makeCacheableSignalKeyStore;
+        const fetchLatestBaileysVersion =
+          baileysMod.fetchLatestBaileysVersion ||
+          baileysMod.default?.fetchLatestBaileysVersion ||
+          baileysMod.default?.default?.fetchLatestBaileysVersion;
+        const Browsers =
+          baileysMod.Browsers ||
+          baileysMod.default?.Browsers ||
+          baileysMod.default?.default?.Browsers;
         const pinoMod = await loadNodeModule('pino');
         const pino = pinoMod.default || pinoMod;
         const qrMod = await loadNodeModule('qrcode');
@@ -306,24 +428,70 @@ class WhatsAppWebEngine {
 
         const authDir = getWhatsAppAuthDir();
         const { state, saveCreds } = await useMultiFileAuthState(authDir);
+        const logger = pino({ level: 'silent' });
+
+        // Fetch latest WA Web protocol version with a short timeout fallback so offline/slow boots never hang
+        let waVersion: [number, number, number] | undefined;
+        if (typeof fetchLatestBaileysVersion === 'function') {
+          try {
+            const fetched = await Promise.race([
+              fetchLatestBaileysVersion(),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+            ]);
+            if (fetched && Array.isArray(fetched.version) && fetched.version.length === 3) {
+              waVersion = fetched.version as [number, number, number];
+            }
+          } catch {}
+        }
+
+        const cachedAuth =
+          typeof makeCacheableSignalKeyStore === 'function' && state?.keys
+            ? {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, logger),
+              }
+            : state;
+
+        const browserFingerprint =
+          typeof Browsers?.appropriate === 'function'
+            ? Browsers.appropriate('Desktop')
+            : ['Labryo Clinical LIMS', 'Chrome', '1.5.12'];
 
         const socketConfig: any = {
-          auth: state,
+          ...(waVersion ? { version: waVersion } : {}),
+          auth: cachedAuth,
           printQRInTerminal: false,
-          logger: pino({ level: 'silent' }),
-          browser: ['Labryo Clinical LIMS', 'Chrome', '1.5.12'],
+          logger,
+          browser: browserFingerprint,
           syncFullHistory: false,
           markOnlineOnConnect: false,
           connectTimeoutMs: 45000,
           keepAliveIntervalMs: 20000,
           defaultQueryTimeoutMs: 60000,
           retryRequestDelayMs: 500,
+          msgRetryCounterCache: this.msgRetryCounterCache,
+          // Critical for preventing "Waiting for this message. This may take a while" on the sender's primary phone
+          getMessage: async (key: any) => {
+            return this.getCachedMessage(key);
+          },
         };
 
         const sock = makeWASocket(socketConfig);
         this.sock = sock;
 
         sock.ev.on('creds.update', saveCreds);
+
+        // Cache outgoing messages emitted by Baileys so retry receipts from the linked primary phone decrypt seamlessly
+        sock.ev.on('messages.upsert', (upsert: any) => {
+          try {
+            const list = Array.isArray(upsert?.messages) ? upsert.messages : [];
+            for (const msg of list) {
+              if (msg?.key?.fromMe && msg?.message) {
+                this.rememberSentMessage(msg.key, msg.message);
+              }
+            }
+          } catch {}
+        });
 
         sock.ev.on('connection.update', async (update: any) => {
           if (currentGen !== this.socketGeneration) return;
@@ -367,6 +535,10 @@ class WhatsAppWebEngine {
             };
             this.notifyInitialQrOrOpen();
             console.log(`✅ [WhatsAppWebEngine] Connected as: ${cleanId} (${sock.user?.name || 'Lab Account'})`);
+            // Lazily flush any pending WhatsApp OutboxJob entries upon reconnect
+            import('./outboxWorker')
+              .then((mod) => mod.notifyOutboxWorker())
+              .catch(() => {});
           }
 
           if (connection === 'close') {
@@ -450,6 +622,9 @@ class WhatsAppWebEngine {
     if (this.sock && this.status === 'CONNECTED') {
       return this.sock;
     }
+    if (maxWaitMs <= 0) {
+      throw new Error('جلسة واتساب ويب غير متصلة. يرجى فتح الإعدادات ومسح رمز الباركود (QR) لربط الحساب أولاً.');
+    }
     if (this.hasSavedCredentials()) {
       await this.initSocket(false).catch(() => {});
     }
@@ -516,6 +691,9 @@ class WhatsAppWebEngine {
     this.reconnectAttempts = 0;
     this.lastInitError = null;
     this.lastError = null;
+    this.msgRetryCounterCache.flushAll();
+    this.sentMessagesByComposite.clear();
+    this.sentMessagesById.clear();
 
     const authDir = getWhatsAppAuthDir();
     if (fs.existsSync(authDir)) {
@@ -543,6 +721,9 @@ class WhatsAppWebEngine {
     }
 
     const res = await sock.sendMessage(jid, { text });
+    if (res?.key && res?.message) {
+      this.rememberSentMessage(res.key, res.message);
+    }
     return {
       success: true,
       messageId: res?.key?.id || undefined,
@@ -573,10 +754,12 @@ class WhatsAppWebEngine {
       throw new Error('بيانات ملف النتيجة غير صالحة.');
     }
 
+    const maxAttempts = Math.max(1, Math.min(5, Number(params.maxAttempts ?? 3)));
+    const waitMs = Math.max(0, Number(params.waitForSocketMs ?? 10000));
     let lastErr: any = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const sock = await this.ensureActiveSocket(10000);
+        const sock = await this.ensureActiveSocket(waitMs);
         let res: any;
         if (params.type === 'image') {
           res = await sock.sendMessage(jid, {
@@ -595,6 +778,10 @@ class WhatsAppWebEngine {
           throw new Error(`نوع الوسائط غير مدعوم: ${params.type}`);
         }
 
+        if (res?.key && res?.message) {
+          this.rememberSentMessage(res.key, res.message);
+        }
+
         return {
           success: true,
           messageId: res?.key?.id || undefined,
@@ -603,7 +790,7 @@ class WhatsAppWebEngine {
       } catch (err: any) {
         lastErr = err;
         console.warn(`[WhatsAppWebEngine] sendMedia attempt #${attempt + 1} failed:`, err?.message);
-        if (attempt < 2) {
+        if (attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
         }
       }

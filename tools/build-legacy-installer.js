@@ -419,14 +419,22 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
     serverOutput += d.toString();
   });
 
-  function fetchUrl(pathname) {
+  function fetchUrl(pathname, method = 'GET', payload = null) {
     return new Promise((resolve, reject) => {
-      const req = http.get(
+      const bodyStr = payload ? JSON.stringify(payload) : null;
+      const req = http.request(
         {
           hostname: '127.0.0.1',
           port,
           path: pathname,
-          timeout: 5000,
+          method,
+          headers: bodyStr
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(bodyStr),
+              }
+            : {},
+          timeout: 15000,
         },
         (res) => {
           let body = '';
@@ -441,6 +449,8 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
         req.destroy();
         reject(new Error('timeout'));
       });
+      if (bodyStr) req.write(bodyStr);
+      req.end();
     });
   }
 
@@ -449,8 +459,11 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
   let healthOk = false;
   let testsOk = false;
   let licenseOk = false;
+  let samplesOk = false;
+  let financialsOk = false;
+  let previewOk = false;
 
-  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status...');
+  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status و /api/samples و /api/financials/summary و /api/templates/preview...');
   while (Date.now() - startTime < timeoutMs) {
     try {
       if (!healthOk) {
@@ -476,14 +489,41 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
           licenseOk = true;
         }
       }
-      if (licenseOk && !readyOk) {
+      if (licenseOk && !samplesOk) {
+        const sRes = await fetchUrl('/api/samples?page=1&limit=10');
+        if (sRes.statusCode === 200) {
+          const parsed = JSON.parse(sRes.body);
+          if (Array.isArray(parsed.samples)) {
+            console.log('  ✅ استجابة مسار العينات /api/samples بنجاح (200 OK)');
+            samplesOk = true;
+          }
+        }
+      }
+      if (samplesOk && !financialsOk) {
+        const fRes = await fetchUrl('/api/financials/summary');
+        if (fRes.statusCode === 200) {
+          console.log('  ✅ استجابة مسار الملخص المالي /api/financials/summary بنجاح (200 OK)');
+          financialsOk = true;
+        }
+      }
+      if (financialsOk && !previewOk) {
+        const pRes = await fetchUrl('/api/templates/preview', 'POST', { settings: {}, simulationMode: 'normal' });
+        if (pRes.statusCode === 200) {
+          const parsed = JSON.parse(pRes.body);
+          if (parsed && typeof parsed.html === 'string' && parsed.html.length > 100) {
+            console.log('  ✅ استجابة مسار معاينة الطباعة /api/templates/preview بنجاح (200 OK)');
+            previewOk = true;
+          }
+        }
+      }
+      if (previewOk && !readyOk) {
         const rRes = await fetchUrl('/ready');
         if (rRes.statusCode === 200) {
           console.log('  ✅ استجابة مسار الجاهزية /ready بنجاح (200 OK)');
           readyOk = true;
         }
       }
-      if (healthOk && testsOk && licenseOk) {
+      if (healthOk && testsOk && licenseOk && samplesOk && financialsOk && previewOk) {
         readyOk = true;
         break;
       }
@@ -503,10 +543,10 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch (e) {}
 
-  if (!readyOk || !healthOk || !testsOk || !licenseOk) {
+  if (!readyOk || !healthOk || !testsOk || !licenseOk || !samplesOk || !financialsOk || !previewOk) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(
-      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}.`
+      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}.`
     );
   }
 

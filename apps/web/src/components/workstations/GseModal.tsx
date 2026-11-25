@@ -88,7 +88,7 @@ export const DEFAULT_GSE_DATA: GseAnalysisData = {
   vegetableCells: 'Nil',
   yeastMonilia: 'Not seen',
   parasites: [],
-  notes: 'No parasites, cysts, or ova seen in direct saline and iodine wet mounts.'
+  notes: ''
 };
 
 export const DEFAULT_PARASITE_SUGGESTIONS = [
@@ -373,7 +373,7 @@ const PillSelector = ({
         <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>{label}</span>
         {refRange && (
           <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
-            Ref: <span style={{ color: '#0284c7' }}>{refRange}</span>
+            Ref: <span style={{ color: 'var(--accent-cyan, #0284c7)' }}>{refRange}</span>
           </span>
         )}
       </div>
@@ -395,19 +395,19 @@ const PillSelector = ({
                 border: isSelected
                   ? isAbn
                     ? '1.5px solid #dc2626'
-                    : '1.5px solid #0284c7'
+                    : '1.5px solid var(--accent-cyan, #0284c7)'
                   : '1px solid var(--border-color)',
                 background: isSelected
                   ? isAbn
-                    ? '#fee2e2'
-                    : '#e0f2fe'
+                    ? 'var(--alert-danger-bg, #fef2f2)'
+                    : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))'
                   : 'var(--bg-input)',
                 color: isSelected
                   ? isAbn
-                    ? '#b91c1c'
-                    : '#0369a1'
+                    ? 'var(--alert-danger-text, #dc2626)'
+                    : 'var(--accent-cyan, #0284c7)'
                   : 'var(--text-main)',
-                boxShadow: isSelected ? '0 1px 4px rgba(2, 132, 199, 0.2)' : 'none',
+                boxShadow: 'none',
                 transition: 'all 0.12s ease',
               }}
             >
@@ -446,8 +446,13 @@ const StoolElementRow = ({
       }}
     >
       <div style={{ minWidth: '150px' }}>
-        <span style={{ fontSize: '12px', fontWeight: 700, color: isPositive ? (isSevere ? '#dc2626' : '#0284c7') : 'var(--text-main)' }}>
-          • {name} {isPositive && <span style={{ fontWeight: 800 }}>({value})</span>}
+        <span style={{ fontSize: '12px', fontWeight: 700, color: isSevere ? 'var(--alert-danger-text, #dc2626)' : 'var(--text-main)' }}>
+          • {name}{' '}
+          {isPositive && (
+            <span style={{ fontWeight: 800, color: isSevere ? 'var(--alert-danger-text, #dc2626)' : 'var(--text-muted)' }}>
+              ({value})
+            </span>
+          )}
         </span>
       </div>
       <div style={{ display: 'flex', gap: '4px', flex: 1, maxWidth: '340px' }}>
@@ -469,23 +474,19 @@ const StoolElementRow = ({
                 border: isSelected
                   ? isLvlHeavy
                     ? '1.5px solid #dc2626'
-                    : '1.5px solid #0284c7'
+                    : '1.5px solid var(--accent-cyan, #0284c7)'
                   : '1px solid var(--border-color)',
                 background: isSelected
-                  ? lvl === 'Nil'
-                    ? '#0284c7'
-                    : isLvlHeavy
-                    ? '#fee2e2'
-                    : '#e0f2fe'
+                  ? isLvlHeavy
+                    ? 'var(--alert-danger-bg, #fef2f2)'
+                    : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.12))'
                   : 'var(--bg-input)',
                 color: isSelected
-                  ? lvl === 'Nil'
-                    ? '#ffffff'
-                    : isLvlHeavy
-                    ? '#b91c1c'
-                    : '#0369a1'
+                  ? isLvlHeavy
+                    ? 'var(--alert-danger-text, #dc2626)'
+                    : 'var(--accent-cyan, #0284c7)'
                   : 'var(--text-main)',
-                boxShadow: isSelected ? '0 1px 3px rgba(2,132,199,0.2)' : 'none',
+                boxShadow: 'none',
                 whiteSpace: 'nowrap',
                 transition: 'all 0.12s ease',
               }}
@@ -496,6 +497,52 @@ const StoolElementRow = ({
         })}
       </div>
     </div>
+  );
+};
+
+// Module-level Helper Component for Restrained One-Click Preset Buttons
+const PresetButton = ({
+  label,
+  dotColor,
+  onClick,
+}: {
+  label: string;
+  dotColor: string;
+  onClick: () => void;
+}) => {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        fontSize: '11.5px',
+        padding: '6px 11px',
+        borderRadius: '6px',
+        fontWeight: 700,
+        cursor: 'pointer',
+        border: hovered ? '1px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
+        background: hovered ? 'var(--bg-card-hover, var(--bg-input))' : 'var(--bg-input)',
+        color: 'var(--text-main)',
+        transition: 'all 0.12s ease',
+      }}
+    >
+      <span
+        style={{
+          width: '6px',
+          height: '6px',
+          borderRadius: '50%',
+          background: dotColor,
+          flexShrink: 0,
+        }}
+      />
+      <span>{label}</span>
+    </button>
   );
 };
 
@@ -593,7 +640,7 @@ export default function GseModal({
         parasites: [
           { id: generateUniqueId(), organism: 'Entamoeba histolytica', stage: 'Trophozoite' },
         ],
-        notes: 'Active amoebic dysentery picture with red blood cells and tissue debris.',
+        notes: '',
       });
       toast.warning('تم تطبيق نموذج الزحار الأميبي الحاد (Amoebic Dysentery)', 'تم التحميل');
     } else if (presetName === 'GIARDIA') {
@@ -613,7 +660,7 @@ export default function GseModal({
         parasites: [
           { id: generateUniqueId(), organism: 'Giardia lamblia', stage: 'Cyst' },
         ],
-        notes: 'Giardiasis pattern with fatty globules and presence of motile organisms.',
+        notes: '',
       });
       toast.info('تم تطبيق نموذج داء الجيارديات (Giardiasis)', 'تم التحميل');
     }
@@ -670,7 +717,12 @@ export default function GseModal({
 
   const isPusAbnormal = parseRangeMax(data.pusCells) > 5;
   const isRbcAbnormal = parseRangeMax(data.rbcs) > 2;
-  const isFobtAbnormal = data.fobt !== 'Negative';
+  const isFobtAbnormal = data.fobt === 'Positive' || data.fobt === 'Weakly Positive';
+  const isColorAbnormal = data.color === 'Reddish Brown' || data.color === 'Black / Tar-like';
+  const isConsistencyAbnormal =
+    data.consistency.includes('Loose') ||
+    data.consistency.includes('Watery') ||
+    data.consistency.includes('Mucoid');
 
   return (
     <div
@@ -712,7 +764,7 @@ export default function GseModal({
           style={{
             direction: 'ltr',
             padding: '12px 20px',
-            background: 'var(--bg-card)',
+            background: 'var(--bg-card-subtle, var(--bg-card))',
             borderBottom: '1px solid var(--border-color)',
             display: 'flex',
             justifyContent: 'space-between',
@@ -727,8 +779,8 @@ export default function GseModal({
                 width: '40px',
                 height: '40px',
                 borderRadius: '10px',
-                background: '#fef3c7',
-                color: '#d97706',
+                background: 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))',
+                color: 'var(--accent-cyan, #0284c7)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -747,6 +799,7 @@ export default function GseModal({
                     fontSize: '11px',
                     background: 'var(--bg-input)',
                     color: 'var(--text-muted)',
+                    border: '1px solid var(--border-color)',
                     padding: '2px 8px',
                     borderRadius: '4px',
                     fontWeight: 700,
@@ -755,16 +808,16 @@ export default function GseModal({
                   Sample #{resolvedSampleNumber}
                 </span>
                 {isAbnormal ? (
-                  <span style={{ fontSize: '11px', background: '#fee2e2', color: '#b91c1c', border: '1px solid #fca5a5', padding: '1px 7px', borderRadius: '4px', fontWeight: 800 }}>
+                  <span style={{ fontSize: '11px', background: 'var(--alert-danger-bg, #fef2f2)', color: 'var(--alert-danger-text, #dc2626)', border: '1px solid var(--alert-danger-border, #fecaca)', padding: '1px 7px', borderRadius: '4px', fontWeight: 800 }}>
                     غير طبيعي (Abnormal)
                   </span>
                 ) : (
-                  <span style={{ fontSize: '11px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', padding: '1px 7px', borderRadius: '4px', fontWeight: 800 }}>
+                  <span style={{ fontSize: '11px', background: 'var(--bg-input)', color: 'var(--text-muted)', border: '1px solid var(--border-color)', padding: '1px 7px', borderRadius: '4px', fontWeight: 700 }}>
                     طبيعي (Normal)
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
                 General Stool Examination (G.S.E) • Model B Clinical Form
               </div>
             </div>
@@ -772,68 +825,37 @@ export default function GseModal({
 
           {/* Clinical Presets */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', marginRight: '4px' }}>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginRight: '4px' }}>
               One-Click Presets:
             </span>
 
-            <button
-              type="button"
+            <PresetButton
+              label="Normal G.S.E"
+              dotColor="var(--accent-cyan, #0284c7)"
               onClick={() => applyPreset('NORMAL')}
-              style={{
-                fontSize: '11.5px',
-                padding: '6px 12px',
-                borderRadius: '6px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                border: '1px solid #10b981',
-                background: '#ecfdf5',
-                color: '#047857',
-              }}
-            >
-              [Normal G.S.E]
-            </button>
+            />
 
-            <button
-              type="button"
+            <PresetButton
+              label="Amoebic Dysentery"
+              dotColor="#dc2626"
               onClick={() => applyPreset('AMOEBIC')}
-              style={{
-                fontSize: '11.5px',
-                padding: '6px 12px',
-                borderRadius: '6px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                border: '1px solid #ef4444',
-                background: '#fef2f2',
-                color: '#b91c1c',
-              }}
-            >
-              [Amoebic Dysentery]
-            </button>
+            />
 
-            <button
-              type="button"
+            <PresetButton
+              label="Giardiasis"
+              dotColor="#dc2626"
               onClick={() => applyPreset('GIARDIA')}
-              style={{
-                fontSize: '11.5px',
-                padding: '6px 12px',
-                borderRadius: '6px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                border: '1px solid #f59e0b',
-                background: '#fffbeb',
-                color: '#b45309',
-              }}
-            >
-              [Giardiasis]
-            </button>
+            />
 
             <button
               type="button"
               onClick={onClose}
+              aria-label="إغلاق"
+              title="إغلاق"
               style={{
-                background: '#f1f5f9',
-                border: '1px solid #cbd5e1',
-                color: '#475569',
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-muted)',
                 borderRadius: '8px',
                 cursor: 'pointer',
                 padding: '6px',
@@ -841,6 +863,7 @@ export default function GseModal({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                transition: 'all 0.12s ease',
               }}
             >
               <X size={18} />
@@ -871,6 +894,7 @@ export default function GseModal({
               style={{
                 display: 'flex',
                 background: 'var(--bg-input)',
+                border: '1px solid var(--border-color)',
                 padding: '4px',
                 borderRadius: '10px',
                 gap: '4px',
@@ -887,10 +911,10 @@ export default function GseModal({
                   fontSize: '13px',
                   fontWeight: activeTab === 'PHYSICAL' ? 800 : 600,
                   cursor: 'pointer',
-                  border: 'none',
+                  border: activeTab === 'PHYSICAL' ? '1px solid var(--border-color)' : '1px solid transparent',
                   background: activeTab === 'PHYSICAL' ? 'var(--bg-card)' : 'transparent',
-                  color: activeTab === 'PHYSICAL' ? '#0284c7' : 'var(--text-muted)',
-                  boxShadow: activeTab === 'PHYSICAL' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
+                  color: activeTab === 'PHYSICAL' ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)',
+                  boxShadow: activeTab === 'PHYSICAL' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -912,10 +936,10 @@ export default function GseModal({
                   fontSize: '13px',
                   fontWeight: activeTab === 'MICROSCOPIC' ? 800 : 600,
                   cursor: 'pointer',
-                  border: 'none',
+                  border: activeTab === 'MICROSCOPIC' ? '1px solid var(--border-color)' : '1px solid transparent',
                   background: activeTab === 'MICROSCOPIC' ? 'var(--bg-card)' : 'transparent',
-                  color: activeTab === 'MICROSCOPIC' ? '#0284c7' : 'var(--text-muted)',
-                  boxShadow: activeTab === 'MICROSCOPIC' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
+                  color: activeTab === 'MICROSCOPIC' ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)',
+                  boxShadow: activeTab === 'MICROSCOPIC' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -937,10 +961,10 @@ export default function GseModal({
                   fontSize: '13px',
                   fontWeight: activeTab === 'PARASITOLOGY' ? 800 : 600,
                   cursor: 'pointer',
-                  border: 'none',
+                  border: activeTab === 'PARASITOLOGY' ? '1px solid var(--border-color)' : '1px solid transparent',
                   background: activeTab === 'PARASITOLOGY' ? 'var(--bg-card)' : 'transparent',
-                  color: activeTab === 'PARASITOLOGY' ? '#0284c7' : 'var(--text-muted)',
-                  boxShadow: activeTab === 'PARASITOLOGY' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
+                  color: activeTab === 'PARASITOLOGY' ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)',
+                  boxShadow: activeTab === 'PARASITOLOGY' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -971,7 +995,7 @@ export default function GseModal({
                       Color
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: '#0284c7' }}>Brown / Light Brown</strong>
+                      Ref: <strong style={{ color: 'var(--accent-cyan, #0284c7)' }}>Brown / Light Brown</strong>
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
@@ -985,25 +1009,26 @@ export default function GseModal({
                           style={{
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '8px',
-                            padding: '8px 10px',
+                            gap: '7px',
+                            padding: '7px 10px',
                             borderRadius: '8px',
                             cursor: 'pointer',
-                            border: isSelected ? '2px solid #0284c7' : '1px solid var(--border-color)',
-                            background: isSelected ? '#e0f2fe' : 'var(--bg-input)',
+                            border: isSelected ? '1.5px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
+                            background: isSelected ? 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))' : 'var(--bg-input)',
                             fontWeight: isSelected ? 800 : 600,
                             fontSize: '11.5px',
-                            color: 'var(--text-main)',
-                            boxShadow: isSelected ? '0 2px 6px rgba(2,132,199,0.2)' : 'none',
+                            color: isSelected ? 'var(--accent-cyan, #0284c7)' : 'var(--text-main)',
+                            boxShadow: 'none',
+                            transition: 'all 0.12s ease',
                           }}
                         >
                           <span
                             style={{
-                              width: '16px',
-                              height: '16px',
+                              width: '12px',
+                              height: '12px',
                               borderRadius: '50%',
                               background: c.hex,
-                              border: `1.5px solid ${c.border}`,
+                              border: `1px solid ${c.border}`,
                               flexShrink: 0,
                             }}
                           />
@@ -1038,7 +1063,7 @@ export default function GseModal({
                 <div
                   style={{
                     background: 'var(--bg-card)',
-                    border: data.includeFobt ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
+                    border: data.includeFobt ? '1.5px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
                     borderRadius: '8px',
                     padding: '12px 14px',
                     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
@@ -1055,7 +1080,7 @@ export default function GseModal({
                       />
                       <span>تضمين فحص الدم الخفي (FOBT) في التقرير</span>
                     </label>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeFobt ? '#0284c7' : 'var(--text-muted)' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeFobt ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)' }}>
                       {data.includeFobt ? 'مُفعّل بالتقرير' : 'غير مطلوب (لن يظهر بالتقرير)'}
                     </span>
                   </div>
@@ -1082,7 +1107,7 @@ export default function GseModal({
                 <div
                   style={{
                     background: 'var(--bg-card)',
-                    border: data.includeSensitivity ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
+                    border: data.includeSensitivity ? '1.5px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
                     borderRadius: '8px',
                     padding: '12px 14px',
                     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
@@ -1099,7 +1124,7 @@ export default function GseModal({
                       />
                       <span>فحص حساسية وزرع الخروج (Stool Culture & Sensitivity)</span>
                     </label>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeSensitivity ? '#0284c7' : 'var(--text-muted)' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeSensitivity ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)' }}>
                       {data.includeSensitivity ? 'مُفعّل بالتقرير' : 'غير مطلوب'}
                     </span>
                   </div>
@@ -1122,7 +1147,7 @@ export default function GseModal({
                 <div
                   style={{
                     background: 'var(--bg-card)',
-                    border: '1.5px solid #0d9488',
+                    border: '1px solid var(--border-color)',
                     borderRadius: '8px',
                     padding: '12px 14px',
                     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
@@ -1132,7 +1157,7 @@ export default function GseModal({
                     <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)' }}>
                       درجة الحموضة (Stool pH / Reaction)
                     </span>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#0d9488' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>
                       مطلوب لكل مريض (دائم بالتقرير)
                     </span>
                   </div>
@@ -1152,11 +1177,12 @@ export default function GseModal({
                               padding: '5px 10px',
                               borderRadius: '6px',
                               fontSize: '11.5px',
-                              fontWeight: 700,
+                              fontWeight: isSel ? 800 : 700,
                               cursor: 'pointer',
-                              border: isSel ? '1.5px solid #0d9488' : '1px solid var(--border-color)',
-                              background: isSel ? 'rgba(13, 148, 136, 0.15)' : 'var(--bg-input)',
-                              color: isSel ? '#0d9488' : 'var(--text-main)',
+                              border: isSel ? '1.5px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
+                              background: isSel ? 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))' : 'var(--bg-input)',
+                              color: isSel ? 'var(--accent-cyan, #0284c7)' : 'var(--text-main)',
+                              transition: 'all 0.12s ease',
                             }}
                           >
                             {p}
@@ -1187,7 +1213,7 @@ export default function GseModal({
                 <div
                   style={{
                     background: 'var(--bg-card)',
-                    border: data.includeReducingSubstances ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
+                    border: data.includeReducingSubstances ? '1.5px solid var(--accent-cyan, #0284c7)' : '1px solid var(--border-color)',
                     borderRadius: '8px',
                     padding: '12px 14px',
                     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
@@ -1204,7 +1230,7 @@ export default function GseModal({
                       />
                       <span>فحص المواد المختزلة (Reducing Substances)</span>
                     </label>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeReducingSubstances ? '#0284c7' : 'var(--text-muted)' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: data.includeReducingSubstances ? 'var(--accent-cyan, #0284c7)' : 'var(--text-muted)' }}>
                       {data.includeReducingSubstances ? 'مُفعّل بالتقرير' : 'غير مطلوب (حسب الطلب)'}
                     </span>
                   </div>
@@ -1217,6 +1243,7 @@ export default function GseModal({
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                         {['Negative', 'Trace', '0.25% (+)', '0.5% (++)', '0.75% (+++)', '>=1.0% (++++)'].map((rs) => {
                           const isSel = data.reducingSubstances === rs;
+                          const isAbn = rs !== 'Negative';
                           return (
                             <button
                               key={rs}
@@ -1226,11 +1253,24 @@ export default function GseModal({
                                 padding: '5px 10px',
                                 borderRadius: '6px',
                                 fontSize: '11.5px',
-                                fontWeight: 700,
+                                fontWeight: isSel ? 800 : 700,
                                 cursor: 'pointer',
-                                border: isSel ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
-                                background: isSel ? 'rgba(2, 132, 199, 0.15)' : 'var(--bg-input)',
-                                color: isSel ? '#0284c7' : 'var(--text-main)',
+                                border: isSel
+                                  ? isAbn
+                                    ? '1.5px solid #dc2626'
+                                    : '1.5px solid var(--accent-cyan, #0284c7)'
+                                  : '1px solid var(--border-color)',
+                                background: isSel
+                                  ? isAbn
+                                    ? 'var(--alert-danger-bg, #fef2f2)'
+                                    : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))'
+                                  : 'var(--bg-input)',
+                                color: isSel
+                                  ? isAbn
+                                    ? 'var(--alert-danger-text, #dc2626)'
+                                    : 'var(--accent-cyan, #0284c7)'
+                                  : 'var(--text-main)',
+                                transition: 'all 0.12s ease',
                               }}
                             >
                               {rs}
@@ -1266,7 +1306,7 @@ export default function GseModal({
                       Pus Cells (/HPF)
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: '#0284c7' }}>0 - 5 /HPF</strong>
+                      Ref: <strong style={{ color: 'var(--accent-cyan, #0284c7)' }}>0 - 5 /HPF</strong>
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1287,18 +1327,19 @@ export default function GseModal({
                             border: isSelected
                               ? isAbn
                                 ? '1.5px solid #dc2626'
-                                : '1.5px solid #0284c7'
+                                : '1.5px solid var(--accent-cyan, #0284c7)'
                               : '1px solid var(--border-color)',
                             background: isSelected
                               ? isAbn
-                                ? '#fee2e2'
-                                : '#e0f2fe'
+                                ? 'var(--alert-danger-bg, #fef2f2)'
+                                : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))'
                               : 'var(--bg-input)',
                             color: isSelected
                               ? isAbn
-                                ? '#b91c1c'
-                                : '#0369a1'
+                                ? 'var(--alert-danger-text, #dc2626)'
+                                : 'var(--accent-cyan, #0284c7)'
                               : 'var(--text-main)',
+                            transition: 'all 0.12s ease',
                           }}
                         >
                           {opt}
@@ -1319,7 +1360,7 @@ export default function GseModal({
                         flex: 1,
                         padding: '5px 10px',
                         borderRadius: '6px',
-                        border: '1.5px solid var(--accent-cyan)',
+                        border: '1px solid var(--border-color)',
                         background: 'var(--bg-input)',
                         color: 'var(--text-main)',
                         fontSize: '12px',
@@ -1345,7 +1386,7 @@ export default function GseModal({
                       R.B.Cs (/HPF)
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: '#0284c7' }}>0 - 2 /HPF</strong>
+                      Ref: <strong style={{ color: 'var(--accent-cyan, #0284c7)' }}>0 - 2 /HPF</strong>
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1366,18 +1407,19 @@ export default function GseModal({
                             border: isSelected
                               ? isAbn
                                 ? '1.5px solid #dc2626'
-                                : '1.5px solid #0284c7'
+                                : '1.5px solid var(--accent-cyan, #0284c7)'
                               : '1px solid var(--border-color)',
                             background: isSelected
                               ? isAbn
-                                ? '#fee2e2'
-                                : '#e0f2fe'
+                                ? 'var(--alert-danger-bg, #fef2f2)'
+                                : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))'
                               : 'var(--bg-input)',
                             color: isSelected
                               ? isAbn
-                                ? '#b91c1c'
-                                : '#0369a1'
+                                ? 'var(--alert-danger-text, #dc2626)'
+                                : 'var(--accent-cyan, #0284c7)'
                               : 'var(--text-main)',
+                            transition: 'all 0.12s ease',
                           }}
                         >
                           {opt}
@@ -1398,7 +1440,7 @@ export default function GseModal({
                         flex: 1,
                         padding: '5px 10px',
                         borderRadius: '6px',
-                        border: '1.5px solid var(--accent-cyan)',
+                        border: '1px solid var(--border-color)',
                         background: 'var(--bg-input)',
                         color: 'var(--text-main)',
                         fontSize: '12px',
@@ -1459,7 +1501,7 @@ export default function GseModal({
                       Yeast / Monilia (خمائر الخروج)
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: '#0284c7' }}>Not seen</strong>
+                      Ref: <strong style={{ color: 'var(--accent-cyan, #0284c7)' }}>Not seen</strong>
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1480,18 +1522,19 @@ export default function GseModal({
                             border: isSelected
                               ? isAbn
                                 ? '1.5px solid #dc2626'
-                                : '1.5px solid #0284c7'
+                                : '1.5px solid var(--accent-cyan, #0284c7)'
                               : '1px solid var(--border-color)',
                             background: isSelected
                               ? isAbn
-                                ? '#fee2e2'
-                                : '#e0f2fe'
+                                ? 'var(--alert-danger-bg, #fef2f2)'
+                                : 'var(--accent-cyan-subtle, rgba(2, 132, 199, 0.1))'
                               : 'var(--bg-input)',
                             color: isSelected
                               ? isAbn
-                                ? '#b91c1c'
-                                : '#0369a1'
+                                ? 'var(--alert-danger-text, #dc2626)'
+                                : 'var(--accent-cyan, #0284c7)'
                               : 'var(--text-main)',
+                            transition: 'all 0.12s ease',
                           }}
                         >
                           {opt}
@@ -1542,7 +1585,7 @@ export default function GseModal({
                   secondPlaceholder="الطور (Cyst, Trophozoite, Ova, Larva...)"
                   addButtonText="إضافة طفيلي (Add Parasite)"
                   emptyStateText="✓ لا توجد طفيليات مسجلة (Nil / No ova, cysts, or parasites seen)"
-                  badgeColor="#b91c1c"
+                  badgeColor="#dc2626"
                   badgeBg="#fef2f2"
                   badgeBorder="#fecaca"
                 />
@@ -1626,7 +1669,7 @@ export default function GseModal({
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                borderBottom: '2px solid #d97706',
+                borderBottom: '2px solid #0284c7',
                 paddingBottom: '10px',
                 marginBottom: '12px',
                 textAlign: 'left',
@@ -1636,7 +1679,7 @@ export default function GseModal({
                 <span
                   style={{
                     fontSize: '10px',
-                    background: '#d97706',
+                    background: '#0284c7',
                     color: '#ffffff',
                     padding: '2px 6px',
                     borderRadius: '4px',
@@ -1648,51 +1691,52 @@ export default function GseModal({
                 <h4 style={{ fontSize: '14px', fontWeight: 900, color: '#0f172a', margin: '4px 0 0 0', textAlign: 'left' }}>
                   General Stool Examination (G.S.E)
                 </h4>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>
-                    Sample #{resolvedSampleNumber}
-                  </span>
-                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <span style={{ fontSize: '11px', color: '#475569', fontWeight: 600 }}>
+                  Sample #{resolvedSampleNumber}
+                </span>
+              </div>
             </div>
 
             {/* Preview Tables */}
             <div dir="ltr" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '11px', direction: 'ltr', textAlign: 'left' }}>
               {/* Section 1: Physical */}
               <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#d97706', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
                   {data.includeFobt ? 'PHYSICAL & OCCULT BLOOD' : 'PHYSICAL EXAMINATION'}
                 </div>
                 <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
                   <tbody>
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Color:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', width: '25%', textAlign: 'left' }}>{data.color}</td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Consistency:</td>
-                      <td style={{ fontWeight: 700, color: data.consistency.includes('Loose') || data.consistency.includes('Watery') ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.consistency}</td>
+                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Color:</td>
+                      <td style={{ fontWeight: 700, color: isColorAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.color}</td>
+                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Consistency:</td>
+                      <td style={{ fontWeight: 700, color: isConsistencyAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.consistency}</td>
                     </tr>
                     {data.includeFobt && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>FOBT:</td>
-                        <td colSpan={3} style={{ fontWeight: 800, color: isFobtAbnormal ? '#dc2626' : '#047857', textAlign: 'left' }}>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>FOBT:</td>
+                        <td colSpan={3} style={{ fontWeight: 800, color: isFobtAbnormal ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
                           {data.fobt}
                         </td>
                       </tr>
                     )}
                     {data.includeSensitivity && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Sensitivity:</td>
-                        <td colSpan={3} style={{ fontWeight: 800, color: data.sensitivity === 'Nil' || data.sensitivity === 'No Bacterial Growth' ? '#047857' : '#dc2626', textAlign: 'left' }}>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Sensitivity:</td>
+                        <td colSpan={3} style={{ fontWeight: 800, color: data.sensitivity === 'Sensitive' ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
                           {data.sensitivity}
                         </td>
                       </tr>
                     )}
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>pH:</td>
+                      <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>pH:</td>
                       <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left' }}>{data.ph || '6.5'}</td>
                       {(data.includeReducingSubstances || data.includePhAndReducing) ? (
                         <>
-                          <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Reducing:</td>
-                          <td style={{ fontWeight: 700, color: data.reducingSubstances !== 'Negative' ? '#dc2626' : '#047857', textAlign: 'left' }}>{data.reducingSubstances}</td>
+                          <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Reducing:</td>
+                          <td style={{ fontWeight: 700, color: data.reducingSubstances !== 'Negative' ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.reducingSubstances}</td>
                         </>
                       ) : (
                         <td colSpan={2}></td>
@@ -1704,48 +1748,48 @@ export default function GseModal({
 
               {/* Section 2: Microscopic */}
               <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#d97706', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
                   MICROSCOPIC EXAMINATION (HPF)
                 </div>
                 <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
                   <tbody>
                     <tr>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>Pus Cells:</td>
+                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Pus Cells:</td>
                       <td style={{ fontWeight: 700, color: isPusAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>
                         {data.pusCells} /HPF
                       </td>
-                      <td style={{ color: '#64748b', padding: '3px 0', width: '25%', textAlign: 'left' }}>RBCs:</td>
+                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>RBCs:</td>
                       <td style={{ fontWeight: 700, color: isRbcAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>
                         {data.rbcs} /HPF
                       </td>
                     </tr>
                     {data.muscleFibers && data.muscleFibers !== 'Nil' && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Muscle Fibers:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#0284c7', textAlign: 'left' }}>{data.muscleFibers}</td>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Muscle Fibers:</td>
+                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.muscleFibers) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.muscleFibers}</td>
                       </tr>
                     )}
                     {data.starchGranules && data.starchGranules !== 'Nil' && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Starch Granules:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#0284c7', textAlign: 'left' }}>{data.starchGranules}</td>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Starch Granules:</td>
+                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.starchGranules) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.starchGranules}</td>
                       </tr>
                     )}
                     {data.fatGlobules && data.fatGlobules !== 'Nil' && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Fat Globules:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#dc2626', textAlign: 'left' }}>{data.fatGlobules}</td>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Fat Globules:</td>
+                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.fatGlobules) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.fatGlobules}</td>
                       </tr>
                     )}
                     {data.vegetableCells && data.vegetableCells !== 'Nil' && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Vegetable:</td>
-                        <td colSpan={3} style={{ fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{data.vegetableCells}</td>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Vegetable:</td>
+                        <td colSpan={3} style={{ fontWeight: 600, color: ['+++', '++++', 'Full Field'].includes(data.vegetableCells) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.vegetableCells}</td>
                       </tr>
                     )}
                     {data.yeastMonilia && !['Not seen', 'Nil', ''].includes(data.yeastMonilia) && (
                       <tr>
-                        <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left' }}>Yeast / Monilia:</td>
+                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Yeast / Monilia:</td>
                         <td colSpan={3} style={{ fontWeight: 700, color: '#dc2626', textAlign: 'left' }}>{data.yeastMonilia}</td>
                       </tr>
                     )}
@@ -1755,42 +1799,23 @@ export default function GseModal({
 
               {/* Section 3: Parasitology */}
               <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#d97706', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
                   PARASITOLOGY
                 </div>
                 {data.parasites.length === 0 ? (
-                  <div style={{ color: '#047857', fontWeight: 700, padding: '2px 0', textAlign: 'left' }}>
+                  <div style={{ color: '#0f172a', fontWeight: 700, padding: '2px 0', textAlign: 'left' }}>
                     Nil (No ova, cysts, or parasites seen)
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', textAlign: 'left' }}>
                     {data.parasites.map((p, idx) => (
-                      <div key={p.id || idx} style={{ fontWeight: 800, color: '#b91c1c', textAlign: 'left' }}>
+                      <div key={p.id || idx} style={{ fontWeight: 800, color: '#dc2626', textAlign: 'left' }}>
                         • {p.organism} {p.stage ? `– ${p.stage}` : ''}
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-
-              {/* Section 4: Notes */}
-              {data.notes && (
-                <div
-                  dir="ltr"
-                  style={{
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
-                    padding: '8px 10px',
-                    borderRadius: '6px',
-                    fontSize: '10.5px',
-                    color: '#334155',
-                    direction: 'ltr',
-                    textAlign: 'left',
-                  }}
-                >
-                  <strong>Note:</strong> {data.notes}
-                </div>
-              )}
             </div>
 
             {/* Stamp / verification text */}
@@ -1804,7 +1829,7 @@ export default function GseModal({
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 fontSize: '9.5px',
-                color: '#94a3b8',
+                color: '#475569',
                 direction: 'ltr',
               }}
             >
@@ -1813,7 +1838,6 @@ export default function GseModal({
             </div>
           </div>
         </div>
-      </div>
 
         {/* ========================================================
             3. FOOTER ACTION BAR
@@ -1903,7 +1927,7 @@ export default function GseModal({
               onClick={handleSaveAndApply}
               disabled={saving}
               style={{
-                background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)',
+                background: '#0284c7',
                 color: '#ffffff',
                 border: 'none',
                 borderRadius: '8px',
@@ -1912,7 +1936,7 @@ export default function GseModal({
                 padding: '0 28px',
                 height: '40px',
                 cursor: 'pointer',
-                boxShadow: '0 4px 14px rgba(217, 119, 6, 0.35)',
+                boxShadow: '0 2px 10px rgba(2, 132, 199, 0.25)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '8px',

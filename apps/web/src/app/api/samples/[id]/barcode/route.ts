@@ -1,63 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../../lib/serverStore';
+import {
+  getPatientDetailSql,
+  getSettingsSql,
+  listCatalogTestsSql,
+  lookupSampleByIdOrNumber,
+} from '../../../../../lib/repos';
 import { INITIAL_TESTS_CATALOG, TestItem } from '../../../../../lib/catalogData';
+import { generateRealCode128Svg } from '../../../../../lib/barcodeQr';
 
-// Standard Code 128B pattern widths (bar, space, bar, space, bar, space)
-const CODE128_PATTERNS: string[] = [
-  "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213", // 0-9
-  "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132", // 10-19
-  "221231", "213212", "223112", "312131", "311222", "321122", "321221", "312212", "322112", "322211", // 20-29
-  "212123", "212321", "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313", // 30-39
-  "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121", "313121", "211331", // 40-49
-  "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111", // 50-59
-  "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214", // 60-69
-  "112412", "122114", "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111", // 70-79
-  "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141", // 80-89
-  "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311", "113141", // 90-99
-  "114131", "311141", "411131", "211412", "211214", "211232", "2331112" // 100-106 (104=StartB, 106=Stop)
-];
-
-function generateCode128Svg(text: string, height: number = 32): string {
-  const cleanText = text.replace(/[^\x20-\x7E]/g, '');
-  const startCode = 104; // Start B
-  let checksum = startCode;
-  const codes: number[] = [startCode];
-
-  for (let i = 0; i < cleanText.length; i++) {
-    const codeVal = cleanText.charCodeAt(i) - 32;
-    codes.push(codeVal);
-    checksum += codeVal * (i + 1);
-  }
-
-  const checkCode = checksum % 103;
-  codes.push(checkCode);
-  codes.push(106); // Stop pattern
-
-  // Convert codes to modules
-  let modules = '';
-  for (const code of codes) {
-    const pattern = CODE128_PATTERNS[code] || CODE128_PATTERNS[0];
-    for (let j = 0; j < pattern.length; j++) {
-      const width = parseInt(pattern[j], 10);
-      const isBar = j % 2 === 0;
-      modules += (isBar ? '1' : '0').repeat(width);
-    }
-  }
-
-  const moduleWidth = 1.35;
-  const totalWidth = modules.length * moduleWidth;
-
-  let rects = '';
-  let currentX = 0;
-  for (let i = 0; i < modules.length; i++) {
-    if (modules[i] === '1') {
-      rects += `<rect x="${currentX.toFixed(2)}" y="0" width="${moduleWidth.toFixed(2)}" height="${height}" fill="#000000" />`;
-    }
-    currentX += moduleWidth;
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth.toFixed(2)} ${height}" width="${totalWidth.toFixed(2)}" height="${height}" style="display:block; margin: 0 auto;">${rects}</svg>`;
-}
+const generateCode128Svg = generateRealCode128Svg;
 
 interface TestPartitionItem {
   code: string;
@@ -240,7 +191,9 @@ function partitionSampleTests(sampleTests: any[], catalogTests: TestItem[]): Tub
   const catalogMap = new Map<string, TestItem>();
   for (const item of catalogTests) {
     catalogMap.set(item.id, item);
-    catalogMap.set(item.code.toUpperCase(), item);
+    if (item.code) {
+      catalogMap.set(String(item.code).toUpperCase(), item);
+    }
   }
 
   if (!sampleTests || sampleTests.length === 0) {
@@ -309,10 +262,9 @@ function partitionSampleTests(sampleTests: any[], catalogTests: TestItem[]): Tub
 }
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
   const url = new URL(request.url);
   const autoprint = url.searchParams.get('autoprint') === 'true' || url.searchParams.get('auto') === '1';
-  const sample = store.samples.find(s => s.id === params.id || String(s.sampleNumber) === params.id);
+  const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
     return new Response('<h2>Sample Not Found (العينة غير موجودة)</h2>', {
@@ -321,14 +273,18 @@ export async function GET(request: Request, { params }: { params: { id: string }
     });
   }
 
-  const settings = store.settings;
-  const patient = sample.patient || store.patients?.find(p => p.id === sample.patientId) || { id: sample.patientId || '', name: 'مريض غير محدد', age: null, gender: 'MALE', phone: '' };
+  const [settings, dbTests, patientDetail] = await Promise.all([
+    getSettingsSql(),
+    listCatalogTestsSql(),
+    sample.patient || !sample.patientId ? Promise.resolve(null) : getPatientDetailSql(sample.patientId),
+  ]);
+  const patient = sample.patient || patientDetail || { id: sample.patientId || '', name: 'مريض غير محدد', age: null, gender: 'MALE', phone: '' };
   const patientRawId = patient.id || sample.patientId || '';
   const patientIdShort = patientRawId ? String(patientRawId).replace(/^pat-/, '') : String(sample.sampleNumber);
   const barcodeValue = `S${sample.sampleNumber}`;
   const barcodeSvg = generateCode128Svg(barcodeValue, 26);
 
-  const catalogTests: TestItem[] = (store.tests && store.tests.length > 0) ? store.tests : INITIAL_TESTS_CATALOG;
+  const catalogTests: TestItem[] = (dbTests && dbTests.length > 0) ? (dbTests as TestItem[]) : INITIAL_TESTS_CATALOG;
   const partitions = partitionSampleTests(sample.tests || [], catalogTests);
   const totalTubes = partitions.length;
 

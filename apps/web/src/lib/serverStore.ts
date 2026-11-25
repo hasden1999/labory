@@ -1,8 +1,9 @@
-import { INITIAL_TESTS_CATALOG, INITIAL_PANELS, INITIAL_DOCTORS } from './catalogData';
+import { INITIAL_TESTS_CATALOG, INITIAL_PANELS, INITIAL_DOCTORS, CATALOG_SYNC_VERSION, reconcileStoreTestsInMemory } from './catalogData';
 import { DEVICE_PRESETS, DevicePreset } from './devicePresets';
 import { parseDeviceMessage, ParsedAnalyzerMessage, ParsedItem } from './deviceEngine';
 import { calculateConversionMultiplier, roundPriceForCurrency, findCurrency } from './currencies';
 import {
+  ensureSqliteCatalogSynced,
   loadStoreFromSqlite,
   syncPatientToSqlite,
   deletePatientFromSqlite,
@@ -22,9 +23,28 @@ import {
   syncTestGroupToSqlite,
   deleteTestGroupFromSqlite,
   syncTestSpecialtyAssignmentToSqlite,
+  syncFullStoreToSqlite,
+  recordAuditLogToSqlite,
 } from './sqliteSync';
+import { isSqlitePrimaryEnabled } from './repos/dbMode';
 import { broadcastEvent } from './networkDeviceManager';
+import { getAuditActor } from './auditContext';
 import { normalizeAgeToBirthDate } from '@lab/domain';
+import {
+  type LabSupervisor,
+  normalizeSupervisorsList,
+  resolveLabSupervisors,
+} from './supervisors';
+import {
+  StoreJournal,
+  JournalEntry,
+  PersistenceBaseline,
+  createBaseline,
+  diffStore,
+  applyJournalEntries,
+  computeDeepFingerprints,
+  deepSampleFingerprint,
+} from './storeJournal';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -36,6 +56,9 @@ const DATA_DIR = process.env.LABRYO_DATA_DIR
       ? path.join('/tmp', 'labryo_data')
       : path.resolve(process.cwd().includes('apps') ? process.cwd() : path.join(process.cwd(), 'apps', 'web'), 'data'));
 const DATA_FILE = path.join(DATA_DIR, 'lab_store.json');
+const JOURNAL_FILE = path.join(DATA_DIR, 'lab_store.journal.ndjson');
+/** Compact the journal into a full snapshot after this many bytes. */
+const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 
 export function getLocalIpAddress(): string {
   try {
@@ -89,6 +112,7 @@ export interface LabSettings {
   doctorLicense?: string;
   doctorName?: string;
   doctorTitle?: string;
+  supervisors?: LabSupervisor[];
   labLicense?: string;
   whatsappNumber?: string;
   whatsappAutoSendEnabled?: boolean;
@@ -99,17 +123,22 @@ export interface LabSettings {
   accreditationBadge?: string;
   enableQrCode: boolean;
   qrCodePosition?: 'HEADER' | 'FOOTER';
+  qrCodeMode?: 'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL';
+  showBarcode?: boolean;
+  barcodePosition?: 'HEADER' | 'PATIENT_BOX' | 'FOOTER';
   defaultDiscountPercent?: number;
   isConfigured?: boolean;
   serverBaseUrl?: string; // Optional custom public URL or specific LAN address
 
   // CBC & Clinical Reporting Flags
   cbcLayoutTemplate?: string;
+  cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
   showPanicFlags?: boolean;
   showClinicalComments?: boolean;
   showReferenceRanges?: boolean;
   showPreviousResults?: boolean;
+  paperSize?: 'A4' | 'A5';
   installedVersion?: string;
 
   // Sheet Elements & Watermark Customization
@@ -210,6 +239,8 @@ export interface PatientRecord {
   birthDate?: string | null;
   birthDateEstimated?: boolean | null;
   referringDoctorId?: string | null;
+  referringDoctorName?: string | null;
+  companyName?: string | null;
   address?: string;
   notes?: string;
   createdAt: string;
@@ -222,7 +253,7 @@ export interface DoctorRecord {
   name: string;
   phone?: string;
   specialty?: string;
-  commissionPercent: number;
+  commissionPercent?: number;
   clinicAddress?: string;
   notes?: string;
   isActive?: boolean;
@@ -267,6 +298,8 @@ export interface SampleRecord {
   patient: PatientRecord;
   doctorId?: string | null;
   doctor?: DoctorRecord | null;
+  referringDoctorName?: string | null;
+  companyName?: string | null;
   doctorCommission?: number;
   status: 'RECEIVED' | 'IN_PROGRESS' | 'READY' | 'DELIVERED' | 'REJECTED' | 'COMPLETED';
   isUrgent: boolean;
@@ -285,6 +318,8 @@ export interface SampleRecord {
   criticalCallLogs?: CriticalCallLog[];
   reagentAlerts?: { itemId: string; name: string; remainingQuantity: number; minStockLevel: number; unit: string }[];
   createdAt: string;
+  /** Last in-memory mutation timestamp; used by the incremental journal. */
+  updatedAt?: string;
   tests: SampleTestRecord[];
 }
 
@@ -430,6 +465,7 @@ export interface TestGroupRecord {
 }
 
 export interface ServerStore {
+  catalogSyncVersion?: string;
   tests: any[];
   panels: any[];
   doctors: DoctorRecord[];
@@ -725,9 +761,33 @@ declare global {
   var __labStore: ServerStore | undefined;
 }
 
+function computeCatalogTestFingerprint(t: any): string {
+  return JSON.stringify([
+    t?.refRangeLow ?? null,
+    t?.refRangeHigh ?? null,
+    t?.refRangeText ?? null,
+    t?.normalRange ?? null,
+    t?.unit ?? null,
+    t?.price ?? null,
+    Boolean(t?.isUserEdited),
+    Array.isArray(t?.referenceRanges) ? t.referenceRanges : null,
+  ]);
+}
+
+let cachedInitialSeedFingerprints: Map<string, string> | null = null;
+function getInitialSeedTestFingerprints(): Map<string, string> {
+  if (!cachedInitialSeedFingerprints) {
+    cachedInitialSeedFingerprints = new Map(
+      INITIAL_TESTS_CATALOG.map((t: any) => [String(t.id), computeCatalogTestFingerprint(t)])
+    );
+  }
+  return cachedInitialSeedFingerprints;
+}
+
 function initStore(): ServerStore {
   return {
-    tests: INITIAL_TESTS_CATALOG,
+    catalogSyncVersion: CATALOG_SYNC_VERSION,
+    tests: INITIAL_TESTS_CATALOG.map((t) => ({ ...t })),
     panels: INITIAL_PANELS,
     doctors: INITIAL_DOCTORS,
     patients: [],
@@ -738,6 +798,7 @@ function initStore(): ServerStore {
       labSubtitle: 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل ومعتمد',
       doctorName: '',
       doctorTitle: 'استشاري التحليلات المرضية والمناعة السريرية',
+      supervisors: [],
       doctorLicense: '',
       labLicense: '',
       whatsappNumber: '',
@@ -750,14 +811,18 @@ function initStore(): ServerStore {
       reportFooter: 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).',
       headerMode: 'DIGITAL',
       reportTemplate: 'CLASSIC',
-      topMarginMm: 35,
-      bottomMarginMm: 25,
-      leftMarginMm: 15,
-      rightMarginMm: 15,
+      topMarginMm: 15,
+      bottomMarginMm: 15,
+      leftMarginMm: 12,
+      rightMarginMm: 12,
+      headerPaddingY: 12,
       primaryColor: '#0284c7',
       accreditationBadge: 'ISO 15189 CERTIFIED',
       enableQrCode: true,
-      qrCodePosition: 'FOOTER',
+      qrCodePosition: 'HEADER',
+      qrCodeMode: 'OFFLINE_CARD',
+      showBarcode: true,
+      barcodePosition: 'HEADER',
       defaultDiscountPercent: 0,
       isConfigured: false,
       serverBaseUrl: '',
@@ -766,6 +831,7 @@ function initStore(): ServerStore {
       showClinicalComments: true,
       showReferenceRanges: true,
       showPreviousResults: true,
+      paperSize: 'A4',
       installedVersion: 'v1.1.3',
       showLabName: true,
       labNameFontSize: 22,
@@ -815,6 +881,154 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 let saveTimeout: NodeJS.Timeout | null = null;
 let isSaving = false;
 let pendingSave = false;
+let firstScheduledSaveTime = 0;
+let lastBakCopyTime = 0;
+const MAX_SAVE_WAIT_MS = 5000;
+const BAK_COPY_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes throttle for .bak duplicate writes
+
+// Incremental persistence state. The full JSON snapshot is only rewritten on
+// compaction; ordinary mutations are appended to the journal.
+let persistenceBaseline: PersistenceBaseline | null = null;
+let storeJournal: StoreJournal | null = null;
+let lastCompactionDate = '';
+let deepSampleBaseline: Map<string, string> | null = null;
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getJournal(): StoreJournal {
+  if (!storeJournal) storeJournal = new StoreJournal(JOURNAL_FILE);
+  return storeJournal;
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+/**
+ * Rebuilds the diff baseline from the live store. Called after a snapshot is
+ * written or after SQLite replaces the in-memory state.
+ */
+export function resetPersistenceBaseline(store?: any): void {
+  const target = store || global.__labStore;
+  persistenceBaseline = target ? createBaseline(target) : null;
+  deepSampleBaseline = target ? computeDeepFingerprints(target.samples || []) : null;
+}
+
+function appendJournalDelta(): boolean {
+  const store = global.__labStore;
+  if (!store) return false;
+  if (!persistenceBaseline) {
+    persistenceBaseline = createBaseline(store);
+    return false;
+  }
+  const result = diffStore(store, persistenceBaseline);
+  if (result.entries.length === 0) {
+    persistenceBaseline = result.baseline;
+    return false;
+  }
+  ensureDataDir();
+  // Commit the new baseline only after the append succeeds, otherwise a failed
+  // write would mark the change as persisted and lose it forever.
+  getJournal().append(result.entries);
+  persistenceBaseline = result.baseline;
+  // Keep the deep safety-net baseline in sync for the samples the fast diff
+  // already persisted, so a forced flush does not journal them a second time.
+  if (deepSampleBaseline) {
+    for (const entry of result.entries) {
+      if (entry.c !== 'samples') continue;
+      if (entry.op === 'delete') {
+        deepSampleBaseline.delete(entry.id);
+      } else if (entry.op === 'upsert') {
+        deepSampleBaseline.set(entry.id, deepSampleFingerprint(entry.d));
+      }
+    }
+  }
+  return true;
+}
+
+function shouldCompactJournal(): boolean {
+  if (getJournal().size() >= MAX_JOURNAL_BYTES) return true;
+  return lastCompactionDate !== todayKey();
+}
+
+/**
+ * Shutdown safety net. The fast diff trusts `updatedAt` stamps; this deep scan
+ * catches any legacy code path that mutated a sample in place without stamping
+ * it, so a clean exit never loses a result. Runs only on forced flushes.
+ */
+function appendMissedSampleChanges(): boolean {
+  const store = global.__labStore;
+  if (!store || !deepSampleBaseline || !Array.isArray(store.samples)) return false;
+
+  const current = computeDeepFingerprints(store.samples);
+  const entries: JournalEntry[] = [];
+  const seen = new Set<string>();
+
+  store.samples.forEach((sample: any) => {
+    if (!sample || sample.id === undefined || sample.id === null) return;
+    const id = String(sample.id);
+    seen.add(id);
+    if (deepSampleBaseline!.get(id) !== current.get(id)) {
+      entries.push({ v: 1, c: 'samples', op: 'upsert', id, d: sample });
+    }
+  });
+  deepSampleBaseline.forEach((_fp, id) => {
+    if (!seen.has(id)) {
+      entries.push({ v: 1, c: 'samples', op: 'delete', id });
+    }
+  });
+
+  if (entries.length > 0) {
+    ensureDataDir();
+    getJournal().append(entries);
+    console.warn(`[ServerStore] Safety net journaled ${entries.length} sample change(s) missed by the fast diff.`);
+  }
+  deepSampleBaseline = current;
+  return entries.length > 0;
+}
+
+function pruneTransientCollections(): void {
+  if (!global.__labStore) return;
+  if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
+    global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
+  }
+  if (Array.isArray((global.__labStore as any).auditLogs) && (global.__labStore as any).auditLogs.length > 1000) {
+    (global.__labStore as any).auditLogs = (global.__labStore as any).auditLogs.slice(0, 1000);
+  }
+}
+
+function buildSnapshotPayload(): string | null {
+  pruneTransientCollections();
+  if (!global.__labStore) return null;
+  return JSON.stringify(global.__labStore);
+}
+
+function finalizeSnapshot(): void {
+  resetPersistenceBaseline();
+  getJournal().truncate();
+  lastCompactionDate = todayKey();
+}
+
+/**
+ * Applies the durable journal on top of a parsed snapshot. Idempotent: the
+ * snapshot is always written after the last journaled mutation, so replaying
+ * the journal ends in exactly the same state.
+ */
+function replayJournal(store: any): any {
+  if (!store) return store;
+  try {
+    const entries = getJournal().readAll();
+    if (entries.length > 0) {
+      const applied = applyJournalEntries(store, entries);
+      console.log(`[ServerStore] Replayed ${applied} journal entries (${entries.length} total).`);
+    }
+  } catch (err: any) {
+    console.warn('[ServerStore] Journal replay warning:', err?.message);
+  }
+  return store;
+}
 
 // Graceful shutdown hooks to guarantee zero data loss
 if (typeof process !== 'undefined') {
@@ -861,92 +1075,157 @@ async function renameWithRetryAsync(tempFile: string, targetFile: string, maxRet
   }
 }
 
+function writeFullSnapshotSync(truncateJournalFirst = false): boolean {
+  const payload = buildSnapshotPayload();
+  if (!payload) return false;
+  if (truncateJournalFirst) getJournal().truncate();
+
+  let tempFile: string | null = null;
+  try {
+    ensureDataDir();
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+
+    tempFile = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    const fd = fs.openSync(tempFile, 'w');
+    try {
+      fs.writeFileSync(fd, payload, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const bakFile = `${DATA_FILE}.bak`;
+    if (fs.existsSync(DATA_FILE)) {
+      const bakNeeded = !fs.existsSync(bakFile) || (Date.now() - lastBakCopyTime > BAK_COPY_INTERVAL_MS);
+      if (bakNeeded) {
+        try {
+          fs.copyFileSync(DATA_FILE, bakFile);
+          lastBakCopyTime = Date.now();
+        } catch {}
+      }
+    }
+    renameWithRetrySync(tempFile, DATA_FILE);
+    tempFile = null;
+    rotateDailySnapshot();
+    finalizeSnapshot();
+    return true;
+  } catch (err) {
+    console.error('[ServerStore] Synchronous snapshot error:', err);
+    if (tempFile && fs.existsSync(tempFile)) {
+      try { fs.unlinkSync(tempFile); } catch {}
+    }
+    return false;
+  }
+}
+
+async function writeFullSnapshotAsync(): Promise<void> {
+  const payload = buildSnapshotPayload();
+  if (!payload) return;
+
+  let tempFile: string | null = null;
+  try {
+    ensureDataDir();
+    if (!fs.existsSync(BACKUP_DIR)) await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
+
+    tempFile = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    const fileHandle = await fs.promises.open(tempFile, 'w');
+    try {
+      await fileHandle.writeFile(payload, 'utf-8');
+      await fileHandle.sync();
+    } finally {
+      await fileHandle.close();
+    }
+
+    const bakFile = `${DATA_FILE}.bak`;
+    if (fs.existsSync(DATA_FILE)) {
+      const bakNeeded = !fs.existsSync(bakFile) || (Date.now() - lastBakCopyTime > BAK_COPY_INTERVAL_MS);
+      if (bakNeeded) {
+        try {
+          await fs.promises.copyFile(DATA_FILE, bakFile);
+          lastBakCopyTime = Date.now();
+        } catch {}
+      }
+    }
+    await renameWithRetryAsync(tempFile, DATA_FILE);
+    tempFile = null;
+    rotateDailySnapshot();
+    finalizeSnapshot();
+  } catch (err) {
+    console.error('[ServerStore] Async snapshot error:', err);
+    if (tempFile && fs.existsSync(tempFile)) {
+      try { await fs.promises.unlink(tempFile); } catch {}
+    }
+  }
+}
+
+/**
+ * Forces a complete, durable JSON snapshot. Used by restore, where the whole
+ * store is replaced and a delta journal would be larger than the snapshot.
+ */
+export function persistFullSnapshotSync(truncateJournalFirst = false): boolean {
+  return writeFullSnapshotSync(truncateJournalFirst);
+}
+
+/**
+ * Flushes pending mutations. Normal flushes append a small journal entry;
+ * compaction into a full snapshot happens periodically or on size threshold.
+ */
+function shouldBypassJsonPersistence(): boolean {
+  return isSqlitePrimaryEnabled() && process.env.LABRYO_FORCE_JSON_MIRROR !== '1';
+}
+
 export function flushStoreSync(): void {
   if (saveTimeout) {
     clearTimeout(saveTimeout);
     saveTimeout = null;
   }
-  let tempFile: string | null = null;
+  if (shouldBypassJsonPersistence()) return;
+  if (!global.__labStore) return;
+
+  let appended = false;
   try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    appended = appendJournalDelta();
+  } catch (err: any) {
+    console.warn('[ServerStore] Journal append failed, falling back to full snapshot:', err?.message);
+    writeFullSnapshotSync();
+    return;
+  }
 
-    if (global.__labStore) {
-      if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
-        global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
-      }
-      if (Array.isArray((global.__labStore as any).auditLogs) && (global.__labStore as any).auditLogs.length > 1000) {
-        (global.__labStore as any).auditLogs = (global.__labStore as any).auditLogs.slice(0, 1000);
-      }
-      const payload = JSON.stringify(global.__labStore);
-      tempFile = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-      const bakFile = `${DATA_FILE}.bak`;
+  // Forced flushes are the shutdown path, so pay for the deep scan once here
+  // to catch any legacy mutation that forgot to stamp `updatedAt`.
+  try {
+    if (appendMissedSampleChanges()) appended = true;
+  } catch (err: any) {
+    console.warn('[ServerStore] Safety net scan failed:', err?.message);
+  }
 
-      const fd = fs.openSync(tempFile, 'w');
-      try {
-        fs.writeFileSync(fd, payload, 'utf-8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-
-      if (fs.existsSync(DATA_FILE)) {
-        try { fs.copyFileSync(DATA_FILE, bakFile); } catch {}
-      }
-      renameWithRetrySync(tempFile, DATA_FILE);
-      tempFile = null;
-      rotateDailySnapshot(payload);
-    }
-  } catch (err) {
-    console.error('[ServerStore] Synchronous flush error:', err);
-    if (tempFile && fs.existsSync(tempFile)) {
-      try { fs.unlinkSync(tempFile); } catch {}
-    }
+  if (appended && shouldCompactJournal()) {
+    writeFullSnapshotSync();
   }
 }
 
 async function executeAsyncSave(): Promise<void> {
+  if (shouldBypassJsonPersistence()) return;
   if (isSaving) {
     pendingSave = true;
     return;
   }
   isSaving = true;
 
-  let tempFile: string | null = null;
   try {
-    if (!fs.existsSync(DATA_DIR)) await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    if (!fs.existsSync(BACKUP_DIR)) await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
+    if (!global.__labStore) return;
 
-    if (global.__labStore) {
-      if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
-        global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
-      }
-      if (Array.isArray((global.__labStore as any).auditLogs) && (global.__labStore as any).auditLogs.length > 1000) {
-        (global.__labStore as any).auditLogs = (global.__labStore as any).auditLogs.slice(0, 1000);
-      }
-      const payload = JSON.stringify(global.__labStore);
-      tempFile = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-      const bakFile = `${DATA_FILE}.bak`;
-
-      const fileHandle = await fs.promises.open(tempFile, 'w');
-      try {
-        await fileHandle.writeFile(payload, 'utf-8');
-        await fileHandle.sync();
-      } finally {
-        await fileHandle.close();
-      }
-
-      if (fs.existsSync(DATA_FILE)) {
-        try { await fs.promises.copyFile(DATA_FILE, bakFile); } catch {}
-      }
-      await renameWithRetryAsync(tempFile, DATA_FILE);
-      tempFile = null;
-      rotateDailySnapshot(payload);
+    let appended = false;
+    try {
+      appended = appendJournalDelta();
+    } catch (err: any) {
+      console.warn('[ServerStore] Journal append failed, falling back to full snapshot:', err?.message);
+      await writeFullSnapshotAsync();
+      return;
     }
-  } catch (err) {
-    console.error('[ServerStore] Async persistence error:', err);
-    if (tempFile && fs.existsSync(tempFile)) {
-      try { await fs.promises.unlink(tempFile); } catch {}
+
+    if (appended && shouldCompactJournal()) {
+      await writeFullSnapshotAsync();
     }
   } finally {
     isSaving = false;
@@ -961,16 +1240,27 @@ export async function flushStoreAsync(): Promise<void> {
   return executeAsyncSave();
 }
 
-export function scheduleSaveStore(delayMs = 250): void {
+export function scheduleSaveStore(delayMs = 1000): void {
+  if (shouldBypassJsonPersistence()) return;
+  const now = Date.now();
+  if (!firstScheduledSaveTime) {
+    firstScheduledSaveTime = now;
+  }
   if (saveTimeout) clearTimeout(saveTimeout);
+
+  // Cap the delay so saves don't get starved by rapid successive mutations
+  const effectiveDelay = Math.max(0, Math.min(delayMs, (firstScheduledSaveTime + MAX_SAVE_WAIT_MS) - now));
+
   saveTimeout = setTimeout(() => {
     saveTimeout = null;
+    firstScheduledSaveTime = 0;
     executeAsyncSave().catch((e) => console.error('[ServerStore] Unhandled async save:', e));
-  }, delayMs);
+  }, effectiveDelay);
 }
 
-// Backward-compatible saveStoreToFile: now non-blocking by default (0ms latency for HTTP requests)
+// Backward-compatible saveStoreToFile: non-blocking debounced save
 export function saveStoreToFile(forceSync = false): void {
+  if (shouldBypassJsonPersistence()) return;
   if (global.__labStore) {
     if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
       global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
@@ -982,18 +1272,24 @@ export function saveStoreToFile(forceSync = false): void {
   if (forceSync) {
     flushStoreSync();
   } else {
-    scheduleSaveStore(250);
+    scheduleSaveStore(1000);
   }
 }
 
 // Helper: automatic daily snapshot rotation
-function rotateDailySnapshot(payload: string) {
+function rotateDailySnapshot(): void {
   try {
     const todayStr = new Date().toISOString().split('T')[0];
     const todaySnapshot = path.join(BACKUP_DIR, `auto_snapshot_${todayStr}.json`);
 
-    if (!fs.existsSync(todaySnapshot)) {
-      fs.writeFileSync(todaySnapshot, payload, 'utf-8');
+    if (!fs.existsSync(todaySnapshot) && fs.existsSync(DATA_FILE)) {
+      // A hard link is free (no 240MB copy) and stays immutable because the
+      // live file is always replaced by an atomic rename, never edited in place.
+      try {
+        fs.linkSync(DATA_FILE, todaySnapshot);
+      } catch {
+        fs.copyFileSync(DATA_FILE, todaySnapshot);
+      }
       console.log(`[ServerStore] Daily auto-snapshot created: ${todaySnapshot}`);
 
       // Prune snapshots if count > 30
@@ -1027,7 +1323,7 @@ export function loadStoreFromFile(): ServerStore | null {
         const parsed = JSON.parse(content);
         if (parsed && Array.isArray(parsed.patients) && Array.isArray(parsed.samples)) {
           if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
-          return parsed;
+          return replayJournal(parsed);
         }
       }
     } catch (err: any) {
@@ -1051,7 +1347,7 @@ export function loadStoreFromFile(): ServerStore | null {
         if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
         fs.writeFileSync(DATA_FILE, bakContent, 'utf-8');
         console.log('[ServerStore] Successfully recovered database from .bak!');
-        return parsed;
+        return replayJournal(parsed);
       }
     } catch (e) {}
   }
@@ -1079,7 +1375,7 @@ export function loadStoreFromFile(): ServerStore | null {
             if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
             fs.writeFileSync(DATA_FILE, snapContent, 'utf-8');
             console.log(`[ServerStore] Successfully recovered database from snapshot: ${snap.path}`);
-            return parsed;
+            return replayJournal(parsed);
           }
         } catch {}
       }
@@ -1106,7 +1402,7 @@ export function loadStoreFromFile(): ServerStore | null {
             fs.writeFileSync(DATA_FILE, seedContent, 'utf-8');
           } catch {}
           console.log(`[ServerStore] Successfully hydrated store from bundled seed: ${seedPath} (${parsed.tests.length} tests)`);
-          return parsed;
+          return replayJournal(parsed);
         }
       } catch (e) {}
     }
@@ -1115,68 +1411,309 @@ export function loadStoreFromFile(): ServerStore | null {
   return null;
 }
 
-let sqliteSyncTriggered = false;
-
-export function triggerSqliteSync(): void {
-  if (sqliteSyncTriggered) return;
-  sqliteSyncTriggered = true;
-  loadStoreFromSqlite().then((fromSqlite) => {
-    if (fromSqlite && fromSqlite.tests && fromSqlite.tests.length > 0) {
-      const existingSettings = global.__labStore?.settings || loadStoreFromFile()?.settings || {};
-      const existingLicense = global.__labStore?.license || loadStoreFromFile()?.license;
-      if ((existingSettings as any)?.labLicense === 'MOH-IQ-2026-8842') (existingSettings as any).labLicense = '';
-      if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842') fromSqlite.settings.labLicense = '';
-      fromSqlite.settings = { ...existingSettings, ...fromSqlite.settings };
-      if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842') fromSqlite.settings.labLicense = '';
-      if (existingLicense) {
-        fromSqlite.license = existingLicense;
-      }
-      const existingStore = global.__labStore || loadStoreFromFile();
-      if (existingStore?.devices?.length) fromSqlite.devices = existingStore.devices;
-      if (existingStore?.inventoryItems?.length) fromSqlite.inventoryItems = existingStore.inventoryItems;
-      if (existingStore?.inventoryTransactions?.length) fromSqlite.inventoryTransactions = existingStore.inventoryTransactions;
-      if (existingStore?.staff?.length) fromSqlite.staff = existingStore.staff;
-      if (existingStore?.debtors?.length) fromSqlite.debtors = existingStore.debtors;
-      if (existingStore?.debtTransactions?.length) fromSqlite.debtTransactions = existingStore.debtTransactions;
-      if (existingStore?.shifts?.length) fromSqlite.shifts = existingStore.shifts;
-      if (existingStore?.incomingResults?.length) fromSqlite.incomingResults = existingStore.incomingResults;
-      if (existingStore?.deviceRawLogs?.length) fromSqlite.deviceRawLogs = existingStore.deviceRawLogs;
-      global.__labStore = fromSqlite;
-      console.log(`💎 [ServerStore] Authoritative state active from SQLite lab.db (${fromSqlite.tests.length} tests)`);
-      try {
-        saveStoreToFile();
-      } catch {}
+/**
+ * Safely computes the next sample number without pushing arrays onto the call stack
+ * or copying huge arrays via .map(). Prevents RangeError: Maximum call stack size exceeded.
+ */
+export function computeNextSampleNumber(samples?: { sampleNumber?: number }[]): number {
+  if (!samples || samples.length === 0) return 1001;
+  let max = 1000;
+  for (let i = 0; i < samples.length; i++) {
+    const num = samples[i]?.sampleNumber;
+    if (typeof num === 'number' && Number.isFinite(num) && num > max) {
+      max = num;
     }
-  }).catch((e) => console.warn('[ServerStore] SQLite load warning:', e?.message));
+  }
+  return max + 1;
+}
+
+let sqliteSyncPromise: Promise<void> | null = null;
+
+function reconcileStoreCatalogAndPanels(
+  currentStore: ServerStore,
+  options: { syncToSqlite?: boolean } = {}
+): boolean {
+  let storeUpdated = false;
+
+  if (!Array.isArray(currentStore.inventoryItems) || currentStore.inventoryItems.length === 0) {
+    currentStore.inventoryItems = getInitialInventoryItems();
+    storeUpdated = true;
+  }
+  if (!Array.isArray(currentStore.inventoryTransactions)) {
+    currentStore.inventoryTransactions = [];
+    storeUpdated = true;
+  }
+  if (!Array.isArray(currentStore.staff) || currentStore.staff.length === 0) {
+    currentStore.staff = getInitialStaff();
+    storeUpdated = true;
+  }
+
+  const needsCatalogUpgrade =
+    currentStore.catalogSyncVersion !== CATALOG_SYNC_VERSION ||
+    !(currentStore as any).__catalogDataVersion ||
+    (currentStore as any).__catalogDataVersion < 2;
+
+  const reconcileResult = reconcileStoreTestsInMemory(
+    currentStore.tests,
+    INITIAL_TESTS_CATALOG,
+    needsCatalogUpgrade
+  );
+  if (reconcileResult.changed) {
+    storeUpdated = true;
+  }
+
+  if (options.syncToSqlite) {
+    if (reconcileResult.insertedTests.length > 0) {
+      ensureSqliteCatalogSynced().catch(() => {});
+    }
+    if (reconcileResult.updatedExistingTests.length > 0) {
+      // Serialize background test updates so Prisma's single-connection SQLite pool
+      // (?connection_limit=1) is never stampeded by hundreds of concurrent upserts.
+      const toSync = [...reconcileResult.updatedExistingTests];
+      void (async () => {
+        for (const updatedTest of toSync) {
+          await syncTestToSqlite(updatedTest).catch(() => {});
+        }
+      })();
+    }
+  }
+
+  if (currentStore.catalogSyncVersion !== CATALOG_SYNC_VERSION) {
+    currentStore.catalogSyncVersion = CATALOG_SYNC_VERSION;
+    storeUpdated = true;
+  }
+  (currentStore as any).__catalogDataVersion = 2;
+
+  // Ensure demo seed doctors (doc-1 through doc-4) are purged from active list
+  if (Array.isArray(currentStore.doctors)) {
+    const demoDoctorIds = new Set(['doc-1', 'doc-2', 'doc-3', 'doc-4']);
+    const beforeDocCount = currentStore.doctors.length;
+    currentStore.doctors = currentStore.doctors.filter((d) => !demoDoctorIds.has(d.id));
+    if (currentStore.doctors.length !== beforeDocCount) {
+      storeUpdated = true;
+    }
+  }
+
+  // Ensure only canonical diagnostic panels and user custom panels exist
+  if (Array.isArray(currentStore.panels)) {
+    const canonicalIds = new Set(INITIAL_PANELS.map((p) => p.id));
+    const beforeCount = currentStore.panels.length;
+    currentStore.panels = currentStore.panels.filter((p: any) => {
+      if (!p || !p.id) return false;
+      if (canonicalIds.has(p.id)) return true;
+      if (String(p.id).startsWith('panel_')) return true;
+      return false;
+    });
+    if (currentStore.panels.length !== beforeCount) {
+      storeUpdated = true;
+    }
+
+    INITIAL_PANELS.forEach((panelItem) => {
+      const foundIndex = currentStore.panels.findIndex((p: any) => p.id === panelItem.id);
+      const canonicalTestIds = Array.from(new Set(panelItem.testIds || []));
+      if (foundIndex === -1) {
+        currentStore.panels.push({
+          ...panelItem,
+          testIds: canonicalTestIds,
+          items: canonicalTestIds.map((tId: string) => ({
+            panelId: panelItem.id,
+            testId: tId,
+            test: currentStore.tests.find((t: any) => t.id === tId),
+          })),
+        });
+        storeUpdated = true;
+      } else {
+        const existing = currentStore.panels[foundIndex];
+        const currentTestIds = Array.isArray(existing.testIds) ? existing.testIds : [];
+        if (
+          canonicalTestIds.length !== currentTestIds.length ||
+          canonicalTestIds.some((id, idx) => id !== currentTestIds[idx])
+        ) {
+          existing.testIds = canonicalTestIds;
+          existing.items = canonicalTestIds.map((tId: string) => ({
+            panelId: existing.id,
+            testId: tId,
+            test: currentStore.tests.find((t: any) => t.id === tId),
+          }));
+          storeUpdated = true;
+        }
+      }
+    });
+
+    // Deduplicate testIds in custom user panels
+    currentStore.panels.forEach((p: any) => {
+      if (p && String(p.id).startsWith('panel_') && Array.isArray(p.testIds)) {
+        const uniqueIds = Array.from(new Set(p.testIds.map(String)));
+        if (uniqueIds.length !== p.testIds.length) {
+          p.testIds = uniqueIds;
+          p.items = uniqueIds.map((tId: string) => ({
+            panelId: p.id,
+            testId: tId,
+            test: currentStore.tests.find((t: any) => t.id === tId),
+          }));
+          storeUpdated = true;
+        }
+      }
+    });
+  }
+
+  Object.defineProperty(currentStore, '__catalogHydrated', {
+    value: true,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+
+  return storeUpdated;
+}
+
+function mergeSqliteStoreIntoMemory(
+  fromSqlite: any,
+  mergeInFlightMutations = true
+): ServerStore {
+  const sqlitePrimary = isSqlitePrimaryEnabled();
+  const existingStore = global.__labStore || (sqlitePrimary ? null : loadStoreFromFile());
+  const existingSettings = existingStore?.settings || {};
+  const existingLicense = existingStore?.license;
+  if ((existingSettings as any)?.labLicense === 'MOH-IQ-2026-8842' || (existingSettings as any)?.labLicense === 'MOH-2026') (existingSettings as any).labLicense = '';
+  if ((existingSettings as any)?.doctorLicense === 'MOH-IQ-2026-8842' || (existingSettings as any)?.doctorLicense === 'MOH-2026') (existingSettings as any).doctorLicense = '';
+  if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842' || fromSqlite.settings?.labLicense === 'MOH-2026') fromSqlite.settings.labLicense = '';
+  if (fromSqlite.settings?.doctorLicense === 'MOH-IQ-2026-8842' || fromSqlite.settings?.doctorLicense === 'MOH-2026') fromSqlite.settings.doctorLicense = '';
+  fromSqlite.settings = { ...existingSettings, ...fromSqlite.settings };
+  if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842' || fromSqlite.settings?.labLicense === 'MOH-2026') fromSqlite.settings.labLicense = '';
+  if (fromSqlite.settings?.doctorLicense === 'MOH-IQ-2026-8842' || fromSqlite.settings?.doctorLicense === 'MOH-2026') fromSqlite.settings.doctorLicense = '';
+  if (!fromSqlite.license && existingLicense) {
+    fromSqlite.license = existingLicense;
+  }
+  if ((!fromSqlite.devices || fromSqlite.devices.length === 0) && existingStore?.devices?.length) {
+    fromSqlite.devices = existingStore.devices;
+  }
+  if ((!fromSqlite.inventoryItems || fromSqlite.inventoryItems.length === 0) && existingStore?.inventoryItems?.length) {
+    fromSqlite.inventoryItems = existingStore.inventoryItems;
+  }
+  if (existingStore?.inventoryTransactions?.length) {
+    fromSqlite.inventoryTransactions = existingStore.inventoryTransactions;
+  }
+  if ((!fromSqlite.staff || fromSqlite.staff.length === 0) && existingStore?.staff?.length) {
+    fromSqlite.staff = existingStore.staff;
+  }
+  if ((!fromSqlite.debtors || fromSqlite.debtors.length === 0) && existingStore?.debtors?.length) {
+    fromSqlite.debtors = existingStore.debtors;
+  }
+  if (existingStore?.debtTransactions?.length) fromSqlite.debtTransactions = existingStore.debtTransactions;
+  if (existingStore?.shifts?.length) fromSqlite.shifts = existingStore.shifts;
+  if (existingStore?.incomingResults?.length) fromSqlite.incomingResults = existingStore.incomingResults;
+  if (existingStore?.deviceRawLogs?.length) fromSqlite.deviceRawLogs = existingStore.deviceRawLogs;
+
+  if (mergeInFlightMutations) {
+    // PRESERVE IN-FLIGHT MUTATIONS: Preserve catalog test edits, patients, samples, expenses, and doctors mutated during SQLite load window
+    if (existingStore?.tests?.length && Array.isArray(fromSqlite.tests)) {
+      const seedFingerprints = getInitialSeedTestFingerprints();
+      const sqliteTestIdxById = new Map<string, number>();
+      fromSqlite.tests.forEach((t: any, idx: number) => {
+        if (t?.id) sqliteTestIdxById.set(String(t.id), idx);
+      });
+      for (const et of existingStore.tests) {
+        if (!et?.id) continue;
+        const tid = String(et.id);
+        const seedFp = seedFingerprints.get(tid);
+        const wasMutatedInMemory =
+          et.isUserEdited === true ||
+          (seedFp !== undefined && computeCatalogTestFingerprint(et) !== seedFp);
+        if (!wasMutatedInMemory) continue;
+        const targetIdx = sqliteTestIdxById.get(tid);
+        if (targetIdx !== undefined) {
+          fromSqlite.tests[targetIdx] = et;
+        } else {
+          sqliteTestIdxById.set(tid, fromSqlite.tests.length);
+          fromSqlite.tests.push(et);
+        }
+      }
+    }
+    if (existingStore?.patients?.length) {
+      const sqlitePatientIds = new Set((fromSqlite.patients || []).map((p: any) => p.id));
+      for (const p of existingStore.patients) {
+        if (!sqlitePatientIds.has(p.id)) {
+          fromSqlite.patients.push(p);
+          syncPatientToSqlite(p).catch(() => {});
+        }
+      }
+    }
+    if (existingStore?.samples?.length) {
+      const sqliteSampleIds = new Set((fromSqlite.samples || []).map((s: any) => s.id));
+      for (const s of existingStore.samples) {
+        if (!sqliteSampleIds.has(s.id)) {
+          fromSqlite.samples.push(s);
+          // Do not force-sync raw test/in-memory pushes during hydration (real writes use createSampleSql/addSample).
+          if (!sqlitePrimary) {
+            syncSampleToSqlite(s).catch(() => {});
+          }
+        }
+      }
+    }
+    if (existingStore?.expenses?.length) {
+      const sqliteExpenseIds = new Set((fromSqlite.expenses || []).map((e: any) => e.id));
+      if (!fromSqlite.expenses) fromSqlite.expenses = [];
+      for (const e of existingStore.expenses) {
+        if (!sqliteExpenseIds.has(e.id)) {
+          fromSqlite.expenses.push(e);
+          syncExpenseToSqlite(e).catch(() => {});
+        }
+      }
+    }
+    if (existingStore?.doctors?.length) {
+      const sqliteDocIds = new Set((fromSqlite.doctors || []).map((d: any) => d.id));
+      if (!fromSqlite.doctors) fromSqlite.doctors = [];
+      for (const d of existingStore.doctors) {
+        if (!sqliteDocIds.has(d.id)) {
+          fromSqlite.doctors.push(d);
+          syncDoctorToSqlite(d).catch(() => {});
+        }
+      }
+    }
+  }
+
+  reconcileStoreCatalogAndPanels(fromSqlite, { syncToSqlite: true });
+  return fromSqlite as ServerStore;
+}
+
+export function triggerSqliteSync(): Promise<void> {
+  if (sqliteSyncPromise) return sqliteSyncPromise;
+  sqliteSyncPromise = loadStoreFromSqlite()
+    .then((fromSqlite) => {
+      if (fromSqlite && fromSqlite.tests && fromSqlite.tests.length > 0) {
+        const merged = mergeSqliteStoreIntoMemory(fromSqlite, true);
+        if (global.__labStore) {
+          Object.assign(global.__labStore, merged);
+        } else {
+          global.__labStore = merged;
+        }
+        resetPersistenceBaseline(global.__labStore);
+        console.log(`💎 [ServerStore] Authoritative state active from SQLite lab.db (${global.__labStore.tests.length} tests)`);
+        try {
+          saveStoreToFile();
+        } catch {}
+      }
+    })
+    .catch((e) => console.warn('[ServerStore] SQLite load warning:', e?.message));
+  return sqliteSyncPromise;
 }
 
 // Eagerly initiate SQLite database load
 triggerSqliteSync();
 
 export async function getStoreAsync(): Promise<ServerStore> {
+  await triggerSqliteSync();
   if (!global.__labStore || !global.__labStore.tests || global.__labStore.tests.length === 0) {
     const fromSqlite = await loadStoreFromSqlite();
-    if (fromSqlite) {
-      const existingSettings = global.__labStore?.settings || loadStoreFromFile()?.settings || {};
-      const existingLicense = global.__labStore?.license || loadStoreFromFile()?.license;
-      if ((existingSettings as any)?.labLicense === 'MOH-IQ-2026-8842') (existingSettings as any).labLicense = '';
-      if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842') fromSqlite.settings.labLicense = '';
-      fromSqlite.settings = { ...existingSettings, ...fromSqlite.settings };
-      if (fromSqlite.settings?.labLicense === 'MOH-IQ-2026-8842') fromSqlite.settings.labLicense = '';
-      if (existingLicense) {
-        fromSqlite.license = existingLicense;
+    if (fromSqlite && fromSqlite.tests && fromSqlite.tests.length > 0) {
+      const merged = mergeSqliteStoreIntoMemory(fromSqlite, false);
+      if (global.__labStore) {
+        Object.assign(global.__labStore, merged);
+      } else {
+        global.__labStore = merged;
       }
-      const existingStore = global.__labStore || loadStoreFromFile();
-      if (existingStore?.devices?.length) fromSqlite.devices = existingStore.devices;
-      if (existingStore?.inventoryItems?.length) fromSqlite.inventoryItems = existingStore.inventoryItems;
-      if (existingStore?.inventoryTransactions?.length) fromSqlite.inventoryTransactions = existingStore.inventoryTransactions;
-      if (existingStore?.staff?.length) fromSqlite.staff = existingStore.staff;
-      if (existingStore?.debtors?.length) fromSqlite.debtors = existingStore.debtors;
-      if (existingStore?.debtTransactions?.length) fromSqlite.debtTransactions = existingStore.debtTransactions;
-      if (existingStore?.shifts?.length) fromSqlite.shifts = existingStore.shifts;
-      if (existingStore?.incomingResults?.length) fromSqlite.incomingResults = existingStore.incomingResults;
-      if (existingStore?.deviceRawLogs?.length) fromSqlite.deviceRawLogs = existingStore.deviceRawLogs;
-      global.__labStore = fromSqlite;
+      resetPersistenceBaseline(global.__labStore);
     }
   }
   return getStore();
@@ -1185,18 +1722,23 @@ export async function getStoreAsync(): Promise<ServerStore> {
 export function getStore(): ServerStore {
   triggerSqliteSync();
   if (!global.__labStore) {
-    const fromFile = loadStoreFromFile();
+    const sqlitePrimary = isSqlitePrimaryEnabled();
+    const fromFile = sqlitePrimary ? null : loadStoreFromFile();
     if (fromFile) {
       if (fromFile.settings) {
         if (fromFile.settings.labName && fromFile.settings.labName.trim().length > 0) {
           fromFile.settings.isConfigured = true;
-          if (fromFile.settings.labLicense === 'MOH-IQ-2026-8842') fromFile.settings.labLicense = '';
         }
+        if (fromFile.settings.labLicense === 'MOH-IQ-2026-8842' || fromFile.settings.labLicense === 'MOH-2026') fromFile.settings.labLicense = '';
+        if (fromFile.settings.doctorLicense === 'MOH-IQ-2026-8842' || fromFile.settings.doctorLicense === 'MOH-2026') fromFile.settings.doctorLicense = '';
       }
       global.__labStore = fromFile;
+      resetPersistenceBaseline(fromFile);
     } else {
       global.__labStore = initStore();
-      saveStoreToFile();
+      if (!sqlitePrimary) {
+        persistFullSnapshotSync(true);
+      }
     }
   }
   if (!Array.isArray(global.__labStore.expenses)) {
@@ -1224,137 +1766,15 @@ export function getStore(): ServerStore {
     global.__labStore.debtTransactions = [];
   }
 
-  // Ensure all tests from INITIAL_TESTS_CATALOG are present in tests catalog
-  // (dedupe by id AND code — item 3: never create duplicates)
+  // Ensure all tests from INITIAL_TESTS_CATALOG are present and non-destructively synced
   const currentStore = global.__labStore;
-  if (currentStore && Array.isArray(currentStore.tests) && !(currentStore as any).__catalogHydrated) {
-    Object.defineProperty(currentStore, '__catalogHydrated', { value: true, enumerable: false, configurable: true, writable: true });
-    if (!Array.isArray(currentStore.inventoryItems) || currentStore.inventoryItems.length === 0) {
-      currentStore.inventoryItems = getInitialInventoryItems();
-    }
-    if (!Array.isArray(currentStore.inventoryTransactions)) {
-      currentStore.inventoryTransactions = [];
-    }
-    if (!Array.isArray(currentStore.staff) || currentStore.staff.length === 0) {
-      currentStore.staff = getInitialStaff();
-    }
-    let storeUpdated = false;
-    INITIAL_TESTS_CATALOG.forEach(catalogItem => {
-      const found = currentStore.tests.find((t: any) => t.id === catalogItem.id || (t.code && catalogItem.code && t.code === catalogItem.code));
-      if (!found) {
-        currentStore.tests.push(catalogItem);
-        storeUpdated = true;
-      } else {
-        let touched = false;
-        if ((catalogItem as any).loincCode && !(found as any).loincCode) { (found as any).loincCode = (catalogItem as any).loincCode; touched = true; }
-        // Sync reference ranges/sources for guideline-verified tests without overwriting user customizations
-        const isUserEdited = Boolean((found as any).isUserEdited);
-        const needsCatalogUpgrade = !(currentStore as any).__catalogDataVersion || (currentStore as any).__catalogDataVersion < 2;
-        if (!isUserEdited && needsCatalogUpgrade) {
-          const syncKeys = ['refRangeLow','refRangeHigh','normalMaleLow','normalMaleHigh','normalFemaleLow','normalFemaleHigh','refRangeText','normalRange','unit','referenceSource','isCalculated','sampleType'] as const;
-          for (const k of syncKeys) {
-            const cv = (catalogItem as any)[k];
-            const fv = (found as any)[k];
-            // Only auto-sync when catalog carries an authoritative value and existing value is null, empty or placeholder 'Normal'
-            if (cv !== undefined && cv !== null && cv !== '' && cv !== 'Normal') {
-              if (fv === undefined || fv === null || fv === '' || fv === 'Normal') {
-                (found as any)[k] = cv;
-                touched = true;
-              }
-            }
-          }
-          // Authoritative sync for structured reference ranges (e.g. Male 35-80, Female 40-80)
-          if (Array.isArray((catalogItem as any).referenceRanges) && (catalogItem as any).referenceRanges.length > 0) {
-            if (!Array.isArray((found as any).referenceRanges) || (found as any).referenceRanges.length === 0) {
-              (found as any).referenceRanges = JSON.parse(JSON.stringify((catalogItem as any).referenceRanges));
-              touched = true;
-            }
-          }
-        }
-        // Ensure calculated tests stay free (item 9: add nothing to price/revenue)
-        if ((catalogItem as any).isCalculated && (found as any).price !== 0) {
-          (found as any).price = 0;
-          touched = true;
-        }
-        if (touched) storeUpdated = true;
-      }
-    });
-
-    (currentStore as any).__catalogDataVersion = 2;
-
-    // Ensure demo seed doctors (doc-1 through doc-4) are purged from active list
-    if (Array.isArray(currentStore.doctors)) {
-      const demoDoctorIds = new Set(['doc-1', 'doc-2', 'doc-3', 'doc-4']);
-      const beforeDocCount = currentStore.doctors.length;
-      currentStore.doctors = currentStore.doctors.filter((d) => !demoDoctorIds.has(d.id));
-      if (currentStore.doctors.length !== beforeDocCount) {
-        storeUpdated = true;
-      }
-    }
-
-    // Ensure only canonical diagnostic panels and user custom panels exist
-    if (Array.isArray(currentStore.panels)) {
-      const canonicalIds = new Set(INITIAL_PANELS.map((p) => p.id));
-      const beforeCount = currentStore.panels.length;
-      currentStore.panels = currentStore.panels.filter((p: any) => {
-        if (!p || !p.id) return false;
-        if (canonicalIds.has(p.id)) return true;
-        if (String(p.id).startsWith('panel_')) return true;
-        return false;
-      });
-      if (currentStore.panels.length !== beforeCount) {
-        storeUpdated = true;
-      }
-
-      INITIAL_PANELS.forEach((panelItem) => {
-        const foundIndex = currentStore.panels.findIndex((p: any) => p.id === panelItem.id);
-        const canonicalTestIds = Array.from(new Set(panelItem.testIds || []));
-        if (foundIndex === -1) {
-          currentStore.panels.push({
-            ...panelItem,
-            testIds: canonicalTestIds,
-            items: canonicalTestIds.map((tId: string) => ({
-              panelId: panelItem.id,
-              testId: tId,
-              test: currentStore.tests.find((t: any) => t.id === tId),
-            })),
-          });
-          storeUpdated = true;
-        } else {
-          const existing = currentStore.panels[foundIndex];
-          const currentTestIds = Array.isArray(existing.testIds) ? existing.testIds : [];
-          if (
-            canonicalTestIds.length !== currentTestIds.length ||
-            canonicalTestIds.some((id, idx) => id !== currentTestIds[idx])
-          ) {
-            existing.testIds = canonicalTestIds;
-            existing.items = canonicalTestIds.map((tId: string) => ({
-              panelId: existing.id,
-              testId: tId,
-              test: currentStore.tests.find((t: any) => t.id === tId),
-            }));
-            storeUpdated = true;
-          }
-        }
-      });
-
-      // Deduplicate testIds in custom user panels
-      currentStore.panels.forEach((p: any) => {
-        if (p && String(p.id).startsWith('panel_') && Array.isArray(p.testIds)) {
-          const uniqueIds = Array.from(new Set(p.testIds.map(String)));
-          if (uniqueIds.length !== p.testIds.length) {
-            p.testIds = uniqueIds;
-            p.items = uniqueIds.map((tId: string) => ({
-              panelId: p.id,
-              testId: tId,
-              test: currentStore.tests.find((t: any) => t.id === tId),
-            }));
-            storeUpdated = true;
-          }
-        }
-      });
-    }
-
+  if (
+    currentStore &&
+    Array.isArray(currentStore.tests) &&
+    (!(currentStore as any).__catalogHydrated ||
+      currentStore.catalogSyncVersion !== CATALOG_SYNC_VERSION)
+  ) {
+    const storeUpdated = reconcileStoreCatalogAndPanels(currentStore, { syncToSqlite: true });
     if (storeUpdated) {
       saveStoreToFile();
     }
@@ -1405,7 +1825,7 @@ export function createBackupSnapshot(label?: string): string {
   const fileName = `manual_backup_${timestamp}${cleanLabel}.json`;
   const destPath = path.join(BACKUP_DIR, fileName);
 
-  const payload = JSON.stringify(store, null, 2);
+  const payload = JSON.stringify(store);
   fs.writeFileSync(destPath, payload, 'utf-8');
   pruneBackupSnapshots(15);
   return fileName;
@@ -1474,7 +1894,7 @@ export function listBackupSnapshots() {
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
-export function restoreBackupFromFile(jsonContent: string): { success: boolean; message: string } {
+export async function restoreBackupFromFile(jsonContent: string): Promise<{ success: boolean; message: string }> {
   try {
     const parsed = JSON.parse(jsonContent);
     if (
@@ -1504,19 +1924,41 @@ export function restoreBackupFromFile(jsonContent: string): { success: boolean; 
     // Safety snapshot of current state before overwrite
     createBackupSnapshot('pre_restore_safety');
 
-    const previousStore = global.__labStore;
+    // Restore SQLite first: it runs in a single transaction, removes stale
+    // rows and reports failure. The live store is only replaced after the
+    // database commit succeeds.
+    const sqliteResult = await syncFullStoreToSqlite(parsed);
+    if (!sqliteResult.success) {
+      return {
+        success: false,
+        message: 'فشل استرجاع النسخة: تعذر ترحيل البيانات إلى قاعدة SQLite (' + (sqliteResult.error || 'خطأ غير معروف') + ')',
+      };
+    }
+
+    let snapshotWarning = false;
     try {
-      // Apply restored store
       global.__labStore = parsed;
-      saveStoreToFile();
+      // The journal belongs to the previous store. Clear it before writing the
+      // new snapshot so a crash cannot replay stale entities over restored data.
+      const snapshotWritten = persistFullSnapshotSync(true);
+      if (!snapshotWritten) {
+        // SQLite already committed the restore, so the database is authoritative
+        // and safe. Keep the restored memory instead of reverting to old data.
+        snapshotWarning = true;
+        console.warn('[ServerStore] Restore committed to SQLite but the JSON snapshot could not be written.');
+      }
     } catch (saveErr) {
-      global.__labStore = previousStore;
-      throw saveErr;
+      // The transaction committed; do not roll the in-memory state back to data
+      // that no longer matches the database. Surface the snapshot problem only.
+      console.warn('[ServerStore] Restore snapshot write failed after SQLite commit:', saveErr);
+      snapshotWarning = true;
     }
 
     return {
       success: true,
-      message: `تم استعادة النسخة الاحتياطية بنجاح! تم استرجاع (${parsed.patients.length}) مريض و(${parsed.samples.length}) عينة فحص.`,
+      message: snapshotWarning
+        ? `تم استعادة النسخة الاحتياطية في قاعدة البيانات بنجاح، لكن تعذر تحديث ملف البيانات المحلي. ستُعتمد قاعدة SQLite عند إعادة التشغيل. (${parsed.patients.length} مريض و${parsed.samples.length} عينة)`
+        : `تم استعادة النسخة الاحتياطية بنجاح! تم استرجاع (${parsed.patients.length}) مريض و(${parsed.samples.length}) عينة فحص.`,
     };
   } catch (err: any) {
     return { success: false, message: 'فشل استرجاع النسخة الاحتياطية: ' + (err?.message || 'خطأ غير معروف') };
@@ -1578,11 +2020,18 @@ export function addPatient(data: Partial<PatientRecord> & { name: string; gender
   store.patients.unshift(newPatient);
   saveStoreToFile();
   syncPatientToSqlite(newPatient).catch((e) => console.warn('[SqliteSync] addPatient error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'CREATE_PATIENT',
+    entity: 'PATIENT',
+    entityId: newPatient.id,
+    details: `Created patient record: ${newPatient.name}`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('PATIENT', 'CREATE', newPatient.id, { name: newPatient.name });
   return newPatient;
 }
 
-export function updatePatient(id: string, data: Partial<PatientRecord>): PatientRecord | null {
+export function updatePatient(id: string, data: Partial<PatientRecord> & { sampleId?: string; referringDoctorName?: string | null; companyName?: string | null }): PatientRecord | null {
   const store = getStore();
   const index = store.patients.findIndex(p => p.id === id);
   if (index === -1) return null;
@@ -1594,14 +2043,34 @@ export function updatePatient(id: string, data: Partial<PatientRecord>): Patient
   store.patients[index] = updated;
 
   // Also sync in-memory patient in existing samples
+  const patientSyncStamp = new Date().toISOString();
   store.samples.forEach(s => {
-    if (s.patientId === id) {
+    if (s.patientId === id || (data.sampleId && s.id === data.sampleId)) {
       s.patient = { ...s.patient, ...updated };
+      s.updatedAt = patientSyncStamp;
+      if (data.companyName !== undefined) {
+        s.companyName = data.companyName;
+      }
+      if (data.referringDoctorName !== undefined) {
+        s.referringDoctorName = data.referringDoctorName;
+        if (!s.doctor && data.referringDoctorName) {
+          s.doctor = { id: 'custom-doc', name: data.referringDoctorName };
+        } else if (s.doctor && data.referringDoctorName) {
+          s.doctor.name = data.referringDoctorName;
+        }
+      }
     }
   });
 
   saveStoreToFile();
   syncPatientToSqlite(updated).catch((e) => console.warn('[SqliteSync] updatePatient error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'UPDATE_PATIENT',
+    entity: 'PATIENT',
+    entityId: updated.id,
+    details: `Updated patient record: ${updated.name}`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('PATIENT', 'UPDATE', updated.id, { name: updated.name });
   return updated;
 }
@@ -1610,9 +2079,17 @@ export function deletePatient(id: string): boolean {
   const store = getStore();
   const index = store.patients.findIndex(p => p.id === id);
   if (index === -1) return false;
+  const removedName = store.patients[index]?.name;
   store.patients.splice(index, 1);
   saveStoreToFile();
   deletePatientFromSqlite(id).catch((e) => console.warn('[SqliteSync] deletePatient error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'DELETE_PATIENT',
+    entity: 'PATIENT',
+    entityId: id,
+    details: `Deleted patient: ${removedName || id}`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('PATIENT', 'DELETE', id);
   return true;
 }
@@ -1676,7 +2153,7 @@ export function updateTestInStore(id: string, data: any): any | null {
     ...(data.code !== undefined ? { code: data.code || null } : {}),
     ...(data.name !== undefined ? { name: data.name } : {}),
     ...(data.arabicName !== undefined ? { arabicName: data.arabicName || null } : {}),
-    ...(data.category !== undefined ? { category: data.category } : {}),
+    ...(data.category !== undefined ? { category: data.category, categoryUserEdited: existing.category !== data.category ? true : Boolean(existing.categoryUserEdited) } : {}),
     ...(data.price !== undefined ? { price: Number(data.price) } : {}),
     ...(data.costEstimate !== undefined ? { costEstimate: Number(data.costEstimate) } : {}),
     ...(data.refRangeLow !== undefined ? { refRangeLow: data.refRangeLow !== '' && data.refRangeLow !== null ? Number(data.refRangeLow) : null } : {}),
@@ -1720,11 +2197,11 @@ export function updateTestInStore(id: string, data: any): any | null {
           const lowerLabel = labelPart.toLowerCase();
           const inferredSex =
             lowerLabel.includes('male') && !lowerLabel.includes('female')
-              ? 'male'
+              ? 'M'
               : lowerLabel.includes('female') || lowerLabel.includes('أنثى') || lowerLabel.includes('انثى') || lowerLabel.includes('نساء')
-              ? 'female'
+              ? 'F'
               : lowerLabel.includes('ذكر') || lowerLabel.includes('رجال')
-              ? 'male'
+              ? 'M'
               : (existingRanges[idx]?.sex || 'any');
           return {
             id: existingRanges[idx]?.id || `inline-${id}-${idx}`,
@@ -1848,7 +2325,7 @@ export function updatePanelInStore(id: string, data: any): any | null {
     ...(data.name !== undefined ? { name: data.name } : {}),
     ...(data.code !== undefined ? { code: data.code } : {}),
     ...(data.shortName !== undefined ? { shortName: data.shortName } : {}),
-    ...(data.category !== undefined ? { category: data.category } : {}),
+    ...(data.category !== undefined ? { category: data.category, categoryUserEdited: existing.category !== data.category ? true : Boolean(existing.categoryUserEdited) } : {}),
     ...(data.department !== undefined ? { department: data.department } : {}),
     ...(data.isActive !== undefined ? { isActive: Boolean(data.isActive) } : {}),
     ...(data.description !== undefined ? { description: data.description } : {}),
@@ -2049,9 +2526,11 @@ export function updateDoctor(id: string, data: Partial<DoctorRecord>): DoctorRec
   store.doctors[index] = updated;
 
   // Also update in-memory samples referencing this doctor
+  const doctorSyncStamp = new Date().toISOString();
   store.samples.forEach(s => {
     if (s.doctorId === id) {
       s.doctor = updated;
+      s.updatedAt = doctorSyncStamp;
     }
   });
 
@@ -2094,8 +2573,12 @@ export function findSample(idOrNumber: string): SampleRecord | undefined {
   return found;
 }
 
-export function enrichSamplesWithDeltaCheck(samples: SampleRecord[], targetSampleId?: string): SampleRecord[] {
+export function enrichSamplesWithDeltaCheck(samples: SampleRecord[], targetSampleId?: string, history?: SampleRecord[]): SampleRecord[] {
   if (!Array.isArray(samples) || samples.length === 0) return samples;
+
+  // Delta check needs the full patient history. When the caller only has one
+  // page of results it can pass the complete collection as `history`.
+  const historySamples = Array.isArray(history) && history.length > 0 ? history : samples;
 
   const getPatientKey = (s: SampleRecord): string => {
     const pId = s.patientId || s.patient?.id;
@@ -2106,7 +2589,7 @@ export function enrichSamplesWithDeltaCheck(samples: SampleRecord[], targetSampl
 
   // Pre-cache parsed timestamps once to avoid repeated Date allocations in inner loops
   const sampleTimeMap = new Map<string, number>();
-  for (const s of samples) {
+  for (const s of historySamples) {
     sampleTimeMap.set(s.id, s.createdAt ? new Date(s.createdAt).getTime() : 0);
   }
 
@@ -2120,7 +2603,7 @@ export function enrichSamplesWithDeltaCheck(samples: SampleRecord[], targetSampl
     if (!targetKeyFilter) return samples;
   }
 
-  for (const s of samples) {
+  for (const s of historySamples) {
     const key = getPatientKey(s);
     if (!key) continue;
     if (targetKeyFilter && key !== targetKeyFilter) continue;
@@ -2198,10 +2681,19 @@ export function addSample(data: any): SampleRecord {
 
   const candidateName = (data.patient?.name || data.patientName || data.name || '').trim();
   const normCandidateName = normalizeArabic(candidateName);
+  const rawTestItems: any[] = Array.isArray(data.tests) ? data.tests : [];
+  const rawTestMetaByKey = new Map<string, any>();
+  for (const item of rawTestItems) {
+    if (item && typeof item === 'object') {
+      const k = item.id || item.testId;
+      if (k) rawTestMetaByKey.set(String(k), item);
+    }
+  }
+
   const rawTestIds: string[] = (data.testIds && Array.isArray(data.testIds))
     ? data.testIds
     : (data.tests && Array.isArray(data.tests)
-      ? data.tests.map((t: any) => typeof t === 'string' ? t : (t?.id || t?.testId))
+      ? data.tests.map((t: any) => typeof t === 'string' ? t : (t?.id || t?.testId || t?.code))
       : []);
   const testIds: string[] = Array.from(new Set(rawTestIds.filter(Boolean)));
   const sortedTestIds = [...testIds].sort().join(',');
@@ -2300,16 +2792,40 @@ export function addSample(data: any): SampleRecord {
       updates.referringDoctorId = data.doctorId;
     }
     if (Object.keys(updates).length > 0) {
-      patient = updatePatient(patient.id, updates) || patient;
+      patient = updatePatient(patient.id, updates as any) || patient;
     }
   }
 
-  const sampleNum = store.samples.length > 0
-    ? Math.max(...store.samples.map(s => s.sampleNumber || 1000)) + 1
-    : 1001;
+  const sampleNum = computeNextSampleNumber(store.samples);
 
   const sampleTests: SampleTestRecord[] = testIds.map((tId, idx) => {
-    const catalogTest = store.tests.find(t => t.id === tId || t.code === tId) || store.tests[0];
+    const inlineMeta = rawTestMetaByKey.get(String(tId));
+    const inlineCode = inlineMeta?.code ? String(inlineMeta.code).trim().toUpperCase() : '';
+    const inlineName = inlineMeta?.name ? String(inlineMeta.name).trim().toLowerCase() : '';
+    const matchedCatalog =
+      store.tests.find(
+        (t) =>
+          t.id === tId ||
+          t.code === tId ||
+          (inlineCode && String(t.code || '').trim().toUpperCase() === inlineCode) ||
+          (inlineName && String(t.name || '').trim().toLowerCase() === inlineName)
+      ) ||
+      (inlineMeta && (inlineMeta.code || inlineMeta.name)
+        ? {
+            id: String(tId),
+            code: inlineMeta.code || String(tId).toUpperCase(),
+            name: inlineMeta.name || String(tId),
+            category: inlineMeta.category || 'الكيمياء السريرية',
+            price: Number(inlineMeta.price || 0),
+            costEstimate: Number(inlineMeta.costEstimate || 0),
+            refRangeLow: inlineMeta.refRangeLow ?? null,
+            refRangeHigh: inlineMeta.refRangeHigh ?? null,
+            refRangeText: inlineMeta.refRangeText ?? null,
+            unit: inlineMeta.unit ?? null,
+            sampleType: inlineMeta.sampleType ?? null,
+          }
+        : store.tests[0]);
+    const catalogTest = matchedCatalog as any;
     return {
       id: `st-${Date.now()}-${idx}`,
       sampleId: `s-${sampleNum}`,
@@ -2343,13 +2859,18 @@ export function addSample(data: any): SampleRecord {
   const commissionPercent = doctor ? (doctor.commissionPercent || 0) : 0;
   const doctorCommission = doctor ? Math.round((netTotalCommissionBase(priceTotal, discount) * commissionPercent) / 100) : 0;
 
+  const refDocName = data.referringDoctorName || doctor?.name || (patient as any).referringDoctorName || null;
+  const resolvedDoctor = doctor || (refDocName ? { id: 'custom-doc', name: refDocName } : null);
+
   const newSample: SampleRecord = {
     id: `s-${sampleNum}`,
     sampleNumber: sampleNum,
     patientId: patient.id,
     patient,
     doctorId: data.doctorId || null,
-    doctor,
+    doctor: resolvedDoctor,
+    referringDoctorName: refDocName,
+    companyName: data.companyName || (patient as any).companyName || null,
     doctorCommission,
     status: 'RECEIVED',
     isUrgent: !!data.isUrgent,
@@ -2361,6 +2882,7 @@ export function addSample(data: any): SampleRecord {
     paymentMethod: data.paymentMethod || 'CASH',
     notes: data.notes || '',
     createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
     tests: sampleTests,
   };
 
@@ -2376,6 +2898,13 @@ export function addSample(data: any): SampleRecord {
   }
   saveStoreToFile();
   syncSampleToSqlite(newSample).catch((e) => console.warn('[SqliteSync] addSample error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'CREATE_SAMPLE',
+    entity: 'SAMPLE',
+    entityId: newSample.id,
+    details: `Created sample #${newSample.sampleNumber} (${sampleTests.length} tests)`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('SAMPLE', 'CREATE', newSample.id, { sampleNumber: newSample.sampleNumber, status: newSample.status });
   return newSample;
 }
@@ -2389,13 +2918,32 @@ export function updateSample(id: string, data: Partial<SampleRecord>): SampleRec
   const index = store.samples.findIndex(s => s.id === id || String(s.sampleNumber) === id);
   if (index === -1) return null;
 
+  const current = store.samples[index];
+  let docObj = data.doctor !== undefined ? data.doctor : current.doctor;
+  if (data.referringDoctorName !== undefined) {
+    if (data.referringDoctorName) {
+      docObj = { id: docObj?.id || 'custom-doc', name: data.referringDoctorName };
+    } else {
+      docObj = null;
+    }
+  }
+
   const updated: SampleRecord = {
-    ...store.samples[index],
+    ...current,
     ...data,
+    doctor: docObj,
+    updatedAt: new Date().toISOString(),
   };
   store.samples[index] = updated;
   saveStoreToFile();
   syncSampleToSqlite(updated).catch((e) => console.warn('[SqliteSync] updateSample error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'UPDATE_SAMPLE',
+    entity: 'SAMPLE',
+    entityId: updated.id,
+    details: `Updated sample #${updated.sampleNumber} (status: ${updated.status})`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('SAMPLE', 'UPDATE', updated.id, { sampleNumber: updated.sampleNumber, status: updated.status });
   return updated;
 }
@@ -2404,9 +2952,17 @@ export function deleteSample(id: string): boolean {
   const store = getStore();
   const index = store.samples.findIndex(s => s.id === id || String(s.sampleNumber) === id);
   if (index === -1) return false;
+  const sampleNum = store.samples[index]?.sampleNumber;
   store.samples.splice(index, 1);
   saveStoreToFile();
   deleteSampleFromSqlite(id).catch((e) => console.warn('[SqliteSync] deleteSample error:', e?.message));
+  recordAuditLogToSqlite({
+    action: 'DELETE_SAMPLE',
+    entity: 'SAMPLE',
+    entityId: id,
+    details: `Deleted sample #${sampleNum ?? id}`,
+    ...getAuditActor(),
+  }).catch(() => {});
   broadcastEvent('SAMPLE', 'DELETE', id);
   return true;
 }
@@ -2430,16 +2986,53 @@ export function updateSettings(data: Partial<LabSettings>): LabSettings {
   const store = getStore();
   const sanitized = { ...data };
   if (sanitized.topMarginMm !== undefined) {
-    sanitized.topMarginMm = clampMargin(sanitized.topMarginMm, 0, 100, 35);
+    sanitized.topMarginMm = clampMargin(sanitized.topMarginMm, 0, 100, 15);
   }
   if (sanitized.bottomMarginMm !== undefined) {
-    sanitized.bottomMarginMm = clampMargin(sanitized.bottomMarginMm, 0, 100, 25);
+    sanitized.bottomMarginMm = clampMargin(sanitized.bottomMarginMm, 0, 100, 15);
   }
   if (sanitized.leftMarginMm !== undefined) {
-    sanitized.leftMarginMm = clampMargin(sanitized.leftMarginMm, 0, 50, 15);
+    sanitized.leftMarginMm = clampMargin(sanitized.leftMarginMm, 0, 50, 12);
   }
   if (sanitized.rightMarginMm !== undefined) {
-    sanitized.rightMarginMm = clampMargin(sanitized.rightMarginMm, 0, 50, 15);
+    sanitized.rightMarginMm = clampMargin(sanitized.rightMarginMm, 0, 50, 12);
+  }
+  if (sanitized.supervisors !== undefined) {
+    const cleaned = normalizeSupervisorsList(sanitized.supervisors);
+    sanitized.supervisors = cleaned;
+    if (cleaned.length > 0) {
+      if (sanitized.doctorName === undefined) {
+        sanitized.doctorName = cleaned[0].name;
+      }
+      if (sanitized.doctorTitle === undefined) {
+        sanitized.doctorTitle = cleaned[0].title;
+      }
+    } else {
+      if (sanitized.doctorName === undefined) sanitized.doctorName = '';
+      if (sanitized.doctorTitle === undefined) sanitized.doctorTitle = '';
+    }
+  } else if (sanitized.doctorName !== undefined || sanitized.doctorTitle !== undefined) {
+    const existing = resolveLabSupervisors(store.settings);
+    const nextFirst: LabSupervisor = {
+      name: String(sanitized.doctorName !== undefined ? sanitized.doctorName : (existing[0]?.name ?? '')).trim(),
+      title: String(sanitized.doctorTitle !== undefined ? sanitized.doctorTitle : (existing[0]?.title ?? '')).trim(),
+    };
+    const rest = existing.slice(1);
+    const combined = (nextFirst.name || nextFirst.title) ? [nextFirst, ...rest] : rest;
+    sanitized.supervisors = combined;
+    if (combined.length > 0 && !(nextFirst.name || nextFirst.title)) {
+      sanitized.doctorName = combined[0].name;
+      sanitized.doctorTitle = combined[0].title;
+    }
+  }
+  if (sanitized.labLicense === 'MOH-IQ-2026-8842' || sanitized.labLicense === 'MOH-2026') {
+    sanitized.labLicense = '';
+  }
+  if (sanitized.doctorLicense === 'MOH-IQ-2026-8842' || sanitized.doctorLicense === 'MOH-2026') {
+    sanitized.doctorLicense = '';
+  }
+  if (sanitized.watermarkEnabled !== undefined && sanitized.enableWatermark === undefined) {
+    sanitized.enableWatermark = Boolean(sanitized.watermarkEnabled);
   }
   const hasLabName = Boolean((sanitized.labName || store.settings.labName)?.trim());
   const finalConfigured = sanitized.isConfigured ?? (store.settings.isConfigured || hasLabName);
@@ -2449,7 +3042,7 @@ export function updateSettings(data: Partial<LabSettings>): LabSettings {
     ...sanitized,
     isConfigured: finalConfigured,
   };
-  saveStoreToFile();
+  saveStoreToFile(true);
   syncSettingsToSqlite(store.settings).catch((e) => console.warn('[SqliteSync] updateSettings error:', e?.message));
   return store.settings;
 }
@@ -2613,11 +3206,26 @@ export function getFinancialSummary() {
   let agingCurrent = 0;
   let agingMedium = 0;
   let agingCritical = 0;
+  // Pre-group debt transactions by debtorId in O(T) to prevent quadratic O(D x T) scans
+  const txsByDebtorId = new Map<string, any[]>();
+  for (const tx of store.debtTransactions || []) {
+    if (tx.debtorId) {
+      let list = txsByDebtorId.get(tx.debtorId);
+      if (!list) {
+        list = [];
+        txsByDebtorId.set(tx.debtorId, list);
+      }
+      list.push(tx);
+    }
+  }
+
   (store.debtors || []).forEach((d) => {
     let dTotal = 0;
     let pTotal = 0;
     let earliestDebtDate: number | null = null;
-    (store.debtTransactions || []).filter((tx) => tx.debtorId === d.id).forEach((tx) => {
+    const debtorTxs = txsByDebtorId.get(d.id) || [];
+    for (let i = 0; i < debtorTxs.length; i++) {
+      const tx = debtorTxs[i];
       if (tx.type === 'DEBT') {
         dTotal += tx.amount;
         const txTime = new Date(tx.createdAt).getTime();
@@ -2627,7 +3235,7 @@ export function getFinancialSummary() {
       } else {
         pTotal += tx.amount;
       }
-    });
+    }
     const bal = Math.max(0, dTotal - pTotal);
     if (bal > 0) {
       const ageDays = earliestDebtDate ? Math.floor((nowMs - earliestDebtDate) / 86400000) : 0;
@@ -3041,12 +3649,15 @@ export function applyIncomingResult(incomingResultId: string, sampleId: string, 
   st.isAbnormal = inc.isAbnormal;
   st.status = 'COMPLETED';
   st.notes = `[مستورد يدوياً من جهاز ${inc.deviceName}]`;
+  const appliedStamp = new Date().toISOString();
+  sample.updatedAt = appliedStamp;
 
   inc.status = 'APPLIED';
   inc.matchedSampleId = sample.id;
   inc.matchedSampleNumber = sample.sampleNumber;
   inc.matchedTestCatalogId = testCatalogId;
-  inc.appliedAt = new Date().toISOString();
+  inc.appliedAt = appliedStamp;
+  (inc as any).updatedAt = appliedStamp;
 
   // Check if sample ready
   const allCompleted = sample.tests.every(t => t.status === 'COMPLETED');
@@ -3139,6 +3750,11 @@ export function processDeviceIngest(params: {
   if (!key) {
     if (params.rawPayload && (params.rawPayload.includes('MINDRAY') || params.rawPayload.includes('BC-30') || params.rawPayload.includes('BC30'))) {
       key = 'dev-mindray-bc30';
+    } else if (params.rawPayload && /DYMIND|DH33|DH36/i.test(params.rawPayload)) {
+      const existingDymind = (store.devices || []).find((d) =>
+        /DYMIND|DH33|DH36/i.test(`${d.brand || ''} ${d.model || ''} ${d.name || ''}`)
+      );
+      key = existingDymind?.id || 'dev-dymind-dh33';
     } else {
       return {
         success: false,
@@ -3226,7 +3842,7 @@ export function processDeviceIngest(params: {
 
   // Auto-provision test sample if running in simulator or dev mode and sample does not yet exist
   if (!targetSample && (device?.id === 'dev-mindray-bc30' || parsed.sampleNumber)) {
-    const sNum = parsed.sampleNumber || (store.samples.length > 0 ? Math.max(...store.samples.map(s => s.sampleNumber)) + 1 : 1001);
+    const sNum = parsed.sampleNumber || computeNextSampleNumber(store.samples);
     const pName = parsed.patientName || params.overridePatientName || 'أحمد العبيدي (عينة محاكاة)';
 
     let patient: PatientRecord = store.patients.find(p => p.name === pName) || {
@@ -3505,16 +4121,18 @@ export function getNextVoucherNumber(): number {
   const txs = store.debtTransactions || [];
   const finTxs = store.financialTransactions || [];
   let maxVoucher = 1000;
-  txs.forEach((t) => {
-    if (t.voucherNumber && t.voucherNumber > maxVoucher) {
-      maxVoucher = t.voucherNumber;
+  for (let i = 0; i < txs.length; i++) {
+    const v = txs[i]?.voucherNumber;
+    if (typeof v === 'number' && v > maxVoucher) {
+      maxVoucher = v;
     }
-  });
-  finTxs.forEach((t: any) => {
-    if (t.voucherNumber && Number(t.voucherNumber) > maxVoucher) {
-      maxVoucher = Number(t.voucherNumber);
+  }
+  for (let i = 0; i < finTxs.length; i++) {
+    const v = Number((finTxs[i] as any)?.voucherNumber);
+    if (Number.isFinite(v) && v > maxVoucher) {
+      maxVoucher = v;
     }
-  });
+  }
   return maxVoucher + 1;
 }
 
@@ -3526,16 +4144,32 @@ export function syncPatientDebtors(): void {
   const patients = store.patients || [];
   const samples = store.samples || [];
 
-  patients.forEach((p) => {
-    const patientSamples = samples.filter(
-      (s) => (s.patientId === p.id || s.patient?.id === p.id) && s.status !== 'REJECTED'
-    );
-    const hasUnpaid = patientSamples.some((s) => (s.remainingAmount || 0) > 0);
+  // Index unpaid patients in O(S)
+  const patientHasUnpaid = new Set<string>();
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (s.status !== 'REJECTED' && (s.remainingAmount || 0) > 0) {
+      const pId = s.patientId || s.patient?.id;
+      if (pId) patientHasUnpaid.add(pId);
+    }
+  }
 
-    let debtor = store.debtors!.find((d) => d.patientId === p.id);
+  // Index existing debtors by patientId in O(D)
+  const debtorsByPatId = new Map<string, DebtorRecord>();
+  for (let i = 0; i < store.debtors.length; i++) {
+    const d = store.debtors[i];
+    if (d.patientId) debtorsByPatId.set(d.patientId, d);
+  }
+
+  let mutated = false;
+  const debtorSyncStamp = new Date().toISOString();
+  for (let i = 0; i < patients.length; i++) {
+    const p = patients[i];
+    const hasUnpaid = patientHasUnpaid.has(p.id);
+    const debtor = debtorsByPatId.get(p.id);
 
     if (hasUnpaid && !debtor) {
-      debtor = {
+      const newDebtor: DebtorRecord = {
         id: `debtor-pat-${p.id}`,
         name: p.name,
         phone: p.phone || null,
@@ -3543,17 +4177,29 @@ export function syncPatientDebtors(): void {
         patientId: p.id,
         notes: `حساب مريض تلقائي (${p.name})`,
         createdAt: p.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        updatedAt: debtorSyncStamp,
       };
-      store.debtors!.push(debtor);
+      store.debtors.push(newDebtor);
+      debtorsByPatId.set(p.id, newDebtor);
+      mutated = true;
     } else if (debtor) {
-      // Sync phone or name if changed
-      if (p.name && debtor.name !== p.name) debtor.name = p.name;
-      if (p.phone && debtor.phone !== p.phone) debtor.phone = p.phone;
+      if (p.name && debtor.name !== p.name) {
+        debtor.name = p.name;
+        debtor.updatedAt = debtorSyncStamp;
+        mutated = true;
+      }
+      if (p.phone && debtor.phone !== p.phone) {
+        debtor.phone = p.phone;
+        debtor.updatedAt = debtorSyncStamp;
+        mutated = true;
+      }
     }
-  });
+  }
 
-  saveStoreToFile();
+  // Only persist to disk if records actually changed
+  if (mutated) {
+    saveStoreToFile();
+  }
 }
 
 export function getDebtorsSummary(type?: string, status?: string, query?: string) {
@@ -3569,43 +4215,76 @@ export function getDebtorsSummary(type?: string, status?: string, query?: string
   let patientDebtsTotal = 0;
   let supplierDebtsTotal = 0;
 
+  // Pre-index samples by patientId in O(S)
+  const samplesByPatientId = new Map<string, any[]>();
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (s.status !== 'REJECTED') {
+      const pId = s.patientId || s.patient?.id;
+      if (pId) {
+        let list = samplesByPatientId.get(pId);
+        if (!list) {
+          list = [];
+          samplesByPatientId.set(pId, list);
+        }
+        list.push(s);
+      }
+    }
+  }
+
+  // Pre-index transactions by debtorId in O(T)
+  const txsByDebtorId = new Map<string, any[]>();
+  for (let i = 0; i < transactions.length; i++) {
+    const tx = transactions[i];
+    if (tx.debtorId) {
+      let list = txsByDebtorId.get(tx.debtorId);
+      if (!list) {
+        list = [];
+        txsByDebtorId.set(tx.debtorId, list);
+      }
+      list.push(tx);
+    }
+  }
+
   const debtorSummaries = debtors.map((d) => {
     let totalDebt = 0;
     let totalPaid = 0;
     let lastDate = d.createdAt;
+    const dTransactions = txsByDebtorId.get(d.id) || [];
 
     if (d.patientId) {
       // Aggregate debt directly from patient's samples
-      const patientSamples = samples.filter(
-        (s) => (s.patientId === d.patientId || s.patient?.id === d.patientId) && s.status !== 'REJECTED'
-      );
-      patientSamples.forEach((s) => {
-        totalDebt += s.priceTotal - (s.discount || 0);
+      const patientSamples = samplesByPatientId.get(d.patientId) || [];
+      for (let i = 0; i < patientSamples.length; i++) {
+        const s = patientSamples[i];
+        totalDebt += (s.priceTotal || 0) - (s.discount || 0);
         totalPaid += s.paidAmount || 0;
         if (s.createdAt && new Date(s.createdAt).getTime() > new Date(lastDate).getTime()) {
           lastDate = s.createdAt;
         }
-      });
+      }
 
       // Also include standalone transactions not tied to individual samples
-      const debtorTxs = transactions.filter((tx) => tx.debtorId === d.id && !tx.sampleId);
-      debtorTxs.forEach((tx) => {
-        if (tx.type === 'DEBT') totalDebt += tx.amount;
-        if (tx.type === 'PAYMENT') totalPaid += tx.amount;
-        if (tx.createdAt && new Date(tx.createdAt).getTime() > new Date(lastDate).getTime()) {
-          lastDate = tx.createdAt;
+      for (let i = 0; i < dTransactions.length; i++) {
+        const tx = dTransactions[i];
+        if (!tx.sampleId) {
+          if (tx.type === 'DEBT') totalDebt += tx.amount;
+          if (tx.type === 'PAYMENT') totalPaid += tx.amount;
+          if (tx.createdAt && new Date(tx.createdAt).getTime() > new Date(lastDate).getTime()) {
+            lastDate = tx.createdAt;
+          }
         }
-      });
+      }
     } else {
       // Non-patient debtor (Supplier, Clinic, Manual)
-      const debtorTxs = transactions.filter((tx) => tx.debtorId === d.id);
-      debtorTxs.forEach((tx) => {
+      for (let i = 0; i < dTransactions.length; i++) {
+        const tx = dTransactions[i];
         if (tx.type === 'DEBT') totalDebt += tx.amount;
         if (tx.type === 'PAYMENT') totalPaid += tx.amount;
         if (tx.createdAt && new Date(tx.createdAt).getTime() > new Date(lastDate).getTime()) {
           lastDate = tx.createdAt;
         }
-      });
+      }
     }
 
     const remainingBalance = Math.max(0, totalDebt - totalPaid);
@@ -3621,7 +4300,6 @@ export function getDebtorsSummary(type?: string, status?: string, query?: string
       }
     }
 
-    const dTransactions = transactions.filter((tx) => tx.debtorId === d.id);
     const agingDays = Math.max(0, Math.floor((now - new Date(lastDate).getTime()) / (1000 * 60 * 60 * 24)));
 
     return {
@@ -3761,6 +4439,7 @@ export function recordDebtTransaction(
         if (s) {
           s.paidAmount = (s.paidAmount || 0) + amount;
           s.remainingAmount = Math.max(0, s.priceTotal - (s.discount || 0) - s.paidAmount);
+          s.updatedAt = now;
         }
       } else {
         // Distribute to patient's unpaid samples (oldest first)
@@ -3774,6 +4453,7 @@ export function recordDebtTransaction(
           const toPay = Math.min(s.remainingAmount, remainingToDistribute);
           s.paidAmount = (s.paidAmount || 0) + toPay;
           s.remainingAmount = Math.max(0, s.priceTotal - (s.discount || 0) - s.paidAmount);
+          s.updatedAt = now;
           remainingToDistribute -= toPay;
         }
       }
@@ -3835,6 +4515,7 @@ export function settleAllDebtor(
       const toPay = Math.min(s.remainingAmount, remainingToDistribute);
       s.paidAmount = (s.paidAmount || 0) + toPay;
       s.remainingAmount = Math.max(0, s.priceTotal - (s.discount || 0) - s.paidAmount);
+      s.updatedAt = now;
       remainingToDistribute -= toPay;
     }
   }
@@ -3936,6 +4617,7 @@ export function paySampleRemaining(
   sample.paidAmount = newPaid;
   sample.remainingAmount = newRemaining;
   sample.paymentStatus = newRemaining <= 0 ? 'PAID' : 'PARTIAL';
+  sample.updatedAt = new Date().toISOString();
 
   const voucherNumber = getNextVoucherNumber();
   const now = new Date().toISOString();
@@ -4598,7 +5280,7 @@ export function markExternalBridgeActive(): void {
   }
 }
 
-function buildEmbeddedHl7Ack(hl7Message: string): string {
+function buildEmbeddedHl7Ack(hl7Message: string, ackCode: 'AA' | 'AE' = 'AA'): string {
   const firstSegment = (hl7Message || '').split(/\r\n|\r|\n/)[0] || '';
   const fields = firstSegment.split('|');
   const sendingApp = fields[2] || 'BC-30s';
@@ -4608,42 +5290,128 @@ function buildEmbeddedHl7Ack(hl7Message: string): string {
   const versionId = fields[11] || '2.3.1';
   const charSet = fields[17] || 'UNICODE';
   const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const errCode = ackCode === 'AA' ? '0' : '207';
   return (
     `\x0bMSH|^~\\&|LIS|LAB|${sendingApp}|${sendingFac}|${ts}||ACK^R01|${msgControlId}|${procId}|${versionId}||||||${charSet}\r` +
-    `MSA|AA|${msgControlId}||||0\r\x1c\r`
+    `MSA|${ackCode}|${msgControlId}||||${errCode}\r\x1c\r`
   );
 }
 
+function normalizeEmbeddedPayload(raw: string): string {
+  const tsRe = /^\d{8,14}(?:[+-]\d{4})?$/;
+  const cleaned = raw
+    .replace(/\r?[\x03\x17][0-9A-Fa-f]{2}\r?\n?/g, '\n')
+    .replace(/[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  const out: string[] = [];
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const astmMatch = line.match(/^(\d*)([HPORCLMQ])\|(.*)$/i);
+    if (astmMatch) {
+      const rec = astmMatch[2].toUpperCase();
+      const parts = [rec, ...astmMatch[3].split('|')];
+      if (rec === 'H') {
+        if (parts.length > 13) parts[13] = '';
+        for (let i = 10; i < parts.length; i++) {
+          if (tsRe.test(parts[i].trim())) parts[i] = '';
+        }
+      } else if (rec === 'R') {
+        if (parts.length > 11) parts[11] = '';
+        if (parts.length > 12) parts[12] = '';
+        for (let i = 11; i < parts.length; i++) {
+          if (tsRe.test(parts[i].trim())) parts[i] = '';
+        }
+      }
+      out.push(parts.join('|'));
+      continue;
+    }
+    const prefix = line.slice(0, 4).toUpperCase();
+    if (prefix === 'MSH|' || prefix === 'OBR|' || prefix === 'OBX|') {
+      const parts = line.split('|');
+      if (prefix === 'MSH|' && parts.length > 6) parts[6] = '';
+      if (prefix === 'OBR|' && parts.length > 7) parts[7] = '';
+      if (prefix === 'OBX|' && parts.length > 14) parts[14] = '';
+      out.push(parts.join('|'));
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 function startEmbeddedTcpClientFallback() {
-  if (typeof process === 'undefined' || process.env.VERCEL || global.__webTcpClientTimer) return;
+  if (
+    typeof process === 'undefined' ||
+    process.env.VERCEL ||
+    process.env.NEXT_PHASE === 'phase-production-build' ||
+    process.env.LAB_LAN_CLIENT_MODE === '1' ||
+    global.__webTcpClientTimer
+  ) {
+    return;
+  }
   if (!global.__webTcpClients) global.__webTcpClients = new Map();
 
   let netMod: typeof import('net') | null = null;
+  let cryptoMod: typeof import('crypto') | null = null;
   try {
     netMod = require('net');
+    cryptoMod = require('crypto');
   } catch {
     return;
   }
 
-  global.__webTcpClientTimer = setInterval(() => {
+  let syncInProgress = false;
+
+  global.__webTcpClientTimer = setInterval(async () => {
+    if (syncInProgress) return;
+    syncInProgress = true;
     try {
       // Yield if Electron desktop deviceBridgeService is actively polling
       if (global.__lastExternalBridgePollMs && Date.now() - global.__lastExternalBridgePollMs < 15000) {
+        if (global.__webTcpClients && global.__webTcpClients.size > 0) {
+          for (const conn of Array.from(global.__webTcpClients.values())) {
+            try { conn.socket.destroy(); } catch {}
+          }
+          global.__webTcpClients.clear();
+        }
         return;
       }
-      if (!global.__labStore || !Array.isArray(global.__labStore.devices)) return;
+
+      if (process.env.LAB_LAN_CLIENT_MODE === '1') return;
+
+      let deviceList: any[] = [];
+      if (isSqlitePrimaryEnabled()) {
+        try {
+          const { listDevicesSql } = await import('./repos');
+          deviceList = await listDevicesSql();
+        } catch {
+          deviceList = Array.isArray(global.__labStore?.devices) ? global.__labStore.devices : [];
+        }
+      } else {
+        deviceList = Array.isArray(global.__labStore?.devices) ? global.__labStore.devices : [];
+      }
 
       const clients = global.__webTcpClients!;
       const desired = new Map<string, { id: string; name: string; host: string; port: number; apiKey: string }>();
+      const seenEndpoints = new Set<string>();
 
-      for (const dev of global.__labStore.devices) {
-        if (!dev || (dev as any).active === false || dev.status === 'OFFLINE') continue;
+      for (const dev of deviceList) {
+        if (!dev || (dev as any).active === false || (dev as any).isActive === false || dev.status === 'DISABLED') {
+          continue;
+        }
         const ip = (dev.ipAddress || '').trim();
         const port = Number(dev.port) || 5100;
         const isClient =
           dev.connectionType === 'TCP_CLIENT' ||
-          (ip && (port === 5100 || (dev.model && dev.model.toUpperCase().includes('BC-30'))));
+          (ip && (port === 5100 || (dev.model && String(dev.model).toUpperCase().includes('BC-30'))));
         if (isClient && ip && ip !== '0.0.0.0') {
+          const endpointKey = `${ip.toLowerCase()}:${port}`;
+          if (seenEndpoints.has(endpointKey)) continue;
+          seenEndpoints.add(endpointKey);
+
           desired.set(dev.id, {
             id: dev.id,
             name: dev.name,
@@ -4667,6 +5435,7 @@ function startEmbeddedTcpClientFallback() {
           const socket = new netMod.Socket();
           clients.set(devId, { socket, host: target.host, port: target.port });
           let rxBuffer = Buffer.alloc(0);
+          let processingPromise: Promise<void> = Promise.resolve();
 
           socket.connect(target.port, target.host, () => {
             socket.setKeepAlive(true, 15000);
@@ -4675,40 +5444,185 @@ function startEmbeddedTcpClientFallback() {
           });
 
           socket.on('data', (chunk: Buffer) => {
-            try {
-              if (rxBuffer.length + chunk.length > 2 * 1024 * 1024) {
-                rxBuffer = Buffer.alloc(0);
-              }
-              rxBuffer = Buffer.concat([rxBuffer, chunk]);
-
-              let loop = true;
-              while (loop && rxBuffer.length > 0) {
-                loop = false;
-                const vtIdx = rxBuffer.indexOf(0x0b);
-                if (vtIdx !== -1) {
-                  const fsIdx = rxBuffer.indexOf(0x1c, vtIdx + 1);
-                  if (fsIdx !== -1) {
-                    const hl7Msg = rxBuffer.toString('utf8', vtIdx + 1, fsIdx);
-                    let adv = fsIdx + 1;
-                    while (adv < rxBuffer.length && (rxBuffer[adv] === 0x0d || rxBuffer[adv] === 0x0a)) {
-                      adv++;
-                    }
-                    rxBuffer = rxBuffer.subarray(adv);
-                    try {
-                      socket.write(buildEmbeddedHl7Ack(hl7Msg));
-                    } catch {}
-                    processDeviceIngest({
-                      deviceIdOrKey: target.apiKey,
-                      rawPayload: hl7Msg,
-                      protocol: 'HL7_V2',
-                    });
-                    loop = true;
-                  }
-                } else {
+            processingPromise = processingPromise
+              .then(async () => {
+                if (rxBuffer.length + chunk.length > 2 * 1024 * 1024) {
                   rxBuffer = Buffer.alloc(0);
                 }
-              }
-            } catch {}
+                rxBuffer = Buffer.concat([rxBuffer, chunk]);
+
+                let loop = true;
+                while (loop && rxBuffer.length > 0) {
+                  loop = false;
+                  const vtIdx = rxBuffer.indexOf(0x0b);
+                  if (vtIdx !== -1) {
+                    const fsIdx = rxBuffer.indexOf(0x1c, vtIdx + 1);
+                    if (fsIdx !== -1) {
+                      const hl7Msg = rxBuffer.toString('utf8', vtIdx + 1, fsIdx);
+                      let adv = fsIdx + 1;
+                      while (adv < rxBuffer.length && (rxBuffer[adv] === 0x0d || rxBuffer[adv] === 0x0a)) {
+                        adv++;
+                      }
+                      rxBuffer = rxBuffer.subarray(adv);
+
+                      if (isSqlitePrimaryEnabled() && cryptoMod) {
+                        const dedupHash = cryptoMod
+                          .createHash('sha256')
+                          .update(`${target.id}:${normalizeEmbeddedPayload(hl7Msg)}`)
+                          .digest('hex');
+
+                        let inboxLogId: string | null = null;
+                        let isDuplicate = false;
+
+                        try {
+                          const { ensureDbReady, processDeviceIngestSql } = await import('./repos');
+                          const { withSqliteRetry } = await import('./prisma');
+                          const client = await ensureDbReady();
+                          const cutoff = new Date(Date.now() - 15 * 60 * 1000);
+
+                          const existing = await withSqliteRetry(
+                            () =>
+                              client.deviceRawLog.findFirst({
+                                where: {
+                                  deviceId: target.id,
+                                  dedupHash,
+                                  createdAt: { gte: cutoff },
+                                  status: { in: ['PENDING', 'APPLIED', 'UNMATCHED'] },
+                                },
+                                orderBy: { createdAt: 'desc' },
+                              }),
+                            'embedded-tcp-dedup'
+                          );
+
+                          if (existing) {
+                            isDuplicate = true;
+                            if (existing.status === 'APPLIED' && (existing.parsedCount ?? 0) > 0) {
+                              const sampleM = existing.message?.match(/#(\d+)/);
+                              const sampleHint = sampleM ? Number(sampleM[1]) : null;
+                              const activeIncoming = await withSqliteRetry(
+                                () =>
+                                  client.incomingResult.count({
+                                    where: {
+                                      deviceId: target.id,
+                                      ...(sampleHint && Number.isFinite(sampleHint) ? { sampleNumber: sampleHint } : {}),
+                                      receivedAt: { gte: new Date(existing.createdAt.getTime() - 2000) },
+                                    },
+                                  }),
+                                'embedded-tcp-incoming-check'
+                              );
+                              if (activeIncoming === 0) isDuplicate = false;
+                            }
+                          }
+
+                          if (isDuplicate) {
+                            await withSqliteRetry(
+                              () =>
+                                client.deviceRawLog.create({
+                                  data: {
+                                    deviceId: target.id,
+                                    direction: 'INBOUND',
+                                    protocol: 'HL7_V2',
+                                    message: 'تم تجاهل حزمة مكررة خلال نافذة 15 دقيقة (DUPLICATE)',
+                                    rawPayload: hl7Msg,
+                                    parsedCount: 0,
+                                    dedupHash,
+                                    status: 'DUPLICATE',
+                                    processedAt: new Date(),
+                                  },
+                                }),
+                              'embedded-tcp-dup-log'
+                            );
+                            try { socket.write(buildEmbeddedHl7Ack(hl7Msg, 'AA')); } catch {}
+                          } else {
+                            const inbox = await withSqliteRetry(
+                              () =>
+                                client.deviceRawLog.create({
+                                  data: {
+                                    deviceId: target.id,
+                                    direction: 'INBOUND',
+                                    protocol: 'HL7_V2',
+                                    message: 'حزمة مستلمة في صندوق الوارد (PENDING)',
+                                    rawPayload: hl7Msg,
+                                    parsedCount: 0,
+                                    dedupHash,
+                                    status: 'PENDING',
+                                  },
+                                }),
+                              'embedded-tcp-inbox'
+                            );
+                            inboxLogId = inbox.id;
+
+                            try { socket.write(buildEmbeddedHl7Ack(hl7Msg, 'AA')); } catch {}
+
+                            const applyStartedAt = new Date();
+                            const result = await processDeviceIngestSql({
+                              deviceId: target.id,
+                              rawPayload: hl7Msg,
+                              protocol: 'HL7_V2',
+                            });
+
+                            await withSqliteRetry(
+                              () =>
+                                client.$transaction(async (tx) => {
+                                  await tx.deviceRawLog.deleteMany({
+                                    where: {
+                                      deviceId: target.id,
+                                      id: { not: inboxLogId! },
+                                      createdAt: { gte: applyStartedAt },
+                                      status: { in: ['APPLIED', 'UNMATCHED'] },
+                                    },
+                                  });
+                                  await tx.deviceRawLog.update({
+                                    where: { id: inboxLogId! },
+                                    data: {
+                                      status: result?.success ? 'APPLIED' : 'UNMATCHED',
+                                      dedupHash,
+                                      parsedCount: Number(result?.totalItems ?? 0),
+                                      processedAt: new Date(),
+                                    },
+                                  });
+                                }),
+                              'embedded-tcp-reconcile'
+                            ).catch(() => {});
+
+                            if (result?.success && result.sampleNumber) {
+                              broadcastEvent('RESULT', 'UPDATE', String(result.sampleNumber));
+                              broadcastEvent('SAMPLE', 'UPDATE', String(result.sampleNumber));
+                            }
+                          }
+                        } catch (inboxErr: any) {
+                          if (!inboxLogId) {
+                            try { socket.write(buildEmbeddedHl7Ack(hl7Msg, 'AE')); } catch {}
+                          } else {
+                            try {
+                              const { ensureDbReady } = await import('./repos');
+                              const client = await ensureDbReady();
+                              await client.deviceRawLog.update({
+                                where: { id: inboxLogId },
+                                data: { status: 'ERROR', error: inboxErr?.message || 'Error', processedAt: new Date() },
+                              });
+                            } catch {}
+                          }
+                        }
+                      } else {
+                        try {
+                          socket.write(buildEmbeddedHl7Ack(hl7Msg, 'AA'));
+                        } catch {}
+                        processDeviceIngest({
+                          deviceIdOrKey: target.apiKey,
+                          rawPayload: hl7Msg,
+                          protocol: 'HL7_V2',
+                        });
+                      }
+
+                      loop = true;
+                    }
+                  } else {
+                    rxBuffer = Buffer.alloc(0);
+                  }
+                }
+              })
+              .catch(() => {});
           });
 
           socket.on('close', () => {
@@ -4723,8 +5637,14 @@ function startEmbeddedTcpClientFallback() {
           });
         }
       }
-    } catch {}
+    } catch {
+    } finally {
+      syncInProgress = false;
+    }
   }, 6000);
+  if (typeof global.__webTcpClientTimer?.unref === 'function') {
+    global.__webTcpClientTimer.unref();
+  }
 }
 
 startEmbeddedTcpClientFallback();

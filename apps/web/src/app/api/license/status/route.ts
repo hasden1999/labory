@@ -1,14 +1,29 @@
 import { NextResponse } from 'next/server';
 import { getMachineHWID, verifyLicenseKey, createLicenseTamperSeal, verifyLicenseTamperSeal } from '../../../../lib/licensing';
-import { getLicenseStore, updateLicenseStore } from '../../../../lib/serverStore';
-import { prisma } from '../../../../lib/prisma';
+import {
+  findActiveSqlLicenses,
+  getFirstInstallationTimestampSql,
+  getLicenseStoreSql,
+  getMaxHistoricalActivityTimeMsSql,
+  recordLicenseRowSql,
+  updateLicenseStoreSql,
+} from '../../../../lib/repos';
 
 export const dynamic = 'force-dynamic';
+
+const CLOCK_CHECK_PERSIST_INTERVAL_MS = 30 * 60 * 1000; // Persist monotonic clock markers at most once every 30 minutes
+
+function shouldPersistClockCheck(nowMs: number, lastClockCheckIso?: string | null, prevMonotonicIso?: string | null): boolean {
+  if (!lastClockCheckIso || !prevMonotonicIso) return true;
+  const lastMs = Date.parse(lastClockCheckIso);
+  if (!Number.isFinite(lastMs)) return true;
+  return nowMs - lastMs >= CLOCK_CHECK_PERSIST_INTERVAL_MS || nowMs < lastMs;
+}
 
 export async function GET() {
   try {
     const hwid = getMachineHWID();
-    const license = getLicenseStore();
+    const license = await getLicenseStoreSql();
 
     const DEVELOPER_PHONE = '07764271130';
     const DEVELOPER_WHATSAPP = '9647764271130';
@@ -22,7 +37,7 @@ export async function GET() {
     // -------------------------------------------------------------------------
     let maxHistoricalTimeMs = 0;
 
-    // Check JSON store monotonic marker
+    // Check local KV/store monotonic marker
     if (license?.maxMonotonicTime) {
       const parsed = new Date(license.maxMonotonicTime).getTime();
       if (!isNaN(parsed) && parsed > maxHistoricalTimeMs) {
@@ -36,19 +51,11 @@ export async function GET() {
       }
     }
 
-    // Cross-verify with SQLite database (latest sample / patient / transaction)
+    // Cross-verify with SQLite database (latest sample / patient / audit log)
     try {
-      if (prisma && prisma.sample) {
-        const latestSample = await prisma.sample.findFirst({
-          orderBy: { createdAt: 'desc' },
-          select: { createdAt: true },
-        });
-        if (latestSample?.createdAt) {
-          const sampleTimeMs = new Date(latestSample.createdAt).getTime();
-          if (sampleTimeMs > maxHistoricalTimeMs) {
-            maxHistoricalTimeMs = sampleTimeMs;
-          }
-        }
+      const dbMaxTimeMs = await getMaxHistoricalActivityTimeMsSql();
+      if (dbMaxTimeMs > maxHistoricalTimeMs) {
+        maxHistoricalTimeMs = dbMaxTimeMs;
       }
     } catch {
       // Ignored if SQLite connection unavailable
@@ -77,18 +84,15 @@ export async function GET() {
 
     // -------------------------------------------------------------------------
     // 1.5. SQLite Auto-Recovery Fallback
-    // If local store has no active license, check SQLite prisma.license for active key
+    // If local store has no active license, check SQLite License rows for active key
     // -------------------------------------------------------------------------
     let activeLicense = license;
-    if ((!activeLicense || !activeLicense.isActivated || !activeLicense.licenseKey) && prisma && prisma.license) {
+    if (!activeLicense || !activeLicense.isActivated || !activeLicense.licenseKey) {
       try {
-        const sqliteLicenses = await prisma.license.findMany({
-          where: {
-            tier: { not: 'TRIAL' },
-            expiryDate: { gt: now },
-          },
-          orderBy: { expiryDate: 'desc' },
-        });
+        const allSqlLicenses = await findActiveSqlLicenses();
+        const sqliteLicenses = allSqlLicenses.filter(
+          (l) => l.tier !== 'TRIAL' && new Date(l.expiryDate).getTime() > nowMs
+        );
 
         const tierWeights: Record<string, number> = {
           LIFETIME: 100,
@@ -122,7 +126,7 @@ export async function GET() {
                 trialExpiresAt: recoveryVerif.payload.expiryDate,
                 maxMonotonicTime: nowIso,
               });
-              activeLicense = updateLicenseStore({
+              activeLicense = await updateLicenseStoreSql({
                 isActivated: true,
                 hardwareId: hwid,
                 licenseKey: candidate.signature,
@@ -156,12 +160,14 @@ export async function GET() {
         const daysLeft = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
         const isExpired = now > expiryDate || diffMs <= 0;
 
-        // Advance monotonic timestamp
+        // Advance monotonic timestamp in SQLite only when interval elapsed (keeps routine status checks read-only)
         const updatedMonotonic = nowMs > maxHistoricalTimeMs ? now.toISOString() : (activeLicense.maxMonotonicTime || now.toISOString());
-        updateLicenseStore({
-          lastClockCheck: now.toISOString(),
-          maxMonotonicTime: updatedMonotonic,
-        });
+        if (shouldPersistClockCheck(nowMs, activeLicense.lastClockCheck, activeLicense.maxMonotonicTime)) {
+          await updateLicenseStoreSql({
+            lastClockCheck: now.toISOString(),
+            maxMonotonicTime: updatedMonotonic,
+          });
+        }
 
         let displayMessage = 'نسخة مرخصة ومدعومة رسمياً';
         const tier = verification.payload.tier;
@@ -215,7 +221,7 @@ export async function GET() {
     // -------------------------------------------------------------------------
     // 3. Case 2: Free 2-Day Trial & Anti-Reset Inspection
     // -------------------------------------------------------------------------
-    const currentLicense = getLicenseStore();
+    const currentLicense = await getLicenseStoreSql();
     let trialFirstRun = currentLicense?.firstRunDate;
     let trialExpiresAt = currentLicense?.trialExpiresAt;
     let trialFinished = !!currentLicense?.trialFinished;
@@ -248,35 +254,23 @@ export async function GET() {
       }
     }
 
-    // Anti-Reset Check: If JSON has no trial, check if SQLite has historical records
+    // Anti-Reset Check: If KV store has no trial, check if SQLite has historical records
     if (!trialFirstRun || !trialExpiresAt) {
       let isPriorInstallation = false;
       let priorDate: string | null = null;
 
       try {
-        if (prisma && prisma.sample) {
-          const sampleCount = await prisma.sample.count();
-          if (sampleCount > 0) {
-            isPriorInstallation = true;
-            const oldestSample = await prisma.sample.findFirst({
-              orderBy: { createdAt: 'asc' },
-              select: { createdAt: true },
-            });
-            if (oldestSample?.createdAt) {
-              priorDate = new Date(oldestSample.createdAt).toISOString();
-            }
-          }
+        const priorInstallMs = await getFirstInstallationTimestampSql();
+        if (priorInstallMs && priorInstallMs > 0) {
+          isPriorInstallation = true;
+          priorDate = new Date(priorInstallMs).toISOString();
         }
 
-        if (prisma && prisma.license) {
-          const priorTrial = await prisma.license.findFirst({
-            where: { hardwareId: hwid },
-            orderBy: { expiryDate: 'desc' },
-          });
-          if (priorTrial) {
-            isPriorInstallation = true;
-            trialExpiresAt = new Date(priorTrial.expiryDate).toISOString();
-          }
+        const allSqlLicenses = await findActiveSqlLicenses();
+        const priorTrial = allSqlLicenses.find((l) => l.hardwareId === hwid);
+        if (priorTrial) {
+          isPriorInstallation = true;
+          trialExpiresAt = priorTrial.expiryDate;
         }
       } catch {
         // Fallback
@@ -312,16 +306,12 @@ export async function GET() {
 
         // Mirror initial trial record into SQLite
         try {
-          if (prisma && prisma.license) {
-            await prisma.license.create({
-              data: {
-                hardwareId: hwid,
-                signature: 'INITIAL_2_DAYS_FREE_TRIAL',
-                expiryDate: exp,
-                tier: 'TRIAL',
-              },
-            });
-          }
+          await recordLicenseRowSql({
+            hardwareId: hwid,
+            signature: 'INITIAL_2_DAYS_FREE_TRIAL',
+            expiryDate: exp,
+            tier: 'TRIAL',
+          });
         } catch {
           // Ignored
         }
@@ -338,7 +328,7 @@ export async function GET() {
         tier: 'TRIAL',
       });
 
-      updateLicenseStore({
+      await updateLicenseStoreSql({
         hardwareId: hwid,
         isActivated: false,
         firstRunDate: trialFirstRun,
@@ -350,23 +340,29 @@ export async function GET() {
       });
     }
 
-    // Advance monotonic tracker and update seal
-    const updatedMonotonic = nowMs > maxHistoricalTimeMs ? now.toISOString() : (currentLicense?.maxMonotonicTime || now.toISOString());
-    const updatedSeal = createLicenseTamperSeal({
-      hardwareId: hwid,
-      firstRunDate: trialFirstRun || now.toISOString(),
-      trialExpiresAt: trialExpiresAt || now.toISOString(),
-      maxMonotonicTime: updatedMonotonic,
-      isActivated: false,
-      licenseKey: '',
-      tier: 'TRIAL',
-    });
+    // Advance monotonic tracker and update seal only when interval elapsed (fresh trials already persisted above)
+    if (
+      currentLicense?.firstRunDate &&
+      currentLicense?.trialExpiresAt &&
+      shouldPersistClockCheck(nowMs, currentLicense.lastClockCheck, currentLicense.maxMonotonicTime)
+    ) {
+      const updatedMonotonic = nowMs > maxHistoricalTimeMs ? now.toISOString() : (currentLicense?.maxMonotonicTime || now.toISOString());
+      const updatedSeal = createLicenseTamperSeal({
+        hardwareId: hwid,
+        firstRunDate: trialFirstRun || now.toISOString(),
+        trialExpiresAt: trialExpiresAt || now.toISOString(),
+        maxMonotonicTime: updatedMonotonic,
+        isActivated: false,
+        licenseKey: '',
+        tier: 'TRIAL',
+      });
 
-    updateLicenseStore({
-      lastClockCheck: now.toISOString(),
-      maxMonotonicTime: updatedMonotonic,
-      tamperSeal: updatedSeal,
-    });
+      await updateLicenseStoreSql({
+        lastClockCheck: now.toISOString(),
+        maxMonotonicTime: updatedMonotonic,
+        tamperSeal: updatedSeal,
+      });
+    }
 
     const trialExpDate = new Date(trialExpiresAt || now.toISOString());
     const trialDiffMs = trialExpDate.getTime() - nowMs;
@@ -376,7 +372,7 @@ export async function GET() {
 
     if (isTrialExpired) {
       if (!currentLicense?.trialFinished) {
-        updateLicenseStore({ trialFinished: true });
+        await updateLicenseStoreSql({ trialFinished: true });
       }
 
       return NextResponse.json({

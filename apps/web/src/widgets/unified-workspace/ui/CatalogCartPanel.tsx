@@ -5,11 +5,15 @@ import { Search, X, Star, Plus, Check, FolderPlus, Trash2 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { RECEPTION_CATEGORIES } from '../lib/catalogOrdering';
 import { useToast } from '../../../components/Toast';
+import { useConfirmDialog } from '../../../components/common/ConfirmModal';
 import { apiRequest } from '../../../lib/api';
+import { isGueTest, isGseTest, isCbcTest, isSfaTest } from '../../../lib/testClassifier';
+import { formatTestDisplayName } from '../../../lib/formatters';
 
 interface CatalogCartPanelProps {
   workspace: UnifiedWorkspaceReturn;
   onOpenSpecialModal?: (modalType: 'GUE' | 'GSE' | 'CBC' | 'SFA' | 'CHEMISTRY' | 'MICROBIOLOGY') => void;
+  className?: string;
 }
 
 const PROFILES = [
@@ -20,8 +24,9 @@ const PROFILES = [
   { key: 'lipid', label: '+ Lipid' },
 ];
 
-export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: CatalogCartPanelProps) {
+export default function CatalogCartPanel({ workspace, onOpenSpecialModal, className }: CatalogCartPanelProps) {
   const toast = useToast();
+  const { confirm, confirmModal } = useConfirmDialog();
 
   const {
     catalogTests = [],
@@ -160,7 +165,13 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
   // Delete Custom Panel
   const handleDeleteCustomPanel = async (panel: any) => {
     if (!panel || !panel.id) return;
-    const confirmed = window.confirm(`هل أنت متأكد من حذف باقة "${panel.name}"؟`);
+    const confirmed = await confirm({
+      title: 'حذف الباقة المخصصة',
+      message: `هل أنت متأكد من حذف باقة "${panel.name}"؟`,
+      confirmText: 'نعم، حذف الباقة',
+      cancelText: 'إلغاء',
+      variant: 'danger',
+    });
     if (!confirmed) return;
 
     try {
@@ -195,20 +206,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
 
   // Helper to determine if a test has a specialized form
   const hasDedicatedForm = useCallback((test: any): boolean => {
-    const code = (test.code || '').toUpperCase().trim();
-    const name = (test.name || '').toLowerCase().trim();
-    return (
-      code === 'GUE' ||
-      code === 'GSE' ||
-      code === 'CBC' ||
-      code === 'SFA' ||
-      code === 'SEMEN' ||
-      name.includes('urine') ||
-      name.includes('إدرار') ||
-      name.includes('stool') ||
-      name.includes('خروج') ||
-      name.includes('semen')
-    );
+    return isGueTest(test) || isGseTest(test) || isCbcTest(test) || isSfaTest(test);
   }, []);
 
   const handleToggleTest = useCallback(
@@ -226,9 +224,19 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
   // Global key listener for '/' search focus
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === '/' && document.activeElement !== searchInputRef.current) {
-        const activeTag = document.activeElement?.tagName.toLowerCase();
-        if (activeTag !== 'input' && activeTag !== 'textarea') {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement !== searchInputRef.current) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const activeTag = activeEl?.tagName?.toLowerCase() || '';
+        const isEditable =
+          activeTag === 'input' ||
+          activeTag === 'textarea' ||
+          activeTag === 'select' ||
+          Boolean(activeEl?.isContentEditable) ||
+          activeEl?.getAttribute('contenteditable') === 'true';
+        const hasOpenModal =
+          showAddPanelModal ||
+          Boolean(document.querySelector('[role="dialog"][aria-modal="true"], .modal-overlay'));
+        if (!isEditable && !hasOpenModal) {
           e.preventDefault();
           searchInputRef.current?.focus();
         }
@@ -236,7 +244,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, []);
+  }, [showAddPanelModal]);
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -261,6 +269,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
 
   return (
     <div
+      className={className}
       style={{
         flex: 1,
         minWidth: '340px',
@@ -791,7 +800,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
                         minWidth: '80px',
                       }}
                     >
-                      {test.name}
+                      {formatTestDisplayName(test.name, test.code)}
                     </span>
                     {dedicatedForm && (
                       <span
@@ -1171,7 +1180,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
                             </span>
                           )}
                           <span style={{ fontWeight: isSelected ? 700 : 500, color: 'var(--text-main)' }}>
-                            {test.name}
+                            {formatTestDisplayName(test.name, test.code)}
                           </span>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1238,6 +1247,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal }: Cata
         </div>
       </div>
     )}
+    {confirmModal}
   </div>
   );
 }

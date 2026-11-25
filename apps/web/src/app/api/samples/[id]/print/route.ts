@@ -1,11 +1,32 @@
 import { NextResponse } from 'next/server';
-import { getStore, clampMargin, getLocalIpAddress, saveStoreToFile } from '../../../../../lib/serverStore';
+import {
+  findDoctorSql,
+  getSettingsSql,
+  isSqlitePrimaryEnabled,
+  listCatalogTestsSql,
+  listSamplesSql,
+  listSpecialtiesSql,
+  listTestGroupsSql,
+  lookupSampleByIdOrNumber,
+  updateSampleSql,
+} from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent, getLocalIpAddress } from '../../../../../lib/networkDeviceManager';
+
+function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
+  if (val === null || val === undefined) return defaultVal;
+  const num = typeof val === 'number' ? val : parseFloat(String(val));
+  if (isNaN(num) || !isFinite(num)) return defaultVal;
+  return Math.min(max, Math.max(min, num));
+}
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroupTest, evaluateClinicalResult } from '../../../../../lib/formatters';
-import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge } from '@lab-manager/domain';
+import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, isHomaIrTest } from '@lab-manager/domain';
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
-import { renderPrintHeader, renderPatientMetaBox, renderEmblemSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP } from './PrintHeader';
+import { renderPrintHeader, renderPatientMetaBox, getA5CompactHeaderCss, generateBarcodePatternSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from './PrintHeader';
+import { resolveLabSupervisors } from '../../../../../lib/supervisors';
+import { buildReportQrPayload, generateRealQrSvg } from '../../../../../lib/barcodeQr';
 
 function escapeHtml(str: any): string {
   if (str === null || str === undefined) return '';
@@ -64,6 +85,9 @@ function getReportEnglishCategory(cat: string): string {
     'الغدة الدرقية': 'Thyroid Profile',
     'المعادن والفيتامينات': 'Minerals & Vitamins',
     'المناعة والأمصال': 'Immunology & Serology',
+    'الفحوصات السيرولوجية': 'Serology',
+    'سيرولوجي': 'Serology',
+    'Serology': 'Serology',
     'الفحص المجهري العام': 'General Microscopy',
     'دلالات الأورام': 'Tumor Markers',
     'أمراض المناعة الذاتية والروماتيزم': 'Autoimmune & Rheumatology',
@@ -186,34 +210,6 @@ function translateQualitativeResult(val: string): string {
   return res;
 }
 
-function generateQrSvg(url: string, size = 64): string {
-  // Clean minimal SVG QR representation placeholder linking to URL
-  return `
-    <svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" style="border: 1px solid #cbd5e1; padding: 2px; border-radius: 4px; background: #fff;">
-      <rect width="64" height="64" fill="white"/>
-      <!-- QR Position markers -->
-      <rect x="4" y="4" width="18" height="18" rx="2" fill="none" stroke="#0f172a" stroke-width="3"/>
-      <rect x="9" y="9" width="8" height="8" fill="#0f172a"/>
-      <rect x="42" y="4" width="18" height="18" rx="2" fill="none" stroke="#0f172a" stroke-width="3"/>
-      <rect x="47" y="9" width="8" height="8" fill="#0f172a"/>
-      <rect x="4" y="42" width="18" height="18" rx="2" fill="none" stroke="#0f172a" stroke-width="3"/>
-      <rect x="9" y="47" width="8" height="8" fill="#0f172a"/>
-      <!-- Data bits -->
-      <rect x="26" y="8" width="4" height="4" fill="#0f172a"/>
-      <rect x="34" y="8" width="4" height="4" fill="#0f172a"/>
-      <rect x="26" y="16" width="4" height="4" fill="#0f172a"/>
-      <rect x="34" y="16" width="4" height="4" fill="#0f172a"/>
-      <rect x="26" y="26" width="12" height="12" fill="#0284c7"/>
-      <rect x="8" y="26" width="4" height="4" fill="#0f172a"/>
-      <rect x="16" y="32" width="4" height="4" fill="#0f172a"/>
-      <rect x="42" y="26" width="4" height="4" fill="#0f172a"/>
-      <rect x="52" y="30" width="4" height="4" fill="#0f172a"/>
-      <rect x="26" y="44" width="4" height="4" fill="#0f172a"/>
-      <rect x="34" y="48" width="4" height="4" fill="#0f172a"/>
-      <rect x="46" y="46" width="10" height="10" fill="#0f172a"/>
-    </svg>`;
-}
-
 function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: number[], width = 200, height = 65): string {
   let pathD = '';
   let color = '#2563eb';
@@ -267,8 +263,7 @@ function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: number[], wi
 import { isCbcTest, isSfaTest, isGueTest, isGseTest, isAmhTest, isBhcgTest, isGeneralTest } from '../../../../../lib/testClassifier';
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const rawSample = store.samples.find(s => s.id === params.id || String(s.sampleNumber) === params.id);
+  const rawSample = await lookupSampleByIdOrNumber(params.id);
   
   if (!rawSample) {
     return new Response('<h2>Sample Not Found</h2>', {
@@ -277,13 +272,63 @@ export async function GET(request: Request, { params }: { params: { id: string }
     });
   }
 
+  const memStoreBeforeAwait = (globalThis as any).__labStore;
+  const memSettingsSnapshot =
+    memStoreBeforeAwait?.settings && typeof memStoreBeforeAwait.settings === 'object'
+      ? { ...memStoreBeforeAwait.settings }
+      : null;
+
+  const [settingsSql, catalogTests, specialties, testGroups, priorResult] = await Promise.all([
+    getSettingsSql(),
+    listCatalogTestsSql(),
+    listSpecialtiesSql(),
+    listTestGroupsSql(),
+    rawSample.patientId
+      ? listSamplesSql({ patientId: rawSample.patientId, limit: 25, includeDeltaCheck: false })
+      : Promise.resolve({ samples: [] as any[] }),
+  ]);
+
+  // Honor authoritative SQLite settings first; only apply in-memory overrides from synthetic/test doubles
+  // after SQLite hydration (or explicit out-of-range test margin injections) so cold-start defaults never overwrite lab.db.
+  const memStore = (globalThis as any).__labStore;
+  const isSyntheticMemSample = Boolean(
+    memStore &&
+      Array.isArray(memStore.samples) &&
+      memStore.samples.some(
+        (s: any) =>
+          s &&
+          (String(s.id) === String(rawSample.id) ||
+            (rawSample.sampleNumber != null && String(s.sampleNumber) === String(rawSample.sampleNumber)))
+      )
+  );
+  const marginTestOverrides =
+    memSettingsSnapshot
+      ? {
+          ...(Number(memSettingsSnapshot.topMarginMm) < 0 || Number(memSettingsSnapshot.topMarginMm) > 100
+            ? { topMarginMm: memSettingsSnapshot.topMarginMm }
+            : {}),
+          ...(Number(memSettingsSnapshot.bottomMarginMm) < 0 || Number(memSettingsSnapshot.bottomMarginMm) > 100
+            ? { bottomMarginMm: memSettingsSnapshot.bottomMarginMm }
+            : {}),
+          ...(Number(memSettingsSnapshot.leftMarginMm) < 0 || Number(memSettingsSnapshot.leftMarginMm) > 50
+            ? { leftMarginMm: memSettingsSnapshot.leftMarginMm }
+            : {}),
+          ...(Number(memSettingsSnapshot.rightMarginMm) < 0 || Number(memSettingsSnapshot.rightMarginMm) > 50
+            ? { rightMarginMm: memSettingsSnapshot.rightMarginMm }
+            : {}),
+        }
+      : {};
+  const settings = !isSqlitePrimaryEnabled()
+    ? (memSettingsSnapshot ? { ...settingsSql, ...memSettingsSnapshot } : settingsSql)
+    : { ...settingsSql, ...marginTestOverrides };
+  const memTests: any[] = Array.isArray(memStore?.tests) ? memStore.tests : [];
+
   const { searchParams } = new URL(request.url);
   const hidePreviousParam = searchParams.get('hidePrevious') === 'true' || searchParams.get('hidePrevious') === '1';
   const showPreviousParam = searchParams.get('showPrevious') === 'true' || searchParams.get('showPrevious') === '1';
-  const forceHidePrevious = !showPreviousParam && (hidePreviousParam || (store.settings as any)?.showPreviousResults === false);
+  const forceHidePrevious = !showPreviousParam && (hidePreviousParam || (settings as any)?.showPreviousResults === false);
 
-  // Enrich sample.tests with live catalog test definitions (especially referenceRanges) from store.tests
-  const catalogTests = store.tests || [];
+  // Enrich sample.tests with live catalog test definitions (especially referenceRanges) from catalogTests
   const sample = {
     ...rawSample,
     tests: (rawSample.tests || []).map((st: any) => {
@@ -291,14 +336,18 @@ export async function GET(request: Request, { params }: { params: { id: string }
       const tid = baseSt.testId || baseSt.test?.id;
       const tcode = String(baseSt.test?.code || baseSt.code || '').toUpperCase().trim();
       const tname = String(baseSt.test?.name || baseSt.name || '').toLowerCase().trim();
-      const catalogMatch = catalogTests.find(
-        (ct: any) =>
-          (tid && ct.id === tid) ||
-          (tcode && String(ct.code || '').toUpperCase().trim() === tcode) ||
-          (tcode === 'HDLC' && String(ct.code || '').toUpperCase().trim() === 'HDL') ||
-          (tcode === 'LDLC' && String(ct.code || '').toUpperCase().trim() === 'LDL') ||
-          (tname && String(ct.name || '').toLowerCase().trim() === tname)
-      );
+      const matchCatalogEntry = (ct: any) =>
+        (tid && ct.id === tid) ||
+        (tcode && String(ct.code || '').toUpperCase().trim() === tcode) ||
+        (tcode === 'HDLC' && String(ct.code || '').toUpperCase().trim() === 'HDL') ||
+        (tcode === 'LDLC' && String(ct.code || '').toUpperCase().trim() === 'LDL') ||
+        (tname && String(ct.name || '').toLowerCase().trim() === tname);
+      const sqlCatalogMatch = catalogTests.find(matchCatalogEntry);
+      const memCatalogMatch = memTests.find(matchCatalogEntry);
+      const catalogMatch =
+        memCatalogMatch && (isSyntheticMemSample || memCatalogMatch.isUserEdited === true)
+          ? memCatalogMatch
+          : sqlCatalogMatch || memCatalogMatch;
       const initialMatch = INITIAL_TESTS_CATALOG.find(
         (ct: any) =>
           (tid && ct.id === tid) ||
@@ -307,7 +356,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
           (tcode === 'LDLC' && String(ct.code || '').toUpperCase().trim() === 'LDL')
       );
       if (!catalogMatch && !initialMatch) return baseSt;
-      const isCustomEdited = Boolean(catalogMatch?.isUserEdited);
+      const isCustomEdited =
+        Boolean(catalogMatch?.isUserEdited) ||
+        (Array.isArray(catalogMatch?.referenceRanges) &&
+          catalogMatch.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited)));
       const fallbackRanges = !isCustomEdited && Array.isArray(initialMatch?.referenceRanges) && initialMatch.referenceRanges.length > 0
         ? initialMatch.referenceRanges
         : [];
@@ -342,10 +394,117 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const allowForce = searchParams.get('force') === 'true';
   const sectionParam = (searchParams.get('section') || 'all').toLowerCase();
   const isSingleMode = searchParams.get('mode') === 'single' || searchParams.get('mode') === 'image';
-  const autoprint = searchParams.get('autoprint') !== 'false' && searchParams.get('autoprint') !== '0';
+  const isEmbedded = searchParams.get('embed') === '1' || searchParams.get('preview') === '1';
+  const autoprint = searchParams.get('autoprint') === 'true' || searchParams.get('autoprint') === '1';
+  const rawTestIdsParam = (searchParams.get('testIds') || '').trim();
+  const requestedTestIds = rawTestIdsParam
+    ? new Set(
+        rawTestIdsParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    : null;
+
+  // Helper: verifies a test actually carries a non-empty entered/computed clinical value
+  const hasEffectiveResultValue = (rawVal: any): boolean => {
+    if (rawVal === null || rawVal === undefined) return false;
+    const trimmed = String(rawVal).trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const meaningfulEntries = Object.entries(parsed).filter(([k, v]) => {
+            if (k === '_formType' || k === 'formType' || k === 'version') return false;
+            if (v === null || v === undefined) return false;
+            if (typeof v === 'string') return v.trim() !== '';
+            if (Array.isArray(v)) return v.length > 0;
+            if (typeof v === 'object') {
+              return Object.values(v).some((sub) => sub !== null && sub !== undefined && String(sub).trim() !== '');
+            }
+            return true;
+          });
+          return meaningfulEntries.length > 0;
+        }
+      } catch {
+        // Non-JSON text wrapped in braces is treated as a regular value
+      }
+    }
+    return true;
+  };
+
+  // Pre-compute derived values (HOMA-IR & Lipid Panel) against ALL sample tests BEFORE selective/empty filtering
+  // so selecting only HOMA-IR or LDL for printing still preserves its calculated value.
+  const preFilteredTests = (() => {
+    const all = sample.tests || [];
+    const homaSummary = computeHomaIrFromTestEntries(all as any[]);
+    const matchCode = (st: any, codes: readonly string[]) =>
+      codes.includes(String(st.test?.code || st.code || '').toUpperCase().trim());
+    const matchId = (st: any, id: string) => st.testId === id || st.test?.id === id;
+    const findLipid = (id: string, codes: readonly string[]) =>
+      all.find((st: any) => matchId(st, id) || matchCode(st, codes));
+    const numOf = (st: any) => {
+      if (!st || st.resultValue === undefined || st.resultValue === null) return NaN;
+      const s = toEnglishDigits(String(st.resultValue)).trim();
+      return /^-?\d+(\.\d+)?$/.test(s) ? parseFloat(s) : NaN;
+    };
+    const tcSt = findLipid(LIPID_CATALOG_IDS.TC, ['CHOL', 'TC', 'CHOL-TOTAL']);
+    const hdlSt = findLipid(LIPID_CATALOG_IDS.HDL, ['HDL', 'HDL-C', 'HDLC']);
+    const tgSt = findLipid(LIPID_CATALOG_IDS.TG, ['TG', 'TRIG']);
+    const lipidUnit = normalizeLipidUnit(
+      tgSt?.test?.unit || tcSt?.test?.unit || hdlSt?.test?.unit || 'mg/dL'
+    );
+    const lipidPanel = (() => {
+      const tc = tcSt ? numOf(tcSt) : NaN;
+      const hdl = hdlSt ? numOf(hdlSt) : NaN;
+      const tg = tgSt ? numOf(tgSt) : NaN;
+      if (isNaN(tc) && isNaN(hdl) && isNaN(tg)) return null;
+      try {
+        return calculateLipidPanel(
+          isNaN(tc) ? undefined : tc,
+          isNaN(hdl) ? undefined : hdl,
+          isNaN(tg) ? undefined : tg,
+          lipidUnit,
+          undefined
+        );
+      } catch {
+        return null;
+      }
+    })();
+
+    return all.map((st: any) => {
+      if (hasEffectiveResultValue(st.resultValue)) return st;
+      const tid = String(st.testId || st.test?.id || '');
+      const tcode = String(st.test?.code || st.code || '').toUpperCase();
+      const tname = String(st.test?.name || st.name || '').toLowerCase();
+      if (isHomaIrTest(st) && homaSummary.value !== null) {
+        return { ...st, resultValue: homaSummary.formattedValue };
+      }
+      if (lipidPanel) {
+        const isLdl = tid === LIPID_CATALOG_IDS.LDL || tcode === 'LDL' || tcode === 'LDL-C' || tcode === 'LDLC';
+        const isVldl = tid === LIPID_CATALOG_IDS.VLDL || tcode === 'VLDL' || tcode === 'VLDL-C';
+        const isLdlHdl = tid === LIPID_CATALOG_IDS.LDL_HDL_RATIO || tcode === 'LDL/HDL' || tcode === 'LDL_HDL_RATIO' || tname.includes('ldl/hdl');
+        const isTcHdl = tid === LIPID_CATALOG_IDS.TC_HDL_RATIO || tcode === 'TC/HDL' || tcode === 'TC_HDL_RATIO' || tname.includes('tc/hdl') || tname.includes('cholesterol/hdl');
+        if (isLdl && lipidPanel.ldl.value !== null) return { ...st, resultValue: String(lipidPanel.ldl.value) };
+        if (isVldl && lipidPanel.vldl.value !== null) return { ...st, resultValue: String(lipidPanel.vldl.value) };
+        if (isLdlHdl && lipidPanel.ldlHdlRatio.value !== null) return { ...st, resultValue: String(lipidPanel.ldlHdlRatio.value) };
+        if (isTcHdl && lipidPanel.tcHdlRatio.value !== null) return { ...st, resultValue: String(lipidPanel.tcHdlRatio.value) };
+      }
+      return st;
+    });
+  })();
+
+  // Apply explicit user test selection (checkboxes) if provided via ?testIds=...
+  const selectedSampleTests = requestedTestIds
+    ? preFilteredTests.filter((t: any) => {
+        const candidates = [t.id, t.testId, t.test?.id].filter(Boolean).map(String);
+        return candidates.some((c) => requestedTestIds.has(c));
+      })
+    : preFilteredTests;
 
   // Filter tests by requested section for completeness checking
-  let targetTestsToCheck = sample.tests || [];
+  let targetTestsToCheck = selectedSampleTests;
   if (sectionParam === 'cbc' || sectionParam === 'fbc') {
     targetTestsToCheck = targetTestsToCheck.filter(isCbcTest);
   } else if (sectionParam === 'gue' || sectionParam === 'urine') {
@@ -362,14 +521,17 @@ export async function GET(request: Request, { params }: { params: { id: string }
     targetTestsToCheck = targetTestsToCheck.filter(isGeneralTest);
   }
 
-  // Clinical Safety Rule: Prevent printing when there are unperformed / incomplete tests in the targeted section
-  const incompleteTests = targetTestsToCheck.filter(t => {
-    return !t.resultValue || String(t.resultValue).trim() === '';
-  });
+  // Clinical Safety Rule: NEVER print tests that have no entered result
+  const completedTests = targetTestsToCheck.filter((t: any) => hasEffectiveResultValue(t.resultValue));
+  const incompleteTests = targetTestsToCheck.filter((t: any) => !hasEffectiveResultValue(t.resultValue));
 
-  if (incompleteTests.length > 0 && !allowForce) {
+  const blockNoCompleted = completedTests.length === 0;
+  const blockIncompletePrompt = !blockNoCompleted && incompleteTests.length > 0 && !allowForce && !requestedTestIds;
+
+  if (blockNoCompleted || blockIncompletePrompt) {
     const patientName = escapeHtml(sample.patient?.name || 'مريض غير محدد');
-    const incompleteListHtml = incompleteTests.map((t: any) => `
+    const pendingItems = incompleteTests.length > 0 ? incompleteTests : targetTestsToCheck;
+    const incompleteListHtml = pendingItems.map((t: any) => `
       <li style="padding: 10px 14px; background: #ffffff; border: 1px solid #fed7aa; border-radius: 8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
         <span style="font-weight: 800; color: #9a3412; font-size: 13px;">${escapeHtml(t.test?.name || t.test?.code || 'تحليل معلق')}</span>
         <span style="background: #ffedd5; color: #c2410c; padding: 3px 10px; border-radius: 6px; font-size: 11px; font-weight: 700;">قيد الانتظار (لم يُنجز)</span>
@@ -398,7 +560,6 @@ export async function GET(request: Request, { params }: { params: { id: string }
             font-display: swap;
             src: local('Cairo Bold'), local('Cairo-Bold'), url('/fonts/Cairo-Bold.ttf') format('truetype');
           }
-          @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
           body {
             font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             background: #fff7ed;
@@ -501,28 +662,39 @@ export async function GET(request: Request, { params }: { params: { id: string }
       <body>
         <div class="warning-card">
           <div class="icon-badge">⚠️</div>
-          <h1>تنبيه: لا يمكن طباعة التقرير الطبي</h1>
+          <h1>${blockNoCompleted ? 'لا يمكن طباعة التقرير بدون إدخال نتائج' : 'تنبيه: توجد فحوصات لم تكتمل نتيجتها'}</h1>
           <div class="sub-badge">
             عينة رقم #${sample.sampleNumber} • المريض: ${patientName}
           </div>
           <p>
-            توجد فحوصات مطلوبة ضمن هذه العينة <strong>لم يتم إدخال نتائجها بعد</strong>.
-            وفقاً لمعايير الجودة الطبية وسلامة المرضى، يُحظر طباعة أو تسليم تقرير جزئي قد يؤدي إلى تشخيص طبي غير دقيق.
+            ${
+              blockNoCompleted
+                ? 'لا يمكن طباعة أي فحص بدون إدخال نتيجته. يرجى إدخال نتيجة لفحص واحد على الأقل من الفحوصات المحددة ثم إعادة المحاولة.'
+                : 'توجد فحوصات مطلوبة ضمن هذه العينة <strong>لم يتم إدخال نتائجها بعد</strong>. يمكنك إكمالها أولاً أو طباعة الفحوصات المكتملة فقط (تُستبعد الفحوصات الفارغة تلقائياً).'
+            }
           </p>
-          <div class="tests-box">
+          ${
+            pendingItems.length > 0
+              ? `<div class="tests-box">
             <span class="tests-box-title">
-              📋 الفحوصات المعلقة التي لم تُنجز (${incompleteTests.length}):
+              📋 الفحوصات التي لم تُدخل نتائجها (${pendingItems.length}):
             </span>
             <ul>
               ${incompleteListHtml}
             </ul>
-          </div>
+          </div>`
+              : ''
+          }
           <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px;">
-            <a href="/api/samples/${sample.id}/print?force=true&autoprint=true" style="display: inline-block; background: #0284c7; color: #ffffff; padding: 12px 22px; border-radius: 10px; text-decoration: none; font-weight: 800; font-size: 13.5px; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.3);">
-              🖨️ متابعة الطباعة فوراً (تقرير جزئي)
-            </a>
-            <a href="/results?sampleId=${sample.id}" class="btn-return">
-              الانتقال لإكمال الفحوصات المعلقة 🔬
+            ${
+              !blockNoCompleted
+                ? `<a href="/api/samples/${sample.id}/print?force=true&autoprint=true" style="display: inline-block; background: #0284c7; color: #ffffff; padding: 12px 22px; border-radius: 10px; text-decoration: none; font-weight: 800; font-size: 13.5px; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.3);">
+              🖨️ طباعة الفحوصات المكتملة فقط (${completedTests.length})
+            </a>`
+                : ''
+            }
+            <a href="/patients?sampleId=${sample.id}" class="btn-return">
+              العودة لإدخال النتائج 🔬
             </a>
           </div>
         </div>
@@ -534,10 +706,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
-        'X-Report-Blocked': 'incomplete_tests',
+        'X-Report-Blocked': blockNoCompleted ? 'no_completed_results' : 'incomplete_tests',
       },
     });
   }
+
+  // Strictly restrict rendered report to selected tests that actually have an entered/calculated result
+  sample.tests = completedTests;
 
   // If all tests in the sample are completed, ensure sample status is marked as COMPLETED
   const allTestsComplete =
@@ -545,26 +720,31 @@ export async function GET(request: Request, { params }: { params: { id: string }
     rawSample.tests.length > 0 &&
     rawSample.tests.every((t: any) => t.resultValue && String(t.resultValue).trim() !== '');
   if (allTestsComplete && rawSample.status !== 'COMPLETED') {
-    rawSample.status = 'COMPLETED';
-    saveStoreToFile();
+    await withAuditActor(request, () => updateSampleSql(rawSample.id, { status: 'COMPLETED' }));
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SAMPLE', 'UPDATE', rawSample.id, { status: 'COMPLETED' });
+    }
   }
 
-  const settings = store.settings;
   const patient = sample.patient || { name: 'Patient', age: '-', gender: 'MALE' };
   let referringDocName = '';
   const pRefDocId = sample.patient?.referringDoctorId;
   if (pRefDocId) {
-    const rd = (store.doctors || []).find((d: any) => d.id === pRefDocId);
-    if (rd) referringDocName = rd.name;
+    referringDocName = sample.patient?.referringDoctor?.name || (await findDoctorSql(pRefDocId))?.name || '';
   }
-  if (!referringDocName && (sample as any).referringDoctor?.name) {
+  if (!referringDocName && (sample as any).referringDoctorName) {
+    referringDocName = (sample as any).referringDoctorName;
+  } else if (!referringDocName && (patient as any).referringDoctorName) {
+    referringDocName = (patient as any).referringDoctorName;
+  } else if (!referringDocName && (sample as any).referringDoctor?.name) {
     referringDocName = (sample as any).referringDoctor.name;
   } else if (!referringDocName && sample.doctor?.name && !sample.doctor.name.includes('بدون تحويل')) {
     referringDocName = sample.doctor.name;
   } else if (!referringDocName && sample.doctorId) {
-    const d = (store.doctors || []).find((doc: any) => doc.id === sample.doctorId);
+    const d = await findDoctorSql(sample.doctorId);
     if (d && !d.name.includes('بدون تحويل')) referringDocName = d.name;
   }
+  const companyName = (sample as any).companyName || (patient as any).companyName || '';
   const doctor = { name: referringDocName || 'Self / Direct' };
   const clinicalAge = formatClinicalAge(
     {
@@ -576,28 +756,48 @@ export async function GET(request: Request, { params }: { params: { id: string }
     sample.createdAt
   );
 
-  const isPreprinted = settings.headerMode === 'PREPRINTED';
-  const hasLetterheadBg = Boolean(settings.useLetterheadBackground && settings.customLetterheadUrl);
-  const rawTop = settings.topMarginMm ?? ((isPreprinted || hasLetterheadBg) ? 45 : 12);
-  const rawBottom = settings.bottomMarginMm ?? ((isPreprinted || hasLetterheadBg) ? 30 : 12);
-  const rawLeft = settings.leftMarginMm ?? 10;
-  const rawRight = settings.rightMarginMm ?? 10;
-
-  const topMm = clampMargin(rawTop, 0, 100, (isPreprinted || hasLetterheadBg) ? 45 : 12);
-  const bottomMm = clampMargin(rawBottom, 0, 100, (isPreprinted || hasLetterheadBg) ? 30 : 12);
-  const leftMm = clampMargin(rawLeft, 0, 50, 10);
-  const rightMm = clampMargin(rawRight, 0, 50, 10);
   const templateParam = searchParams.get('template');
   const headerStyleParam = searchParams.get('headerStyle');
+  const paperSizeParam = searchParams.get('paperSize')?.toUpperCase();
+  const paperSize: 'A4' | 'A5' = (paperSizeParam === 'A5' || paperSizeParam === 'A4')
+    ? paperSizeParam
+    : (settings.paperSize === 'A5' ? 'A5' : 'A4');
+  const isA5 = paperSize === 'A5';
   const activeHeaderStyle = headerStyleParam || settings.headerStyle;
   const cbcLayoutParam = searchParams.get('cbcLayout') || searchParams.get('cbcTemplate') || settings.cbcLayoutTemplate || 'CLASSIC_5PART';
-  const template = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || settings.reportTemplate || 'CLASSIC';
+  const rawTemplate = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || settings.reportTemplate || 'CLASSIC';
+  const remappedStyle = TEMPLATE_TO_HEADER_STYLE_MAP[rawTemplate];
+  const template = templateParam
+    ? (remappedStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle] ? HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle] : rawTemplate)
+    : (activeHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle]) || (remappedStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle]) || rawTemplate;
   if (activeHeaderStyle && !settings.headerStyle) {
     settings.headerStyle = activeHeaderStyle;
   }
+
+  const hasLetterheadBg = Boolean(settings.useLetterheadBackground && settings.customLetterheadUrl);
+  const isPreprinted = Boolean(
+    !hasLetterheadBg && (
+      settings.headerMode === 'PREPRINTED' ||
+      (!settings.headerMode && settings.letterheadMode === 'PREPRINTED') ||
+      template === 'PREPRINTED_STATIONERY'
+    )
+  );
+  const defaultTop = (isPreprinted || hasLetterheadBg) ? 35 : 15;
+  const defaultBottom = (isPreprinted || hasLetterheadBg) ? 25 : 15;
+  const rawTop = settings.topMarginMm ?? defaultTop;
+  const rawBottom = settings.bottomMarginMm ?? defaultBottom;
+  const rawLeft = settings.leftMarginMm ?? 12;
+  const rawRight = settings.rightMarginMm ?? 12;
+
+  const topMm = clampMargin(rawTop, 0, 100, defaultTop);
+  const bottomMm = clampMargin(rawBottom, 0, 100, defaultBottom);
+  const leftMm = clampMargin(rawLeft, 0, 50, 12);
+  const rightMm = clampMargin(rawRight, 0, 50, 12);
   const primaryCol = settings.primaryColor || '#0284c7';
   const qrEnabled = settings.enableQrCode !== false;
   const qrPosition = settings.qrCodePosition || 'HEADER';
+  const showBarcode = settings.showBarcode !== false;
+  const barcodePosition = String(settings.barcodePosition || 'HEADER').toUpperCase();
 
   // Advanced Sheet & Element Visibility Settings
   const showLabName = settings.showLabName !== false;
@@ -613,15 +813,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const showFooter = settings.showFooter !== false;
   const showFooterSignature = settings.showFooterSignature !== false;
 
-  // Watermark Settings
-  const enableWatermark = settings.enableWatermark === true;
-  const watermarkImage = settings.watermarkImage || '';
-  const watermarkType = settings.watermarkType || (watermarkImage ? 'IMAGE' : 'TEXT');
-  const watermarkText = escapeHtml(settings.watermarkText || settings.labName || 'ORIGINAL REPORT');
-  const watermarkOpacity = settings.watermarkOpacity ?? 0.08;
-  const watermarkAngle = settings.watermarkAngle ?? -30;
-  const watermarkSize = settings.watermarkSize ?? 46;
-  const watermarkColor = settings.watermarkColor || '#0f172a';
+  // Watermark settings resolved via unified renderReportWatermarkLayer / getReportWatermarkCss helpers
 
   // Typography Settings
   const fontFamily = settings.fontFamily || 'Tajawal';
@@ -700,50 +892,49 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const rawBase = settings.serverBaseUrl?.trim();
   const baseDomain = rawBase || `http://127.0.0.1:8080`;
   const cleanBase = baseDomain.replace(/\/+$/, '');
-  const verifyUrl = `${cleanBase}/verify/${sample.id}`;
-  const qrSvg = generateQrSvg(verifyUrl, 64);
+  const verifyUrl = buildReportQrPayload({
+    mode: settings.qrCodeMode,
+    sample,
+    patient,
+    tests: sample.tests,
+    settings,
+    baseUrl: cleanBase,
+  });
+  const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
 
-  // Watermark Layer Helper
-  const renderWatermark = () => {
-    if (enableWatermark && watermarkImage && watermarkType !== 'TEXT') {
-      return `
-        <div class="watermark-layer" aria-hidden="true">
-          <img
-            class="watermark-image"
-            src="${escapeHtml(watermarkImage)}"
-            alt=""
-            style="width: ${Math.round(watermarkSize * 4.8)}px; max-width: 75%; max-height: 75%; object-fit: contain; transform: rotate(${watermarkAngle}deg); opacity: ${watermarkOpacity}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;"
-          />
-        </div>
-      `;
-    }
-    if (settings.labEmblem && settings.labEmblem !== 'none' && !watermarkText && (settings.emblemPlacement === 'watermark' || settings.emblemPlacement === 'both' || !settings.emblemPlacement)) {
-      return `
-        <div class="watermark-layer" aria-hidden="true" style="opacity: 0.035; transform: translate(-50%, -50%) rotate(-25deg); position: absolute; top: 50%; left: 50%; pointer-events: none; z-index: 1;">
-          ${renderEmblemSvg(settings.labEmblem, '#0f172a', 360)}
-        </div>
-      `;
-    }
-    if (!enableWatermark) return '';
-    return `
-      <div class="watermark-layer" aria-hidden="true">
-        <div class="watermark-inner">${watermarkText}</div>
-      </div>
-    `;
-  };
+  // Unified Watermark Layer Helper (shared with preview and blank print)
+  const renderWatermark = () => renderReportWatermarkLayer(settings, paperSize);
 
   // Shared Helper: Legal Accreditation Footer
   const renderFooter = (safeFooter: string, safeLabName: string) => {
-    if (!showFooter) return '';
+    const showFooterQr = qrEnabled && qrPosition === 'FOOTER';
+    const showFooterBarcode = showBarcode && barcodePosition === 'FOOTER';
+    const footerBarcodeHtml = showFooterBarcode
+      ? generateBarcodePatternSvg(String(sample.sampleNumber || 'LAB-2026-001'), {
+          compact: isA5,
+          maxWidth: isA5 ? '115px' : '145px',
+          lightBg: true,
+        })
+      : '';
+    if (!showFooter) {
+      if (!showFooterQr && !showFooterBarcode) return '';
+      return `
+        <div style="margin-top: 8px; padding-top: 6px; display: flex; justify-content: flex-end; align-items: center; gap: 12px; position: relative; z-index: 1;" dir="ltr">
+          ${footerBarcodeHtml}
+          ${showFooterQr ? `<div style="text-align: center;">${qrSvg}</div>` : ''}
+        </div>
+      `;
+    }
     return `
-      <div style="margin-top: 10px; border-top: 1px dashed #cbd5e1; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
+      <div style="margin-top: 10px; border-top: 1px dashed ${borderColor}; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
         <div>
           <div>${safeFooter || 'This report has been electronically verified and clinically validated.'}</div>
           ${isPreprinted || !showLabName ? '' : `<div style="margin-top: 2px; color: #94a3b8;">${safeLabName} • Accredited Clinical Diagnostics</div>`}
         </div>
 
-        <div style="display: flex; align-items: center; gap: 14px;">
-          ${qrEnabled && qrPosition === 'FOOTER' ? `
+        <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0;">
+          ${footerBarcodeHtml}
+          ${showFooterQr ? `
             <div style="text-align: center;">
               ${qrSvg}
               <div style="font-size: 9px; color: #64748b; margin-top: 2px;">Scan to Verify</div>
@@ -763,7 +954,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   // Template CSS Styling Variations
   // ---------------------------------------------------------------
   let templateCss = '';
-  let containerClass = 'report-card';
+  let containerClass = isA5 ? 'report-card paper-a5' : 'report-card';
 
   if (template === 'INDIAN_DUAL_WING' || template === 'DR_LAL_CLINICAL') {
     templateCss = `
@@ -809,7 +1000,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     `;
   } else if (template === 'COMPACT_MICRO_STRIP') {
     templateCss = `
-      .report-card { border: 1px solid #94a3b8; padding: 12px !important; font-size: 11px !important; }
+      .report-card { border: 1px solid #94a3b8; font-size: 11px !important; }
       .header-border { border-bottom: 2px solid #475569 !important; }
       .table-header { background: #334155 !important; color: #ffffff !important; }
     `;
@@ -833,7 +1024,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     `;
   } else if (template === 'COMPACT' || template === 'COMPACT_GRID') {
     templateCss = `
-      .report-card { border: 1px solid #94a3b8; padding: 14px !important; font-size: 11px !important; }
+      .report-card { border: 1px solid #94a3b8; font-size: 11px !important; }
       .header-border { border-bottom: 2px solid #475569 !important; padding-bottom: 8px !important; margin-bottom: 10px !important; }
       .table-header { background: #334155 !important; }
       table td, table th { padding: 6px 8px !important; }
@@ -913,6 +1104,26 @@ export async function GET(request: Request, { params }: { params: { id: string }
       .header-border { border-bottom: 2px solid #0284c7 !important; }
       .table-header { background: #0f172a !important; color: #ffffff !important; }
     `;
+  } else if (template === 'NAVY_GOLD_PRESTIGE') {
+    templateCss = `
+      .report-card { border: 1.5px solid #0b132b; border-top: 4px solid #d97706; border-radius: 8px; }
+      .header-border { border-bottom: 2px solid #d97706 !important; }
+      .table-header { background: #0b132b !important; color: #fde68a !important; }
+    `;
+  } else if (template === 'COMPACT_COLORFUL_A5') {
+    const secCol = settings.secondaryColor || '#06b6d4';
+    templateCss = `
+      .report-card { border: 1px solid ${primaryCol}50; border-radius: 8px; }
+      .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }
+      table td, table th { padding: 5px 7px !important; }
+    `;
+  } else if (isModernCuratedTemplate(template)) {
+    const secCol = settings.secondaryColor || '#06b6d4';
+    templateCss = `
+      .report-card { border: 1.5px solid ${primaryCol}40; border-radius: 12px; }
+      .header-border { border-bottom: 2px solid ${primaryCol} !important; }
+      .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }
+    `;
   }
 
   // Apply User Form Design System Overrides
@@ -948,15 +1159,25 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const safeLabSubtitle = escapeHtml(settings.labSubtitle);
   const safeAddress = escapeHtml(settings.address);
   const safePhone = escapeHtml(settings.phone);
-  const safeDocTitle = escapeHtml(settings.doctorTitle);
-  const safeDocName = escapeHtml(settings.doctorName);
-  const safeLicense = settings.labLicense && settings.labLicense !== 'MOH-IQ-2026-8842' ? escapeHtml(settings.labLicense) : '';
+  const resolvedSupervisors = resolveLabSupervisors(settings);
+  const safeSupervisors = resolvedSupervisors.map((s) => ({
+    name: escapeHtml(s.name),
+    title: escapeHtml(s.title),
+  }));
+  const safeDocTitle = resolvedSupervisors.length > 0 ? escapeHtml(resolvedSupervisors[0].title) : escapeHtml(settings.doctorTitle || '');
+  const safeDocName = resolvedSupervisors.length > 0 ? escapeHtml(resolvedSupervisors[0].name) : escapeHtml(settings.doctorName || '');
+  const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
   const safeFooter = escapeHtml(settings.reportFooter);
 
   const renderedPages = renderPrintBodyPages({
     sample,
-    store,
-    settings,
+    store: {
+      samples: priorResult.samples || [],
+      specialties: specialties || [],
+      testGroups: testGroups || [],
+    },
+    settings: { ...settings, topMarginMm: topMm, bottomMarginMm: bottomMm, leftMarginMm: leftMm, rightMarginMm: rightMm },
+    paperSize,
     sectionParam,
     cbcLayout: cbcLayoutParam,
     template,
@@ -989,13 +1210,14 @@ export async function GET(request: Request, { params }: { params: { id: string }
     patient,
     doctor,
     headerParams: {
-      settings,
+      settings: { ...settings, sampleNumber: sample.sampleNumber, topMarginMm: topMm, bottomMarginMm: bottomMm },
       safeLabName,
       safeLabSubtitle,
       safeAddress,
       safePhone,
       safeDocName,
       safeDocTitle,
+      supervisors: safeSupervisors,
       safeLicense,
       isPreprinted,
       showLabName,
@@ -1008,33 +1230,41 @@ export async function GET(request: Request, { params }: { params: { id: string }
       showDoctorInfo,
       qrEnabled,
       qrPosition,
+      showBarcode,
+      barcodePosition,
+      sampleNumber: sample.sampleNumber,
       template,
       headerStyle: activeHeaderStyle,
       primaryCol,
       verifyUrl,
+      paperSize,
     },
     patientBoxParams: {
       showPatientBox,
       safePatientName,
       safeDoctorName,
+      companyName,
       clinicalAge,
       gender: patient.gender,
       sampleNumber: sample.sampleNumber,
       primaryCol,
       createdAt: sample.createdAt,
-      settings,
+      settings: { ...settings, showBarcode, barcodePosition },
+      paperSize,
     },
   });
 
+
+  const effectiveTopMm = topMm;
+  const effectiveBottomMm = bottomMm;
+  const effectiveLeftMm = leftMm;
+  const effectiveRightMm = rightMm;
 
   const html = `<!DOCTYPE html>
 <html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8">
   <title>Medical Report #${sample.sampleNumber} - ${safePatientName}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Cairo:wght@400;600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Tajawal:wght@400;500;700;800;900&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     /* Offline Local Fonts (Tajawal & Cairo) with local() and /fonts/ fallback */
     @font-face {
@@ -1067,8 +1297,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
     }
 
     @page { 
-      size: A4 portrait; 
-      margin: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm; 
+      size: ${paperSize} portrait; 
+      margin: 0; 
     }
     * { 
       box-sizing: border-box; 
@@ -1098,12 +1328,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
       font-family: ${fontFamilyCss} !important;
     }
     .report-card {
-      max-width: 820px;
-      min-height: 297mm;
+      width: ${isA5 ? '148mm' : '210mm'};
+      max-width: 100%;
+      min-height: ${isA5 ? '208mm' : '296mm'};
       margin: 0 auto 24px auto;
-      padding: ${hasLetterheadBg || isPreprinted ? `${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm` : '24px'} !important;
+      padding: ${effectiveTopMm}mm ${effectiveRightMm}mm ${effectiveBottomMm}mm ${effectiveLeftMm}mm !important;
       position: relative;
-      background: #ffffff;
+      background: ${formBgColor};
       ${hasLetterheadBg ? `
         background-image: url('${escapeHtml(settings.customLetterheadUrl)}') !important;
         background-size: 100% 100% !important;
@@ -1112,7 +1343,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       ` : ''}
       box-shadow: ${showReportBorder && !hasLetterheadBg ? '0 4px 15px rgba(0,0,0,0.05)' : 'none'};
       border-radius: ${showReportBorder && !hasLetterheadBg ? '8px' : '0'};
-      overflow: hidden;
+      overflow: visible;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -1136,31 +1367,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       page-break-before: always;
       break-before: page;
     }
-    .watermark-layer {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      pointer-events: none;
-      z-index: 10;
-      overflow: hidden;
-      mix-blend-mode: multiply;
-    }
-    .watermark-inner {
-      transform: rotate(${watermarkAngle}deg);
-      font-size: ${watermarkSize}px;
-      font-weight: 900;
-      color: ${watermarkColor};
-      opacity: ${watermarkOpacity};
-      white-space: nowrap;
-      user-select: none;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
+    ${getReportWatermarkCss(settings, paperSize)}
     table, .header-border {
       position: relative;
       z-index: 1;
@@ -1185,9 +1392,17 @@ export async function GET(request: Request, { params }: { params: { id: string }
       box-shadow: 0 2px 8px rgba(2,132,199,0.3);
     }
     ${templateCss}
+    ${getA5CompactHeaderCss()}
+    .report-card.paper-a5 .cbc-a5-sheet > div {
+      margin-bottom: 4px !important;
+    }
+    .report-card.paper-a5 .cbc-a5-sheet table td,
+    .report-card.paper-a5 .cbc-a5-sheet table th {
+      padding: 2px 5px !important;
+    }
     @media print {
       @page {
-        size: A4 portrait;
+        size: ${paperSize} portrait;
         margin: 0;
       }
       * {
@@ -1204,20 +1419,24 @@ export async function GET(request: Request, { params }: { params: { id: string }
         color-adjust: exact !important; 
       }
       .report-card { 
-        border: none !important; 
+        ${showReportBorder && !hasLetterheadBg ? `border: 1.5px solid ${borderColor} !important; border-radius: 6px !important;` : 'border: none !important; border-radius: 0 !important;'}
         box-shadow: none !important; 
-        padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important; 
-        width: 100% !important; 
-        max-width: none !important; 
-        min-height: 295mm !important; max-height: 297mm !important;
-        height: 296mm !important;
+        padding: ${effectiveTopMm}mm ${effectiveRightMm}mm ${effectiveBottomMm}mm ${effectiveLeftMm}mm !important; 
+        width: ${isA5 ? '148mm' : '210mm'} !important; 
+        max-width: 100% !important; 
+        min-height: ${isA5 ? '208mm' : '296mm'} !important;
+        max-height: none !important;
+        height: auto !important;
         margin: 0 !important; 
-        border-radius: 0 !important; 
+        background-color: ${formBgColor} !important;
+        color: ${textColor} !important;
         display: flex !important;
         flex-direction: column !important;
         justify-content: space-between !important;
         box-sizing: border-box !important;
-        overflow: hidden !important; page-break-inside: avoid !important; break-inside: avoid !important;
+        overflow: visible !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
         page-break-after: always;
         break-after: page;
         -webkit-print-color-adjust: exact !important; 
@@ -1244,13 +1463,6 @@ export async function GET(request: Request, { params }: { params: { id: string }
         print-color-adjust: exact !important;
         color-adjust: exact !important;
       }
-      .modern-header-banner {
-        background: linear-gradient(135deg, ${primaryCol} 0%, #06b6d4 100%) !important;
-        color: #ffffff !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-        color-adjust: exact !important;
-      }
       .table-header {
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
@@ -1258,6 +1470,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
       }
       tr { page-break-inside: avoid; }
     }
+    ${isEmbedded && !isSingleMode ? `
+      body { padding-top: 12px !important; }
+      .print-btn-bar { display: none !important; }
+    ` : ''}
     ${isSingleMode ? `
       body { background: #ffffff !important; padding: 0 !important; }
       .report-card { border: none !important; box-shadow: none !important; margin: 0 auto !important; padding: 16px 20px !important; }
@@ -1266,9 +1482,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
   </style>
 </head>
 <body>
-  ${!isSingleMode ? `
+  ${!isSingleMode && !isEmbedded ? `
     <div class="print-btn-bar">
-      <button type="button" class="btn-print" id="btnPrintReport" onclick="window.print()">Print Report (A4)</button>
+      <button type="button" class="btn-print" id="btnPrintReport" onclick="window.print()">Print Report (${paperSize})</button>
     </div>
   ` : ''}
 

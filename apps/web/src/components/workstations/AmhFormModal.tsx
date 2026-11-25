@@ -187,99 +187,267 @@ export default function AmhFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div 
-        className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-auto max-h-[92vh]"
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 99999,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(15, 23, 42, 0.75)',
+        backdropFilter: 'blur(6px)',
+        padding: '16px',
+        overflowY: 'auto',
+      }}
+    >
+      <div
         dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'relative',
+          width: '100%',
+          maxWidth: '940px',
+          maxHeight: '92vh',
+          background: 'var(--bg-card, #ffffff)',
+          color: 'var(--text-main, #0f172a)',
+          borderRadius: '16px',
+          border: '1px solid var(--border-color, #e2e8f0)',
+          boxShadow: '0 25px 60px -12px rgba(15, 23, 42, 0.45)',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          fontFamily: 'inherit',
+        }}
       >
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-gradient-to-r from-teal-700 via-emerald-800 to-teal-900 text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center backdrop-blur-md">
-              <Activity className="w-5 h-5 text-emerald-300" />
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '16px 22px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.14)',
+            background: 'linear-gradient(135deg, #0f766e 0%, #065f46 55%, #134e4a 100%)',
+            color: '#ffffff',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '12px',
+                background: 'rgba(255, 255, 255, 0.14)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Activity size={20} color="#6ee7b7" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-white tracking-wide">
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#ffffff' }}>
                   فحص هرمون مخزون المبيض (AMH)
                 </h2>
-                <span className="text-[11px] font-semibold bg-emerald-400/20 text-emerald-200 px-2 py-0.5 rounded-full border border-emerald-400/30">
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    background: 'rgba(52, 211, 153, 0.2)',
+                    color: '#a7f3d0',
+                    padding: '2px 10px',
+                    borderRadius: '999px',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                  }}
+                >
                   VIDAS / Autoanalyzer Form
                 </span>
               </div>
-              <p className="text-xs text-emerald-100/80 font-medium">
+              <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'rgba(209, 250, 229, 0.85)', fontWeight: 500 }}>
                 Anti-Mullerian Hormone Assay with Age-Stratified Interpretation Table
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors text-white"
+            aria-label="إغلاق"
+            style={{
+              width: '34px',
+              height: '34px',
+              borderRadius: '8px',
+              background: 'rgba(255, 255, 255, 0.12)',
+              border: '1px solid rgba(255, 255, 255, 0.2)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#ffffff',
+              cursor: 'pointer',
+            }}
           >
-            <X className="w-4 h-4" />
+            <X size={16} />
           </button>
         </div>
 
         {/* Patient Bar */}
-        <div className="bg-slate-50 px-6 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1.5 font-bold text-slate-800">
-              <User className="w-3.5 h-3.5 text-teal-600" />
+        <div
+          style={{
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            padding: '10px 22px',
+            borderBottom: '1px solid var(--border-color, #e2e8f0)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            fontSize: '12px',
+            color: 'var(--text-muted, #475569)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--text-main, #1e293b)' }}>
+              <User size={14} color="#0d9488" />
               <span>المريضة: {patientName || 'غير محدد'}</span>
             </div>
-            <div className="flex items-center gap-1 bg-white px-2.5 py-1 rounded-md border border-slate-200">
-              <span className="text-slate-500">العمر:</span>
-              <span className="font-bold text-teal-700">{patientAge || '—'} سنة</span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                background: 'var(--bg-card, #ffffff)',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: '1px solid var(--border-color, #e2e8f0)',
+              }}
+            >
+              <span>العمر:</span>
+              <strong style={{ color: '#0f766e' }}>{patientAge || '—'} سنة</strong>
             </div>
             {matchedBracket && (
-              <div className="flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded-md font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  color: '#047857',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  fontWeight: 700,
+                }}
+              >
+                <CheckCircle2 size={14} color="#059669" />
                 <span>الشريحة العمرية المطابقة: {matchedBracket.ageRange} ({matchedBracket.refText} ng/mL)</span>
               </div>
             )}
           </div>
-          <div className="flex items-center gap-1 text-[11px] text-slate-400 font-mono">
-            <span>Specialized Endocrinology Station</span>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted, #94a3b8)', fontFamily: 'monospace' }}>
+            Specialized Endocrinology Station
           </div>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-800">
+        <div
+          style={{
+            padding: '20px 22px',
+            overflowY: 'auto',
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '18px',
+          }}
+        >
           {/* Quick Presets */}
           <div>
-            <label className="text-xs font-bold text-slate-500 mb-2 block">
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: 'var(--text-muted, #64748b)', marginBottom: '8px' }}>
               نماذج جاهزة سريعة (Quick Presets):
             </label>
-            <div className="flex flex-wrap gap-2">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               <button
                 type="button"
                 onClick={() => handlePreset('0.122', 'L', 'Diminished Ovarian Reserve (Low)')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors flex items-center gap-1.5"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  background: 'rgba(225, 29, 72, 0.08)',
+                  color: '#be123c',
+                  border: '1px solid rgba(225, 29, 72, 0.25)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
               >
-                <AlertCircle className="w-3 h-3 text-rose-500" />
-                مخزون منخفض L (0.122 ng/mL)
+                <AlertCircle size={13} color="#e11d48" />
+                <span>مخزون منخفض L (0.122 ng/mL)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handlePreset('2.50', '', 'Normal Ovarian Reserve')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors flex items-center gap-1.5"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  color: '#047857',
+                  border: '1px solid rgba(16, 185, 129, 0.28)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
               >
-                <Check className="w-3 h-3 text-emerald-500" />
-                مخزون طبيعي (2.50 ng/mL)
+                <Check size={13} color="#059669" />
+                <span>مخزون طبيعي (2.50 ng/mL)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handlePreset('8.45', 'H', 'Increased Ovarian Reserve (Risk of PCOS)')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-colors flex items-center gap-1.5"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  background: 'rgba(217, 119, 6, 0.1)',
+                  color: '#b45309',
+                  border: '1px solid rgba(217, 119, 6, 0.28)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
               >
-                <AlertCircle className="w-3 h-3 text-amber-500" />
-                مخزون مرتفع / تكيس H (8.45 ng/mL)
+                <AlertCircle size={13} color="#d97706" />
+                <span>مخزون مرتفع / تكيس H (8.45 ng/mL)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handlePreset('< 0.01', 'L', 'Very Low / Menopausal Range')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 transition-colors"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  background: 'var(--bg-card-subtle, #f1f5f9)',
+                  color: 'var(--text-main, #334155)',
+                  border: '1px solid var(--border-color, #cbd5e1)',
+                  cursor: 'pointer',
+                }}
               >
                 غير مقروء / منعدم (&lt; 0.01)
               </button>
@@ -287,61 +455,107 @@ export default function AmhFormModal({
           </div>
 
           {/* Form Inputs Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 bg-slate-50 p-4 rounded-xl border border-slate-200">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: '16px',
+              background: 'var(--bg-card-subtle, #f8fafc)',
+              padding: '16px',
+              borderRadius: '12px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+            }}
+          >
             {/* 1. Result Value */}
             <div>
-              <label className="text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
+              <label
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: 'var(--text-main, #334155)',
+                  marginBottom: '6px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
                 <span>نتيجة الفحص (Result Value):</span>
-                <span className="text-[10px] text-teal-600 font-mono">ng/mL</span>
+                <span style={{ fontSize: '11px', color: '#0d9488', fontFamily: 'monospace' }}>ng/mL</span>
               </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={resultValue}
-                  onChange={(e) => setResultValue(e.target.value)}
-                  placeholder="0.122"
-                  className="w-full h-11 px-3 text-base font-bold text-slate-900 bg-white border-2 border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none transition-colors text-left font-mono"
-                  dir="ltr"
-                />
-              </div>
+              <input
+                type="text"
+                value={resultValue}
+                onChange={(e) => setResultValue(e.target.value)}
+                placeholder="0.122"
+                dir="ltr"
+                style={{
+                  width: '100%',
+                  height: '42px',
+                  padding: '0 12px',
+                  fontSize: '15px',
+                  fontWeight: 800,
+                  color: 'var(--text-main, #0f172a)',
+                  background: 'var(--bg-input, #ffffff)',
+                  border: '2px solid var(--border-color, #cbd5e1)',
+                  borderRadius: '8px',
+                  textAlign: 'left',
+                  fontFamily: 'monospace',
+                  boxSizing: 'border-box',
+                }}
+              />
             </div>
 
             {/* 2. Flag Selector */}
             <div>
-              <label className="text-xs font-bold text-slate-700 mb-1.5 block">
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)', marginBottom: '6px' }}>
                 مؤشر النتيجة (Flag / Abnormal):
               </label>
-              <div className="flex gap-2 h-11">
+              <div style={{ display: 'flex', gap: '6px', height: '42px' }}>
                 <button
                   type="button"
                   onClick={() => setManualFlag('L')}
-                  className={`flex-1 rounded-lg text-xs font-black transition-all border ${
-                    manualFlag === 'L'
-                      ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                  }`}
+                  style={{
+                    flex: 1,
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    border: manualFlag === 'L' ? '1px solid #e11d48' : '1px solid var(--border-color, #cbd5e1)',
+                    background: manualFlag === 'L' ? '#e11d48' : 'var(--bg-input, #ffffff)',
+                    color: manualFlag === 'L' ? '#ffffff' : 'var(--text-muted, #475569)',
+                  }}
                 >
                   L (Low)
                 </button>
                 <button
                   type="button"
                   onClick={() => setManualFlag('')}
-                  className={`flex-1 rounded-lg text-xs font-black transition-all border ${
-                    manualFlag === ''
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                  }`}
+                  style={{
+                    flex: 1,
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    border: manualFlag === '' ? '1px solid #059669' : '1px solid var(--border-color, #cbd5e1)',
+                    background: manualFlag === '' ? '#059669' : 'var(--bg-input, #ffffff)',
+                    color: manualFlag === '' ? '#ffffff' : 'var(--text-muted, #475569)',
+                  }}
                 >
                   Normal
                 </button>
                 <button
                   type="button"
                   onClick={() => setManualFlag('H')}
-                  className={`flex-1 rounded-lg text-xs font-black transition-all border ${
-                    manualFlag === 'H'
-                      ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                  }`}
+                  style={{
+                    flex: 1,
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    border: manualFlag === 'H' ? '1px solid #d97706' : '1px solid var(--border-color, #cbd5e1)',
+                    background: manualFlag === 'H' ? '#d97706' : 'var(--bg-input, #ffffff)',
+                    color: manualFlag === 'H' ? '#ffffff' : 'var(--text-muted, #475569)',
+                  }}
                 >
                   H (High)
                 </button>
@@ -350,14 +564,25 @@ export default function AmhFormModal({
 
             {/* 3. Analyzer / Method */}
             <div>
-              <label className="text-xs font-bold text-slate-700 mb-1.5 block">
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)', marginBottom: '6px' }}>
                 جهاز / تقنية التحليل (Method):
               </label>
               <select
                 value={analyzer}
                 onChange={(e) => setAnalyzer(e.target.value)}
-                className="w-full h-11 px-3 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none transition-colors"
                 dir="ltr"
+                style={{
+                  width: '100%',
+                  height: '42px',
+                  padding: '0 10px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-main, #1e293b)',
+                  background: 'var(--bg-input, #ffffff)',
+                  border: '1px solid var(--border-color, #cbd5e1)',
+                  borderRadius: '8px',
+                  boxSizing: 'border-box',
+                }}
               >
                 {AMH_ANALYZER_PRESETS.map((p) => (
                   <option key={p} value={p}>{p}</option>
@@ -367,16 +592,33 @@ export default function AmhFormModal({
           </div>
 
           {/* Clinical Interpretation & Notes */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: '14px',
+            }}
+          >
             <div>
-              <label className="text-xs font-bold text-slate-700 mb-1.5 block">
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)', marginBottom: '6px' }}>
                 التفسير السريري لمخزون المبيض (Clinical Interpretation):
               </label>
               <select
                 value={interpretation}
                 onChange={(e) => setInterpretation(e.target.value)}
-                className="w-full h-10 px-3 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none transition-colors"
                 dir="ltr"
+                style={{
+                  width: '100%',
+                  height: '38px',
+                  padding: '0 10px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-main, #1e293b)',
+                  background: 'var(--bg-input, #ffffff)',
+                  border: '1px solid var(--border-color, #cbd5e1)',
+                  borderRadius: '8px',
+                  boxSizing: 'border-box',
+                }}
               >
                 {AMH_INTERPRETATION_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>{opt}</option>
@@ -385,7 +627,7 @@ export default function AmhFormModal({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-slate-700 mb-1.5 block">
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)', marginBottom: '6px' }}>
                 ملاحظة إضافية للتقرير الطبي (Notes / Correlation):
               </label>
               <input
@@ -393,69 +635,166 @@ export default function AmhFormModal({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Optional clinician notes..."
-                className="w-full h-10 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none transition-colors"
                 dir="ltr"
+                style={{
+                  width: '100%',
+                  height: '38px',
+                  padding: '0 10px',
+                  fontSize: '12.5px',
+                  fontWeight: 500,
+                  color: 'var(--text-main, #1e293b)',
+                  background: 'var(--bg-input, #ffffff)',
+                  border: '1px solid var(--border-color, #cbd5e1)',
+                  borderRadius: '8px',
+                  boxSizing: 'border-box',
+                }}
               />
             </div>
           </div>
 
           {/* Live Preview of the Official Interpretation Table */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm">
-            <div className="bg-slate-100 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
-                <Eye className="w-3.5 h-3.5 text-teal-600" />
+          <div
+            style={{
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderRadius: '12px',
+              overflow: 'hidden',
+              background: 'var(--bg-card, #ffffff)',
+            }}
+          >
+            <div
+              style={{
+                background: 'var(--bg-card-subtle, #f1f5f9)',
+                padding: '10px 16px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)' }}>
+                <Eye size={14} color="#0d9488" />
                 <span>المعاينة الحية لتقرير الطباعة الرسمي (Official Print Layout Preview):</span>
               </div>
-              <span className="text-[11px] font-mono text-slate-500">
+              <span style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-muted, #64748b)' }}>
                 Format: VIDAS Autoanalyzer
               </span>
             </div>
 
-            <div className="p-6 bg-slate-50/50 flex flex-col items-center">
-              {/* Report Header simulation */}
-              <div className="w-full max-w-lg bg-white border border-slate-300 rounded-lg p-5 shadow-sm text-center font-sans">
-                <h3 className="text-base font-extrabold text-teal-900 underline underline-offset-4 mb-3 tracking-wide" dir="ltr">
+            <div
+              style={{
+                padding: '20px',
+                background: 'var(--bg-card-subtle, #f8fafc)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+              }}
+            >
+              {/* Report Header simulation (Always white paper simulation) */}
+              <div
+                style={{
+                  width: '100%',
+                  maxWidth: '520px',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '20px',
+                  textAlign: 'center',
+                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
+                }}
+              >
+                <h3
+                  dir="ltr"
+                  style={{
+                    margin: '0 0 12px 0',
+                    fontSize: '15px',
+                    fontWeight: 800,
+                    color: '#134e4a',
+                    textDecoration: 'underline',
+                    textUnderlineOffset: '4px',
+                  }}
+                >
                   Anti-Mullerian Hormone by {analyzer}
                 </h3>
 
                 {/* Result Display */}
-                <div className="text-base font-bold text-slate-900 mb-4 flex items-center justify-center gap-2" dir="ltr">
+                <div
+                  dir="ltr"
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 700,
+                    color: '#0f172a',
+                    marginBottom: '16px',
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'center',
+                    gap: '8px',
+                  }}
+                >
                   <span>Result:</span>
-                  <span className={`text-xl font-black ${manualFlag === 'L' || manualFlag === 'H' ? 'text-rose-600' : 'text-slate-900'}`}>
+                  <span
+                    style={{
+                      fontSize: '20px',
+                      fontWeight: 900,
+                      color: manualFlag === 'L' || manualFlag === 'H' ? '#e11d48' : '#0f172a',
+                    }}
+                  >
                     {manualFlag ? `${manualFlag} ` : ''}{resultValue || '—'}
                   </span>
-                  <span className="text-sm font-bold text-slate-600">{unit}</span>
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#475569' }}>{unit}</span>
                 </div>
 
                 {/* Interpretation Table Container */}
-                <div className="border border-slate-300 rounded overflow-hidden text-left" dir="ltr">
-                  <div className="bg-slate-200/80 font-bold text-xs py-1.5 px-4 text-center text-slate-800 border-b border-slate-300 tracking-wider uppercase">
+                <div dir="ltr" style={{ border: '1px solid #cbd5e1', borderRadius: '6px', overflow: 'hidden', textAlign: 'left' }}>
+                  <div
+                    style={{
+                      background: '#e2e8f0',
+                      fontWeight: 800,
+                      fontSize: '11.5px',
+                      padding: '6px 14px',
+                      textAlign: 'center',
+                      color: '#1e293b',
+                      borderBottom: '1px solid #cbd5e1',
+                      letterSpacing: '0.5px',
+                      textTransform: 'uppercase',
+                    }}
+                  >
                     Interpretation
                   </div>
-                  <table className="w-full text-xs border-collapse">
+                  <table style={{ width: '100%', fontSize: '12px', borderCollapse: 'collapse' }}>
                     <tbody>
                       {AMH_AGE_INTERPRETATIONS.map((row, idx) => {
                         const isMatch = matchedBracket?.ageRange === row.ageRange;
                         return (
                           <tr
                             key={row.ageRange}
-                            className={`${
-                              isMatch
-                                ? 'bg-teal-50 font-extrabold text-teal-900'
-                                : idx % 2 === 0
-                                ? 'bg-white'
-                                : 'bg-slate-50/50'
-                            } border-b border-slate-200/80 last:border-b-0`}
+                            style={{
+                              background: isMatch ? '#f0fdfa' : idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                              fontWeight: isMatch ? 800 : 600,
+                              color: isMatch ? '#134e4a' : '#334155',
+                              borderBottom: idx === AMH_AGE_INTERPRETATIONS.length - 1 ? 'none' : '1px solid #e2e8f0',
+                            }}
                           >
-                            <td className="py-1.5 px-4 font-semibold text-slate-700 flex items-center justify-between">
+                            <td style={{ padding: '7px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                               <span>{row.ageRange}</span>
                               {isMatch && (
-                                <span className="text-[10px] bg-teal-600 text-white px-1.5 py-0.5 rounded font-mono font-normal">
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    background: '#0d9488',
+                                    color: '#ffffff',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    fontFamily: 'monospace',
+                                    fontWeight: 600,
+                                  }}
+                                >
                                   Patient
                                 </span>
                               )}
                             </td>
-                            <td className="py-1.5 px-4 text-right font-bold text-slate-900 font-mono">
+                            <td style={{ padding: '7px 14px', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace' }}>
                               {row.refText}
                             </td>
                           </tr>
@@ -464,37 +803,62 @@ export default function AmhFormModal({
                     </tbody>
                   </table>
                 </div>
-
-                {notes && (
-                  <div className="mt-3 text-[11px] text-slate-500 italic text-left" dir="ltr">
-                    Note: {notes}
-                  </div>
-                )}
               </div>
             </div>
           </div>
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+        <div
+          style={{
+            padding: '14px 22px',
+            borderTop: '1px solid var(--border-color, #e2e8f0)',
+            background: 'var(--bg-card-subtle, #f8fafc)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexShrink: 0,
+          }}
+        >
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors"
+            style={{
+              padding: '8px 16px',
+              borderRadius: '10px',
+              fontSize: '12px',
+              fontWeight: 700,
+              color: 'var(--text-main, #475569)',
+              background: 'var(--bg-card, #ffffff)',
+              border: '1px solid var(--border-color, #cbd5e1)',
+              cursor: 'pointer',
+            }}
           >
             إلغاء التعديل
           </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleApply}
-              className="px-6 py-2.5 rounded-xl text-xs font-bold bg-teal-700 hover:bg-teal-800 text-white shadow-md hover:shadow-lg transition-all flex items-center gap-2"
-            >
-              <Check className="w-4 h-4" />
-              <span>حفظ وتثبيت نتيجة AMH في التقرير</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleApply}
+            style={{
+              padding: '9px 20px',
+              borderRadius: '10px',
+              fontSize: '12.5px',
+              fontWeight: 800,
+              background: '#0f766e',
+              color: '#ffffff',
+              border: 'none',
+              boxShadow: '0 2px 8px rgba(15, 118, 110, 0.28)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+            }}
+          >
+            <Check size={16} />
+            <span>حفظ وتثبيت نتيجة AMH في التقرير</span>
+          </button>
         </div>
       </div>
     </div>

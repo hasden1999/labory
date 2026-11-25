@@ -68,9 +68,12 @@ apps/web/data/*.bak
 
 # Patient health information (PHI) — local runtime data, never tracked
 apps/web/data/lab_store*.json
+apps/web/data/lab_store*.ndjson
 apps/web/data/clinical_templates.json
 apps/desktop/engine/data/lab_store*.json
+apps/desktop/engine/data/lab_store*.ndjson
 apps/desktop/engine/standalone/apps/web/data/lab_store*.json
+apps/desktop/engine/standalone/apps/web/data/lab_store*.ndjson
 apps/desktop/engine/standalone/apps/web/data/clinical_templates.json
 apps/desktop/engine/standalone/apps/web/data/backups/
 apps/desktop/engine/standalone/data/lab_store*.json
@@ -95,3 +98,20 @@ PROJECT_CONTEXT.md
 # Legacy Windows 7 Engine & Dist (Backed up safely to D:\lab_snapshots)
 apps/desktop/engine-legacy/
 apps/desktop/dist-legacy/
+
+# Security, Secrets, Encrypted Backups & Runtime State (Phase 0 Hardening)
+**/secrets/
+*.key
+*.labbak
+**/whatsapp_auth/
+apps/web/data/network_server_id.txt
+
+# Generated Desktop Engine, Code Health & UI Test Artifacts
+apps/desktop/engine/
+.desloppify/
+tests/ui-e2e/artifacts/
+
+# SQLite Backup Lock Files
+*.bak-shm
+*.bak-wal
+

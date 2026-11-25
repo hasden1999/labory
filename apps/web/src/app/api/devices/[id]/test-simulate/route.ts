@@ -1,5 +1,13 @@
 import { NextResponse } from 'next/server';
-import { findDevice, processDeviceIngest, getStore } from '../../../../../lib/serverStore';
+import {
+  findDeviceSql,
+  isSqlitePrimaryEnabled,
+  listSamplesSql,
+  lookupSampleByIdOrNumber,
+  processDeviceIngestSql,
+} from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 import { generateAnalyzerSimulation, ClinicalProfileKey } from '../../../../../lib/deviceEngine';
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
@@ -14,20 +22,25 @@ export async function POST(request: Request, { params }: { params: { id: string 
       );
     }
 
-    const device = findDevice(params.id);
+    const device = await findDeviceSql(params.id);
     if (!device) {
       return NextResponse.json({ message: 'الجهاز غير موجود في النظام' }, { status: 404 });
     }
 
     const body = await request.json().catch(() => ({}));
-    const store = getStore();
 
-    // Default sample number to first sample or 1001
-    const targetSampleNumber = body.sampleNumber 
-      ? Number(body.sampleNumber) 
-      : (store.samples[0]?.sampleNumber || 1001);
+    // Default sample number to latest sample or 1001
+    let targetSampleNumber = body.sampleNumber ? Number(body.sampleNumber) : 0;
+    if (!targetSampleNumber) {
+      const latest = await listSamplesSql({ limit: 1, page: 1, includeDeltaCheck: false });
+      targetSampleNumber = latest.samples?.[0]?.sampleNumber || 1001;
+    }
 
-    const targetPatientName = body.patientName?.trim() || store.samples.find(s => s.sampleNumber === targetSampleNumber)?.patient?.name || 'عينة فحص تجريبية';
+    const matchedSample = body.patientName?.trim()
+      ? null
+      : await lookupSampleByIdOrNumber(String(targetSampleNumber));
+    const targetPatientName =
+      body.patientName?.trim() || matchedSample?.patient?.name || 'عينة فحص تجريبية';
     const profileKey = (body.profileKey || 'NORMAL_ADULT') as ClinicalProfileKey;
 
     // 1. Generate quasi-realistic protocol transmission frames & payload
@@ -38,7 +51,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
         model: device.model,
         category: device.category,
         protocol: device.protocol,
-        mappings: device.mappings?.map(m => ({
+        mappings: device.mappings?.map((m: any) => ({
           deviceTestCode: m.deviceTestCode,
           deviceTestName: m.deviceTestName,
           unit: m.unit,
@@ -51,23 +64,31 @@ export async function POST(request: Request, { params }: { params: { id: string 
     });
 
     // 2. Ingest payload into LIS store & match sample
-    const ingestSummary = processDeviceIngest({
-      deviceIdOrKey: device.id,
-      rawPayload: simulation.rawMessage,
-      protocol: simulation.protocol,
-      overrideSampleNumber: targetSampleNumber,
-      overridePatientName: targetPatientName,
-    });
+    const ingestSummary = await withAuditActor(request, () =>
+      processDeviceIngestSql({
+        deviceId: device.id,
+        rawPayload: simulation.rawMessage,
+        protocol: simulation.protocol,
+      })
+    );
 
     if (!ingestSummary.success) {
       return NextResponse.json(
         {
           success: false,
-          message: (ingestSummary as any).message || 'فشلت مطابقة نتيجة المحاكاة مع أي عينة.',
+          message:
+            (ingestSummary as any).message ||
+            (ingestSummary as any).error ||
+            'فشلت مطابقة نتيجة المحاكاة مع أي عينة.',
           summary: ingestSummary,
         },
         { status: 422 }
       );
+    }
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('RESULT', 'UPDATE', String(targetSampleNumber));
+      broadcastEvent('SAMPLE', 'UPDATE', String(targetSampleNumber));
     }
 
     return NextResponse.json({

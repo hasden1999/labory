@@ -1,34 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getStore, clampMargin } from '../../../../../lib/serverStore';
-import { renderPrintHeader, renderPatientMetaBox, renderEmblemSvg, generateQrSvg, escapeHtml, toEnglishDigits, formatEnglishDate, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP } from '../../../samples/[id]/print/PrintHeader';
+import { getSettingsSql } from '../../../../../lib/repos';
+import { renderPrintHeader, renderPatientMetaBox, generateQrSvg, generateBarcodePatternSvg, escapeHtml, getA5CompactHeaderCss, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from '../../../samples/[id]/print/PrintHeader';
+import { resolveLabSupervisors } from '../../../../../lib/supervisors';
+import { buildReportQrPayload } from '../../../../../lib/barcodeQr';
 
 export const dynamic = 'force-dynamic';
+
+function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
+  if (val === null || val === undefined) return defaultVal;
+  const num = typeof val === 'number' ? val : parseFloat(String(val));
+  if (isNaN(num) || !isFinite(num)) return defaultVal;
+  return Math.min(max, Math.max(min, num));
+}
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const templateParam = searchParams.get('template');
     const headerStyleParam = searchParams.get('headerStyle');
+    const paperSizeParam = searchParams.get('paperSize')?.toUpperCase();
     const modeParam = searchParams.get('mode') || searchParams.get('type') || 'blank';
     const isSampleMode = modeParam === 'sample';
+    const isEmbedded = searchParams.get('embed') === '1' || searchParams.get('preview') === '1';
     const showRuledLines = searchParams.get('lines') !== '0' && searchParams.get('unlined') !== '1';
 
-    const store = getStore();
-    const settings = store.settings || ({} as any);
+    const settings = (await getSettingsSql()) || ({} as any);
+    const paperSize: 'A4' | 'A5' = (paperSizeParam === 'A5' || paperSizeParam === 'A4')
+      ? paperSizeParam
+      : (settings.paperSize === 'A5' ? 'A5' : 'A4');
+    const isA5 = paperSize === 'A5';
     const activeHeaderStyle = headerStyleParam || settings.headerStyle;
-    const effectiveTemplate = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || settings.reportTemplate || 'ROYAL_CLASSIC';
+    const rawBlankTemplate = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || settings.reportTemplate || 'CLASSIC';
+    const remappedBlankStyle = TEMPLATE_TO_HEADER_STYLE_MAP[rawBlankTemplate];
+    const effectiveTemplate = templateParam
+      ? (remappedBlankStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle] ? HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle] : rawBlankTemplate)
+      : (activeHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle]) || (remappedBlankStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle]) || rawBlankTemplate;
 
     const safeLabName = escapeHtml(settings.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
     const safeLabSubtitle = escapeHtml(settings.labSubtitle || 'فحوصات مرضية وسريرية متطورة - جودة تشخيصية معتمدة');
     const safeAddress = escapeHtml(settings.address || 'شارع الأطباء - مقابل المجمع الطبي');
     const safePhone = escapeHtml(settings.phone || '07701234567');
-    const safeDocName = escapeHtml(settings.doctorName || 'د. أحمد الرضا');
-    const safeDocTitle = escapeHtml(settings.doctorTitle || 'استشاري التحليلات المرضية والمناعة');
-    const safeLicense = escapeHtml(settings.doctorLicense || settings.labLicense || 'MOH-IQ-2026-8842');
+    const resolvedSupervisors = resolveLabSupervisors(settings);
+    const safeSupervisors = resolvedSupervisors.map((s) => ({
+      name: escapeHtml(s.name),
+      title: escapeHtml(s.title),
+    }));
+    const hasConfiguredSupervisors = resolvedSupervisors.length > 0;
+    const safeDocName = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].name) : escapeHtml(settings.doctorName || '');
+    const safeDocTitle = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].title) : escapeHtml(settings.doctorTitle || '');
+    const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
     const safeFooter = escapeHtml(settings.reportFooter || 'This report has been electronically verified and clinically validated.');
 
-    const topMm = clampMargin(settings.topMarginMm, 0, 50, 15);
-    const bottomMm = clampMargin(settings.bottomMarginMm, 0, 50, 15);
+    const hasLetterheadBg = Boolean(
+      settings.useLetterheadBackground &&
+      settings.customLetterheadUrl
+    );
+
+    const isPreprinted = Boolean(
+      !hasLetterheadBg && (
+        settings.headerMode === 'PREPRINTED' ||
+        (!settings.headerMode && settings.letterheadMode === 'PREPRINTED') ||
+        effectiveTemplate === 'PREPRINTED_STATIONERY'
+      )
+    );
+
+    const defaultTop = (isPreprinted || hasLetterheadBg) ? 35 : 15;
+    const defaultBottom = (isPreprinted || hasLetterheadBg) ? 25 : 15;
+    const topMm = clampMargin(settings.topMarginMm, 0, 100, defaultTop);
+    const bottomMm = clampMargin(settings.bottomMarginMm, 0, 100, defaultBottom);
     const leftMm = clampMargin(settings.leftMarginMm, 0, 50, 12);
     const rightMm = clampMargin(settings.rightMarginMm, 0, 50, 12);
 
@@ -50,18 +89,43 @@ export async function GET(request: NextRequest) {
     const labNameColor = settings.labNameColor || primaryCol;
     const labNameAlignment = settings.labNameAlignment || 'RIGHT';
     const labNameStyle = settings.labNameStyle || 'DEFAULT';
+    const showBarcode = settings.showBarcode !== false;
+    const barcodePosition = String(settings.barcodePosition || 'HEADER').toUpperCase();
+    const blankSampleNumber = isSampleMode ? '10024' : 'LAB-2026-001';
 
-    const hasLetterheadBg = Boolean(
-      settings.useLetterheadBackground &&
-      settings.customLetterheadUrl &&
-      settings.letterheadMode === 'DIGITAL_BACKGROUND'
-    );
-
-    const isPreprinted = Boolean(
-      settings.headerMode === 'PREPRINTED' ||
-      settings.letterheadMode === 'PREPRINTED' ||
-      effectiveTemplate === 'PREPRINTED_STATIONERY'
-    );
+    const fontSize = settings.fontSize || 'MEDIUM';
+    const testNameFontSize = Number(settings.testNameFontSize) || (fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12);
+    const resultValueFontSize = Number(settings.resultValueFontSize) || (fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12);
+    const unitFontSize = Number(settings.unitFontSize) || (fontSize === 'SMALL' ? 9.5 : fontSize === 'LARGE' ? 12 : 11);
+    const refRangeFontSize = Number(settings.refRangeFontSize) || (fontSize === 'SMALL' ? 9.5 : fontSize === 'LARGE' ? 12 : 11);
+    const testNameFontWeight = settings.testNameFontWeight || 'bold';
+    const resultValueFontWeight = settings.resultValueFontWeight || 'normal';
+    const rawTableColumns = (settings.tableColumns && Array.isArray(settings.tableColumns) && settings.tableColumns.length > 0)
+      ? settings.tableColumns
+      : [
+          { id: 'testName', label: 'INVESTIGATION', visible: true, align: 'left' },
+          { id: 'result', label: 'RESULT', visible: true, align: 'left' },
+          { id: 'unit', label: 'UNIT', visible: true, align: 'left' },
+          { id: 'refRange', label: 'REFERENCE RANGE', visible: true, align: 'left' },
+          { id: 'notes', label: 'NOTES', visible: false, align: 'left' },
+        ];
+    const visibleColumns = rawTableColumns
+      .filter((c: any) => c.visible !== false)
+      .map((c: any) => ({
+        ...c,
+        label: String(c.label || '')
+          .replace(/\s*\([^)]*[\u0600-\u06FF][^)]*\)/g, '')
+          .trim() || String(c.id || '').toUpperCase(),
+      }));
+    const tableRowBorders = settings.tableRowBorders !== false;
+    const tableZebraStriping = settings.tableZebraStriping === true || (settings as any).tableStyle === 'zebra';
+    const tableRowSpacing = settings.tableRowSpacing || ((settings as any).tableStyle === 'compact' ? 'COMPACT' : 'COMFORTABLE');
+    let customCellPadding = isA5 ? '4px 6px' : (fontSize === 'SMALL' ? '5px 8px' : fontSize === 'LARGE' ? '9px 12px' : '7px 10px');
+    if (!isA5 && tableRowSpacing === 'COMPACT') {
+      customCellPadding = '4px 8px';
+    } else if (!isA5 && tableRowSpacing === 'RELAXED') {
+      customCellPadding = '11px 14px';
+    }
 
     const fontFamily = settings.fontFamily || 'Tajawal';
     let fontFamilyCss = "'Tajawal', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
@@ -76,58 +140,37 @@ export async function GET(request: NextRequest) {
     const rawBase = settings.serverBaseUrl?.trim();
     const baseDomain = rawBase || `http://127.0.0.1:8080`;
     const cleanBase = baseDomain.replace(/\/+$/, '');
-    const verifyUrl = `${cleanBase}/verify/blank-sample`;
-    const qrSvg = generateQrSvg(verifyUrl, 56);
+    const verifyUrl = buildReportQrPayload({
+      mode: settings.qrCodeMode,
+      settings,
+      baseUrl: cleanBase,
+      isBlank: !isSampleMode,
+      sample: isSampleMode ? { id: 'sample-10024', sampleNumber: '10024', createdAt: new Date().toISOString() } : undefined,
+      patient: isSampleMode ? { name: 'Ahmed Ali', age: 34, gender: 'MALE' } : undefined,
+      tests: isSampleMode
+        ? [
+            { test: { code: 'FBS', name: 'Fasting Blood Glucose', unit: 'mg/dL' }, resultValue: '96', isAbnormal: false },
+            { test: { code: 'HbA1c', name: 'HbA1c', unit: '%' }, resultValue: '6.8', isAbnormal: true },
+          ]
+        : [],
+    });
+    const qrSvg = generateQrSvg(verifyUrl, 56, primaryCol);
     const qrEnabled = settings.enableQrCode ?? true;
     const qrPosition = settings.qrCodePosition || 'HEADER';
 
-    // Watermark configuration
-    const enableWatermark = settings.enableWatermark === true || settings.watermarkEnabled === true;
-    const watermarkImage = settings.watermarkImage || '';
-    const watermarkType = settings.watermarkType || (watermarkImage ? 'IMAGE' : 'TEXT');
-    const watermarkText = settings.watermarkText || settings.labName || 'CONFIDENTIAL';
-    const watermarkAngle = settings.watermarkAngle ?? -30;
-    const watermarkSize = settings.watermarkSize ?? 55;
-    const watermarkColor = settings.watermarkColor || '#94a3b8';
-    const watermarkOpacity = settings.watermarkOpacity ?? 0.06;
-
-    const renderWatermark = () => {
-      if (enableWatermark && watermarkImage && watermarkType !== 'TEXT') {
-        return `
-          <div class="watermark-layer" aria-hidden="true">
-            <img
-              class="watermark-image"
-              src="${escapeHtml(watermarkImage)}"
-              alt=""
-              style="width: ${Math.round(watermarkSize * 4.8)}px; max-width: 75%; max-height: 75%; object-fit: contain; transform: rotate(${watermarkAngle}deg); opacity: ${watermarkOpacity}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;"
-            />
-          </div>
-        `;
-      }
-      if (settings.labEmblem && settings.labEmblem !== 'none' && !watermarkText && (settings.emblemPlacement === 'watermark' || settings.emblemPlacement === 'both' || !settings.emblemPlacement)) {
-        return `
-          <div class="watermark-layer" aria-hidden="true" style="opacity: 0.035; transform: translate(-50%, -50%) rotate(-25deg); position: absolute; top: 50%; left: 50%; pointer-events: none; z-index: 1;">
-            ${renderEmblemSvg(settings.labEmblem, '#0f172a', 360)}
-          </div>
-        `;
-      }
-      if (!enableWatermark) return '';
-      return `
-        <div class="watermark-layer" aria-hidden="true">
-          <div class="watermark-inner">${escapeHtml(watermarkText)}</div>
-        </div>
-      `;
-    };
+    // Unified watermark configuration (shared with preview and sample print)
+    const renderWatermark = () => renderReportWatermarkLayer(settings, paperSize);
 
     // Header HTML rendered using the lab's adopted template
     const headerHtml = renderPrintHeader({
-      settings: { ...settings, headerStyle: activeHeaderStyle || settings.headerStyle },
+      settings: { ...settings, headerStyle: activeHeaderStyle || settings.headerStyle, sampleNumber: blankSampleNumber },
       safeLabName,
       safeLabSubtitle,
       safeAddress,
       safePhone,
       safeDocName,
       safeDocTitle,
+      supervisors: safeSupervisors,
       safeLicense,
       isPreprinted: isPreprinted || hasLetterheadBg,
       showLabName,
@@ -138,12 +181,16 @@ export async function GET(request: NextRequest) {
       showLabSubtitle,
       showContactInfo,
       showDoctorInfo,
-      qrEnabled: qrEnabled && !isPreprinted,
+      qrEnabled,
       qrPosition,
+      showBarcode,
+      barcodePosition,
+      sampleNumber: blankSampleNumber,
       template: effectiveTemplate,
       headerStyle: activeHeaderStyle,
       primaryCol,
       verifyUrl,
+      paperSize,
     });
 
     // Patient Demographics Box rendered with the adopted template and patientLayout
@@ -151,16 +198,17 @@ export async function GET(request: NextRequest) {
       showPatientBox,
       safePatientName: isSampleMode
         ? 'أحمد علي حسن (Ahmed Ali)'
-        : '<span style="display:inline-block; min-width:180px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+        : '<span style="display:inline-block; width:100%; max-width:155px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
       safeDoctorName: isSampleMode
         ? 'د. فراس النعيمي (استشاري باطنية)'
-        : '<span style="display:inline-block; min-width:160px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
-      clinicalAge: isSampleMode ? '34 Years' : '<span style="display:inline-block; min-width:60px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+        : '<span style="display:inline-block; width:100%; max-width:135px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+      clinicalAge: isSampleMode ? '34 Years' : '<span style="display:inline-block; width:48px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
       gender: isSampleMode ? 'MALE' : '[ &nbsp; ] M &nbsp; [ &nbsp; ] F',
-      sampleNumber: isSampleMode ? '10024' : '_______',
+      sampleNumber: blankSampleNumber,
       primaryCol,
       createdAt: isSampleMode ? new Date().toISOString() : '____-__-__',
-      settings,
+      settings: { ...settings, showBarcode, barcodePosition },
+      paperSize,
     });
 
     // Template-specific CSS
@@ -284,9 +332,29 @@ export async function GET(request: NextRequest) {
       `;
     } else if (effectiveTemplate === 'COMPACT_MICRO_STRIP') {
       templateCss = `
-        .report-card { border: 1px solid #94a3b8; padding: 12px !important; font-size: 11px !important; }
+        .report-card { border: 1px solid #94a3b8; font-size: 11px !important; }
         .header-border { border-bottom: 2px solid #475569 !important; }
         .table-header { background: #334155 !important; color: #ffffff !important; }
+      `;
+    } else if (effectiveTemplate === 'NAVY_GOLD_PRESTIGE') {
+      templateCss = `
+        .report-card { border: 1.5px solid #0b132b; border-top: 4px solid #d97706; border-radius: 8px; }
+        .header-border { border-bottom: 2px solid #d97706 !important; }
+        .table-header { background: #0b132b !important; color: #fde68a !important; }
+      `;
+    } else if (effectiveTemplate === 'COMPACT_COLORFUL_A5') {
+      const secCol = settings.secondaryColor || '#06b6d4';
+      templateCss = `
+        .report-card { border: 1px solid ${primaryCol}50; border-radius: 8px; }
+        .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }
+        table td, table th { padding: 5px 7px !important; }
+      `;
+    } else if (isModernCuratedTemplate(effectiveTemplate)) {
+      const secCol = settings.secondaryColor || '#06b6d4';
+      templateCss = `
+        .report-card { border: 1.5px solid ${primaryCol}40; border-radius: 12px; }
+        .header-border { border-bottom: 2px solid ${primaryCol} !important; }
+        .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }
       `;
     }
 
@@ -312,124 +380,163 @@ export async function GET(request: NextRequest) {
     `;
 
     // Table Investigation Area
+    const effTestNameSz = isA5 ? Math.max(9.5, Math.round(testNameFontSize * 0.85)) : testNameFontSize;
+    const effResultSz = isA5 ? Math.max(9.5, Math.round(resultValueFontSize * 0.85)) : resultValueFontSize;
+    const effUnitSz = isA5 ? Math.max(8.5, Math.round(unitFontSize * 0.85)) : unitFontSize;
+    const effRefSz = isA5 ? Math.max(8.5, Math.round(refRangeFontSize * 0.85)) : refRangeFontSize;
+    const thHtml = visibleColumns
+      .map((col: any) => `<th style="text-align: ${col.align || 'left'}; padding: ${customCellPadding}; font-weight: 800; font-size: ${isA5 ? '9.5px' : '11px'};">${escapeHtml(col.label)}</th>`)
+      .join('');
+
     let tableContentHtml = '';
     if (isSampleMode) {
       const sampleTests = [
-        { name: 'Fasting Blood Glucose (FBG)', result: '94.0', unit: 'mg / dL', ref: '70.0 - 110.0', status: 'Normal' },
-        { name: 'Blood Urea', result: '28.5', unit: 'mg / dL', ref: '15.0 - 45.0', status: 'Normal' },
-        { name: 'Serum Creatinine', result: '0.85', unit: 'mg / dL', ref: '0.60 - 1.20', status: 'Normal' },
-        { name: 'Uric Acid', result: '5.2', unit: 'mg / dL', ref: '3.5 - 7.2', status: 'Normal' },
-        { name: 'Serum Cholesterol (Total)', result: '178.0', unit: 'mg / dL', ref: '130.0 - 200.0', status: 'Normal' },
-        { name: 'Triglycerides (TG)', result: '132.0', unit: 'mg / dL', ref: '40.0 - 160.0', status: 'Normal' },
-        { name: 'HDL Cholesterol', result: '48.0', unit: 'mg / dL', ref: '35.0 - 65.0', status: 'Normal' },
-        { name: 'LDL Cholesterol (Calculated)', result: '103.6', unit: 'mg / dL', ref: '70.0 - 130.0', status: 'Normal' },
-        { name: 'SGOT / AST', result: '22.0', unit: 'U / L', ref: '5.0 - 40.0', status: 'Normal' },
-        { name: 'SGPT / ALT', result: '24.0', unit: 'U / L', ref: '5.0 - 41.0', status: 'Normal' },
-        { name: 'Alkaline Phosphatase (ALP)', result: '78.0', unit: 'U / L', ref: '40.0 - 130.0', status: 'Normal' },
-        { name: 'Hemoglobin (Hb)', result: '14.6', unit: 'g / dL', ref: '13.0 - 17.5', status: 'Normal' },
+        { name: 'Fasting Blood Glucose (FBG)', result: '94.0', unit: 'mg / dL', ref: '70.0 - 110.0', notes: '' },
+        { name: 'Blood Urea', result: '28.5', unit: 'mg / dL', ref: '15.0 - 45.0', notes: '' },
+        { name: 'Serum Creatinine', result: '0.85', unit: 'mg / dL', ref: '0.60 - 1.20', notes: '' },
+        { name: 'Uric Acid', result: '5.2', unit: 'mg / dL', ref: '3.5 - 7.2', notes: '' },
+        { name: 'Serum Cholesterol (Total)', result: '178.0', unit: 'mg / dL', ref: '130.0 - 200.0', notes: '' },
+        { name: 'Triglycerides (TG)', result: '132.0', unit: 'mg / dL', ref: '40.0 - 160.0', notes: '' },
+        { name: 'HDL Cholesterol', result: '48.0', unit: 'mg / dL', ref: '35.0 - 65.0', notes: '' },
+        { name: 'LDL Cholesterol (Calculated)', result: '103.6', unit: 'mg / dL', ref: '70.0 - 130.0', notes: '' },
+        { name: 'SGOT / AST', result: '22.0', unit: 'U / L', ref: '5.0 - 40.0', notes: '' },
+        { name: 'SGPT / ALT', result: '24.0', unit: 'U / L', ref: '5.0 - 41.0', notes: '' },
+        { name: 'Alkaline Phosphatase (ALP)', result: '78.0', unit: 'U / L', ref: '40.0 - 130.0', notes: '' },
+        { name: 'Hemoglobin (Hb)', result: '14.6', unit: 'g / dL', ref: '13.0 - 17.5', notes: '' },
       ];
 
       tableContentHtml = `
-        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
+        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: 16px;" dir="ltr">
           <thead>
-            <tr class="table-header" style="height: 32px;">
-              <th style="width: 42%; text-align: left; padding: 6px 12px; font-weight: 800; font-size: 11px;">INVESTIGATION / TEST NAME</th>
-              <th style="width: 18%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">RESULT</th>
-              <th style="width: 16%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">UNIT</th>
-              <th style="width: 24%; text-align: center; padding: 6px 10px; font-weight: 800; font-size: 11px;">REFERENCE INTERVAL</th>
+            <tr class="table-header">
+              ${thHtml}
             </tr>
           </thead>
           <tbody>
-            ${sampleTests.map((test, idx) => `
-              <tr style="height: 28px; border-bottom: 1px solid #e2e8f0; background: ${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                <td style="font-weight: 700; color: #0f172a; padding: 5px 12px;">${test.name}</td>
-                <td style="text-align: center; font-weight: 800; color: #0284c7;">${test.result}</td>
-                <td style="text-align: center; color: #475569; font-size: 11px;">${test.unit}</td>
-                <td style="text-align: center; color: #475569; font-size: 11px;">${test.ref}</td>
-              </tr>
-            `).join('')}
+            ${sampleTests.map((test, idx) => {
+              const rowBg = tableZebraStriping && idx % 2 === 1 ? '#f8fafc' : 'transparent';
+              const rowBorder = tableRowBorders ? `border-bottom: 1px solid ${borderColor};` : '';
+              return `
+                <tr style="background: ${rowBg}; ${rowBorder}">
+                  ${visibleColumns.map((col: any) => {
+                    const align = col.align || 'left';
+                    if (col.id === 'testName') {
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${testNameFontWeight}; font-size: ${effTestNameSz}px; color: ${textColor};">${test.name}</td>`;
+                    }
+                    if (col.id === 'result') {
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${resultValueFontWeight}; font-size: ${effResultSz}px; color: ${primaryCol};">${test.result}</td>`;
+                    }
+                    if (col.id === 'unit') {
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effUnitSz}px; color: #475569;">${test.unit}</td>`;
+                    }
+                    if (col.id === 'refRange') {
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effRefSz}px; color: #475569;">${test.ref}</td>`;
+                    }
+                    return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effUnitSz}px; color: #64748b;">${test.notes || '—'}</td>`;
+                  }).join('')}
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
       `;
     } else if (showRuledLines) {
       // Official Laboratory Blank Diagnostic Form with Standard Investigation Table Header and Elegant Ruled Lines
-      const blankRowLines = Array.from({ length: 15 }, (_, i) => i);
+      const blankRowLines = Array.from({ length: isA5 ? 10 : 14 }, (_, i) => i);
       tableContentHtml = `
-        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
+        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: ${isA5 ? '8px' : '16px'};" dir="ltr">
           <thead>
-            <tr class="table-header" style="height: 32px;">
-              <th style="width: 44%; text-align: left; padding: 6px 12px; font-weight: 800; font-size: 11px;">INVESTIGATION / TEST NAME</th>
-              <th style="width: 18%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">RESULT</th>
-              <th style="width: 14%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">UNIT</th>
-              <th style="width: 24%; text-align: center; padding: 6px 10px; font-weight: 800; font-size: 11px;">REFERENCE INTERVAL</th>
+            <tr class="table-header">
+              ${thHtml}
             </tr>
           </thead>
           <tbody>
-            ${blankRowLines.map((idx) => `
-              <tr style="height: 31px; border-bottom: 1px dashed #cbd5e1; background: ${idx % 2 === 1 ? 'rgba(248, 250, 252, 0.4)' : '#ffffff'};">
-                <td style="padding: 4px 12px;">&nbsp;</td>
-                <td style="padding: 4px 8px; border-left: 1px dotted #e2e8f0; border-right: 1px dotted #e2e8f0;">&nbsp;</td>
-                <td style="padding: 4px 8px; border-right: 1px dotted #e2e8f0;">&nbsp;</td>
-                <td style="padding: 4px 10px;">&nbsp;</td>
-              </tr>
-            `).join('')}
+            ${blankRowLines.map((idx) => {
+              const rowBg = tableZebraStriping && idx % 2 === 1 ? 'rgba(248, 250, 252, 0.5)' : 'transparent';
+              const rowBorder = tableRowBorders ? `border-bottom: 1px dashed ${borderColor};` : '';
+              return `
+                <tr style="height: ${isA5 ? '24px' : '30px'}; background: ${rowBg}; ${rowBorder}">
+                  ${visibleColumns.map(() => `<td style="padding: ${customCellPadding};">&nbsp;</td>`).join('')}
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
       `;
     } else {
       // 100% Pure Unlined Blank Canvas with Table Header
       tableContentHtml = `
-        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: 12px;">
+        <table class="blank-table" style="width: 100%; border-collapse: collapse; margin-bottom: ${isA5 ? '8px' : '12px'};" dir="ltr">
           <thead>
-            <tr class="table-header" style="height: 32px;">
-              <th style="width: 44%; text-align: left; padding: 6px 12px; font-weight: 800; font-size: 11px;">INVESTIGATION / TEST NAME</th>
-              <th style="width: 18%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">RESULT</th>
-              <th style="width: 14%; text-align: center; padding: 6px 8px; font-weight: 800; font-size: 11px;">UNIT</th>
-              <th style="width: 24%; text-align: center; padding: 6px 10px; font-weight: 800; font-size: 11px;">REFERENCE INTERVAL</th>
+            <tr class="table-header">
+              ${thHtml}
             </tr>
           </thead>
         </table>
-        <div class="blank-unlined-canvas" style="flex: 1; min-height: 165mm; width: 100%; background: transparent; border: none; padding: 0; margin: 0;"></div>
+        <div class="blank-unlined-canvas" style="flex: 1; min-height: ${isA5 ? '70mm' : '110mm'}; width: 100%; background: transparent; border: none; padding: 0; margin: 0;"></div>
       `;
     }
 
     // Official Footer HTML
+    const showFooterQr = qrEnabled && qrPosition === 'FOOTER';
+    const showFooterBarcode = showBarcode && barcodePosition === 'FOOTER';
+    const footerBarcodeHtml = showFooterBarcode
+      ? generateBarcodePatternSvg(blankSampleNumber, {
+          compact: isA5,
+          maxWidth: isA5 ? '115px' : '145px',
+          lightBg: true,
+        })
+      : '';
     const footerHtml = showFooter ? `
-      <div class="report-footer-pinned" style="margin-top: auto; border-top: 1.5px solid ${borderColor}; padding-top: 10px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
+      <div class="report-footer-pinned" style="margin-top: auto; border-top: 1.5px solid ${borderColor}; padding-top: 10px; display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
         <div>
           <div style="font-weight: 700; color: #334155;">${safeFooter}</div>
           <div style="margin-top: 2px; color: #94a3b8;">${safeLabName} • ${safeAddress} | Tel: ${safePhone}</div>
           <div style="font-size: 8.5px; opacity: 0.8; margin-top: 2px;">Official Laboratory Report Form • Quality Management System</div>
         </div>
 
-        <div style="display: flex; align-items: center; gap: 14px;">
-          ${qrEnabled && qrPosition === 'FOOTER' ? `
+        <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0;">
+          ${footerBarcodeHtml}
+          ${showFooterQr ? `
             <div style="text-align: center;">
               ${qrSvg}
               <div style="font-size: 8px; color: #64748b; margin-top: 2px;">Scan to Verify</div>
             </div>
           ` : ''}
 
-          ${showFooterSignature ? `
-            <div style="text-align: right;">
-              <div style="font-weight: 800; color: #0f172a; font-size: 10.5px;">${safeDocName || 'Approved by Laboratory Director'}</div>
-              <div style="font-size: 9.5px; color: #64748b;">${safeDocTitle || 'Consultant Clinical Pathologist'}</div>
-              <div style="height: 30px; border-bottom: 1.5px dotted #94a3b8; width: 140px; margin-left: auto; margin-top: 4px;"></div>
-              <div style="font-size: 8.5px; color: #94a3b8; margin-top: 2px;">Signature / Official Stamp</div>
-            </div>
-          ` : ''}
+          ${showFooterSignature ? (
+            safeSupervisors.length > 1
+              ? `<div style="display: flex; gap: 16px; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end;">
+                  ${safeSupervisors.map((sup) => `
+                    <div style="text-align: right; min-width: 110px;" dir="auto">
+                      <div style="font-weight: 800; color: #0f172a; font-size: 10px;">${sup.name || 'Laboratory Supervisor'}</div>
+                      ${sup.title ? `<div style="font-size: 9px; color: #64748b;">${sup.title}</div>` : ''}
+                      <div style="height: 24px; border-bottom: 1.5px dotted #94a3b8; width: 110px; margin-left: auto; margin-top: 3px;"></div>
+                      <div style="font-size: 8px; color: #94a3b8; margin-top: 2px;">Signature / Stamp</div>
+                    </div>
+                  `).join('')}
+                </div>`
+              : `<div style="text-align: right;" dir="auto">
+                  ${safeDocName ? `<div style="font-weight: 800; color: #0f172a; font-size: 10.5px;">${safeDocName}</div>` : ''}
+                  ${safeDocTitle ? `<div style="font-size: 9.5px; color: #64748b;">${safeDocTitle}</div>` : ''}
+                  <div style="height: 30px; border-bottom: 1.5px dotted #94a3b8; width: 140px; margin-left: auto; margin-top: 4px;"></div>
+                  <div style="font-size: 8.5px; color: #94a3b8; margin-top: 2px;">Signature / Official Stamp</div>
+                </div>`
+          ) : ''}
         </div>
       </div>
-    ` : '';
+    ` : (showFooterQr || showFooterBarcode ? `
+      <div class="report-footer-pinned" style="margin-top: auto; padding-top: 6px; display: flex; justify-content: flex-end; align-items: center; gap: 12px; position: relative; z-index: 1;" dir="ltr">
+        ${footerBarcodeHtml}
+        ${showFooterQr ? `<div style="text-align: center;">${qrSvg}</div>` : ''}
+      </div>
+    ` : '');
 
     const html = `<!DOCTYPE html>
 <html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8" />
   <title>Blank Laboratory Report Form - ${safeLabName}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Cairo:wght@400;600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Tajawal:wght@400;500;700;800;900&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     /* Offline Local Fonts (Tajawal & Cairo) */
     @font-face {
@@ -462,7 +569,7 @@ export async function GET(request: NextRequest) {
     }
 
     @page {
-      size: A4 portrait;
+      size: ${paperSize} portrait;
       margin: 0;
     }
     * {
@@ -516,12 +623,12 @@ export async function GET(request: NextRequest) {
       border: 1px solid rgba(255,255,255,0.25);
     }
     .report-card {
-      max-width: 820px;
-      width: 210mm;
-      min-height: 297mm;
+      max-width: 100%;
+      width: ${isA5 ? '148mm' : '210mm'};
+      min-height: ${isA5 ? '208mm' : '296mm'};
       margin: 16px auto;
-      padding: ${hasLetterheadBg || isPreprinted ? `${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm` : '20px 24px'} !important;
-      background: #ffffff;
+      padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important;
+      background: ${formBgColor};
       box-shadow: 0 4px 20px rgba(0,0,0,0.12);
       position: relative;
       display: flex;
@@ -529,7 +636,7 @@ export async function GET(request: NextRequest) {
       justify-content: space-between;
       box-sizing: border-box;
       border-radius: 8px;
-      overflow: hidden;
+      overflow: visible;
       ${hasLetterheadBg ? `background-image: url('${escapeHtml(settings.customLetterheadUrl || '')}'); background-size: 100% 100%; background-repeat: no-repeat;` : ''}
     }
     .report-main-content {
@@ -545,36 +652,13 @@ export async function GET(request: NextRequest) {
       position: relative;
       z-index: 1;
     }
-    .watermark-layer {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      pointer-events: none;
-      z-index: 10;
-      overflow: hidden;
-      mix-blend-mode: multiply;
-    }
-    .watermark-inner {
-      transform: rotate(${watermarkAngle}deg);
-      font-size: ${watermarkSize}px;
-      font-weight: 900;
-      color: ${watermarkColor};
-      opacity: ${watermarkOpacity};
-      white-space: nowrap;
-      user-select: none;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
+    ${getReportWatermarkCss(settings, paperSize)}
     table, .header-border {
       position: relative;
       z-index: 1;
     }
     ${templateCss}
+    ${getA5CompactHeaderCss()}
     @media print {
       body {
         background: transparent !important;
@@ -585,40 +669,50 @@ export async function GET(request: NextRequest) {
       .report-card {
         margin: 0 !important;
         box-shadow: none !important;
-        width: 100% !important;
-        height: 100% !important;
-        min-height: 100vh !important;
-        border-radius: 0 !important;
+        width: ${isA5 ? '148mm' : '210mm'} !important;
+        max-width: 100% !important;
+        min-height: ${isA5 ? '208mm' : '296mm'} !important;
+        height: auto !important;
+        overflow: visible !important;
+        padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important;
+        ${showReportBorder && !hasLetterheadBg ? `border: 1.5px solid ${borderColor} !important; border-radius: 6px !important;` : 'border: none !important; border-radius: 0 !important;'}
       }
     }
+    ${isEmbedded ? `
+      .action-bar {
+        display: none !important;
+      }
+    ` : ''}
   </style>
 </head>
 <body>
   <!-- Print Control Bar (Screen only) -->
+  ${!isEmbedded ? `
   <div class="action-bar no-print">
     <div style="display: flex; align-items: center; gap: 12px;">
       <strong style="font-size: 14px; color: #38bdf8;">🖨️ طباعة فورمة المختبر الفارغة (Print Blank Form)</strong>
-      <span style="font-size: 11px; opacity: 0.85;">نموذج المختبر المعتمد: <strong>${escapeHtml(effectiveTemplate)}</strong></span>
+      <span style="font-size: 11px; opacity: 0.85;">نموذج المختبر المعتمد: <strong>${escapeHtml(effectiveTemplate)}</strong> (${paperSize})</span>
     </div>
     <div style="display: flex; gap: 8px; align-items: center;">
-      <a href="?mode=blank&template=${effectiveTemplate}&lines=1" class="btn btn-secondary" style="${!isSampleMode && showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&lines=1" class="btn btn-secondary" style="${!isSampleMode && showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         📄 فورمة مسطرة للكتابة
       </a>
-      <a href="?mode=blank&template=${effectiveTemplate}&unlined=1" class="btn btn-secondary" style="${!isSampleMode && !showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&unlined=1" class="btn btn-secondary" style="${!isSampleMode && !showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         📑 فورمة بيضاء نقية
       </a>
-      <a href="?mode=sample&template=${effectiveTemplate}" class="btn btn-secondary" style="${isSampleMode ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+      <a href="?mode=sample&template=${effectiveTemplate}&paperSize=${paperSize}" class="btn btn-secondary" style="${isSampleMode ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         👤 نموذج مع فحص تجريبي
       </a>
       <button onclick="window.print()" class="btn btn-print">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
-        <span>طباعة فورية (Print A4)</span>
+        <span>طباعة فورية (Print ${paperSize})</span>
       </button>
       <button onclick="window.close()" class="btn btn-secondary">إغلاق</button>
     </div>
   </div>
+  ` : ''}
 
-  <div class="report-card template-${effectiveTemplate.toLowerCase()}">
+  <div class="report-card ${isA5 ? 'paper-a5' : ''} template-${effectiveTemplate.toLowerCase()}">
     ${renderWatermark()}
     <div class="report-main-content">
       <!-- Full Adopted Lab Header -->

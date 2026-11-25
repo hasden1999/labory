@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDebtorStatement } from '../../../../../lib/serverStore';
+import { getDebtorStatementSql } from '../../../../../lib/repos';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +9,7 @@ export async function GET(
 ) {
   try {
     const { id } = params;
-    const result = getDebtorStatement(id);
+    const result = await getDebtorStatementSql(id);
     return NextResponse.json(result);
   } catch (err: any) {
     return NextResponse.json(

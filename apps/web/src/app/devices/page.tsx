@@ -1,6 +1,5 @@
 'use client';
 
-export const dynamic = 'force-dynamic';
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { apiRequest } from '../../lib/api';
@@ -132,12 +131,15 @@ function UnifiedDevicesInventoryView() {
 
   const handleOpenEditDevice = (device: any) => {
     setEditingDeviceId(device.id);
+    const devMeta = `${device.brand || ''} ${device.model || ''} ${device.name || ''}`;
     const isBc30 =
       device.id === 'dev-mindray-bc30' ||
       String(device.model || device.name || '').toUpperCase().includes('BC-30');
+    const isDymind = /dymind|dh33|dh36/i.test(devMeta);
     const matchedPreset =
       DEVICE_PRESETS.find(
         (p) =>
+          (isDymind && p.id === 'dymind_dh33') ||
           (isBc30 && p.id === 'mindray_bc30') ||
           `${p.brand} ${p.model}`.toLowerCase() === (device.name || '').toLowerCase() ||
           (device.model && p.model.toLowerCase() === String(device.model).toLowerCase())
@@ -266,8 +268,11 @@ function UnifiedDevicesInventoryView() {
   };
 
   const handleOpenGuideForDevice = (device: any) => {
+    const devMeta = `${device.brand || ''} ${device.model || ''} ${device.name || ''}`;
+    const isDymind = /dymind|dh33|dh36/i.test(devMeta);
     const matchedPreset = DEVICE_PRESETS.find(
       (p) =>
+        (isDymind && p.id === 'dymind_dh33') ||
         `${p.brand} ${p.model}`.toLowerCase() === (device.name || '').toLowerCase() ||
         (device.model && p.model.toLowerCase() === String(device.model).toLowerCase()) ||
         (device.name || '').toLowerCase().includes(p.brand.toLowerCase())

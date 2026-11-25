@@ -1,9 +1,21 @@
 import { NextResponse } from 'next/server';
-import { getStore, saveStoreToFile, enrichSamplesWithDeltaCheck } from '../../../../lib/serverStore';
+import {
+  getSettingsSql,
+  isSqlitePrimaryEnabled,
+  lookupSampleByIdOrNumber,
+  updateSampleSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 import { isCbcTest, isGueTest, isGseTest, isSfaTest, isAmhTest, isBhcgTest, isGeneralTest } from '../../../../lib/testClassifier';
 import { generatePuppeteerPdf } from '../../../../lib/puppeteerPdfGenerator';
 import { generateReportImages } from '../../../../lib/puppeteerImageGenerator';
 import { whatsappWebEngine } from '../../../../lib/whatsappWebEngine';
+import {
+  enqueueAndTryDispatchOutbox,
+  OutboxMediaItem,
+  toOutboxMediaBase64,
+} from '../../../../lib/outboxWorker';
 import { buildArabicWhatsAppClinicalMessage, WaTestLine } from '../../../../lib/orderHelpers';
 import { classifyResultRange } from '@lab-manager/domain';
 import { formatEnglishDate } from '../../../../lib/formatters';
@@ -12,20 +24,29 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { sampleId, phone: customPhone } = body;
+    const requestedFormat: 'image' | 'pdf' = String(body.format || 'image').toLowerCase() === 'pdf' ? 'pdf' : 'image';
+    const requestedTestIds: string[] = Array.isArray(body.testIds)
+      ? body.testIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : typeof body.testIds === 'string'
+        ? body.testIds.split(',').map((s: string) => s.trim()).filter(Boolean)
+        : [];
+    const requestedPaperSize: 'A4' | 'A5' | undefined =
+      body.paperSize && String(body.paperSize).toUpperCase() === 'A5'
+        ? 'A5'
+        : body.paperSize && String(body.paperSize).toUpperCase() === 'A4'
+          ? 'A4'
+          : undefined;
+    const hidePrevious = Boolean(body.hidePrevious);
 
-    const store = getStore();
-    const sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId);
+    const sample = await lookupSampleByIdOrNumber(sampleId);
 
     if (!sample) {
       return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
     }
 
-    // Ensure sample has prior values enriched
-    enrichSamplesWithDeltaCheck(store.samples, sample.id);
-
     const patient = sample.patient || { name: 'المريض', phone: '' };
     const patientPhone = (customPhone || patient.phone || '').trim();
-    const settings = store.settings;
+    const settings = (await getSettingsSql()) || ({} as any);
     const labName = settings.labName || 'مختبر التحليلات الطبية';
 
     // Identify active medical sections for this sample
@@ -188,7 +209,7 @@ export async function POST(request: Request) {
 
     // Active Server Dispatch via Built-in WhatsApp Web Engine (Baileys)
     if (body.autoSend === true || body.directSend === true) {
-      const autoSendEnabled = (store.settings as any).whatsappAutoSendEnabled === true;
+      const autoSendEnabled = (settings as any).whatsappAutoSendEnabled === true;
       if (body.autoSend === true && !body.forceSend && !autoSendEnabled) {
         return NextResponse.json(
           {
@@ -217,9 +238,34 @@ export async function POST(request: Request) {
 
         let sendResult: any;
         let imagesSentCount = 0;
+        const outboxItems: OutboxMediaItem[] = [];
 
-        if (body.imagesBase64 && Array.isArray(body.imagesBase64) && body.imagesBase64.length > 0) {
-          // Send pre-generated array of separate report images
+        if (requestedFormat === 'pdf') {
+          // Explicit PDF document mode via WhatsApp Web (Baileys)
+          const pdfBuffer = body.pdfBase64
+            ? Buffer.from(body.pdfBase64.includes(',') ? body.pdfBase64.split(',')[1] : body.pdfBase64, 'base64')
+            : await generatePuppeteerPdf(sample.id, request.url, {
+                section: body.section,
+                paperSize: requestedPaperSize,
+                hidePrevious,
+                testIds: requestedTestIds.length > 0 ? requestedTestIds : undefined,
+              });
+
+          if (pdfBuffer.length > 100 * 1024 * 1024) {
+            throw new Error('حجم ملف التقرير يتجاوز الحد المسموح به في واتساب');
+          }
+
+          imagesSentCount = 1;
+          const pdfFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_${safeArabicPatient}.pdf`;
+          outboxItems.push({
+            type: 'document',
+            mediaBase64: toOutboxMediaBase64(pdfBuffer),
+            fileName: pdfFileName,
+            mimetype: 'application/pdf',
+            caption: customCaption,
+          });
+        } else if (body.imagesBase64 && Array.isArray(body.imagesBase64) && body.imagesBase64.length > 0) {
+          // Prepare array of separate report images
           const totalImg = body.imagesBase64.length;
           imagesSentCount = totalImg;
           for (let i = 0; i < totalImg; i++) {
@@ -235,28 +281,22 @@ export async function POST(request: Request) {
             const ext = isJpeg ? 'jpg' : 'png';
             const mime = isJpeg ? 'image/jpeg' : 'image/png';
             const imgFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_صفحة_${i + 1}_${safeArabicPatient}.${ext}`;
-            sendResult = await whatsappWebEngine.sendMedia({
-              phone: cleanPhone,
+            outboxItems.push({
               type: 'image',
-              mediaBuffer: rawBase64,
+              mediaBase64: toOutboxMediaBase64(rawBase64),
               fileName: imgFileName,
               mimetype: mime,
               caption: imgCaption,
             });
-
-            if (i < totalImg - 1) {
-              await new Promise((r) => setTimeout(r, 350));
-            }
           }
         } else if (body.imageBase64 && typeof body.imageBase64 === 'string') {
-          // Send high-resolution report image directly
+          // Prepare high-resolution report image directly
           imagesSentCount = 1;
           const isJpeg = body.imageBase64.startsWith('data:image/jpeg');
           const imgFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_${safeArabicPatient}.${isJpeg ? 'jpg' : 'png'}`;
-          sendResult = await whatsappWebEngine.sendMedia({
-            phone: cleanPhone,
+          outboxItems.push({
             type: 'image',
-            mediaBuffer: body.imageBase64,
+            mediaBase64: toOutboxMediaBase64(body.imageBase64),
             fileName: imgFileName,
             mimetype: isJpeg ? 'image/jpeg' : 'image/png',
             caption: customCaption,
@@ -267,6 +307,9 @@ export async function POST(request: Request) {
             const reportImages = await generateReportImages(sample.id, request.url, {
               section: body.section,
               format: 'jpeg',
+              paperSize: requestedPaperSize,
+              hidePrevious,
+              testIds: requestedTestIds.length > 0 ? requestedTestIds : undefined,
             });
             const totalImg = reportImages.length;
             imagesSentCount = totalImg;
@@ -281,35 +324,34 @@ export async function POST(request: Request) {
                 : `📄 صورة (${i + 1} من ${totalImg}): تقرير التحاليل الطبية المعتمد - عينة #${sample.sampleNumber}\nالمريض: ${patient.name}\n${labName}`;
 
               const imgFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_صفحة_${i + 1}_${safeArabicPatient}.jpg`;
-              sendResult = await whatsappWebEngine.sendMedia({
-                phone: cleanPhone,
+              outboxItems.push({
                 type: 'image',
-                mediaBuffer: img.buffer,
+                mediaBase64: toOutboxMediaBase64(img.buffer),
                 fileName: imgFileName,
                 mimetype: 'image/jpeg',
                 caption: imgCaption,
               });
-
-              if (i < totalImg - 1) {
-                await new Promise((r) => setTimeout(r, 350));
-              }
             }
           } catch (imgErr) {
             console.warn('[WhatsAppDispatch] Multi-image generation failed, falling back to PDF document:', imgErr);
             // Fallback: Generate authentic Puppeteer PDF report matching the exact print template and logo
             const pdfBuffer = body.pdfBase64
               ? Buffer.from(body.pdfBase64.includes(',') ? body.pdfBase64.split(',')[1] : body.pdfBase64, 'base64')
-              : await generatePuppeteerPdf(sample.id, request.url);
+              : await generatePuppeteerPdf(sample.id, request.url, {
+                  section: body.section,
+                  paperSize: requestedPaperSize,
+                  hidePrevious,
+                  testIds: requestedTestIds.length > 0 ? requestedTestIds : undefined,
+                });
 
             if (pdfBuffer.length > 100 * 1024 * 1024) {
               throw new Error('حجم ملف التقرير يتجاوز الحد المسموح به في واتساب');
             }
 
             const pdfFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_${safeArabicPatient}.pdf`;
-            sendResult = await whatsappWebEngine.sendMedia({
-              phone: cleanPhone,
+            outboxItems.push({
               type: 'document',
-              mediaBuffer: pdfBuffer,
+              mediaBase64: toOutboxMediaBase64(pdfBuffer),
               fileName: pdfFileName,
               mimetype: 'application/pdf',
               caption: customCaption,
@@ -317,10 +359,105 @@ export async function POST(request: Request) {
           }
         }
 
+        if (isSqlitePrimaryEnabled()) {
+          const outcome = await enqueueAndTryDispatchOutbox({
+            channel: 'WHATSAPP_RESULT',
+            sampleId: sample.id,
+            idempotencyKey: body.idempotencyKey,
+            payload: {
+              kind: 'WHATSAPP_RESULT',
+              phone: cleanPhone,
+              sampleId: sample.id,
+              sampleNumber: sample.sampleNumber,
+              patientName: patient.name,
+              items: outboxItems,
+              markDeliveredOnSuccess: true,
+            },
+          });
+
+          if (outcome.delivered) {
+            await withAuditActor(request, () => updateSampleSql(sample.id, { status: 'DELIVERED' }));
+            broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
+
+            const deliveredCount = outcome.imagesSentCount ?? imagesSentCount;
+            const successMsg =
+              requestedFormat === 'pdf'
+                ? `تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                : deliveredCount > 1
+                ? `تم إرسال ${deliveredCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
+
+            return NextResponse.json({
+              success: true,
+              delivered: true,
+              queued: false,
+              jobId: outcome.jobId,
+              deduplicated: outcome.deduplicated,
+              messageId: outcome.messageId,
+              sampleId: sample.id,
+              sampleNumber: sample.sampleNumber,
+              patientName: patient.name,
+              patientPhone,
+              cleanPhone,
+              totalForms,
+              imagesSentCount: deliveredCount,
+              message: successMsg,
+            });
+          }
+
+          if (outcome.queued) {
+            return NextResponse.json(
+              {
+                success: true,
+                delivered: false,
+                queued: true,
+                jobId: outcome.jobId,
+                status: outcome.status,
+                nextRetryAt: outcome.nextRetryAt,
+                deduplicated: outcome.deduplicated,
+                sampleId: sample.id,
+                sampleNumber: sample.sampleNumber,
+                patientName: patient.name,
+                patientPhone,
+                cleanPhone,
+                totalForms,
+                imagesSentCount,
+                message: 'تمت جدولة إرسال التقرير الطبي في صندوق الصادر (Outbox) وسيُرسل تلقائياً عند اتصال واتساب.',
+              },
+              { status: 202 }
+            );
+          }
+
+          return NextResponse.json(
+            {
+              success: false,
+              delivered: false,
+              queued: false,
+              jobId: outcome.jobId,
+              status: outcome.status,
+              message: outcome.lastError || 'تعذر إرسال التقرير عبر جلسة واتساب ويب.',
+            },
+            { status: 500 }
+          );
+        }
+
+        for (let i = 0; i < outboxItems.length; i++) {
+          const item = outboxItems[i];
+          sendResult = await whatsappWebEngine.sendMedia({
+            phone: cleanPhone,
+            type: item.type,
+            mediaBuffer: item.mediaBase64,
+            fileName: item.fileName,
+            mimetype: item.mimetype,
+            caption: item.caption,
+          });
+          if (i < outboxItems.length - 1) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+
         // Mark sample as delivered in store
-        sample.status = 'DELIVERED' as any;
-        (sample as any).whatsappSentAt = new Date().toISOString();
-        saveStoreToFile();
+        await withAuditActor(request, () => updateSampleSql(sample.id, { status: 'DELIVERED' }));
 
         const successMsg = imagesSentCount > 1
           ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`

@@ -1,23 +1,84 @@
+export interface ElectronPrinterInfo {
+  name: string;
+  displayName: string;
+  description?: string;
+  status: number;
+  isDefault: boolean;
+}
+
+export interface DirectPrintOptions {
+  silent?: boolean;
+  paperSize?: 'A4' | 'A5';
+  deviceName?: string;
+  isBarcode?: boolean;
+}
+
+export interface DirectPrintResult {
+  success: boolean;
+  mode: 'electron-silent' | 'browser-fallback';
+  error?: string;
+}
+
 /**
- * Direct, smooth Word-like printing utility.
- * Loads the print route inside a hidden in-page iframe and opens ONLY the native
- * system/browser print dialog directly over the current window without opening
- * any external browser or new tab.
+ * Direct printing utility.
+ * - Inside Electron desktop: sends a silent print job directly to the selected
+ *   (or Windows default) printer with the exact requested paper size (A4/A5),
+ *   without displaying the OS print dialog.
+ * - In standard LAN browsers: falls back to hidden in-page iframe printing.
  */
-export function printUrlDirectly(rawUrl: string): void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+export async function printUrlDirectly(
+  rawUrl: string,
+  options: DirectPrintOptions = {}
+): Promise<DirectPrintResult> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return { success: false, mode: 'browser-fallback', error: 'No browser environment' };
+  }
 
   try {
-    // Remove autoprint=true from iframe URL so we control the exact single print() trigger
     const urlObj = new URL(rawUrl, window.location.origin);
+    const isBarcode = Boolean(options.isBarcode || urlObj.pathname.includes('/barcode'));
+
     urlObj.searchParams.delete('autoprint');
-    if (!urlObj.searchParams.has('force')) {
+    urlObj.searchParams.delete('embed');
+    urlObj.searchParams.delete('preview');
+
+    if (!isBarcode && !urlObj.searchParams.has('force')) {
       urlObj.searchParams.set('force', 'true');
     }
-    // Add cache-buster to ensure latest saved results & settings are always printed
-    urlObj.searchParams.set('_t', String(Date.now()));
-    const finalUrl = urlObj.pathname + urlObj.search;
 
+    let resolvedPaperSize: 'A4' | 'A5' | undefined;
+    if (!isBarcode) {
+      const paramSize = urlObj.searchParams.get('paperSize')?.toUpperCase();
+      if (options.paperSize === 'A5' || options.paperSize === 'A4') {
+        resolvedPaperSize = options.paperSize;
+        urlObj.searchParams.set('paperSize', options.paperSize);
+      } else if (paramSize === 'A5' || paramSize === 'A4') {
+        resolvedPaperSize = paramSize;
+      }
+    }
+
+    urlObj.searchParams.set('_t', String(Date.now()));
+    const finalPath = urlObj.pathname + urlObj.search;
+
+    const desktop = (window as any).electronDesktop;
+    if (desktop && typeof desktop.printDocument === 'function') {
+      const fullUrl = window.location.origin + finalPath;
+      const res = await desktop.printDocument(fullUrl, {
+        silent: options.silent ?? true,
+        paperSize: resolvedPaperSize,
+        deviceName: options.deviceName || '',
+      });
+      if (res && res.success) {
+        return { success: true, mode: 'electron-silent' };
+      }
+      return {
+        success: false,
+        mode: 'electron-silent',
+        error: res?.failureReason || res?.error || 'تعذر إرسال أمر الطباعة إلى الطابعة',
+      };
+    }
+
+    // Standard web browser fallback (outside Electron desktop)
     const frameId = 'labryo-direct-print-iframe';
     const existing = document.getElementById(frameId);
     if (existing && existing.parentNode) {
@@ -67,9 +128,23 @@ export function printUrlDirectly(rawUrl: string): void {
       }
     };
 
-    iframe.src = finalUrl;
+    iframe.src = finalPath;
     document.body.appendChild(iframe);
-  } catch (err) {
+    return { success: true, mode: 'browser-fallback' };
+  } catch (err: any) {
     console.error('[DirectPrint] Failed to initialize direct print:', err);
+    return { success: false, mode: 'browser-fallback', error: err?.message || 'Print initialization failed' };
   }
+}
+
+export async function getDesktopPrinters(): Promise<ElectronPrinterInfo[]> {
+  if (typeof window === 'undefined') return [];
+  try {
+    const desktop = (window as any).electronDesktop;
+    if (desktop && typeof desktop.getPrinters === 'function') {
+      const res = await desktop.getPrinters();
+      return Array.isArray(res?.printers) ? res.printers : [];
+    }
+  } catch {}
+  return [];
 }

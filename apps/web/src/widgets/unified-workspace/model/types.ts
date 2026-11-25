@@ -16,6 +16,8 @@ export interface UnifiedPatientState {
   birthDate: string; // ISO string or YYYY-MM-DD
   birthDateEstimated: boolean;
   doctorId: string | null;
+  doctorName?: string | null;
+  companyName?: string | null;
   isUrgent: boolean;
   notes: string;
   visitCount?: number;
@@ -45,6 +47,7 @@ export interface UnifiedCartItem {
   panelName?: string;
   panelPrice?: number;
   originalPrice?: number;
+  autoIncludedBy?: string;
 }
 
 export type UnifiedResultStatus = 'NORMAL' | 'HIGH' | 'LOW' | 'PANIC' | 'NONE';

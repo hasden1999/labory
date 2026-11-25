@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, Edit2, Check, ArrowUp, ArrowDown, FolderPlus, Layers, Activity } from 'lucide-react';
 import { useToast } from '../Toast';
 import ConfirmModal from '../ConfirmModal';
+import { formatTestDisplayName } from '../../lib/formatters';
 
 interface TestItem {
   id: string;
@@ -456,7 +457,7 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                         {grp.tests.length > 0 ? (
                           grp.tests.map((t) => (
                             <span key={t.id} className="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[11px] text-slate-300 font-mono" dir="ltr">
-                              <span className="text-teal-400 font-bold">{t.sortOrder || '-'}.</span> {t.name}
+                              <span className="text-teal-400 font-bold">{t.sortOrder || '-'}.</span> {formatTestDisplayName(t.name, t.code)}
                             </span>
                           ))
                         ) : (
@@ -475,7 +476,7 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                   <div className="flex flex-wrap gap-1.5">
                     {spec.directTests.map((t) => (
                       <span key={t.id} className="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[11px] text-slate-300 font-mono" dir="ltr">
-                        <span className="text-teal-400 font-bold">{t.sortOrder || '-'}.</span> {t.name}
+                        <span className="text-teal-400 font-bold">{t.sortOrder || '-'}.</span> {formatTestDisplayName(t.name, t.code)}
                       </span>
                     ))}
                   </div>

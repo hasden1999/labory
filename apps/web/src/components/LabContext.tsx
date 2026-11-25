@@ -2,12 +2,16 @@
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../lib/api';
+import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors';
+
+export type { LabSupervisor };
 
 export interface LabProfile {
   labName: string;
   labSubtitle: string;
   doctorName: string;
   doctorTitle: string;
+  supervisors?: LabSupervisor[];
   labLicense: string;
   whatsappNumber: string;
   whatsappAutoSendEnabled?: boolean;
@@ -31,6 +35,9 @@ export interface LabProfile {
   primaryColor?: string;
   enableQrCode?: boolean;
   qrCodePosition?: 'HEADER' | 'FOOTER';
+  qrCodeMode?: 'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL';
+  showBarcode?: boolean;
+  barcodePosition?: 'HEADER' | 'PATIENT_BOX' | 'FOOTER';
   accreditationBadge?: string;
   logoPath?: string;
   logoUrl?: string;
@@ -94,6 +101,7 @@ export interface LabProfile {
   tableRowSpacing?: 'COMPACT' | 'COMFORTABLE' | 'RELAXED';
   printRangeScope?: 'ALL' | 'APPLICABLE_ONLY';
   showPreviousResults?: boolean;
+  paperSize?: 'A4' | 'A5';
 
   // Flexible Clinical Design Architecture (Indian Diagnostic Standard & Emblems)
   labEmblem?: 'microscope' | 'tubes' | 'dna' | 'badge' | 'blood' | 'none';
@@ -127,6 +135,7 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
   labSubtitle: '',
   doctorName: '',
   doctorTitle: 'استشاري التحليلات المرضية والمخبرية',
+  supervisors: [],
   labLicense: '',
   whatsappNumber: '',
   whatsappAutoSendEnabled: false,
@@ -140,14 +149,18 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
   headerMode: 'DIGITAL',
   customLetterheadUrl: '',
   useLetterheadBackground: false,
-  letterheadMode: 'PREPRINTED',
+  letterheadMode: 'DIGITAL_BACKGROUND',
   topMarginMm: 15,
   bottomMarginMm: 15,
   leftMarginMm: 12,
   rightMarginMm: 12,
+  headerPaddingY: 12,
   primaryColor: '#0284c7',
   enableQrCode: true,
   qrCodePosition: 'HEADER',
+  qrCodeMode: 'OFFLINE_CARD',
+  showBarcode: true,
+  barcodePosition: 'HEADER',
   accreditationBadge: 'ISO 15189 Certified Lab',
   isConfigured: false,
   serverBaseUrl: '',
@@ -194,6 +207,7 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
   tableZebraStriping: false,
   tableRowSpacing: 'COMFORTABLE',
   showPreviousResults: true,
+  paperSize: 'A4',
 
   // Flexible Clinical Defaults
   labEmblem: 'microscope',
@@ -207,6 +221,7 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
 
 interface LabContextType {
   labProfile: LabProfile;
+  isServerSynced: boolean;
   updateLabProfile: (profile: Partial<LabProfile>, syncRemote?: boolean) => Promise<void>;
   showSetupModal: boolean;
   setShowSetupModal: (show: boolean) => void;
@@ -214,8 +229,42 @@ interface LabContextType {
   dismissSetupWizard: () => Promise<void>;
 }
 
+const MAX_LOCALSTORAGE_IMAGE_LENGTH = 64 * 1024;
+
+function sanitizePlaceholderLicense(val: unknown): string {
+  const s = String(val ?? '').trim();
+  if (!s || s.toUpperCase() === 'MOH-IQ-2026-8842' || s.toUpperCase() === 'MOH-2026') {
+    return '';
+  }
+  return s;
+}
+
+function stripLargeImagesForLocalStorage(profile: LabProfile): LabProfile {
+  const copy: LabProfile = { ...profile };
+  if (typeof copy.logoUrl === 'string' && copy.logoUrl.length > MAX_LOCALSTORAGE_IMAGE_LENGTH) {
+    copy.logoUrl = '';
+  }
+  if (typeof copy.watermarkImage === 'string' && copy.watermarkImage.length > MAX_LOCALSTORAGE_IMAGE_LENGTH) {
+    copy.watermarkImage = '';
+  }
+  if (typeof copy.customLetterheadUrl === 'string' && copy.customLetterheadUrl.length > MAX_LOCALSTORAGE_IMAGE_LENGTH) {
+    copy.customLetterheadUrl = '';
+  }
+  return copy;
+}
+
+function saveProfileToLocalStorageSafe(profile: LabProfile) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem('lab_profile_settings', JSON.stringify(stripLargeImagesForLocalStorage(profile)));
+  } catch (e) {
+    console.warn('Failed to save lab profile to localStorage:', e);
+  }
+}
+
 const LabContext = createContext<LabContextType>({
   labProfile: DEFAULT_LAB_PROFILE,
+  isServerSynced: false,
   updateLabProfile: async () => {},
   showSetupModal: false,
   setShowSetupModal: () => {},
@@ -226,7 +275,7 @@ const LabContext = createContext<LabContextType>({
 export function LabProvider({ children }: { children: React.ReactNode }) {
   const [labProfile, setLabProfile] = useState<LabProfile>(DEFAULT_LAB_PROFILE);
   const [showSetupModal, setShowSetupModal] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(false);
+  const [isServerSynced, setIsServerSynced] = useState(false);
 
   useEffect(() => {
     const isClientDevice =
@@ -248,7 +297,12 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
           setupCompleted ||
           (parsed.labName && parsed.labName.trim().length > 0)
         );
-        setLabProfile({ ...DEFAULT_LAB_PROFILE, ...parsed, isConfigured: localConfigured });
+        setLabProfile({
+          ...DEFAULT_LAB_PROFILE,
+          ...parsed,
+          labLicense: sanitizePlaceholderLicense(parsed.labLicense),
+          isConfigured: localConfigured,
+        });
       } else if (setupCompleted || isClientDevice) {
         localConfigured = true;
       }
@@ -267,7 +321,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
               localConfigured ||
               (typeof window !== 'undefined' && localStorage.getItem('lab_setup_completed') === 'true') ||
               (remote.labName && remote.labName.trim().length > 0) ||
-              (remote.doctorName && remote.doctorName.trim().length > 0)
+              hasConfiguredSupervisor(remote)
             );
 
             if (isConfig && typeof window !== 'undefined') {
@@ -280,17 +334,20 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
               const merged: LabProfile = {
                 ...prev,
                 ...remote,
+                labLicense: sanitizePlaceholderLicense(remote.labLicense ?? prev.labLicense),
+                enableWatermark:
+                  remote.enableWatermark !== undefined
+                    ? Boolean(remote.enableWatermark)
+                    : remote.watermarkEnabled !== undefined
+                      ? Boolean(remote.watermarkEnabled)
+                      : prev.enableWatermark,
                 isConfigured: isConfig,
                 tableColumns:
                   remote.tableColumns && Array.isArray(remote.tableColumns) && remote.tableColumns.length > 0
                     ? remote.tableColumns
                     : prev.tableColumns || DEFAULT_TABLE_COLUMNS,
               };
-              try {
-                if (typeof window !== 'undefined') {
-                  localStorage.setItem('lab_profile_settings', JSON.stringify(merged));
-                }
-              } catch {}
+              saveProfileToLocalStorageSafe(merged);
               return merged;
             });
 
@@ -304,7 +361,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(() => {})
         .finally(() => {
-          setIsInitialized(true);
+          setIsServerSynced(true);
         });
     };
 
@@ -339,13 +396,11 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
         isConfigured: true,
       };
 
-      // Save to localStorage
+      // Save slim copy to localStorage (stripping >64KB Base64 blobs so quota never overflows)
+      saveProfileToLocalStorageSafe(updated);
       try {
-        localStorage.setItem('lab_profile_settings', JSON.stringify(updated));
         localStorage.setItem('lab_setup_completed', 'true');
-      } catch (e) {
-        console.warn('Failed to save lab profile to localStorage:', e);
-      }
+      } catch {}
 
       return updated;
     });
@@ -387,12 +442,13 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo(() => ({
     labProfile,
+    isServerSynced,
     updateLabProfile,
     showSetupModal,
     setShowSetupModal,
     openSetupWizard,
     dismissSetupWizard,
-  }), [labProfile, showSetupModal]);
+  }), [labProfile, isServerSynced, showSetupModal]);
 
   return (
     <LabContext.Provider value={value}>

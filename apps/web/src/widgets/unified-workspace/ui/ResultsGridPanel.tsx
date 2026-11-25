@@ -1,15 +1,29 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import { Activity, ChevronDown, CheckCircle2, FileText } from 'lucide-react';
+import nextDynamic from 'next/dynamic';
+import { Activity, Calculator, ChevronDown, CheckCircle2, FileText, Printer, Save } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
-import { classifyResultRange, matchPatientReferenceRange, groupTests } from '@lab-manager/domain';
 import {
+  classifyResultRange,
+  matchPatientReferenceRange,
+  groupTests,
+  isHomaIrTest,
+  isFastingGlucoseTest,
+  isFastingInsulinTest,
+  calculateHomaIr,
+} from '@lab-manager/domain';
+import QualitativeResultInput from '@/components/common/QualitativeResultInput';
+import {
+  evaluateQualitativeResult,
+  getAntibodySubfields,
   getQualitativeOptionsForTest,
   getQualitativeTestKind,
   getQualitativeVisualTokens,
+  isHybridQualitativeNumericTest,
 } from '../../../lib/qualitativeResultOptions';
 import { resolveReferenceRange } from '@/lib/orderHelpers';
+import { formatTestDisplayName } from '../../../lib/formatters';
 import * as testClassifier from '@/lib/testClassifier';
 import {
   isGueTest,
@@ -21,7 +35,11 @@ import {
   detectSpecializedClinicalForm,
   SpecializedClinicalFormType,
 } from '@/lib/testClassifier';
-import ClinicalFormWorkstationModal from '@/components/workstations/ClinicalFormWorkstationModal';
+
+const ClinicalFormWorkstationModal = nextDynamic(
+  () => import('@/components/workstations/ClinicalFormWorkstationModal'),
+  { ssr: false }
+);
 
 export type SpecialWorkstationType =
   | 'GUE'
@@ -65,7 +83,7 @@ export const SPECIAL_WORKSTATION_META: Record<
   MICROBIOLOGY: { label: 'فورمة المزرعة (Culture)', color: '#7c3aed', bg: 'rgba(124, 58, 237, 0.1)', border: 'rgba(124, 58, 237, 0.28)' },
   AMH: { label: 'فورمة مخزون المبيض (AMH)', color: '#0d9488', bg: 'rgba(13, 148, 136, 0.1)', border: 'rgba(13, 148, 136, 0.28)' },
   BHCG: { label: 'فورمة الحمل الرقمي (β-HCG)', color: '#db2777', bg: 'rgba(219, 39, 119, 0.1)', border: 'rgba(219, 39, 119, 0.28)' },
-  BLOOD_FILM: { label: 'فومرة مسحة الدم (Blood Film)', color: '#dc2626', bg: 'rgba(220, 38, 38, 0.1)', border: 'rgba(220, 38, 38, 0.28)' },
+  BLOOD_FILM: { label: 'فورمة مسحة الدم (Blood Film)', color: '#dc2626', bg: 'rgba(220, 38, 38, 0.1)', border: 'rgba(220, 38, 38, 0.28)' },
   BODY_FLUID: { label: 'فورمة سوائل الجسم (Body Fluid)', color: '#0284c7', bg: 'rgba(2, 132, 199, 0.1)', border: 'rgba(2, 132, 199, 0.28)' },
   STONE_ANALYSIS: { label: 'فورمة تحليل الحصى (Stone Analysis)', color: '#b45309', bg: 'rgba(180, 83, 9, 0.1)', border: 'rgba(180, 83, 9, 0.28)' },
   COAG_PROFILE: { label: 'فورمة تخثر الدم (Coagulation)', color: '#7c3aed', bg: 'rgba(124, 58, 237, 0.1)', border: 'rgba(124, 58, 237, 0.28)' },
@@ -75,6 +93,7 @@ export const SPECIAL_WORKSTATION_META: Record<
 interface ResultsGridPanelProps {
   workspace: UnifiedWorkspaceReturn;
   onOpenSpecialModal?: (modalType: 'GUE' | 'GSE' | 'CBC' | 'SFA' | 'AMH' | 'BHCG' | 'CHEMISTRY' | 'MICROBIOLOGY', testId?: string) => void;
+  className?: string;
 }
 
 export function detectSpecialWorkstation(test: {
@@ -101,6 +120,7 @@ export function detectSpecialWorkstation(test: {
 export default function ResultsGridPanel({
   workspace,
   onOpenSpecialModal,
+  className,
 }: ResultsGridPanelProps) {
   const { selectedTests, results, updateResultValue, patient } = workspace;
   const toggleDirectOverride = (workspace as any).toggleDirectOverride as ((testId: string) => void) | undefined;
@@ -111,6 +131,15 @@ export default function ResultsGridPanel({
     testCode?: string;
     testName: string;
   } | null>(null);
+
+  const [openHomaCalcId, setOpenHomaCalcId] = useState<string | null>(null);
+  const [homaHelperInputs, setHomaHelperInputs] = useState<Record<string, { fbs: string; insulin: string }>>({});
+
+  const hasHomaGridInputs = useMemo(() => {
+    const hasFbs = selectedTests.some((t) => isFastingGlucoseTest(t));
+    const hasInsulin = selectedTests.some((t) => isFastingInsulinTest(t));
+    return hasFbs && hasInsulin;
+  }, [selectedTests]);
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -124,6 +153,7 @@ export default function ResultsGridPanel({
   if (selectedTests.length === 0) {
     return (
       <div
+        className={className}
         style={{
           width: '68px',
           backgroundColor: 'var(--bg-card)',
@@ -224,7 +254,8 @@ export default function ResultsGridPanel({
   // Feature 2: Clinical Panic Value Detection
   const evaluatePanicValue = (testObj: any, rawVal?: string | null): boolean => {
     if (!rawVal) return false;
-    const num = parseFloat(String(rawVal).trim());
+    const trimmedPanic = String(rawVal).trim();
+    const num = trimmedPanic !== '' && Number.isFinite(Number(trimmedPanic)) ? Number(trimmedPanic) : NaN;
     if (isNaN(num)) return false;
     if (testObj?.criticalHigh != null && num >= Number(testObj.criticalHigh)) return true;
     if (testObj?.criticalLow != null && num <= Number(testObj.criticalLow)) return true;
@@ -242,7 +273,7 @@ export default function ResultsGridPanel({
   const panicTests = selectedTests.filter((t) => evaluatePanicValue(t, results[t.id]?.value));
 
   // Keyboard navigation helper (Tab / Enter moves to next input)
-  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, currentTestId: string) => {
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLElement>, currentTestId: string) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const allIds = selectedTests.map((t) => t.id);
@@ -251,13 +282,13 @@ export default function ResultsGridPanel({
         if (currentIndex > 0) {
           const prevId = allIds[currentIndex - 1];
           inputRefs.current[prevId]?.focus();
-          inputRefs.current[prevId]?.select();
+          (inputRefs.current[prevId] as any)?.select?.();
         }
       } else {
         if (currentIndex < allIds.length - 1) {
           const nextId = allIds[currentIndex + 1];
           inputRefs.current[nextId]?.focus();
-          inputRefs.current[nextId]?.select();
+          (inputRefs.current[nextId] as any)?.select?.();
         } else {
           // If at the last test result, advance focus to Save button
           const saveBtn = document.querySelector<HTMLElement>('button[data-shift-nav="save-btn"]');
@@ -272,6 +303,7 @@ export default function ResultsGridPanel({
   return (
     <div
       dir="ltr"
+      className={`results-panel-shell${className ? ` ${className}` : ''}`}
       style={{
         width: 'clamp(360px, 30vw, 480px)',
         maxWidth: '520px',
@@ -378,14 +410,15 @@ export default function ResultsGridPanel({
         >
           <span>🚨 تنبيه قيمة حرجة خطرة (PANIC):</span>
           <span>
-            {panicTests.map((pt) => `${pt.code || pt.name} (${results[pt.id]?.value})`).join(' ، ')} — يرجى إبلاغ الطبيب فوراً
+            {panicTests.map((pt) => `${pt.code || formatTestDisplayName(pt.name, pt.code)} (${results[pt.id]?.value})`).join(' ، ')} — يرجى إبلاغ الطبيب فوراً
           </span>
         </div>
       )}
       <div
+        className="results-grid-header"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(120px, 1.3fr) 115px 60px minmax(110px, 1.3fr)',
+          gridTemplateColumns: 'minmax(115px, 1.2fr) minmax(148px, 1.2fr) 56px minmax(105px, 1.2fr)',
           padding: '8px 16px',
           backgroundColor: 'var(--table-header-bg)',
           borderBottom: '1px solid var(--border-color)',
@@ -525,9 +558,10 @@ export default function ResultsGridPanel({
                 <div key={test.id}>
                   {/* Standard Test Row */}
                   <div
+                    className="results-grid-row"
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'minmax(120px, 1.3fr) 115px 60px minmax(110px, 1.3fr)',
+                      gridTemplateColumns: 'minmax(115px, 1.2fr) minmax(148px, 1.2fr) 56px minmax(105px, 1.2fr)',
                       alignItems: 'center',
                       padding: '8px 16px',
                       borderBottom: '1px solid var(--border-subtle)',
@@ -548,9 +582,9 @@ export default function ResultsGridPanel({
                           unicodeBidi: 'isolate',
                           textAlign: 'left',
                         }}
-                        title={test.name}
+                        title={formatTestDisplayName(test.name, test.code)}
                       >
-                        {test.name}
+                        {formatTestDisplayName(test.name, test.code)}
                       </div>
                       {test.code && (
                         <div
@@ -673,175 +707,224 @@ export default function ResultsGridPanel({
                       ) : (() => {
                         const qualOptions = getQualitativeOptionsForTest(test);
                         const qualKind = getQualitativeTestKind(test);
-                        const visualTokens = getQualitativeVisualTokens(res.value, qualKind);
+                        const isHybridQual = isHybridQualitativeNumericTest(test);
+                        const antibodySubfields = getAntibodySubfields(test) || undefined;
+                        const trimmedVal = String(res.value || '').trim();
+                        const isPureNum = trimmedVal !== '' && Number.isFinite(Number(trimmedVal));
+                        const qualEval = !isPureNum && qualOptions && trimmedVal ? evaluateQualitativeResult(res.value, test) : null;
+                        const visualTokens = qualEval
+                          ? qualEval.visualTokens
+                          : !isPureNum && qualOptions
+                            ? getQualitativeVisualTokens(res.value, qualKind)
+                            : undefined;
+                        const isQualNormal = Boolean(trimmedVal && !isPureNum && qualOptions && !visualTokens?.isAbnormal);
                         return (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: '100%' }}>
                             {qualOptions ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                <select
-                                  ref={(el) => {
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <QualitativeResultInput
+                                  value={res.value}
+                                  onChange={(nextVal) => updateResultValue(test.id, nextVal)}
+                                  options={qualOptions}
+                                  kind={qualKind}
+                                  isHybrid={isHybridQual}
+                                  subfields={antibodySubfields}
+                                  visualTokens={visualTokens}
+                                  compact
+                                  placeholder={test.isCalculated ? 'Auto' : '—'}
+                                  dataShiftNav="result"
+                                  inputRef={(el) => {
                                     inputRefs.current[test.id] = el as any;
                                   }}
-                                  data-shift-nav="result"
-                                  value={qualOptions.includes(res.value) ? res.value : (res.value ? '__custom__' : '')}
-                                  onChange={(e) => {
-                                    if (e.target.value === '__custom__') return;
-                                    updateResultValue(test.id, e.target.value);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const allIds = selectedTests.map((t) => t.id);
-                                      const currentIndex = allIds.indexOf(test.id);
-                                      if (currentIndex < allIds.length - 1) {
-                                        const nextId = allIds[currentIndex + 1];
-                                        inputRefs.current[nextId]?.focus();
-                                      } else {
-                                        const saveBtn = document.querySelector<HTMLElement>('button[data-shift-nav="save-btn"]');
-                                        if (saveBtn) saveBtn.focus();
-                                      }
-                                    }
-                                  }}
-                                  style={{
-                                    height: '32px',
-                                    padding: '0 8px',
-                                    fontSize: '12px',
-                                    fontWeight: 700,
-                                    color: visualTokens.color,
-                                    backgroundColor: visualTokens.backgroundColor,
-                                    border: `1.5px solid ${visualTokens.borderColor}`,
-                                    borderRadius: '6px',
-                                    outline: 'none',
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  <option value="">— اختر النتيجة —</option>
-                                  {qualOptions.map((opt) => (
-                                    <option key={opt} value={opt}>{opt}</option>
-                                  ))}
-                                  <option value="__custom__">كتابة يدوية...</option>
-                                </select>
-                                {visualTokens.statusLabel && res.value && (
-                                  <span
-                                    style={{
-                                      fontSize: '10.5px',
-                                      fontWeight: 700,
-                                      color: visualTokens.color,
-                                      backgroundColor: visualTokens.backgroundColor,
-                                      border: `1px solid ${visualTokens.borderColor}`,
-                                      padding: '1.5px 5px',
-                                      borderRadius: '4px',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {visualTokens.statusLabel}
-                                  </span>
-                                )}
-                                {(!qualOptions.includes(res.value) || res.value === '') && (
-                                  <input
-                                    type="text"
-                                    data-shift-nav="result"
-                                    value={res.value}
-                                    onChange={(e) => updateResultValue(test.id, e.target.value)}
-                                    onKeyDown={(e) => handleInputKeyDown(e, test.id)}
-                                    placeholder="أو اكتب..."
-                                    style={{
-                                      width: '75px',
-                                      height: '32px',
-                                      padding: '0 6px',
-                                      fontSize: '11.5px',
-                                      fontWeight: 600,
-                                      color: visualTokens.color,
-                                      backgroundColor: visualTokens.backgroundColor,
-                                      border: `1px solid ${visualTokens.borderColor}`,
-                                      borderRadius: '6px',
-                                      outline: 'none',
-                                      boxSizing: 'border-box',
-                                    }}
-                                  />
-                                )}
+                                  onKeyDown={(e) => handleInputKeyDown(e, test.id)}
+                                  overrideColors={
+                                    isPureNum
+                                      ? {
+                                          color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
+                                          borderColor: isHigh ? '#ef4444' : isLow ? '#3b82f6' : 'var(--border-color)',
+                                          backgroundColor: 'var(--bg-input)',
+                                        }
+                                      : undefined
+                                  }
+                                />
                               </div>
                             ) : (
-                              <>
-                                <input
-                                  ref={(el) => {
-                                    inputRefs.current[test.id] = el;
-                                  }}
-                                  data-shift-nav="result"
-                                  type="text"
-                                  value={res.value}
-                                  onChange={(e) => updateResultValue(test.id, e.target.value)}
-                                  onKeyDown={(e) => handleInputKeyDown(e, test.id)}
-                                  placeholder={test.isCalculated ? 'Auto' : '—'}
-                                  style={{
-                                    width: '80px',
-                                    height: '32px',
-                                    padding: '0 8px',
-                                    fontSize: '13.5px',
-                                    fontWeight: 600,
-                                    color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
-                                    backgroundColor: test.isCalculated && !res.isDirectOverride ? 'var(--bg-card-subtle)' : 'var(--bg-input)',
-                                    border: isHigh
-                                      ? '1px solid #ef4444'
-                                      : isLow
-                                      ? '1px solid #3b82f6'
-                                      : '1px solid var(--border-color)',
-                                    borderRadius: '6px',
-                                    outline: 'none',
-                                    direction: 'ltr',
-                                    unicodeBidi: 'isolate',
-                                    boxSizing: 'border-box',
-                                  }}
-                                  onFocus={(e) => {
-                                    if (!isHigh && !isLow) e.target.style.borderColor = '#0f766e';
-                                  }}
-                                  onBlur={(e) => {
-                                    if (!isHigh && !isLow) e.target.style.borderColor = 'var(--border-color)';
-                                  }}
-                                />
-                                {test.isCalculated && !res.isDirectOverride && res.value && (
-                                  <span
-                                    style={{
-                                      fontSize: '10px',
-                                      fontWeight: 700,
-                                      color: '#0d9488',
-                                      backgroundColor: 'rgba(13, 148, 136, 0.12)',
-                                      border: '1px solid rgba(13, 148, 136, 0.3)',
-                                      padding: '1px 5px',
-                                      borderRadius: '4px',
-                                      userSelect: 'none',
-                                    }}
-                                    title="محسوب تلقائياً (اكتب قيمة مباشرة للتعديل اليدوي)"
-                                  >
-                                    تلقائي
-                                  </span>
-                                )}
-                                {test.isCalculated && res.isDirectOverride && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (toggleDirectOverride) {
-                                        toggleDirectOverride(test.id);
-                                      } else {
-                                        updateResultValue(test.id, '', false);
-                                      }
-                                    }}
-                                    style={{
-                                      fontSize: '10px',
-                                      fontWeight: 700,
-                                      color: '#d97706',
-                                      backgroundColor: 'rgba(217, 119, 6, 0.12)',
-                                      border: '1px solid rgba(217, 119, 6, 0.35)',
-                                      padding: '1px 5px',
-                                      borderRadius: '4px',
-                                      cursor: 'pointer',
-                                    }}
-                                    title="إدخال يدوي — اضغط للعودة إلى الحساب التلقائي"
-                                  >
-                                    يدوي
-                                  </button>
-                                )}
-                              </>
+                              (() => {
+                                const isHomaRow = isHomaIrTest(test);
+                                const isCalcRow = Boolean(test.isCalculated || res.isCalculated || isHomaRow);
+                                const helperState = homaHelperInputs[test.id] || { fbs: '', insulin: '' };
+                                const updateHomaHelper = (field: 'fbs' | 'insulin', val: string) => {
+                                  const nextHelper = { ...helperState, [field]: val };
+                                  setHomaHelperInputs((prev) => ({ ...prev, [test.id]: nextHelper }));
+                                  const fbsNum = parseFloat(nextHelper.fbs);
+                                  const insNum = parseFloat(nextHelper.insulin);
+                                  if (Number.isFinite(fbsNum) && fbsNum > 0 && Number.isFinite(insNum) && insNum > 0) {
+                                    const computed = calculateHomaIr(fbsNum, insNum);
+                                    if (computed.value > 0) {
+                                      updateResultValue(test.id, computed.value.toFixed(2), false);
+                                    }
+                                  }
+                                };
+
+                                return (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                      <input
+                                        ref={(el) => {
+                                          inputRefs.current[test.id] = el;
+                                        }}
+                                        data-shift-nav="result"
+                                        type="text"
+                                        value={res.value}
+                                        onChange={(e) => updateResultValue(test.id, e.target.value)}
+                                        onKeyDown={(e) => handleInputKeyDown(e, test.id)}
+                                        placeholder={isCalcRow ? 'Auto' : '—'}
+                                        style={{
+                                          width: '80px',
+                                          height: '32px',
+                                          padding: '0 8px',
+                                          fontSize: '13.5px',
+                                          fontWeight: 600,
+                                          color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
+                                          backgroundColor: isCalcRow && !res.isDirectOverride ? 'var(--bg-card-subtle)' : 'var(--bg-input)',
+                                          border: isHigh
+                                            ? '1px solid #ef4444'
+                                            : isLow
+                                            ? '1px solid #3b82f6'
+                                            : '1px solid var(--border-color)',
+                                          borderRadius: '6px',
+                                          outline: 'none',
+                                          direction: 'ltr',
+                                          unicodeBidi: 'isolate',
+                                          boxSizing: 'border-box',
+                                        }}
+                                        onFocus={(e) => {
+                                          if (!isHigh && !isLow) e.target.style.borderColor = '#0f766e';
+                                        }}
+                                        onBlur={(e) => {
+                                          if (!isHigh && !isLow) e.target.style.borderColor = 'var(--border-color)';
+                                        }}
+                                      />
+                                      {isCalcRow && !res.isDirectOverride && res.value && (
+                                        <span
+                                          style={{
+                                            fontSize: '10px',
+                                            fontWeight: 700,
+                                            color: '#0d9488',
+                                            backgroundColor: 'rgba(13, 148, 136, 0.12)',
+                                            border: '1px solid rgba(13, 148, 136, 0.3)',
+                                            padding: '1px 5px',
+                                            borderRadius: '4px',
+                                            userSelect: 'none',
+                                          }}
+                                          title="محسوب تلقائياً (اكتب قيمة مباشرة للتعديل اليدوي)"
+                                        >
+                                          تلقائي
+                                        </span>
+                                      )}
+                                      {isCalcRow && res.isDirectOverride && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (toggleDirectOverride) {
+                                              toggleDirectOverride(test.id);
+                                            } else {
+                                              updateResultValue(test.id, '', false);
+                                            }
+                                          }}
+                                          style={{
+                                            fontSize: '10px',
+                                            fontWeight: 700,
+                                            color: '#d97706',
+                                            backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                                            border: '1px solid rgba(217, 119, 6, 0.35)',
+                                            padding: '1px 5px',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                          }}
+                                          title="العودة للحساب التلقائي"
+                                        >
+                                          يدوي
+                                        </button>
+                                      )}
+                                      {isHomaRow && !hasHomaGridInputs && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setOpenHomaCalcId((prev) => (prev === test.id ? null : test.id))}
+                                          title="حاسبة مقاومة الأنسولين (FBS × Insulin ÷ 405)"
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            height: '26px',
+                                            width: '26px',
+                                            borderRadius: '6px',
+                                            border: '1px solid rgba(13, 148, 136, 0.35)',
+                                            backgroundColor: openHomaCalcId === test.id ? '#0d9488' : 'rgba(13, 148, 136, 0.1)',
+                                            color: openHomaCalcId === test.id ? '#ffffff' : '#0f766e',
+                                            cursor: 'pointer',
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          <Calculator size={13} />
+                                        </button>
+                                      )}
+                                    </div>
+                                    {isHomaRow && !hasHomaGridInputs && openHomaCalcId === test.id && (
+                                      <div
+                                        dir="ltr"
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          gap: '4px',
+                                          padding: '4px 6px',
+                                          borderRadius: '6px',
+                                          backgroundColor: 'var(--bg-card-subtle)',
+                                          border: '1px solid rgba(13, 148, 136, 0.25)',
+                                          fontSize: '10.5px',
+                                        }}
+                                      >
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          placeholder="FBS"
+                                          value={helperState.fbs}
+                                          onChange={(e) => updateHomaHelper('fbs', e.target.value)}
+                                          style={{
+                                            width: '54px',
+                                            height: '22px',
+                                            padding: '0 4px',
+                                            borderRadius: '4px',
+                                            border: '1px solid var(--border-color)',
+                                            backgroundColor: 'var(--bg-input)',
+                                            fontSize: '11px',
+                                            fontWeight: 600,
+                                          }}
+                                        />
+                                        <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>×</span>
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          placeholder="Ins"
+                                          value={helperState.insulin}
+                                          onChange={(e) => updateHomaHelper('insulin', e.target.value)}
+                                          style={{
+                                            width: '54px',
+                                            height: '22px',
+                                            padding: '0 4px',
+                                            borderRadius: '4px',
+                                            border: '1px solid var(--border-color)',
+                                            backgroundColor: 'var(--bg-input)',
+                                            fontSize: '11px',
+                                            fontWeight: 600,
+                                          }}
+                                        />
+                                        <span style={{ color: '#0f766e', fontWeight: 700, fontSize: '10px' }}>÷405</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()
                             )}
 
                             {/* Clean directional status arrows ONLY (no textual commentary) */}
@@ -854,7 +937,7 @@ export default function ResultsGridPanel({
                             {visualTokens?.isAbnormal && (
                               <span style={{ color: '#dc2626', fontWeight: 900, fontSize: 13 }} title="نتيجة إيجابية غير طبيعية">⚠</span>
                             )}
-                            {isNormal && !visualTokens?.isAbnormal && (
+                            {(isNormal || isQualNormal) && !visualTokens?.isAbnormal && (
                               <span style={{ color: '#16a34a', fontWeight: 800, fontSize: 13 }}>✓</span>
                             )}
                           </div>
@@ -1167,49 +1250,124 @@ export default function ResultsGridPanel({
         ))}
       </div>
 
-      {/* 4. Panel Footer: Clinical Flags Legend (Matching approved mockups) */}
+      {/* 4. Panel Footer: Quick Save & Print directly under results + Clinical Flags Legend */}
       <div
+        className="lab-results-quick-footer"
         style={{
-          padding: '10px 16px',
+          padding: '10px 14px',
           borderTop: '1px solid var(--border-color)',
           backgroundColor: 'var(--bg-card-subtle)',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          fontSize: '12px',
-          color: 'var(--text-muted)',
+          flexDirection: 'column',
+          gap: '8px',
           flexShrink: 0,
         }}
       >
-        <span>Flags also print on the report</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span>below range</span>
-            <span
-              style={{
-                fontSize: '13px',
-                fontWeight: 900,
-                color: '#2563eb',
-                direction: 'ltr',
-                unicodeBidi: 'isolate',
-              }}
-            >
-              ↓
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span>above range</span>
-            <span
-              style={{
-                fontSize: '13px',
-                fontWeight: 900,
-                color: '#dc2626',
-                direction: 'ltr',
-                unicodeBidi: 'isolate',
-              }}
-            >
-              ↑
-            </span>
+        <div
+          dir="rtl"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            type="button"
+            disabled={selectedTests.length === 0}
+            onClick={() => window.dispatchEvent(new CustomEvent('labryo-action', { detail: { action: 'save' } }))}
+            style={{
+              flex: '1 1 135px',
+              minHeight: '38px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '7px',
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: 'none',
+              backgroundColor: selectedTests.length === 0 ? '#94a3b8' : '#0f766e',
+              color: '#ffffff',
+              fontSize: '13px',
+              fontWeight: 800,
+              cursor: selectedTests.length === 0 ? 'not-allowed' : 'pointer',
+              boxShadow: selectedTests.length === 0 ? 'none' : '0 2px 6px rgba(15, 118, 110, 0.28)',
+            }}
+            title="حفظ النتائج مباشرة (F9)"
+          >
+            <Save size={15} />
+            <span>حفظ النتائج</span>
+            <kbd style={{ fontSize: '10px', opacity: 0.85, fontFamily: 'inherit', padding: '1px 4px', borderRadius: '4px', background: 'rgba(255,255,255,0.18)' }}>F9</kbd>
+          </button>
+          <button
+            type="button"
+            disabled={selectedTests.length === 0}
+            onClick={() => window.dispatchEvent(new CustomEvent('labryo-action', { detail: { action: 'print' } }))}
+            style={{
+              flex: '1 1 135px',
+              minHeight: '38px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '7px',
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: 'none',
+              backgroundColor: selectedTests.length === 0 ? '#94a3b8' : '#1e293b',
+              color: '#ffffff',
+              fontSize: '13px',
+              fontWeight: 800,
+              cursor: selectedTests.length === 0 ? 'not-allowed' : 'pointer',
+              boxShadow: selectedTests.length === 0 ? 'none' : '0 2px 6px rgba(30, 41, 59, 0.25)',
+            }}
+            title="حفظ وطباعة التقرير النهائي (F10)"
+          >
+            <Printer size={15} />
+            <span>طباعة التقرير</span>
+            <kbd style={{ fontSize: '10px', opacity: 0.85, fontFamily: 'inherit', padding: '1px 4px', borderRadius: '4px', background: 'rgba(255,255,255,0.18)' }}>F10</kbd>
+          </button>
+        </div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            fontSize: '11.5px',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <span>Flags also print on the report</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>below range</span>
+              <span
+                style={{
+                  fontSize: '13px',
+                  fontWeight: 900,
+                  color: '#2563eb',
+                  direction: 'ltr',
+                  unicodeBidi: 'isolate',
+                }}
+              >
+                ↓
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>above range</span>
+              <span
+                style={{
+                  fontSize: '13px',
+                  fontWeight: 900,
+                  color: '#dc2626',
+                  direction: 'ltr',
+                  unicodeBidi: 'isolate',
+                }}
+              >
+                ↑
+              </span>
+            </div>
           </div>
         </div>
       </div>

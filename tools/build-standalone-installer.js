@@ -211,16 +211,21 @@ function pruneEngineContents(rootDir, targetStandalone) {
     }
   }
 
-  // 4b. Ensure puppeteer & headless browser dependencies are bundled for report image generation
-  const puppeteerPkgs = ['puppeteer', 'puppeteer-core', '@puppeteer', 'devtools-protocol', 'chromium-bidi', 'cosmiconfig', 'ws'];
-  for (const pkg of puppeteerPkgs) {
-    const pkgSrc = path.join(rootDir, 'node_modules', pkg);
-    const pkgDest = path.join(targetStandalone, 'node_modules', pkg);
-    if (fs.existsSync(pkgSrc) && !fs.existsSync(pkgDest)) {
-      console.log(`  -> نسخ حزمة ${pkg} لدعم محرك التقارير والصور الطبية...`);
-      fs.cpSync(pkgSrc, pkgDest, { recursive: true });
-    }
-  }
+  // 4b. Ensure puppeteer & headless browser FULL transitive dependencies (including proxy-agent)
+  // are bundled and verified for report image/PDF generation.
+  const puppeteerRoots = ['puppeteer', 'puppeteer-core', '@puppeteer/browsers'];
+  const puppeteerRes = copyWhatsAppRuntime({
+    rootDir,
+    targetStandalone,
+    roots: puppeteerRoots,
+    log: () => {},
+  });
+  console.log(`  ✅ تم تجهيز ${puppeteerRes.copied} حزمة لمحرك تقارير PDF وPuppeteer.`);
+  const puppeteerClosure = verifyWhatsAppRuntimeClosure({
+    targetStandalone,
+    roots: puppeteerRoots,
+  });
+  console.log(`  ✅ تم التحقق من اكتمال شجرة اعتماديات Puppeteer داخل الحزمة (${puppeteerClosure.packages} حزمة).`);
 
   // 4c. Ensure WhatsApp Web engine (@whiskeysockets/baileys, qrcode, pino) and the FULL runtime
   // dependency closure is bundled, preserving nested node_modules versions (e.g. keyv@5 -> @keyv/serialize).
@@ -277,6 +282,18 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
   } else {
     throw new Error(`فشل بوابة فحص الدخان: lab.db المطهرة غير موجودة في ${sanitizedDbSrc}`);
   }
+  // Verify automatic recovery of stale dead-PID writer locks during upgrade smoke gate
+  fs.writeFileSync(
+    path.join(tempDir, 'lab.db.lock'),
+    JSON.stringify({
+      pid: 9999999,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      hostname: os.hostname(),
+      arch: process.arch,
+      executable: 'node.exe',
+    }),
+    'utf-8'
+  );
 
   const port = 8198;
   const normalizedDbUrl =
@@ -304,14 +321,22 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
     serverOutput += d.toString();
   });
 
-  function fetchUrl(pathname) {
+  function fetchUrl(pathname, method = 'GET', payload = null) {
     return new Promise((resolve, reject) => {
-      const req = http.get(
+      const bodyStr = payload ? JSON.stringify(payload) : null;
+      const req = http.request(
         {
           hostname: '127.0.0.1',
           port,
           path: pathname,
-          timeout: 5000,
+          method,
+          headers: bodyStr
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(bodyStr),
+              }
+            : {},
+          timeout: 15000,
         },
         (res) => {
           let body = '';
@@ -326,6 +351,8 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
         req.destroy();
         reject(new Error('timeout'));
       });
+      if (bodyStr) req.write(bodyStr);
+      req.end();
     });
   }
 
@@ -333,8 +360,11 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
   let healthOk = false;
   let testsOk = false;
   let whatsappOk = false;
+  let samplesOk = false;
+  let financialsOk = false;
+  let previewOk = false;
 
-  console.log('[Smoke Gate] استطلاع /health و /api/tests و /api/whatsapp/status (الحد الأقصى 10 ثوان)...');
+  console.log('[Smoke Gate] استطلاع المسارات الأساسية والسريرية والمالية ومعاينة الطباعة...');
   while (Date.now() - startTime < timeoutMs) {
     try {
       if (!healthOk) {
@@ -367,7 +397,37 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
           whatsappOk = true;
         }
       }
-      if (healthOk && testsOk && whatsappOk) break;
+      if (whatsappOk && !samplesOk) {
+        const sRes = await fetchUrl('/api/samples?page=1&limit=10');
+        if (sRes.statusCode === 200) {
+          const parsed = JSON.parse(sRes.body);
+          if (Array.isArray(parsed.samples)) {
+            console.log('  ✅ استجابة مسار العينات /api/samples بنجاح (200 OK) وتعافي القفل الميت');
+            samplesOk = true;
+          }
+        }
+      }
+      if (samplesOk && !financialsOk) {
+        const fRes = await fetchUrl('/api/financials/summary');
+        if (fRes.statusCode === 200) {
+          const parsed = JSON.parse(fRes.body);
+          if (parsed && typeof parsed.income === 'number') {
+            console.log('  ✅ استجابة مسار الملخص المالي /api/financials/summary بنجاح (200 OK)');
+            financialsOk = true;
+          }
+        }
+      }
+      if (financialsOk && !previewOk) {
+        const pRes = await fetchUrl('/api/templates/preview', 'POST', { settings: {}, simulationMode: 'normal' });
+        if (pRes.statusCode === 200) {
+          const parsed = JSON.parse(pRes.body);
+          if (parsed && typeof parsed.html === 'string' && parsed.html.length > 100) {
+            console.log('  ✅ استجابة مسار معاينة الطباعة /api/templates/preview بنجاح (200 OK)');
+            previewOk = true;
+          }
+        }
+      }
+      if (healthOk && testsOk && whatsappOk && samplesOk && financialsOk && previewOk) break;
     } catch (e) {
       // Waiting for server to boot
     }
@@ -388,10 +448,10 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch (e) {}
 
-  if (!healthOk || !testsOk || !whatsappOk) {
+  if (!healthOk || !testsOk || !whatsappOk || !samplesOk || !financialsOk || !previewOk) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(
-      `❌ فشل فحص الدخان الآلي (Smoke Test Gate)! healthOk=${healthOk}, testsOk=${testsOk}, whatsappOk=${whatsappOk}. تم إيقاف الحزم لمنع إصدار حزمة تالفة.`
+      `❌ فشل فحص الدخان الآلي (Smoke Test Gate)! healthOk=${healthOk}, testsOk=${testsOk}, whatsappOk=${whatsappOk}, samplesOk=${samplesOk}, financialsOk=${financialsOk}, previewOk=${previewOk}. تم إيقاف الحزم لمنع إصدار حزمة تالفة.`
     );
   }
 
@@ -590,8 +650,8 @@ async function run() {
     throw new Error('فشل التحقق: node.exe غير موجود في ' + targetNode);
   }
 
-  // Execute Smoke Test Gate (port 8198, /health, /api/tests, max 10s)
-  await runSmokeTestGate({ engineDir, targetStandalone });
+  // Execute Smoke Test Gate (port 8198, /health, /api/tests, /api/whatsapp/status, /api/samples, /api/financials/summary, /api/templates/preview)
+  await runSmokeTestGate({ engineDir, targetStandalone, timeoutMs: 60000 });
 
   // Optional: Skip builder if requested for smoke-only testing
   if (process.argv.includes('--skip-builder') || process.argv.includes('--smoke-only')) {

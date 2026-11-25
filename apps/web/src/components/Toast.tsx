@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X, AlertOctagon } from 'lucide-react';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'urgent';
@@ -53,8 +53,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const info = useCallback((msg: string, title = 'معلومة') => showToast(msg, 'info', title), [showToast]);
   const urgent = useCallback((msg: string, title = '<AlertOctagon size={12} /> حالة إسعافية عاجلة') => showToast(msg, 'urgent', title, 6000), [showToast]);
 
+  const value = useMemo(
+    () => ({ showToast, success, error, warning, info, urgent }),
+    [showToast, success, error, warning, info, urgent]
+  );
+
   return (
-    <ToastContext.Provider value={{ showToast, success, error, warning, info, urgent }}>
+    <ToastContext.Provider value={value}>
       {children}
       <div className="toast-container" aria-live="polite">
         {toasts.map((t) => {

@@ -555,12 +555,147 @@ export function calculateEag(hba1c: number): { value: number } {
 // --------------------------------------------------------------------------
 // 10. HOMA-IR (Homeostatic Model Assessment of Insulin Resistance)
 // HOMA-IR = (FBS [mg/dL] * Fasting Insulin [uIU/mL]) / 405
+//         = (FBS [mmol/L] * Fasting Insulin [uIU/mL]) / 22.5
 // --------------------------------------------------------------------------
-export function calculateHomaIr(fbs: number, insulin: number): HomaIrResult {
+export const HOMA_IR_CATALOG_IDS = new Set(['t-homa-ir', 't-homa']);
+export const HOMA_IR_CATALOG_CODES = new Set(['HOMA-IR', 'HOMA', 'HOMA_IR', 'HOMAIR']);
+
+export const FASTING_GLUCOSE_IDS = new Set(['t-fbs', 't-glu-f']);
+export const FASTING_GLUCOSE_CODES = new Set(['FBS', 'GLU-F', 'FBG', 'FASTING GLUCOSE', 'FASTING_GLUCOSE']);
+
+export const FASTING_INSULIN_IDS = new Set(['t-insulin', 't-ins-f']);
+export const FASTING_INSULIN_CODES = new Set(['INSULIN', 'INS-F', 'F-INS', 'FASTING INSULIN', 'FASTING_INSULIN']);
+
+export interface HomaIrTestIdentity {
+  testId?: string | null;
+  id?: string | null;
+  testCode?: string | null;
+  code?: string | null;
+  testName?: string | null;
+  name?: string | null;
+}
+
+export interface HomaIrEntryInput extends HomaIrTestIdentity {
+  value?: unknown;
+  resultValue?: unknown;
+  unit?: string | null;
+  test?: {
+    id?: string | null;
+    code?: string | null;
+    name?: string | null;
+    unit?: string | null;
+  } | null;
+}
+
+export interface ComputedHomaIrSummary {
+  value: number | null;
+  formattedValue: string;
+  interpretation: string;
+  glucoseMgDl: number | null;
+  insulinUiuMl: number | null;
+  glucoseUnit: 'mg/dL' | 'mmol/L';
+}
+
+function resolveTestIdentity(item: HomaIrTestIdentity | HomaIrEntryInput) {
+  const entry = item as HomaIrEntryInput;
+  const id = String(entry.testId || entry.test?.id || entry.id || '').trim().toLowerCase();
+  const code = String(entry.testCode || entry.test?.code || entry.code || '').trim().toUpperCase();
+  const name = String(entry.testName || entry.test?.name || entry.name || '').trim().toLowerCase();
+  return { id, code, name };
+}
+
+function parseClinicalNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (raw === null || raw === undefined) return null;
+  const normalized = String(raw)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/,/g, '')
+    .trim();
+  if (!normalized) return null;
+  const match = normalized.match(/^[-+]?\d+(?:\.\d+)?/);
+  if (!match) return null;
+  const parsed = Number(match[0]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function isHomaIrTest(item: HomaIrTestIdentity | HomaIrEntryInput): boolean {
+  const { id, code, name } = resolveTestIdentity(item);
+  if (HOMA_IR_CATALOG_IDS.has(id) || HOMA_IR_CATALOG_CODES.has(code)) return true;
+  return name.includes('homa-ir') || name.includes('homa ir') || name.includes('insulin resistance index');
+}
+
+export function isFastingGlucoseTest(item: HomaIrTestIdentity | HomaIrEntryInput): boolean {
+  if (isHomaIrTest(item)) return false;
+  const { id, code, name } = resolveTestIdentity(item);
+  if (FASTING_GLUCOSE_IDS.has(id) || FASTING_GLUCOSE_CODES.has(code)) return true;
+  if (
+    code.includes('RBS') ||
+    code.includes('GLU-R') ||
+    code.includes('GLU-2H') ||
+    code.includes('OGTT') ||
+    code.includes('URINE') ||
+    code.includes('CSF') ||
+    code.includes('PLEUR') ||
+    code.includes('SYNOV') ||
+    code.includes('PP') ||
+    code.includes('EAG')
+  ) {
+    return false;
+  }
+  if (
+    name.includes('random') ||
+    name.includes('postprandial') ||
+    name.includes('2 hour') ||
+    name.includes('2-hour') ||
+    name.includes('ogtt') ||
+    name.includes('urine') ||
+    name.includes('csf') ||
+    name.includes('pleural') ||
+    name.includes('synovial') ||
+    name.includes('estimated average')
+  ) {
+    return false;
+  }
+  return name.includes('fasting blood sugar') || name.includes('fasting glucose') || (name.includes('glucose') && name.includes('fasting'));
+}
+
+export function isFastingInsulinTest(item: HomaIrTestIdentity | HomaIrEntryInput): boolean {
+  if (isHomaIrTest(item)) return false;
+  const { id, code, name } = resolveTestIdentity(item);
+  if (FASTING_INSULIN_IDS.has(id) || FASTING_INSULIN_CODES.has(code)) return true;
+  if (
+    code.includes('INS-PP') ||
+    code.includes('PROINS') ||
+    code.includes('AB') ||
+    code.includes('IGF') ||
+    code.includes('GLUC-STIM') ||
+    code.includes('PP')
+  ) {
+    return false;
+  }
+  if (
+    name.includes('postprandial') ||
+    name.includes('proinsulin') ||
+    name.includes('antibod') ||
+    name.includes('igf') ||
+    name.includes('stimulat') ||
+    name.includes('resistance')
+  ) {
+    return false;
+  }
+  return name === 'insulin' || name === 'insulin (fasting)' || (name.includes('insulin') && name.includes('fasting'));
+}
+
+export function calculateHomaIr(fbs: number, insulin: number, glucoseUnit?: string | null): HomaIrResult {
   if (isNaN(fbs) || isNaN(insulin) || fbs <= 0 || insulin <= 0) {
     return { value: 0, interpretation: 'Indeterminate (Invalid input)' };
   }
-  const homa = (fbs * insulin) / 405;
+  const unitLower = String(glucoseUnit || '').toLowerCase();
+  const divisor = unitLower.includes('mmol') ? 22.5 : 405;
+  const homa = (fbs * insulin) / divisor;
   const rounded = Math.round(homa * 100) / 100;
   let interpretation = 'Normal Insulin Sensitivity (< 2.0)';
   if (rounded >= 2.5) {
@@ -569,6 +704,58 @@ export function calculateHomaIr(fbs: number, insulin: number): HomaIrResult {
     interpretation = 'Borderline Insulin Resistance (2.0 - 2.4)';
   }
   return { value: rounded, interpretation };
+}
+
+export function computeHomaIrFromTestEntries(entries: HomaIrEntryInput[]): ComputedHomaIrSummary {
+  let fbsVal: number | null = null;
+  let fbsUnit: 'mg/dL' | 'mmol/L' = 'mg/dL';
+  let insulinVal: number | null = null;
+
+  for (const entry of entries) {
+    const raw = entry.value !== undefined ? entry.value : entry.resultValue;
+    const num = parseClinicalNumber(raw);
+    if (num === null || num <= 0) continue;
+
+    if (isFastingGlucoseTest(entry)) {
+      const unitStr = String(entry.unit || entry.test?.unit || '').toLowerCase();
+      fbsUnit = unitStr.includes('mmol') ? 'mmol/L' : 'mg/dL';
+      fbsVal = num;
+    } else if (isFastingInsulinTest(entry)) {
+      insulinVal = num;
+    }
+  }
+
+  if (fbsVal === null || insulinVal === null) {
+    return {
+      value: null,
+      formattedValue: '',
+      interpretation: 'Requires positive Fasting Glucose (FBS) and Fasting Insulin values',
+      glucoseMgDl: fbsVal !== null ? (fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal) : null,
+      insulinUiuMl: insulinVal,
+      glucoseUnit: fbsUnit,
+    };
+  }
+
+  const res = calculateHomaIr(fbsVal, insulinVal, fbsUnit);
+  if (res.value <= 0) {
+    return {
+      value: null,
+      formattedValue: '',
+      interpretation: res.interpretation,
+      glucoseMgDl: fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal,
+      insulinUiuMl: insulinVal,
+      glucoseUnit: fbsUnit,
+    };
+  }
+
+  return {
+    value: res.value,
+    formattedValue: res.value.toFixed(2),
+    interpretation: res.interpretation,
+    glucoseMgDl: fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal,
+    insulinUiuMl: insulinVal,
+    glucoseUnit: fbsUnit,
+  };
 }
 
 // --------------------------------------------------------------------------

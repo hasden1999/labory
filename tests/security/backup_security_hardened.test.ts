@@ -70,7 +70,7 @@ async function runTests() {
   assert.strictEqual(isLocalLoopbackRequest(foreignOriginReq), false, 'Foreign origin must be rejected');
 
   // 8. Restore integrity validation
-  const invalidJson = restoreBackupFromFile('{"corrupted": true}');
+  const invalidJson = await restoreBackupFromFile('{"corrupted": true}');
   assert.strictEqual(invalidJson.success, false, 'Invalid backup structure must be rejected');
 
   // Seed sample in store if needed to test blank wipe prevention
@@ -90,10 +90,11 @@ async function runTests() {
     samples: [],
     settings: { labName: 'PWNED-BY-LAN' },
   });
-  const wipeResult = restoreBackupFromFile(blankWipePayload);
+  const wipeResult = await restoreBackupFromFile(blankWipePayload);
   assert.strictEqual(wipeResult.success, false, 'Blank wipe attack must be rejected');
 
   console.log('[PASS] All Hardened Backup Security Tests Passed Successfully!');
+  process.exit(0);
 }
 
 runTests().catch((err) => {

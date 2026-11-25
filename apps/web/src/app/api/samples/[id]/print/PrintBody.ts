@@ -9,6 +9,8 @@ import {
   LIPID_CATALOG_IDS,
   normalizeLipidUnit,
   classifyResultRange,
+  computeHomaIrFromTestEntries,
+  isHomaIrTest,
   formatClinicalAge,
   groupTests,
   CANONICAL_SPECIALTIES,
@@ -21,6 +23,12 @@ import {
   parseCbcData as parseCbcDataFromTemplates,
   ParsedCbc as ParsedCbcFromTemplates,
 } from './cbc/CbcPrintTemplates';
+import { renderSfaReportPages } from './sfa/SfaPrintTemplate';
+import {
+  evaluateGueEntry,
+  parseGueDisplayMeta,
+  type GueSection,
+} from '../../../../../lib/gueEvaluation';
 import {
   isCbcTest,
   isSfaTest,
@@ -32,6 +40,12 @@ import {
   detectSpecializedClinicalForm,
   SpecializedClinicalFormType,
 } from '../../../../../lib/testClassifier';
+import {
+  formatAntibodySubtestName,
+  getAntibodySubfields,
+  hasStructuredAntibodySubfields,
+  parseAntibodySubfieldValues,
+} from '../../../../../lib/qualitativeResultOptions';
 import {
   renderPrintHeader,
   renderPatientMetaBox,
@@ -101,6 +115,9 @@ export function getReportEnglishCategory(cat: string): string {
     'الغدة الدرقية': 'Thyroid Profile',
     'المعادن والفيتامينات': 'Minerals & Vitamins',
     'المناعة والأمصال': 'Immunology & Serology',
+    'الفحوصات السيرولوجية': 'Serology',
+    'سيرولوجي': 'Serology',
+    'Serology': 'Serology',
     'الفحص المجهري العام': 'General Microscopy',
     'دلالات الأورام': 'Tumor Markers',
     'أمراض المناعة الذاتية والروماتيزم': 'Autoimmune & Rheumatology',
@@ -263,7 +280,9 @@ export function translateRefRangeToEnglish(input: string): string {
     [/الثلث الأول من الحمل|الثلث الأول|ثلث أول|الثلث الاول/g, '1st Trimester'],
     [/الثلث الثاني من الحمل|الثلث الثاني|ثلث ثاني/g, '2nd Trimester'],
     [/الثلث الثالث من الحمل|الثلث الثالث|ثلث ثالث/g, '3rd Trimester'],
-    [/بعد سن اليأس|سن اليأس|انقطاع الطمث/g, 'Post-menopausal'],
+    [/بعد سن اليأس|سن اليأس|انقطاع الطمث|مرحلة سن اليأس/g, 'Menopausal phase'],
+    [/الدورة الشهرية|أثناء الدورة الشهرية|مرحلة الدورة الشهرية/g, 'Menstrual cycle'],
+    [/منتصف الدورة|منتصف الدورة الشهرية/g, 'Midcycle'],
     [/الطور الجريبي|المرحلة الجريبية/g, 'Follicular Phase'],
     [/طور الإباضة|مرحلة التبويض|التبويض|الإباضة|الاباضة/g, 'Ovulation Phase'],
     [/الطور الأصفري|المرحلة اللوتينية|الطور اللوتيني/g, 'Luteal Phase'],
@@ -404,6 +423,7 @@ export interface PrintBodyParams {
   tableZebraStriping: boolean;
   visibleColumns: any[];
   groupByCategory: boolean;
+  paperSize?: 'A4' | 'A5';
   isSingleMode?: boolean;
   containerClass: string;
   renderWatermark: () => string;
@@ -431,17 +451,18 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     borderColor,
     headerBgColor,
     headerTextColor,
-    testNameFontSize,
-    resultValueFontSize,
-    refRangeFontSize,
-    unitFontSize,
+    testNameFontSize: rawTestNameFontSize,
+    resultValueFontSize: rawResultValueFontSize,
+    refRangeFontSize: rawRefRangeFontSize,
+    unitFontSize: rawUnitFontSize,
     testNameFontWeight = 'bold',
     resultValueFontWeight,
-    customCellPadding,
+    customCellPadding: rawCustomCellPadding,
     tableRowBorders,
     tableZebraStriping,
     visibleColumns,
     groupByCategory,
+    paperSize = params.paperSize || settings?.paperSize || 'A4',
     isSingleMode = false,
     containerClass,
     renderWatermark,
@@ -457,7 +478,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     specialFormFontSize: rawSpecialFormFontSize,
   } = params;
 
-  const specialFormFontSize = rawSpecialFormFontSize || Number(settings?.print_special_form_font_size) || Number(settings?.specialFormFontSize) || 13;
+  const isA5 = paperSize === 'A5';
+  const testNameFontSize = isA5 ? Math.max(9.5, Math.round(rawTestNameFontSize * 0.85)) : rawTestNameFontSize;
+  const resultValueFontSize = isA5 ? Math.max(9.5, Math.round(rawResultValueFontSize * 0.85)) : rawResultValueFontSize;
+  const unitFontSize = isA5 ? Math.max(8.5, Math.round(rawUnitFontSize * 0.85)) : rawUnitFontSize;
+  const refRangeFontSize = isA5 ? Math.max(8.5, Math.round(rawRefRangeFontSize * 0.85)) : rawRefRangeFontSize;
+  const customCellPadding = isA5 ? '4px 6px' : rawCustomCellPadding;
+  const baseSpecialFormFontSize = rawSpecialFormFontSize || Number(settings?.print_special_form_font_size) || Number(settings?.specialFormFontSize) || 13;
+  const specialFormFontSize = isA5 ? Math.max(9.5, baseSpecialFormFontSize - 2) : baseSpecialFormFontSize;
 
   const renderedPages: string[] = [];
 
@@ -575,6 +603,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       : null;
   })();
 
+  const homaPrintSummary = computeHomaIrFromTestEntries(allTests as any[]);
+
   // 1. General Laboratory Tests (Blood, Chemistry, Hormones, etc.)
   if (shouldRenderGeneral) {
     // Only render actually ordered general tests (never inject unrequested virtual calculated rows)
@@ -622,6 +652,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           effectiveValue = String(lipidPanel.ldlHdlRatio.value);
         } else if (isTcHdlRatioRow && lipidPanel?.tcHdlRatio.value !== null && lipidPanel?.tcHdlRatio.value !== undefined) {
           effectiveValue = String(lipidPanel.tcHdlRatio.value);
+        } else if (isHomaIrTest(t) && homaPrintSummary.value !== null) {
+          effectiveValue = homaPrintSummary.formattedValue;
         }
       } else if (isLdlHdlRatioRow && parseFloat(toEnglishDigits(String(effectiveValue))) > 10) {
         // Clinical sanity check: LDL/HDL ratio cannot clinically be > 10 (e.g. 164.5 which was contaminated by Friedewald LDL)
@@ -650,7 +682,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         ? ` <strong style="color: ${evalResult.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalResult.arrow}</strong>`
         : '';
 
-      const baseName = getReportEnglishTestName(t.test || t);
+      const baseName = t.__subtestName || getReportEnglishTestName(t.test || t);
       const testName = escapeHtml(baseName);
       const testUnit = escapeHtml(t.test?.unit || t.unit || '-');
       let testRef: string;
@@ -865,7 +897,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               antiHtml = `<div style="font-size: 11px; color: #64748b; margin-top: 4px;">${escapeHtml(itemsStr)}</div>`;
             }
           } else if (cleanLine.startsWith('NOTES:')) {
-            notesHtml = `<div style="background: #f8fafc; border-left: 3px solid #0d9488; padding: 4px 8px; font-size: 11px; color: #334155; margin-top: 6px; border-radius: 0 4px 4px 0;"><strong>Note:</strong> ${escapeHtml(cleanLine.replace('NOTES:', '').trim())}</div>`;
+            // Bottom note/report blocks removed from printed reports per user requirement
           } else {
             metaHtml += `<div style="background: #ffffff; padding: 3px 6px; border-radius: 4px; border: 1px solid #e2e8f0; font-size: 11px; margin-bottom: 3px;">${escapeHtml(cleanLine)}</div>`;
           }
@@ -879,20 +911,27 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const prior = findPriorForTest(t);
       let priorHtml = '-';
       if (prior) {
-        const priorEval = classifyResultRange(prior.value, t.test || t, patientContext);
-        const priorArrow = priorEval.isAbnormal
-          ? ` <strong style="color: ${priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
-          : '';
-        priorHtml = `<span style="color:${priorEval.isAbnormal ? priorEval.color : '#475569'};font-weight:${priorEval.isAbnormal ? 800 : 500};">${escapeHtml(toEnglishDigits(prior.value))}${priorArrow}</span>`;
-        if (prior.date) {
-          priorHtml += `<br/><span style="font-size: 8.5px; color: #94a3b8; font-weight: 500; direction: ltr; display: inline-block;">${escapeHtml(prior.date)}</span>`;
+        let effectivePriorValue = String(prior.value ?? '');
+        if (t.__priorSubfield && Array.isArray(t.__subfields)) {
+          const parsedPrior = parseAntibodySubfieldValues(effectivePriorValue, t.__subfields);
+          effectivePriorValue = parsedPrior[t.__priorSubfield] || '';
+        }
+        if (effectivePriorValue.trim() !== '') {
+          const priorEval = classifyResultRange(effectivePriorValue, t.test || t, patientContext);
+          const priorArrow = priorEval.isAbnormal
+            ? ` <strong style="color: ${priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
+            : '';
+          priorHtml = `<span style="color:${priorEval.isAbnormal ? priorEval.color : '#475569'};font-weight:${priorEval.isAbnormal ? 800 : 500};">${escapeHtml(toEnglishDigits(effectivePriorValue))}${priorArrow}</span>`;
+          if (prior.date) {
+            priorHtml += `<br/><span style="font-size: 8.5px; color: #94a3b8; font-weight: 500; direction: ltr; display: inline-block;">${escapeHtml(prior.date)}</span>`;
+          }
         }
       }
 
       return `
         <tr style="background-color: ${rowBg}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; ${borderStyle} page-break-inside: avoid;">
           ${effectiveColumns.map((col: any) => {
-            const alignStyle = `text-align: ${col.align}; ${zebraCellCss}`;
+            const alignStyle = `text-align: ${col.align}; vertical-align: top; ${zebraCellCss}`;
             if (col.id === 'testName') {
               return `<td style="padding: ${customCellPadding}; font-size: ${testNameFontSize}px; font-weight: ${testNameFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; ${alignStyle}">${testName}</td>`;
             }
@@ -917,15 +956,21 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         </tr>`;
     };
 
-    let maxWeightPerPage = 17;
+    let maxWeightPerPage = isA5 ? 10 : 17;
     const paddingStr = customCellPadding || '';
     if (paddingStr.includes('4px') || paddingStr.includes('3px')) {
-      maxWeightPerPage = 22;
+      maxWeightPerPage = isA5 ? 12 : 22;
     } else if (paddingStr.includes('11px') || paddingStr.includes('9px') || paddingStr.includes('10px')) {
-      maxWeightPerPage = 13;
+      maxWeightPerPage = isA5 ? 8 : 13;
     }
     if (testNameFontSize >= 14 || resultValueFontSize >= 14) {
       maxWeightPerPage -= 2;
+    }
+    const totalVerticalMarginMm = Number(settings?.topMarginMm ?? 15) + Number(settings?.bottomMarginMm ?? 15);
+    const extraVerticalMarginMm = Math.max(0, totalVerticalMarginMm - 30);
+    if (extraVerticalMarginMm > 0) {
+      const marginPenaltyRows = Math.floor(extraVerticalMarginMm / (isA5 ? 7 : 9));
+      maxWeightPerPage = Math.max(isA5 ? 4 : 6, maxWeightPerPage - marginPenaltyRows);
     }
 
     interface RenderItem {
@@ -935,6 +980,40 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       categoryName?: string;
     }
     const renderItems: RenderItem[] = [];
+    let globalRowIdx = 0;
+
+    const expandAntibodySubtestItems = (t: any): any[] => {
+      const subfields = getAntibodySubfields(t.test || t);
+      if (!subfields || subfields.length < 2) return [t];
+      const rawVal = String(t.resultValue ?? '').trim();
+      const isStructured = hasStructuredAntibodySubfields(rawVal, subfields);
+      // Preserve legacy unsplit archival rows that have a plain single string (neither structured nor empty)
+      if (rawVal !== '' && !isStructured) return [t];
+
+      const parsed = isStructured ? parseAntibodySubfieldValues(rawVal, subfields) : {};
+      const baseTitle = getReportEnglishTestName(t.test || t);
+      return subfields.map((sf) => ({
+        ...t,
+        resultValue: parsed[sf] ?? '',
+        __subtestName: formatAntibodySubtestName(baseTitle, sf),
+        __priorSubfield: sf,
+        __subfields: subfields,
+      }));
+    };
+
+    const pushTestToRenderItems = (t: any, categoryName?: string) => {
+      const expanded = expandAntibodySubtestItems(t);
+      expanded.forEach((subT) => {
+        const rRanges = subT.test?.referenceRanges || [];
+        const w = rRanges.length > 2 ? 1.5 : 1.0;
+        renderItems.push({
+          type: 'row',
+          weight: w,
+          ...(categoryName ? { categoryName } : {}),
+          html: renderGeneralTestRow(subT, globalRowIdx++),
+        });
+      });
+    };
 
     if (groupByCategory) {
       const groupingStyle = settings?.groupingStyle || 'specialty';
@@ -952,7 +1031,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const specialties = Array.from(specById.values());
         const groups = Array.from(grpById.values());
         const grouped = groupTests(generalWithLipid, 'specialty', { specialties, groups });
-        let globalRowIdx = 0;
 
         grouped.sections.forEach((sec) => {
           renderItems.push({
@@ -981,28 +1059,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </tr>
               `,
             });
-            grp.tests.forEach((t) => {
-              const rRanges = t.test?.referenceRanges || [];
-              const w = rRanges.length > 2 ? 1.5 : 1.0;
-              renderItems.push({
-                type: 'row',
-                weight: w,
-                categoryName: grp.nameEn,
-                html: renderGeneralTestRow(t, globalRowIdx++),
-              });
-            });
+            grp.tests.forEach((t) => pushTestToRenderItems(t, grp.nameEn));
           });
 
-          sec.directTests.forEach((t) => {
-            const rRanges = t.test?.referenceRanges || [];
-            const w = rRanges.length > 2 ? 1.5 : 1.0;
-            renderItems.push({
-              type: 'row',
-              weight: w,
-              categoryName: sec.nameEn,
-              html: renderGeneralTestRow(t, globalRowIdx++),
-            });
-          });
+          sec.directTests.forEach((t) => pushTestToRenderItems(t, sec.nameEn));
         });
       } else {
         const categories: { [key: string]: any[] } = {};
@@ -1013,7 +1073,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           categories[cat].push(t);
         });
 
-        let globalRowIdx = 0;
         Object.keys(categories).forEach((catName) => {
           renderItems.push({
             type: 'header',
@@ -1027,28 +1086,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               </tr>
             `,
           });
-          categories[catName].forEach((t) => {
-            const rRanges = t.test?.referenceRanges || [];
-            const w = rRanges.length > 2 ? 1.5 : 1.0;
-            renderItems.push({
-              type: 'row',
-              weight: w,
-              categoryName: catName,
-              html: renderGeneralTestRow(t, globalRowIdx++),
-            });
-          });
+          categories[catName].forEach((t) => pushTestToRenderItems(t, catName));
         });
       }
     } else {
-      generalWithLipid.forEach((t: any, idx: number) => {
-        const rRanges = t.test?.referenceRanges || [];
-        const w = rRanges.length > 2 ? 1.5 : 1.0;
-        renderItems.push({
-          type: 'row',
-          weight: w,
-          html: renderGeneralTestRow(t, idx),
-        });
-      });
+      generalWithLipid.forEach((t: any) => pushTestToRenderItems(t));
     }
 
     const generalPages: string[] = [];
@@ -1107,11 +1149,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
             ${pageBadge}
-            <table dir="ltr" style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px; text-align: left;">
+            <table dir="ltr" style="width: 100%; border-collapse: collapse; margin-bottom: ${isA5 ? '10px' : '20px'}; font-size: ${isA5 ? '10px' : '12px'}; text-align: left;">
               <thead>
                 <tr class="table-header" style="background: ${headerBgColor}; color: ${headerTextColor};">
                   ${effectiveColumns.map((col: any, idx: number) => `
-                    <th style="padding: ${customCellPadding}; text-align: ${col.align}; font-size: ${testNameFontSize}px; ${idx === 0 ? 'border-radius: 6px 0 0 0;' : ''} ${idx === effectiveColumns.length - 1 ? 'border-radius: 0 6px 0 0;' : ''}">
+                    <th style="padding: ${customCellPadding}; text-align: ${col.align}; font-size: ${isA5 ? Math.max(8.5, testNameFontSize - 0.5) : testNameFontSize}px; line-height: 1.2; ${idx === 0 ? 'border-radius: 6px 0 0 0;' : ''} ${idx === effectiveColumns.length - 1 ? 'border-radius: 0 6px 0 0;' : ''}">
                       ${escapeHtml(col.label)}
                     </th>
                   `).join('')}
@@ -1294,8 +1336,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         priorCbcParsed,
         priorCbcDate,
         isFemale,
-        specialFormFontSize,
-        customCellPadding,
+        specialFormFontSize: rawSpecialFormFontSize || Number(settings?.print_special_form_font_size) || Number(settings?.specialFormFontSize) || 13,
+        customCellPadding: rawCustomCellPadding,
         textColor,
         headerBgColor,
         borderColor,
@@ -1303,6 +1345,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         generateHistogramSvg,
         sample,
         patient: sample?.patient,
+        paperSize,
       });
 
       renderedPages.push(`
@@ -1311,7 +1354,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           <div class="report-main-content">
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
-            ${cbcContentHtml}
+            <div class="${isA5 ? 'cbc-a5-sheet' : ''}">${cbcContentHtml}</div>
           </div>
           <div class="report-footer-pinned">
             ${renderFooter(safeFooter, safeLabName)}
@@ -1321,29 +1364,143 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     }
   }
 
+  const isGseFindingAbnormal = (entry: string): boolean => {
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx < 0) return false;
+    const k = entry.substring(0, colonIdx).trim().toLowerCase();
+    const v = entry.substring(colonIdx + 1).trim().toLowerCase();
+    if (!v || ['nil', 'none', 'negative', 'normal', 'not seen', '-', 'formed', 'soft', 'brown'].includes(v)) return false;
+    if (k.includes('consistency') && (v.includes('loose') || v.includes('watery') || v.includes('diarrh') || v.includes('mucoid'))) return true;
+    if ((k.includes('mucus') || k.includes('blood') || k.includes('yeast') || k.includes('monilia') || k.includes('sensitivity')) && !v.includes('nil') && !v.includes('neg') && !v.includes('not seen') && !v.includes('no bacterial')) return true;
+    if (k.includes('pus') || k.includes('wbc')) {
+      const nums = v.match(/\d+(?:\.\d+)?/g);
+      return nums ? Math.max(...nums.map(Number)) > 5 : /numerous|many|\+{2,}/i.test(v);
+    }
+    if (k.includes('rbc')) {
+      const nums = v.match(/\d+(?:\.\d+)?/g);
+      return nums ? Math.max(...nums.map(Number)) > 2 : /numerous|many|\+{2,}/i.test(v);
+    }
+    return false;
+  };
+
+  const renderGueTableRows = (entries: string[], section: GueSection, cellPad: string, fontSizePx: number): string => {
+    if (entries.length === 0) {
+      return `<tr><td colspan="3" style="padding: ${cellPad}; color: #94a3b8; font-size: ${fontSizePx}px; text-align: left;">Pending</td></tr>`;
+    }
+    return entries.map((entry, idx) => {
+      const colonIdx = entry.indexOf(':');
+      const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
+      const rawVal = colonIdx > 0 ? entry.substring(colonIdx + 1).trim() : '-';
+      const cleanVal = toEnglishDigits(translateQualitativeResult(rawVal || '-'));
+      const meta = parseGueDisplayMeta(rawKey, section);
+      const evalRes = evaluateGueEntry(`${rawKey}: ${cleanVal}`, section);
+      const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+
+      const resColor = evalRes.isAbnormal ? evalRes.color : textColor;
+      const arrowHtml = evalRes.isAbnormal && evalRes.arrow
+        ? ` <strong style="color: ${evalRes.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalRes.arrow}</strong>`
+        : '';
+      const valueHtml = `<span style="font-weight: ${evalRes.isAbnormal ? 900 : 700}; color: ${resColor}; unicode-bidi: isolate;">${escapeHtml(cleanVal)}${arrowHtml}</span>`;
+
+      return `
+        <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0;">
+          <td style="padding: ${cellPad}; font-weight: 600; color: #1e293b; text-align: left; font-size: ${fontSizePx}px;">${escapeHtml(meta.label)}</td>
+          <td style="padding: ${cellPad}; text-align: center; font-size: ${fontSizePx}px;">${valueHtml}</td>
+          <td style="padding: ${cellPad}; text-align: center; color: #64748b; font-weight: 500; font-size: ${Math.max(9, fontSizePx - 1)}px;">${escapeHtml(meta.normalRange)}</td>
+        </tr>
+      `;
+    }).join('');
+  };
+
   // 3. Dedicated General Urine Examination (G.U.E) Page
   if (shouldRenderGue) {
     for (const gue of gueTests) {
       const rawVal = gue.resultValue ? String(gue.resultValue) : '';
-      const clean = rawVal.replace(/\[.*?G\.?U\.?E.*?\]/gi, '').trim();
-      const lines = clean.split('\n').filter(Boolean);
       let physicalParts: string[] = [];
       let chemicalParts: string[] = [];
       let microParts: string[] = [];
       let noteText = '';
 
-      lines.forEach((line) => {
-        const cleanLine = line.trim();
-        if (cleanLine.toUpperCase().startsWith('PHYSICAL:')) {
-          physicalParts = cleanLine.replace(/PHYSICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('CHEMICAL:')) {
-          chemicalParts = cleanLine.replace(/CHEMICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('MICROSCOPIC:')) {
-          microParts = cleanLine.replace(/MICROSCOPIC:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('NOTES:')) {
-          noteText = cleanLine.replace(/NOTES?:/i, '').trim();
-        }
+      if (rawVal.trim().startsWith('{')) {
+        try {
+          const obj = JSON.parse(rawVal);
+          if (obj.color) physicalParts.push(`Color: ${obj.color}`);
+          if (obj.appearance || obj.aspect || obj.clarity) physicalParts.push(`Clarity: ${obj.appearance || obj.aspect || obj.clarity}`);
+          if (obj.spGravity) physicalParts.push(`Sp.Gr: ${obj.spGravity}`);
+          if (obj.reactionPh || obj.reaction || obj.ph) physicalParts.push(`pH: ${obj.reactionPh || obj.reaction || obj.ph}`);
+          if (obj.volume) physicalParts.push(`Volume: ${obj.volume}`);
+          if (obj.odor) physicalParts.push(`Odor: ${obj.odor}`);
+          if (obj.protein) chemicalParts.push(`Protein: ${obj.protein}`);
+          if (obj.glucose || obj.sugar) chemicalParts.push(`Sugar: ${obj.glucose || obj.sugar}`);
+          if (obj.ketones) chemicalParts.push(`Ketones: ${obj.ketones}`);
+          if (obj.bilirubin) chemicalParts.push(`Bilirubin: ${obj.bilirubin}`);
+          if (obj.urobilinogen) chemicalParts.push(`Urob: ${obj.urobilinogen}`);
+          if (obj.blood) chemicalParts.push(`Blood: ${obj.blood}`);
+          if (obj.nitrite) chemicalParts.push(`Nitrite: ${obj.nitrite}`);
+          if (obj.leukocyteEsterase || obj.leukocytes) chemicalParts.push(`Leukocytes: ${obj.leukocyteEsterase || obj.leukocytes}`);
+          if (obj.pusCells || obj.pus) microParts.push(`Pus: ${obj.pusCells || obj.pus}`);
+          if (obj.rbcs || obj.rbc) microParts.push(`RBCs: ${obj.rbcs || obj.rbc}`);
+          if (obj.epithelialCells) microParts.push(`Epith: ${obj.epithelialCells}`);
+          if (obj.crystals) microParts.push(`Crystals: ${obj.crystals}`);
+          if (obj.casts) microParts.push(`Casts: ${obj.casts}`);
+          if (obj.bacteria) microParts.push(`Bacteria: ${obj.bacteria}`);
+          if (obj.yeast) microParts.push(`Yeast: ${obj.yeast}`);
+          if (obj.mucus) microParts.push(`Mucus: ${obj.mucus}`);
+          if (obj.otherNotes || obj.notes) noteText = String(obj.otherNotes || obj.notes).trim();
+        } catch {}
+      }
+
+      if (physicalParts.length === 0 && chemicalParts.length === 0 && microParts.length === 0) {
+        const clean = rawVal.replace(/\[.*?G\.?U\.?E.*?\]/gi, '').trim();
+        const lines = clean.split('\n').filter(Boolean);
+        lines.forEach((line) => {
+          const cleanLine = line.trim();
+          if (cleanLine.toUpperCase().startsWith('PHYSICAL:')) {
+            physicalParts = cleanLine.replace(/PHYSICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+          } else if (cleanLine.toUpperCase().startsWith('CHEMICAL:')) {
+            chemicalParts = cleanLine.replace(/CHEMICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+          } else if (cleanLine.toUpperCase().startsWith('MICROSCOPIC:')) {
+            microParts = cleanLine.replace(/MICROSCOPIC:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+          } else if (cleanLine.toUpperCase().startsWith('NOTES:')) {
+            noteText = cleanLine.replace(/NOTES?:/i, '').trim();
+          }
+        });
+      }
+
+      const printablePhysical = physicalParts.filter((p) => {
+        const idx = p.indexOf(':');
+        if (idx < 0) return Boolean(p.trim());
+        return p.substring(idx + 1).trim() !== '';
       });
+
+      const printableMicro = microParts
+        .map(p => {
+          const trimmed = p.trim();
+          if (/^trichomonas:/i.test(trimmed)) {
+            const val = trimmed.replace(/^trichomonas:\s*/i, '').trim();
+            if (val && !['nil', 'none', 'not seen', '-', 'not detected'].includes(val.toLowerCase())) {
+              return `Other: Trichomonas: ${val}`;
+            }
+            return '';
+          }
+          return trimmed;
+        })
+        .filter(p => {
+          if (!p) return false;
+          const up = p.toUpperCase().trim();
+          if (up === 'CRYSTALS: NIL' || up === 'CRYSTALS: NONE' || up === 'CRYSTALS: NOT SEEN' || up === 'CRYSTALS:') return false;
+          if (up === 'CASTS: NIL' || up === 'CASTS: NONE' || up === 'CASTS: NOT SEEN' || up === 'CASTS:') return false;
+          if (up === 'YEAST: NIL' || up === 'YEAST: NONE' || up === 'YEAST: NOT SEEN' || up === 'YEAST:') return false;
+          if (up === 'OTHER: NIL' || up === 'OTHER: NONE' || up === 'OTHER: NOT SEEN' || up === 'OTHER:') return false;
+          if (up.startsWith('TRICHOMONAS:')) return false;
+          return true;
+        });
+
+      const gueRowPad = isA5 ? '2.5px 8px' : '4.5px 10px';
+      const gueFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : specialFormFontSize;
+      const gueHeadPad = isA5 ? '4px 8px' : '6px 10px';
+      const gueSecPad = isA5 ? '3.5px 8px' : '5px 10px';
+      const accentColor = primaryCol || '#0284c7';
 
       renderedPages.push(`
         <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
@@ -1351,73 +1508,52 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           <div class="report-main-content">
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
-            
-            <div style="background: ${primaryCol}; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+
+            <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
               <span>GENERAL URINE EXAMINATION (G.U.E)</span>
-              <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">CLINICAL ROUTINE URINALYSIS</span>
+              <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.92;">COMPLETE URINALYSIS REPORT</span>
             </div>
 
-            <div style="margin-bottom: 16px;">
-              <!-- Physical Examination Section -->
-              <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>PHYSICAL EXAMINATION</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${physicalParts.length > 0 ? physicalParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
+            <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};" dir="ltr">
+              <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gueFontSize}px;" dir="ltr">
+                <thead>
+                  <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
+                    <th style="padding: ${gueHeadPad}; text-align: left; width: 38%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">PARAMETER</th>
+                    <th style="padding: ${gueHeadPad}; text-align: center; width: 34%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">RESULT</th>
+                    <th style="padding: ${gueHeadPad}; text-align: center; width: 28%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
+                      1. PHYSICAL EXAMINATION
+                    </td>
+                  </tr>
+                  ${renderGueTableRows(printablePhysical, 'physical', gueRowPad, gueFontSize)}
 
-              <!-- Chemical Examination Section -->
-              <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>CHEMICAL EXAMINATION</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${chemicalParts.length > 0 ? chemicalParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
+                  <tr>
+                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
+                      2. CHEMICAL EXAMINATION
+                    </td>
+                  </tr>
+                  ${renderGueTableRows(chemicalParts, 'chemical', gueRowPad, gueFontSize)}
 
-              <!-- Microscopic Examination Section -->
-              <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>MICROSCOPIC EXAMINATION (HPF)</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${(() => {
-                    const printableMicro = microParts
-                      .map(p => {
-                        const trimmed = p.trim();
-                        if (/^trichomonas:/i.test(trimmed)) {
-                          const val = trimmed.replace(/^trichomonas:\s*/i, '').trim();
-                          if (val && !['nil', 'none', 'not seen', '-', 'not detected'].includes(val.toLowerCase())) {
-                            return `Other: Trichomonas: ${val}`;
-                          }
-                          return '';
-                        }
-                        return trimmed;
-                      })
-                      .filter(p => {
-                        if (!p) return false;
-                        const up = p.toUpperCase().trim();
-                        if (up === 'CRYSTALS: NIL' || up === 'CRYSTALS: NONE' || up === 'CRYSTALS: NOT SEEN' || up === 'CRYSTALS:') return false;
-                        if (up === 'CASTS: NIL' || up === 'CASTS: NONE' || up === 'CASTS: NOT SEEN' || up === 'CASTS:') return false;
-                        if (up === 'YEAST: NIL' || up === 'YEAST: NONE' || up === 'YEAST: NOT SEEN' || up === 'YEAST:') return false;
-                        if (up === 'OTHER: NIL' || up === 'OTHER: NONE' || up === 'OTHER: NOT SEEN' || up === 'OTHER:') return false;
-                        if (up.startsWith('TRICHOMONAS:')) return false;
-                        return true;
-                      });
-                    return printableMicro.length > 0 ? printableMicro.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>';
-                  })()}
-                </div>
-              </div>
-
-              ${noteText ? `
-                <div style="background: #f8fafc; border-left: 4px solid ${primaryCol}; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #334155; border-radius: 0 6px 6px 0; text-align: left; direction: ltr;">
-                  <strong>Clinical Note:</strong> <span style="unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(noteText)}</span>
-                </div>
-              ` : ''}
+                  <tr>
+                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
+                      3. MICROSCOPIC EXAMINATION
+                    </td>
+                  </tr>
+                  ${renderGueTableRows(printableMicro, 'microscopic', gueRowPad, gueFontSize)}
+                </tbody>
+              </table>
             </div>
+
+            ${noteText ? `
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-bottom: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, gueFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+                <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
+              </div>
+            ` : ''}
           </div>
 
           <div class="report-footer-pinned">
@@ -1495,56 +1631,54 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
             
-            <div style="background: #b45309; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+            <div style="background: ${primaryCol}; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
               <span>GENERAL STOOL EXAMINATION (G.S.E)</span>
               <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">STOOL ROUTINE &amp; PARASITOLOGY REPORT</span>
             </div>
 
             <div style="margin-bottom: 16px;">
               <!-- Physical Examination Section -->
-              <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #b45309; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+              <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                   <span>PHYSICAL EXAMINATION</span>
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${physicalParts.length > 0 ? physicalParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
+                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
+                  ${physicalParts.length > 0 ? physicalParts.map(p => renderClinicalFindingBadge(p, isGseFindingAbnormal(p), textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
                 </div>
               </div>
 
               <!-- Chemical Evaluation (pH & Reducing Substances) Section -->
               ${(phVal || reducingVal || phReducingParts.length > 0) ? `
-                <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #0284c7; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                     <span>CHEMICAL EVALUATION ${reducingVal ? '(pH &amp; REDUCING SUBSTANCES)' : '(STOOL pH)'}</span>
                   </div>
-                  <div style="display: grid; grid-template-columns: repeat(${reducingVal ? '2' : '1'}, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
+                  <div style="display: grid; grid-template-columns: repeat(${reducingVal ? '2' : '1'}, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
                     ${phVal ? renderClinicalFindingBadge(`pH: ${phVal}`, false, textColor, specialFormFontSize) : ''}
                     ${reducingVal ? renderClinicalFindingBadge(`Reducing Substances: ${reducingVal}`, reducingVal !== 'Negative', textColor, specialFormFontSize) : ''}
-                    ${(!phVal && !reducingVal && phReducingParts.length > 0) ? phReducingParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : ''}
+                    ${(!phVal && !reducingVal && phReducingParts.length > 0) ? phReducingParts.map(p => renderClinicalFindingBadge(p, isGseFindingAbnormal(p), textColor, specialFormFontSize)).join('') : ''}
                   </div>
                 </div>
               ` : ''}
 
               <!-- Occult Blood FOBT Section -->
               ${fobtVal ? `
-                <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #b91c1c; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                     <span>OCCULT BLOOD (F.O.B.T)</span>
                   </div>
-                  <div style="padding: 12px;" dir="ltr">
-                    <div style="background: ${fobtVal.includes('Positive') ? '#fef2f2' : '#f0fdf4'}; color: ${fobtVal.includes('Positive') ? '#b91c1c' : '#15803d'}; font-weight: 800; padding: 6px 12px; border-radius: 6px; border: 1px solid ${fobtVal.includes('Positive') ? '#fca5a5' : '#bbf7d0'}; font-size: ${specialFormFontSize}px; display: inline-block; text-align: left; direction: ltr;">
-                      ${escapeHtml(fobtVal)}
-                    </div>
+                  <div style="padding: ${isA5 ? '8px 10px' : '12px'};" dir="ltr">
+                    ${renderClinicalFindingBadge(`Occult Blood (FOBT): ${fobtVal}`, /positive|\+/i.test(fobtVal), textColor, specialFormFontSize)}
                   </div>
                 </div>
               ` : ''}
 
               <!-- Microscopic Examination Section -->
-              <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #b45309; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+              <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                   <span>MICROSCOPIC EXAMINATION (HPF)</span>
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
+                <div style="display: grid; grid-template-columns: repeat(${isA5 ? 2 : 3}, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
                   ${(() => {
                     const printableGseMicro = microParts.filter(p => {
                       const colonIdx = p.indexOf(':');
@@ -1555,18 +1689,18 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                       }
                       return true;
                     });
-                    return printableGseMicro.length > 0 ? printableGseMicro.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>';
+                    return printableGseMicro.length > 0 ? printableGseMicro.map(p => renderClinicalFindingBadge(p, isGseFindingAbnormal(p), textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>';
                   })()}
                 </div>
               </div>
 
               <!-- Parasitology & Helminths Section -->
               ${paraParts.length > 0 ? `
-                <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #7e22ce; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                     <span>PARASITOLOGY &amp; HELMINTHS</span>
                   </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
+                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
                     ${paraParts.map(p => renderClinicalFindingBadge(p, !p.toLowerCase().startsWith('nil') && !p.toLowerCase().startsWith('none') && !p.toLowerCase().startsWith('not seen'), textColor, specialFormFontSize)).join('')}
                   </div>
                 </div>
@@ -1574,19 +1708,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
               <!-- Culture & Sensitivity Section -->
               ${sensitivityParts.length > 0 ? `
-                <div style="margin-bottom: 14px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: 7px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #0d9488; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
                     <span>STOOL CULTURE &amp; SENSITIVITY PROFILE</span>
                   </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                    ${sensitivityParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('')}
+                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
+                    ${sensitivityParts.map(p => renderClinicalFindingBadge(p, isGseFindingAbnormal(p), textColor, specialFormFontSize)).join('')}
                   </div>
-                </div>
-              ` : ''}
-
-              ${noteText ? `
-                <div style="background: #f8fafc; border-left: 4px solid #b45309; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #334155; border-radius: 0 6px 6px 0; text-align: left; direction: ltr;">
-                  <strong>Clinical Note:</strong> <span style="unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(noteText)}</span>
                 </div>
               ` : ''}
             </div>
@@ -1600,120 +1728,28 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     }
   }
 
-  // 5. Dedicated Seminal Fluid Analysis (S.F.A) Page
+  // 5. Dedicated Seminal Fluid Analysis (S.F.A) 2-Page Report (with Reactive Curves)
   if (shouldRenderSfa) {
     for (const sfa of sfaTests) {
       const rawVal = sfa.resultValue ? String(sfa.resultValue) : '';
-      const clean = rawVal.replace(/\[.*?SEMINAL.*?\]/gi, '').trim();
-      const lines = clean.split('\n').filter(Boolean);
-      let physicalParts: string[] = [];
-      let countParts: string[] = [];
-      let motilityParts: string[] = [];
-      let morphologyParts: string[] = [];
-      let impressionText = '';
-      let noteText = '';
-
-      lines.forEach((line) => {
-        const cleanLine = line.trim();
-        if (cleanLine.toUpperCase().startsWith('PHYSICAL:')) {
-          physicalParts = cleanLine.replace(/PHYSICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('COUNT:')) {
-          countParts = cleanLine.replace(/COUNT:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('MOTILITY:')) {
-          motilityParts = cleanLine.replace(/MOTILITY:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('MORPHOLOGY:')) {
-          morphologyParts = cleanLine.replace(/MORPHOLOGY:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-        } else if (cleanLine.toUpperCase().startsWith('IMPRESSION:')) {
-          impressionText = cleanLine.replace(/IMPRESSION:/i, '').trim();
-        } else if (cleanLine.toUpperCase().startsWith('NOTES:')) {
-          noteText = cleanLine.replace(/NOTES?:/i, '').trim();
-        }
+      const sfaPages = renderSfaReportPages({
+        rawResultValue: rawVal,
+        isA5,
+        isFirstDocumentPage: renderedPages.length === 0,
+        containerClass,
+        template: params.template,
+        primaryCol,
+        textColor,
+        borderColor,
+        specialFormFontSize,
+        safeFooter,
+        safeLabName,
+        headerParams,
+        patientBoxParams,
+        renderWatermark,
+        renderFooter,
       });
-
-      const isNormo = impressionText.toLowerCase().includes('normo') && 
-                      !impressionText.toLowerCase().includes('oligo') && 
-                      !impressionText.toLowerCase().includes('astheno') && 
-                      !impressionText.toLowerCase().includes('terato');
-
-      renderedPages.push(`
-        <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
-          ${renderWatermark()}
-          <div class="report-main-content">
-            ${renderPrintHeader(headerParams)}
-            ${renderPatientMetaBox(patientBoxParams)}
-            
-            <div style="background: #4338ca; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-              <span>SEMINAL FLUID ANALYSIS (S.F.A)</span>
-              <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">WHO LABORATORY MANUAL 6TH EDITION</span>
-            </div>
-
-            <div style="margin-bottom: 14px;">
-              <!-- 1. Physical / Macroscopic Examination -->
-              <div style="margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 6px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #4338ca; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>1. MACROSCOPIC / PHYSICAL EXAMINATION</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${physicalParts.length > 0 ? physicalParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
-
-              <!-- 2. Sperm Count & Microscopy -->
-              <div style="margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 6px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #4338ca; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>2. SPERM COUNT &amp; MICROSCOPY <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: normal; color: #64748b; margin-left: 6px;">(Ref: Conc &ge; 15 M/mL, Total &ge; 39 M/ejac, Pus &lt; 5 /HPF)</span></span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${countParts.length > 0 ? countParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
-
-              <!-- 3. Motility Assessment -->
-              <div style="margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 6px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #0284c7; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>3. SPERM MOTILITY ASSESSMENT <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: normal; color: #64748b; margin-left: 6px;">(WHO Ref: PR &ge; 32%, PR+NP &ge; 40%, Vitality &ge; 58%)</span></span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${motilityParts.length > 0 ? motilityParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
-
-              <!-- 4. Morphology -->
-              <div style="margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: 6px 12px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #7c3aed; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>4. SPERM MORPHOLOGY <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: normal; color: #64748b; margin-left: 6px;">(Kruger Strict Criteria Ref: Normal Forms &ge; 4%)</span></span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 12px; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${morphologyParts.length > 0 ? morphologyParts.map(p => renderClinicalFindingBadge(p, false, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
-
-              <!-- Diagnostic Impression -->
-              ${impressionText ? `
-                <div style="margin-bottom: 10px; background: ${isNormo ? '#f0fdf4' : '#fef2f2'}; border: 1.5px solid ${isNormo ? '#bbf7d0' : '#fca5a5'}; border-radius: 8px; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <div>
-                    <span style="font-size: ${specialFormFontSize}px; font-weight: 700; color: ${isNormo ? '#166534' : '#991b1b'}; text-transform: uppercase;">Diagnostic Impression:</span>
-                    <span style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; color: ${isNormo ? '#14532d' : '#7f1d1d'}; margin-left: 8px;">${escapeHtml(impressionText)}</span>
-                  </div>
-                  <span style="background: ${isNormo ? '#dcfce7' : '#fee2e2'}; color: ${isNormo ? '#15803d' : '#b91c1c'}; font-size: ${specialFormFontSize - 1}px; font-weight: 800; padding: 3px 10px; border-radius: 12px; border: 1px solid ${isNormo ? '#86efac' : '#fecaca'};">
-                    ${isNormo ? 'NORMAL PARAMETERS' : 'CLINICAL VARIATION'}
-                  </span>
-                </div>
-              ` : ''}
-
-              ${noteText ? `
-                <div style="background: #f8fafc; border-left: 4px solid #4338ca; padding: 6px 12px; font-size: ${specialFormFontSize}px; color: #334155; border-radius: 0 6px 6px 0; text-align: left; direction: ltr;">
-                  <strong>Laboratory Notes:</strong> <span style="unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(noteText)}</span>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-
-          <div class="report-footer-pinned">
-            ${renderFooter(safeFooter, safeLabName)}
-          </div>
-        </div>
-      `);
+      renderedPages.push(...sfaPages);
     }
   }
 
@@ -1821,18 +1857,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   </tbody>
                 </table>
               </div>
-
-              ${interpretationText ? `
-                <div style="max-width: 580px; margin: 16px auto 0 auto; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 14px; text-align: left; font-size: ${specialFormFontSize}px; color: #1e293b;">
-                  <strong>Clinical Assessment:</strong> <span style="font-weight: 700; color: #0f766e; margin-left: 4px;">${escapeHtml(interpretationText)}</span>
-                </div>
-              ` : ''}
-
-              ${notesText ? `
-                <div style="max-width: 580px; margin: 8px auto 0 auto; background: #ffffff; border-left: 3px solid #0f766e; padding: 6px 12px; font-size: ${specialFormFontSize - 1}px; color: #475569; text-align: left;">
-                  <strong>Note:</strong> <span style="margin-left: 4px;">${escapeHtml(notesText)}</span>
-                </div>
-              ` : ''}
             </div>
           </div>
 
@@ -2045,17 +2069,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   </table>
                 </div>
               </div>
-
-              <!-- Clinical Footnote -->
-              <div style="margin-top: 8px; font-size: 10px; color: #475569; line-height: 1.45; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 6px 10px;">
-                <strong>* Clinical Note (LMP = Last Menstrual Period):</strong> In normal intrauterine pregnancy, serum &beta;-HCG levels typically double every 48–72 hours during the first 8 weeks. Values between 5–25 mIU/mL are equivocal and warrant repeat testing in 48–72 hours alongside transvaginal ultrasound correlation.
-              </div>
-
-              ${notesText ? `
-                <div style="margin-top: 8px; background: #fff1f2; border: 1px solid #fecdd3; border-left: 4px solid #be123c; border-radius: 4px; padding: 7px 12px; font-size: ${specialFormFontSize - 0.5}px; color: #1e293b; text-align: left;">
-                  <strong>Pathologist / Laboratory Comment:</strong> <span style="margin-left: 4px; font-weight: 600;">${escapeHtml(translateRefRangeToEnglish(notesText) || notesText)}</span>
-                </div>
-              ` : ''}
             </div>
           </div>
 
@@ -2106,7 +2119,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       if (formType === 'BLOOD_FILM') {
         const rbcMorph = pick('rbcMorphology', 'rbc', 'redBloodCells') || 'Normocytic normochromic red blood cells. No significant poikilocytosis or nucleated RBCs seen.';
         const wbcMorph = pick('wbcMorphology', 'wbc', 'whiteBloodCells') || 'Normal total and differential leukocyte distribution. Mature morphology without toxic granulation or blasts.';
-        const pltMorph = pick('plateletMorphology', 'platelets', 'pltMorphology', 'plt') || 'Adequate platelet number with normal granularity; no platelet clumping observed.';
+        const pltMorph = pick('plateletsMorphology', 'plateletMorphology', 'platelets', 'pltMorphology', 'plt') || 'Adequate platelet number with normal granularity; no platelet clumping observed.';
         const parasites = pick('parasites', 'bloodParasites', 'hemoparasites') || 'No malaria parasites or other hemoparasites seen.';
         const impression = pick('diagnosticImpression', 'impression', 'conclusion', 'diagnosis');
         const recommendation = pick('recommendation', 'recommendations', 'notes', 'comment');
@@ -2145,19 +2158,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     </div>
                   `).join('')}
                 </div>
-
-                ${impression ? `
-                  <div style="margin-top: 14px; background: #f8fafc; border: 1.5px solid #0f172a; border-radius: 8px; padding: 12px 16px;">
-                    <div style="font-size: ${specialFormFontSize - 1}px; font-weight: 900; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">DIAGNOSTIC HEMATOLOGICAL IMPRESSION / CONCLUSION:</div>
-                    <div style="font-size: ${specialFormFontSize + 1}px; font-weight: 800; color: #b91c1c; line-height: 1.45;">${escapeHtml(impression)}</div>
-                  </div>
-                ` : ''}
-
-                ${recommendation ? `
-                  <div style="margin-top: 10px; background: #fffbeb; border-left: 4px solid #d97706; border-radius: 4px; padding: 8px 14px; font-size: ${specialFormFontSize - 1}px; color: #334155;">
-                    <strong>Clinical Recommendation / Follow-up:</strong> <span style="margin-left: 4px;">${escapeHtml(recommendation)}</span>
-                  </div>
-                ` : ''}
               </div>
             </div>
 
@@ -2181,7 +2181,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           { label: 'Fluid Glucose', val: pick('glucose') || '-', unit: 'mg/dL' },
           { label: 'Fluid LDH', val: pick('ldh') || '-', unit: 'U/L' },
           { label: 'Fluid Albumin', val: pick('albumin') || '-', unit: 'g/dL' },
-          { label: 'Rivalta / Pandy Test', val: pick('rivalta', 'pandy', 'globulinTest') || 'Negative', unit: '' },
+          { label: 'Rivalta / Pandy Test', val: pick('globulin', 'rivalta', 'pandy', 'globulinTest') || 'Negative', unit: '' },
           { label: 'ADA (Adenosine Deaminase)', val: pick('ada', 'adenosineDeaminase') || '-', unit: 'U/L' },
         ];
         const microRows = [
@@ -2254,12 +2254,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     </tbody>
                   </table>
                 </div>
-
-                ${impression ? `
-                  <div style="margin-top: 12px; background: #f0f9ff; border-left: 4px solid #0284c7; padding: 8px 14px; border-radius: 4px; font-size: ${specialFormFontSize}px; color: #0f172a;">
-                    <strong>Diagnostic Impression / Transudate vs. Exudate Evaluation:</strong> <span style="font-weight: 700; margin-left: 4px;">${escapeHtml(impression)}</span>
-                  </div>
-                ` : ''}
               </div>
             </div>
 
@@ -2269,9 +2263,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           </div>
         `);
       } else if (formType === 'STONE_ANALYSIS') {
+        const stoneWeightRaw = pick('weight', 'weightMg');
         const physRows = [
           { label: 'Number of Calculi', val: pick('stoneCount', 'number', 'count') || '1' },
-          { label: 'Dry Weight', val: pick('weight', 'weightMg') ? `${pick('weight', 'weightMg')} mg` : '-' },
+          { label: 'Dry Weight', val: stoneWeightRaw ? (/mg/i.test(stoneWeightRaw) ? stoneWeightRaw : `${stoneWeightRaw} mg`) : '-' },
           { label: 'Dimensions / Size', val: pick('size', 'dimensions') ? `${pick('size', 'dimensions')}` : '-' },
           { label: 'Macroscopic Color', val: pick('color') || 'Brownish / Dark Yellow' },
           { label: 'External Shape', val: pick('shape') || 'Irregular / Jagged' },
@@ -2285,7 +2280,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           { name: 'Calcium Phosphate (Carbonate Apatite / Brushite)', val: pick('calciumPhosphate', 'caPhosphate') },
           { name: 'Magnesium Ammonium Phosphate (Struvite)', val: pick('struvite', 'magnesiumAmmoniumPhosphate') },
           { name: 'Cystine', val: pick('cystine') },
-          { name: 'Ammonium Acid Urate', val: pick('ammoniumUrate') },
+          { name: 'Ammonium Acid Urate', val: pick('ammoniumUrate', 'ammonium') },
+          { name: 'Calcium Carbonate', val: pick('carbonate', 'calciumCarbonate') },
         ];
 
         const primaryType = pick('primaryType', 'stoneType', 'dominantComponent');
@@ -2349,18 +2345,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     </table>
                   </div>
                 </div>
-
-                ${primaryType ? `
-                  <div style="margin-top: 12px; background: #fffbeb; border: 1.5px solid #d97706; border-radius: 6px; padding: 9px 14px; font-size: ${specialFormFontSize}px; color: #78350f;">
-                    <strong>Predominant Calculus Classification:</strong> <span style="font-weight: 900; margin-left: 6px;">${escapeHtml(primaryType)}</span>
-                  </div>
-                ` : ''}
-
-                ${impression ? `
-                  <div style="margin-top: 10px; background: #f8fafc; border-left: 4px solid #0f172a; padding: 8px 14px; border-radius: 4px; font-size: ${specialFormFontSize - 1}px; color: #334155;">
-                    <strong>Metabolic Note &amp; Prophylactic Dietary Guidance:</strong> <span style="margin-left: 4px;">${escapeHtml(impression)}</span>
-                  </div>
-                ` : ''}
               </div>
             </div>
 
@@ -2372,9 +2356,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       } else if (formType === 'COAG_PROFILE') {
         const ptControl = pick('ptControl', 'controlPt') || '12.0';
         const coagParams = [
-          { name: 'Prothrombin Time (PT)', val: pick('pt', 'prothrombinTime'), unit: 'sec', ref: `11.0 - 13.5 (Control: ${ptControl} sec)`, low: 11.0, high: 13.5 },
+          { name: 'Prothrombin Time (PT)', val: pick('ptPatient', 'pt', 'prothrombinTime'), unit: 'sec', ref: `11.0 - 13.5 (Control: ${ptControl} sec)`, low: 11.0, high: 13.5 },
           { name: 'International Normalized Ratio (INR)', val: pick('inr'), unit: 'Ratio', ref: '0.8 - 1.2 (Therapeutic Warfarin: 2.0 - 3.0)', low: 0.8, high: 1.2 },
-          { name: 'Activated Partial Thromboplastin Time (aPTT)', val: pick('aptt', 'ptt'), unit: 'sec', ref: '25.0 - 35.0', low: 25.0, high: 35.0 },
+          { name: 'Activated Partial Thromboplastin Time (aPTT)', val: pick('apttPatient', 'aptt', 'ptt'), unit: 'sec', ref: '25.0 - 35.0', low: 25.0, high: 35.0 },
           { name: 'Plasma Fibrinogen (Clauss)', val: pick('fibrinogen'), unit: 'mg/dL', ref: '200 - 400', low: 200, high: 400 },
           { name: 'D-Dimer (Quantitative FEU)', val: pick('dDimer', 'ddimer'), unit: 'µg/mL FEU', ref: '< 0.50', low: null, high: 0.5 },
           { name: 'Bleeding Time (BT - Ivy)', val: pick('bleedingTime', 'bt'), unit: 'min', ref: '2.0 - 7.0', low: 2.0, high: 7.0 },
@@ -2439,12 +2423,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     </tbody>
                   </table>
                 </div>
-
-                ${impression ? `
-                  <div style="margin-top: 12px; background: #f8fafc; border-left: 4px solid #4338ca; padding: 8px 14px; border-radius: 4px; font-size: ${specialFormFontSize}px; color: #1e293b;">
-                    <strong>Coagulation Interpretation:</strong> <span style="margin-left: 4px;">${escapeHtml(impression)}</span>
-                  </div>
-                ` : ''}
               </div>
             </div>
 
@@ -2456,12 +2434,12 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       } else if (formType === 'OGTT_CURVE') {
         const glucoseLoad = pick('glucoseLoad', 'load') || '75g Anhydrous Oral Glucose';
         const timePoints = [
-          { min: 0, label: 'Fasting (0 min - Basal)', blood: pick('fasting', 'g0', 'glucose0', 'min0'), urine: pick('urineFasting', 'u0', 'urine0') || 'Negative', cutoff: 99, refText: '70 - 99 mg/dL (Normal Fasting)' },
-          { min: 30, label: '30 Minutes Post-Glucose', blood: pick('min30', 'g30', 'glucose30'), urine: pick('urine30', 'u30') || 'Negative', cutoff: 180, refText: '< 180 mg/dL' },
-          { min: 60, label: '60 Minutes (1 Hour) Post-Glucose', blood: pick('min60', 'g60', 'glucose60', '1hr'), urine: pick('urine60', 'u60') || 'Negative', cutoff: 180, refText: '< 180 mg/dL' },
-          { min: 90, label: '90 Minutes (1.5 Hours) Post-Glucose', blood: pick('min90', 'g90', 'glucose90'), urine: pick('urine90', 'u90') || 'Negative', cutoff: 160, refText: '< 160 mg/dL' },
-          { min: 120, label: '120 Minutes (2 Hours) Post-Glucose', blood: pick('min120', 'g120', 'glucose120', '2hr'), urine: pick('urine120', 'u120') || 'Negative', cutoff: 140, refText: '< 140 mg/dL (Normal) | 140-199 (IGT) | >= 200 (Diabetic)' },
-          { min: 180, label: '180 Minutes (3 Hours) Post-Glucose', blood: pick('min180', 'g180', 'glucose180', '3hr'), urine: pick('urine180', 'u180') || 'Negative', cutoff: 140, refText: '< 140 mg/dL' },
+          { min: 0, label: 'Fasting (0 min - Basal)', blood: pick('fastingBlood', 'fasting', 'g0', 'glucose0', 'min0'), urine: pick('fastingUrine', 'urineFasting', 'u0', 'urine0') || 'Negative', cutoff: 99, refText: '70 - 99 mg/dL (Normal Fasting)' },
+          { min: 30, label: '30 Minutes Post-Glucose', blood: pick('hour05Blood', 'min30', 'g30', 'glucose30'), urine: pick('hour05Urine', 'urine30', 'u30') || 'Negative', cutoff: 180, refText: '< 180 mg/dL' },
+          { min: 60, label: '60 Minutes (1 Hour) Post-Glucose', blood: pick('hour1Blood', 'min60', 'g60', 'glucose60', '1hr'), urine: pick('hour1Urine', 'urine60', 'u60') || 'Negative', cutoff: 180, refText: '< 180 mg/dL' },
+          { min: 90, label: '90 Minutes (1.5 Hours) Post-Glucose', blood: pick('hour15Blood', 'min90', 'g90', 'glucose90'), urine: pick('hour15Urine', 'urine90', 'u90') || 'Negative', cutoff: 160, refText: '< 160 mg/dL' },
+          { min: 120, label: '120 Minutes (2 Hours) Post-Glucose', blood: pick('hour2Blood', 'min120', 'g120', 'glucose120', '2hr'), urine: pick('hour2Urine', 'urine120', 'u120') || 'Negative', cutoff: 140, refText: '< 140 mg/dL (Normal) | 140-199 (IGT) | >= 200 (Diabetic)' },
+          { min: 180, label: '180 Minutes (3 Hours) Post-Glucose', blood: pick('hour3Blood', 'min180', 'g180', 'glucose180', '3hr'), urine: pick('hour3Urine', 'urine180', 'u180') || 'Negative', cutoff: 140, refText: '< 140 mg/dL' },
         ].filter((tp, idx) => tp.blood !== '' || idx === 0 || idx === 2 || idx === 4);
 
         const plottedPoints = timePoints
@@ -2470,7 +2448,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
         // Build SVG glycemic curve chart
         const svgW = 540;
-        const svgH = 170;
+        const svgH = isA5 ? 130 : 170;
         const padL = 44;
         const padR = 24;
         const padT = 18;
@@ -2496,7 +2474,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const y140 = yForVal(140);
         const y200 = yForVal(200);
 
-        const impression = pick('impression', 'classification', 'notes', 'comment');
+        const impression = pick('interpretation', 'impression', 'classification', 'notes', 'comment');
 
         renderedPages.push(`
           <div class="${containerClass}">
@@ -2567,12 +2545,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                         <text x="${pt.x.toFixed(1)}" y="${svgH - 10}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="middle">${pt.label}</text>
                       `).join('')}
                     </svg>
-                  </div>
-                ` : ''}
-
-                ${impression ? `
-                  <div style="background: #f0fdf4; border-left: 4px solid #059669; padding: 8px 14px; border-radius: 4px; font-size: ${specialFormFontSize}px; color: #0f172a;">
-                    <strong>Glycemic Tolerance Interpretation:</strong> <span style="font-weight: 700; margin-left: 4px;">${escapeHtml(impression)}</span>
                   </div>
                 ` : ''}
               </div>

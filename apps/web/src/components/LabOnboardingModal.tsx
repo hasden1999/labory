@@ -4,7 +4,8 @@ import React, { useState, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useLab, LabProfile } from './LabContext';
 import { useToast } from './Toast';
-import { Building2, Sparkles, CheckCircle2, Layout, Phone, MapPin, UserCheck, Printer, ShieldCheck, FileText, X, ArrowLeft, TestTube, Zap } from 'lucide-react';
+import { Building2, Sparkles, CheckCircle2, Layout, Phone, MapPin, UserCheck, Printer, ShieldCheck, FileText, X, ArrowLeft, TestTube, Zap, Plus, Trash2 } from 'lucide-react';
+import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../lib/supervisors';
 
 export default function LabOnboardingModal() {
   const { labProfile, updateLabProfile, showSetupModal, setShowSetupModal, dismissSetupWizard } = useLab();
@@ -12,26 +13,35 @@ export default function LabOnboardingModal() {
 
   const [labName, setLabName] = useState('');
   const [labSubtitle, setLabSubtitle] = useState('');
-  const [doctorName, setDoctorName] = useState('');
-  const [doctorTitle, setDoctorTitle] = useState('');
+  const [supervisors, setSupervisors] = useState<LabSupervisor[]>([
+    { name: '', title: 'استشاري التحليلات المرضية والمناعة السريرية' },
+  ]);
+  const doctorName = supervisors[0]?.name || '';
+  const doctorTitle = supervisors[0]?.title || '';
   const [phone, setPhone] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [address, setAddress] = useState('');
   const [currency, setCurrency] = useState('د.ع');
   const [reportTemplate, setReportTemplate] = useState<LabProfile['reportTemplate']>('CLASSIC');
+  const [paperSize, setPaperSize] = useState<'A4' | 'A5'>('A4');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (labProfile) {
       setLabName(labProfile.labName || '');
       setLabSubtitle(labProfile.labSubtitle || '');
-      setDoctorName(labProfile.doctorName || '');
-      setDoctorTitle(labProfile.doctorTitle || 'استشاري التحليلات المرضية والمناعة السريرية');
+      const hydrated = resolveLabSupervisors(labProfile);
+      setSupervisors(
+        hydrated.length > 0
+          ? hydrated
+          : [{ name: '', title: 'استشاري التحليلات المرضية والمناعة السريرية' }]
+      );
       setPhone(labProfile.phone || '');
       setWhatsappNumber(labProfile.whatsappNumber || '');
       setAddress(labProfile.address || '');
       setCurrency(labProfile.currency || 'د.ع');
       setReportTemplate(labProfile.reportTemplate || 'CLASSIC');
+      setPaperSize(labProfile.paperSize || 'A4');
     }
   }, [labProfile, showSetupModal]);
 
@@ -67,16 +77,21 @@ export default function LabOnboardingModal() {
 
     setSaving(true);
     try {
+      const cleanedSupervisors = normalizeSupervisorsList(supervisors).map((s, idx) =>
+        idx === 0 && !s.title ? { ...s, title: 'استشاري التحليلات المرضية والمناعة السريرية' } : s
+      );
       await updateLabProfile({
         labName: labName.trim(),
         labSubtitle: labSubtitle.trim() || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني',
-        doctorName: doctorName.trim(),
-        doctorTitle: doctorTitle.trim() || 'استشاري التحليلات المرضية والمناعة السريرية',
+        doctorName: cleanedSupervisors[0]?.name || doctorName.trim(),
+        doctorTitle: cleanedSupervisors[0]?.title || doctorTitle.trim() || 'استشاري التحليلات المرضية والمناعة السريرية',
+        supervisors: cleanedSupervisors,
         phone: phone.trim(),
         whatsappNumber: whatsappNumber.trim() || phone.trim(),
         address: address.trim(),
         currency: currency.trim() || 'د.ع',
         reportTemplate,
+        paperSize,
         reportHeader: labName.trim(),
         isConfigured: true,
       });
@@ -218,28 +233,101 @@ export default function LabOnboardingModal() {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '12px', marginBottom: '12px' }}>
-              <div>
-                <label className="input-label" style={{ fontWeight: 800 }}>اسم الطبيب أو المدير المسؤول *</label>
-                <input
-                  type="text"
-                  required
-                  className="input-control"
-                  value={doctorName}
-                  onChange={(e) => setDoctorName(e.target.value)}
-                  placeholder="مثال: د. مصطفى العلي"
-                />
+            <div style={{ marginBottom: '12px', background: 'var(--bg-input-deep)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                  الطبيب أو المشرف الفني واختصاصه {supervisors.length > 1 ? `(${supervisors.length} مشرفين)` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSupervisors((prev) => [...prev, { name: '', title: '' }])}
+                  style={{
+                    height: '28px',
+                    padding: '0 10px',
+                    borderRadius: '6px',
+                    border: '1px solid rgba(6, 182, 212, 0.45)',
+                    background: 'rgba(6, 182, 212, 0.12)',
+                    color: 'var(--accent-cyan)',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Plus size={13} />
+                  <span>إضافة مشرف آخر</span>
+                </button>
               </div>
 
-              <div>
-                <label className="input-label">الصفة والاختصاص الطبي</label>
-                <input
-                  type="text"
-                  className="input-control"
-                  value={doctorTitle}
-                  onChange={(e) => setDoctorTitle(e.target.value)}
-                  placeholder="مثال: استشاري التحليلات المرضية والمناعة السريرية"
-                />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {supervisors.map((sup, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: supervisors.length > 1 ? '1.2fr 1fr auto' : '1.2fr 1fr',
+                      gap: '10px',
+                      alignItems: 'end',
+                    }}
+                  >
+                    <div>
+                      <label className="input-label" style={{ fontWeight: 800 }}>
+                        {supervisors.length === 1 ? 'اسم الطبيب أو المدير المسؤول *' : `اسم الطبيب أو المشرف (${idx + 1})${idx === 0 ? ' *' : ''}`}
+                      </label>
+                      <input
+                        type="text"
+                        required={idx === 0}
+                        className="input-control"
+                        value={sup.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSupervisors((prev) => prev.map((item, i) => (i === idx ? { ...item, name: val } : item)));
+                        }}
+                        placeholder="مثال: د. مصطفى العلي"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="input-label">
+                        {supervisors.length === 1 ? 'الصفة والاختصاص الطبي' : `الصفة والاختصاص العلمي (${idx + 1})`}
+                      </label>
+                      <input
+                        type="text"
+                        className="input-control"
+                        value={sup.title}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSupervisors((prev) => prev.map((item, i) => (i === idx ? { ...item, title: val } : item)));
+                        }}
+                        placeholder="مثال: استشاري التحليلات المرضية والمناعة السريرية"
+                      />
+                    </div>
+
+                    {supervisors.length > 1 && (
+                      <button
+                        type="button"
+                        title="حذف المشرف"
+                        onClick={() => setSupervisors((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+                        style={{
+                          height: '38px',
+                          width: '36px',
+                          borderRadius: '8px',
+                          border: '1px solid rgba(239, 68, 68, 0.35)',
+                          background: 'rgba(239, 68, 68, 0.1)',
+                          color: '#ef4444',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -342,6 +430,60 @@ export default function LabOnboardingModal() {
                 );
               })}
             </div>
+
+            {/* Paper Size Option */}
+            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main)', display: 'block' }}>
+                  قياس الورق الافتراضي لطباعة التقارير:
+                </span>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  يمكنك التبديل بين A4 و A5 في أي وقت قبل الطباعة بنقرة زر واحدة
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setPaperSize('A4')}
+                  style={{
+                    padding: '7px 16px',
+                    borderRadius: '8px',
+                    border: paperSize === 'A4' ? '2px solid #0284c7' : '1px solid var(--border-color)',
+                    background: paperSize === 'A4' ? 'rgba(2, 132, 199, 0.12)' : 'var(--bg-card)',
+                    color: paperSize === 'A4' ? '#0284c7' : 'var(--text-main)',
+                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Printer size={14} />
+                  <span>قياس A4 (شامل قياسي)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaperSize('A5')}
+                  style={{
+                    padding: '7px 16px',
+                    borderRadius: '8px',
+                    border: paperSize === 'A5' ? '2px solid #0284c7' : '1px solid var(--border-color)',
+                    background: paperSize === 'A5' ? 'rgba(2, 132, 199, 0.12)' : 'var(--bg-card)',
+                    color: paperSize === 'A5' ? '#0284c7' : 'var(--text-main)',
+                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Printer size={14} />
+                  <span>قياس A5 (مدمج موفر للورق)</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Section 3: Live Preview Mini-Card */}
@@ -360,9 +502,20 @@ export default function LabOnboardingModal() {
                   العنوان: {address || 'عنوان المختبر'} | هاتف: {phone || 'رقم الهاتف'}
                 </p>
               </div>
-              <div style={{ textAlign: 'left' }}>
-                <h5 style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a' }}>{doctorName || 'اسم الطبيب المسؤول'}</h5>
-                <p style={{ fontSize: '10px', color: '#64748b' }}>{doctorTitle}</p>
+              <div style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {normalizeSupervisorsList(supervisors).length > 0 ? (
+                  normalizeSupervisorsList(supervisors).map((sup, idx) => (
+                    <div key={idx} style={idx > 0 ? { borderTop: '1px solid #e2e8f0', paddingTop: '3px' } : undefined}>
+                      <h5 style={{ fontSize: normalizeSupervisorsList(supervisors).length > 1 ? '12px' : '13px', fontWeight: 800, color: '#0f172a', margin: 0 }}>{sup.name || 'اسم الطبيب المسؤول'}</h5>
+                      {sup.title ? <p style={{ fontSize: '10px', color: '#64748b', margin: 0 }}>{sup.title}</p> : null}
+                    </div>
+                  ))
+                ) : (
+                  <div>
+                    <h5 style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a' }}>{doctorName || 'اسم الطبيب المسؤول'}</h5>
+                    <p style={{ fontSize: '10px', color: '#64748b' }}>{doctorTitle}</p>
+                  </div>
+                )}
               </div>
             </div>
           </div>

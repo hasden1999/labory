@@ -1,0 +1,446 @@
+'use client';
+
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Printer, Receipt, Barcode, Loader2, FileDown, Share2 } from 'lucide-react';
+import {
+  printUrlDirectly,
+  getDesktopPrinters,
+  type ElectronPrinterInfo,
+} from '../../lib/printHelper';
+import { downloadReportPdf, shareReportPdfNative } from '../../lib/shareReportToWhatsApp';
+import { useToast } from '../Toast';
+
+export interface PrintPreviewModalProps {
+  previewUrl: string | null;
+  onClose: () => void;
+  onChangeUrl: (nextUrl: string) => void;
+  defaultPaperSize?: 'A4' | 'A5';
+  zIndex?: number;
+}
+
+function setUrlQueryParam(rawUrl: string, updates: Record<string, string | null>): string {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1';
+    const url = new URL(rawUrl, base);
+    for (const [k, v] of Object.entries(updates)) {
+      if (v === null) {
+        url.searchParams.delete(k);
+      } else {
+        url.searchParams.set(k, v);
+      }
+    }
+    return url.pathname + url.search;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export default function PrintPreviewModal({
+  previewUrl,
+  onClose,
+  onChangeUrl,
+  defaultPaperSize = 'A4',
+  zIndex = 9999,
+}: PrintPreviewModalProps) {
+  const toast = useToast();
+  const [printers, setPrinters] = useState<ElectronPrinterInfo[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState<string>('');
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+
+  const isReceiptPreview = Boolean(previewUrl?.includes('/receipt'));
+  const isBarcodePreview = Boolean(previewUrl?.includes('/barcode'));
+  const isBlankPreview = Boolean(previewUrl?.includes('/templates/blank/print'));
+
+  const parsedReportPdfMeta = useMemo(() => {
+    if (!previewUrl || isReceiptPreview || isBarcodePreview || isBlankPreview) return null;
+    try {
+      const base = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1';
+      const url = new URL(previewUrl, base);
+      const m = url.pathname.match(/\/api\/samples\/([^/]+)\/print$/);
+      if (!m || !m[1]) return null;
+      const sampleId = decodeURIComponent(m[1]);
+      const testIds = (url.searchParams.get('testIds') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const section = url.searchParams.get('section') || undefined;
+      const hidePrevious = url.searchParams.get('hidePrevious') === 'true' || url.searchParams.get('hidePrevious') === '1';
+      return { sampleId, testIds: testIds.length > 0 ? testIds : undefined, section, hidePrevious };
+    } catch {
+      return null;
+    }
+  }, [previewUrl, isReceiptPreview, isBarcodePreview, isBlankPreview]);
+
+  const currentPaperSize: 'A4' | 'A5' = useMemo(() => {
+    if (!previewUrl) return defaultPaperSize;
+    if (previewUrl.includes('paperSize=A5')) return 'A5';
+    if (previewUrl.includes('paperSize=A4')) return 'A4';
+    return isReceiptPreview ? 'A5' : defaultPaperSize;
+  }, [previewUrl, defaultPaperSize, isReceiptPreview]);
+
+  const iframeSrc = useMemo(() => {
+    if (!previewUrl) return '';
+    return setUrlQueryParam(previewUrl, {
+      embed: '1',
+      autoprint: null,
+    });
+  }, [previewUrl]);
+
+  useEffect(() => {
+    if (!previewUrl) return;
+    let active = true;
+    setSelectedPrinter('');
+    getDesktopPrinters().then((list) => {
+      if (active) setPrinters(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [previewUrl]);
+
+  const handleTogglePaperSize = useCallback(
+    (newSize: 'A4' | 'A5') => {
+      if (!previewUrl) return;
+      const next = setUrlQueryParam(previewUrl, {
+        paperSize: newSize,
+        _t: String(Date.now()),
+      });
+      onChangeUrl(next);
+    },
+    [previewUrl, onChangeUrl]
+  );
+
+  const handleConfirmPrint = useCallback(async () => {
+    if (!previewUrl || isPrinting) return;
+    setIsPrinting(true);
+    try {
+      const res = await printUrlDirectly(previewUrl, {
+        silent: true,
+        paperSize: isBarcodePreview ? undefined : currentPaperSize,
+        deviceName: selectedPrinter,
+        isBarcode: isBarcodePreview,
+      });
+
+      if (res.mode === 'electron-silent') {
+        if (res.success) {
+          const sizeLabel = isBarcodePreview ? '50×25mm' : currentPaperSize;
+          toast.success(`تم إرسال أمر الطباعة بنجاح (${sizeLabel})`, 'جاري الطباعة');
+        } else {
+          toast.error(
+            res.error || 'تعذر إرسال المستند إلى الطابعة. تأكد من توصيل الطابعة وتشغيلها.',
+            'فشلت الطباعة'
+          );
+        }
+      }
+    } finally {
+      setIsPrinting(false);
+    }
+  }, [previewUrl, isPrinting, isBarcodePreview, currentPaperSize, selectedPrinter, toast]);
+
+  const handleDownloadPdf = useCallback(async () => {
+    if (!parsedReportPdfMeta || isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const res = await downloadReportPdf({
+        sampleId: parsedReportPdfMeta.sampleId,
+        section: parsedReportPdfMeta.section,
+        testIds: parsedReportPdfMeta.testIds,
+        paperSize: currentPaperSize,
+        hidePrevious: parsedReportPdfMeta.hidePrevious,
+      });
+      if (res.ok) {
+        toast.success(res.message, 'حفظ PDF');
+      } else {
+        toast.error(res.message, 'تعذر حفظ PDF');
+      }
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [parsedReportPdfMeta, isExportingPdf, currentPaperSize, toast]);
+
+  const handleSharePdf = useCallback(async () => {
+    if (!parsedReportPdfMeta || isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const res = await shareReportPdfNative({
+        sampleId: parsedReportPdfMeta.sampleId,
+        section: parsedReportPdfMeta.section,
+        testIds: parsedReportPdfMeta.testIds,
+        paperSize: currentPaperSize,
+        hidePrevious: parsedReportPdfMeta.hidePrevious,
+      });
+      if (res.ok) {
+        toast.success(res.message, 'مشاركة PDF');
+      } else if (res.message && !res.message.includes('إلغاء')) {
+        toast.warning(res.message, 'مشاركة PDF');
+      }
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [parsedReportPdfMeta, isExportingPdf, currentPaperSize, toast]);
+
+  useEffect(() => {
+    if (!previewUrl) return;
+    const onExternalPrint = () => {
+      handleConfirmPrint();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('labryo-preview-print', onExternalPrint);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('labryo-preview-print', onExternalPrint);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [previewUrl, handleConfirmPrint, onClose]);
+
+  if (!previewUrl) return null;
+
+  const defaultPrinterObj = printers.find((p) => p.isDefault);
+  const titleText = isBarcodePreview
+    ? 'معاينة وطباعة ملصقات باركود الأنابيب (50×25mm)'
+    : isReceiptPreview
+    ? 'معاينة وصل الضمان الاجتماعي'
+    : isBlankPreview
+    ? 'معاينة وطباعة الفورمة الفارغة'
+    : 'معاينة وطباعة التقرير الطبي';
+
+  const printBtnText = isPrinting
+    ? 'جاري الطباعة...'
+    : isBarcodePreview
+    ? 'طباعة الباركود'
+    : isReceiptPreview
+    ? 'طباعة الوصل'
+    : 'طباعة التقرير';
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        backgroundColor: 'rgba(15, 23, 42, 0.72)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex,
+        padding: '24px',
+      }}
+    >
+      <div
+        style={{
+          width: isBarcodePreview ? '580px' : currentPaperSize === 'A5' ? '720px' : '940px',
+          maxWidth: '96vw',
+          height: '92vh',
+          backgroundColor: '#ffffff',
+          borderRadius: '14px',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+          transition: 'width 0.2s ease',
+        }}
+      >
+        <div
+          dir="rtl"
+          style={{
+            padding: '10px 16px',
+            backgroundColor: '#1e293b',
+            color: '#ffffff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 800, fontSize: '14px' }}>{titleText}</span>
+
+            {!isBarcodePreview && (
+              <div
+                title="تبديل مؤقت لقياس الطباعة الحالية (القياس الافتراضي يُحدد من الإعدادات)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                  borderRadius: '6px',
+                  padding: '2px',
+                  gap: '2px',
+                }}
+              >
+                <span style={{ fontSize: '11px', color: '#94a3b8', padding: '0 6px' }}>القياس:</span>
+                {(['A4', 'A5'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => handleTogglePaperSize(sz)}
+                    style={{
+                      padding: '3px 8px',
+                      fontSize: '11px',
+                      fontWeight: currentPaperSize === sz ? 800 : 500,
+                      backgroundColor: currentPaperSize === sz ? '#0284c7' : 'transparent',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '4px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {printers.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: '#94a3b8' }}>الطابعة:</span>
+                <select
+                  value={selectedPrinter}
+                  onChange={(e) => setSelectedPrinter(e.target.value)}
+                  aria-label="اختيار الطابعة"
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: '#f8fafc',
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    borderRadius: '6px',
+                    padding: '4px 8px',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    maxWidth: '220px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="">
+                    {defaultPrinterObj
+                      ? `الافتراضية (${defaultPrinterObj.displayName})`
+                      : 'الطابعة الافتراضية للجهاز'}
+                  </option>
+                  {printers.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.displayName}
+                      {p.isDefault ? ' ★' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {parsedReportPdfMeta && (
+              <>
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={handleDownloadPdf}
+                  title="حفظ التقرير الطبي كملف PDF"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    backgroundColor: '#0f766e',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '6px 12px',
+                    cursor: isExportingPdf ? 'wait' : 'pointer',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    opacity: isExportingPdf ? 0.75 : 1,
+                  }}
+                >
+                  {isExportingPdf ? (
+                    <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} />
+                  ) : (
+                    <FileDown size={14} />
+                  )}
+                  <span>حفظ PDF</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={handleSharePdf}
+                  title="مشاركة ملف PDF للنتيجة"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    backgroundColor: '#16a34a',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '6px 12px',
+                    cursor: isExportingPdf ? 'wait' : 'pointer',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    opacity: isExportingPdf ? 0.75 : 1,
+                  }}
+                >
+                  <Share2 size={14} />
+                  <span>مشاركة PDF</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={isPrinting}
+              onClick={handleConfirmPrint}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                backgroundColor: isPrinting ? '#0369a1' : '#0284c7',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 14px',
+                cursor: isPrinting ? 'wait' : 'pointer',
+                fontWeight: 700,
+                fontSize: '12.5px',
+                opacity: isPrinting ? 0.85 : 1,
+              }}
+            >
+              {isPrinting ? (
+                <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} />
+              ) : isBarcodePreview ? (
+                <Barcode size={14} />
+              ) : isReceiptPreview ? (
+                <Receipt size={14} />
+              ) : (
+                <Printer size={14} />
+              )}
+              <span>{printBtnText}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                background: 'rgba(255,255,255,0.15)',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                cursor: 'pointer',
+                fontWeight: 700,
+                fontSize: '12.5px',
+              }}
+            >
+              إغلاق ✕
+            </button>
+          </div>
+        </div>
+
+        <iframe
+          src={iframeSrc}
+          style={{ flex: 1, width: '100%', border: 'none', backgroundColor: '#f1f5f9' }}
+          title="Report Preview"
+        />
+      </div>
+    </div>
+  );
+}

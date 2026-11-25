@@ -146,6 +146,21 @@ const CANONICAL_TEST_GROUPS_MAP = new Map<string, TestGroupContext>(
 
 const MAX_CLASSIFICATION_CACHE_SIZE = 5000;
 const CANONICAL_CLASSIFICATION_CACHE = new Map<string, { specialtyId: string; groupId: string }>();
+const WEAK_CLASSIFICATION_CACHE = new WeakMap<
+  object,
+  {
+    code: unknown;
+    subCode: unknown;
+    name: unknown;
+    subName: unknown;
+    arabicName: unknown;
+    subArabicName: unknown;
+    cat: unknown;
+    subCat: unknown;
+    edited: boolean;
+    result: { specialtyId: string; groupId: string };
+  }
+>();
 
 function isAlphaNumCharCode(ch: number): boolean {
   return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
@@ -257,11 +272,48 @@ export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; ke
   },
 };
 
+function classifyFromCategoryText(cat: string): { specialtyId: string; groupId: string } | null {
+  if (!cat) return null;
+  if (cat.includes('سيرولوج') || cat.includes('serology')) {
+    return { specialtyId: 'spec-immunology', groupId: 'grp-infectious' };
+  }
+
+  for (const [groupId, meta] of Object.entries(CANONICAL_GROUP_KEYWORDS)) {
+    if (meta.keywords.some((kw) => cat.includes(kw))) {
+      return { specialtyId: meta.specialtyKey, groupId };
+    }
+  }
+
+  for (const [specialtyId, keywords] of Object.entries(CANONICAL_SPECIALTY_KEYWORDS)) {
+    if (keywords.some((kw) => cat.includes(kw))) {
+      const defaultGroup = CANONICAL_TEST_GROUPS.find((g) => g.specialtyId === specialtyId);
+      return {
+        specialtyId,
+        groupId: defaultGroup ? defaultGroup.id : 'grp-biochem',
+      };
+    }
+  }
+
+  return null;
+}
+
 function classifyTestCanonicalUncached(
   code: string,
   name: string,
-  cat: string
+  cat: string,
+  categoryUserEdited: boolean
 ): { specialtyId: string; groupId: string } {
+  if (categoryUserEdited && cat) {
+    const manualMatch = classifyFromCategoryText(cat);
+    if (manualMatch) {
+      return manualMatch;
+    }
+  }
+
+  if (cat.includes('سيرولوج') || cat.includes('serology')) {
+    return { specialtyId: 'spec-immunology', groupId: 'grp-infectious' };
+  }
+
   // 1. Tumor Markers (checked before Renal/Electrolytes to avoid CA125 / CA19-9 matching Calcium 'CA')
   if (
     [
@@ -536,21 +588,54 @@ function classifyTestCanonicalUncached(
 }
 
 export function classifyTestCanonical(test: GroupableTest): { specialtyId: string; groupId: string } {
+  const categoryUserEdited = Boolean((test as any).categoryUserEdited || (test as any).test?.categoryUserEdited);
+  if (test && typeof test === 'object') {
+    const weakHit = WEAK_CLASSIFICATION_CACHE.get(test);
+    if (
+      weakHit &&
+      weakHit.code === test.code &&
+      weakHit.subCode === test.test?.code &&
+      weakHit.name === test.name &&
+      weakHit.subName === test.test?.name &&
+      weakHit.arabicName === (test as any).arabicName &&
+      weakHit.subArabicName === test.test?.arabicName &&
+      weakHit.cat === test.category &&
+      weakHit.subCat === test.test?.category &&
+      weakHit.edited === categoryUserEdited
+    ) {
+      return weakHit.result;
+    }
+  }
+
   const code = String(test.code || test.test?.code || '').toUpperCase().trim();
   const name = `${test.name || ''} ${test.test?.name || ''} ${(test as any).arabicName || ''} ${test.test?.arabicName || ''}`.toLowerCase();
   const cat = String(test.category || test.test?.category || '').toLowerCase();
-  const cacheKey = `${code}|${name}|${cat}`;
+  const cacheKey = `${code}|${name}|${cat}|${categoryUserEdited ? '1' : '0'}`;
 
-  const cached = CANONICAL_CLASSIFICATION_CACHE.get(cacheKey);
-  if (cached) {
-    return cached;
+  let result = CANONICAL_CLASSIFICATION_CACHE.get(cacheKey);
+  if (!result) {
+    result = classifyTestCanonicalUncached(code, name, cat, categoryUserEdited);
+    if (CANONICAL_CLASSIFICATION_CACHE.size >= MAX_CLASSIFICATION_CACHE_SIZE) {
+      CANONICAL_CLASSIFICATION_CACHE.clear();
+    }
+    CANONICAL_CLASSIFICATION_CACHE.set(cacheKey, result);
   }
 
-  const result = classifyTestCanonicalUncached(code, name, cat);
-  if (CANONICAL_CLASSIFICATION_CACHE.size >= MAX_CLASSIFICATION_CACHE_SIZE) {
-    CANONICAL_CLASSIFICATION_CACHE.clear();
+  if (test && typeof test === 'object') {
+    WEAK_CLASSIFICATION_CACHE.set(test, {
+      code: test.code,
+      subCode: test.test?.code,
+      name: test.name,
+      subName: test.test?.name,
+      arabicName: (test as any).arabicName,
+      subArabicName: test.test?.arabicName,
+      cat: test.category,
+      subCat: test.test?.category,
+      edited: categoryUserEdited,
+      result,
+    });
   }
-  CANONICAL_CLASSIFICATION_CACHE.set(cacheKey, result);
+
   return result;
 }
 

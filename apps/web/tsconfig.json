@@ -44,6 +44,6 @@
     ".next/types/**/*.ts"
   ],
   "exclude": [
-    "node-modules"
+    "node_modules"
   ]
 }

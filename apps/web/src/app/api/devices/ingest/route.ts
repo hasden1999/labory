@@ -1,7 +1,237 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
-import { processDeviceIngest } from '../../../../lib/serverStore';
+import {
+  ensureDbReady,
+  findDeviceSql,
+  isSqlitePrimaryEnabled,
+  listDevicesSql,
+  processDeviceIngestSql,
+} from '../../../../lib/repos';
+import { withSqliteRetry } from '../../../../lib/prisma';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
+
+const DEDUP_WINDOW_MS = 15 * 60 * 1000;
+const TIMESTAMP_TOKEN_RE = /^\d{8,14}(?:[+-]\d{4})?$/;
+
+function inferProtocolFromPayload(raw: string, explicit?: string): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  if (raw.includes('MSH|') || raw.includes('\x0bMSH|')) return 'HL7_V2';
+  return 'ASTM_1394';
+}
+
+function normalizePayloadForDedup(raw: string): string {
+  const cleaned = raw
+    .replace(/\r?[\x03\x17][0-9A-Fa-f]{2}\r?\n?/g, '\n')
+    .replace(/[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  const outLines: string[] = [];
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Strip ASTM frame sequence numbers (e.g. "1H|...", "2P|...") only on single-letter ASTM record lines
+    const astmMatch = line.match(/^(\d*)([HPORCLMQ])\|(.*)$/i);
+    if (astmMatch) {
+      const rec = astmMatch[2].toUpperCase();
+      const parts = [rec, ...astmMatch[3].split('|')];
+      if (rec === 'H') {
+        if (parts.length > 13) parts[13] = '';
+        for (let i = 10; i < parts.length; i++) {
+          if (TIMESTAMP_TOKEN_RE.test(parts[i].trim())) parts[i] = '';
+        }
+      } else if (rec === 'R') {
+        if (parts.length > 11) parts[11] = '';
+        if (parts.length > 12) parts[12] = '';
+        for (let i = 11; i < parts.length; i++) {
+          if (TIMESTAMP_TOKEN_RE.test(parts[i].trim())) parts[i] = '';
+        }
+      }
+      outLines.push(parts.join('|'));
+      continue;
+    }
+
+    // HL7 volatile timestamps: MSH-7, OBR-7, OBX-14
+    const upperPrefix = line.slice(0, 4).toUpperCase();
+    if (upperPrefix === 'MSH|' || upperPrefix === 'OBR|' || upperPrefix === 'OBX|') {
+      const parts = line.split('|');
+      if (upperPrefix === 'MSH|' && parts.length > 6) parts[6] = '';
+      if (upperPrefix === 'OBR|' && parts.length > 7) parts[7] = '';
+      if (upperPrefix === 'OBX|' && parts.length > 14) parts[14] = '';
+      outLines.push(parts.join('|'));
+      continue;
+    }
+
+    outLines.push(line);
+  }
+
+  return outLines.join('\n');
+}
+
+function computeDeterministicDedupHash(deviceId: string, rawPayload: string): string {
+  const normalized = normalizePayloadForDedup(rawPayload);
+  return crypto
+    .createHash('sha256')
+    .update(`${deviceId}:${normalized}`)
+    .digest('hex');
+}
+
+function extractSampleNumberHint(rawPayload: string, logMessage?: string | null): number | null {
+  if (logMessage) {
+    const msgMatch = logMessage.match(/#(\d+)/);
+    if (msgMatch) return Number(msgMatch[1]);
+  }
+  const normalized = normalizePayloadForDedup(rawPayload);
+  for (const line of normalized.split('\n')) {
+    if (line.startsWith('O|')) {
+      const parts = line.split('|');
+      const m = (parts[2] || parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+    if (line.startsWith('OBR|')) {
+      const parts = line.split('|');
+      const m = (parts[2] || parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+    if (line.startsWith('PID|')) {
+      const parts = line.split('|');
+      const m = (parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+  }
+  return null;
+}
+
+async function isDuplicateTransmission(
+  deviceId: string,
+  dedupHash: string,
+  rawPayload: string
+): Promise<boolean> {
+  const client = await ensureDbReady();
+  const cutoff = new Date(Date.now() - DEDUP_WINDOW_MS);
+
+  const existing = await withSqliteRetry(
+    () =>
+      client.deviceRawLog.findFirst({
+        where: {
+          deviceId,
+          dedupHash,
+          createdAt: { gte: cutoff },
+          status: { in: ['PENDING', 'APPLIED', 'UNMATCHED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    'device-dedup-lookup'
+  );
+
+  if (!existing) return false;
+
+  // Test fixtures (e.g. setupTestDevice.ts) reset IncomingResult rows while leaving DeviceRawLog intact.
+  // Verify that the prior APPLIED run still has corresponding IncomingResult rows before classifying as duplicate.
+  if (existing.status === 'APPLIED' && (existing.parsedCount ?? 0) > 0) {
+    const sampleNumberHint = extractSampleNumberHint(rawPayload, existing.message);
+    const activeIncomingCount = await withSqliteRetry(
+      () =>
+        client.incomingResult.count({
+          where: {
+            deviceId,
+            ...(sampleNumberHint && Number.isFinite(sampleNumberHint)
+              ? { sampleNumber: sampleNumberHint }
+              : {}),
+            receivedAt: { gte: new Date(existing.createdAt.getTime() - 2000) },
+          },
+        }),
+      'device-dedup-incoming-check'
+    );
+    if (activeIncomingCount === 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function recordDuplicateRawLog(
+  deviceId: string,
+  protocol: string,
+  rawPayload: string,
+  dedupHash: string
+): Promise<string> {
+  const client = await ensureDbReady();
+  const row = await withSqliteRetry(
+    () =>
+      client.deviceRawLog.create({
+        data: {
+          deviceId,
+          direction: 'INBOUND',
+          protocol,
+          message: 'تم تجاهل حزمة مكررة خلال نافذة 15 دقيقة (DUPLICATE)',
+          rawPayload,
+          parsedCount: 0,
+          dedupHash,
+          status: 'DUPLICATE',
+          processedAt: new Date(),
+        },
+      }),
+    'device-dedup-log'
+  );
+  return row.id;
+}
+
+async function reconcileInboxLogAfterApply(params: {
+  inboxLogId: string;
+  deviceId: string;
+  dedupHash: string;
+  applyStartedAt: Date;
+  result: any;
+}): Promise<void> {
+  const client = await ensureDbReady();
+  const now = new Date();
+  const finalStatus = params.result?.success ? 'APPLIED' : 'UNMATCHED';
+  const sampleTag = params.result?.sampleNumber ? ` لعينة #${params.result.sampleNumber}` : '';
+  const totalItems = Number(params.result?.totalItems ?? params.result?.parsedCount ?? 0);
+
+  await withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        // Delete redundant log row emitted by processDeviceIngestSql during this apply call
+        await tx.deviceRawLog.deleteMany({
+          where: {
+            deviceId: params.deviceId,
+            id: { not: params.inboxLogId },
+            createdAt: { gte: params.applyStartedAt },
+            status: { in: ['APPLIED', 'UNMATCHED'] },
+          },
+        });
+
+        await tx.deviceRawLog.update({
+          where: { id: params.inboxLogId },
+          data: {
+            status: finalStatus,
+            dedupHash: params.dedupHash,
+            parsedCount: Number.isFinite(totalItems) ? totalItems : 0,
+            message:
+              params.result?.message ||
+              (finalStatus === 'APPLIED'
+                ? `تمت معالجة وتطبيق حزمة (${totalItems}) فحص${sampleTag}`
+                : `حزمة غير مطابقة لعينة مسجلة (${totalItems})`),
+            processedAt: now,
+          },
+        });
+      }),
+    'device-inbox-reconcile'
+  );
+}
 
 export async function POST(request: Request) {
+  let inboxLogId: string | null = null;
+  let matchedDeviceId: string | null = null;
+  let deterministicHash = '';
+
   try {
     const apiKeyHeader = request.headers.get('x-api-key') || '';
     const body = await request.json().catch(() => ({}));
@@ -22,35 +252,175 @@ export async function POST(request: Request) {
       payload = [msh, pid, obr, ...obx].join('\r');
     }
 
-    const apiKey =
+    let candidateKey =
       body.apiKey ||
       body.deviceId ||
       body.deviceIdOrKey ||
       apiKeyHeader ||
       (payload.includes('MINDRAY') ? 'dev-mindray-bc30' : '');
 
+    if (!candidateKey && /DYMIND|DH33|DH36/i.test(payload)) {
+      const devices = await listDevicesSql().catch(() => []);
+      const dymindDev = devices.find((d: any) =>
+        /DYMIND|DH33|DH36/i.test(`${d?.brand || ''} ${d?.model || ''} ${d?.name || ''}`)
+      );
+      if (dymindDev?.id) candidateKey = dymindDev.id;
+    }
+
     if (!payload || !payload.trim()) {
       return NextResponse.json({ message: 'حزمة البيانات الخام فارغة' }, { status: 400 });
     }
 
-    const result = processDeviceIngest({
-      deviceIdOrKey: apiKey,
-      rawPayload: payload,
-      protocol: body.protocol,
-      overrideSampleNumber: body.sampleNumber ? Number(body.sampleNumber) : undefined,
-      overridePatientName: body.patientName,
-    });
+    const matchedDevice = candidateKey ? await findDeviceSql(String(candidateKey)) : null;
+    if (candidateKey && !matchedDevice) {
+      return NextResponse.json({ message: 'مفتاح الربط (API Key) غير صحيح' }, { status: 401 });
+    }
+
+    const mode: 'inbox' | 'apply' | 'default' =
+      body.mode === 'inbox' ? 'inbox' : body.mode === 'apply' ? 'apply' : 'default';
+    const resolvedProtocol = inferProtocolFromPayload(payload, body.protocol || matchedDevice?.protocol);
+
+    if (isSqlitePrimaryEnabled() && matchedDevice) {
+      matchedDeviceId = matchedDevice.id;
+      deterministicHash = computeDeterministicDedupHash(matchedDevice.id, payload);
+
+      if (mode === 'inbox' || mode === 'default') {
+        const isDuplicate = await isDuplicateTransmission(matchedDevice.id, deterministicHash, payload);
+        if (isDuplicate) {
+          const dupLogId = await recordDuplicateRawLog(
+            matchedDevice.id,
+            resolvedProtocol,
+            payload,
+            deterministicHash
+          );
+          return NextResponse.json({
+            success: true,
+            duplicate: true,
+            status: 'DUPLICATE',
+            inboxLogId: dupLogId,
+            dedupHash: deterministicHash,
+            deviceId: matchedDevice.id,
+            deviceName: matchedDevice.name,
+            sampleMatched: false,
+            totalItems: 0,
+            appliedItems: 0,
+            appliedCount: 0,
+            message: 'تم تجاهل حزمة مكررة خلال نافذة 15 دقيقة',
+          });
+        }
+
+        // Inbox-Before-ACK: persist raw payload BEFORE returning ACK (201) or applying results
+        try {
+          const client = await ensureDbReady();
+          const createdInbox = await withSqliteRetry(
+            () =>
+              client.deviceRawLog.create({
+                data: {
+                  deviceId: matchedDevice.id,
+                  direction: 'INBOUND',
+                  protocol: resolvedProtocol,
+                  message: 'حزمة مستلمة في صندوق الوارد (PENDING)',
+                  rawPayload: payload,
+                  parsedCount: 0,
+                  dedupHash: deterministicHash,
+                  status: 'PENDING',
+                },
+              }),
+            'device-inbox-create'
+          );
+          inboxLogId = createdInbox.id;
+        } catch (inboxErr: any) {
+          return NextResponse.json(
+            {
+              success: false,
+              status: 'INBOX_ERROR',
+              message: inboxErr?.message || 'فشل حفظ الحزمة في صندوق الوارد قبل الإقرار',
+            },
+            { status: 503 }
+          );
+        }
+
+        if (mode === 'inbox') {
+          return NextResponse.json(
+            {
+              success: true,
+              duplicate: false,
+              status: 'PENDING',
+              inboxLogId,
+              dedupHash: deterministicHash,
+              deviceId: matchedDevice.id,
+              deviceName: matchedDevice.name,
+            },
+            { status: 201 }
+          );
+        }
+      } else if (mode === 'apply' && body.inboxLogId) {
+        inboxLogId = String(body.inboxLogId);
+      }
+    }
+
+    const applyStartedAt = new Date();
+    const result = await withAuditActor(request, () =>
+      processDeviceIngestSql({
+        deviceId: matchedDevice?.id,
+        protocol: body.protocol,
+        rawPayload: payload,
+      })
+    );
+
+    if (inboxLogId && matchedDeviceId && isSqlitePrimaryEnabled()) {
+      await reconcileInboxLogAfterApply({
+        inboxLogId,
+        deviceId: matchedDeviceId,
+        dedupHash: deterministicHash,
+        applyStartedAt,
+        result,
+      }).catch((reconcileErr) => {
+        console.warn('[Ingest] Failed to reconcile inbox log status:', reconcileErr?.message);
+      });
+    }
 
     if (!result.success && result.status === 'UNAUTHORIZED') {
-      return NextResponse.json({ message: result.message }, { status: 401 });
+      return NextResponse.json({ message: result.message || result.error }, { status: 401 });
     }
 
     if (!result.success && result.status === 'UNMATCHED_SAMPLE') {
       return NextResponse.json(result, { status: 422 });
     }
 
-    return NextResponse.json(result);
+    if (result.success && isSqlitePrimaryEnabled() && result.sampleNumber) {
+      broadcastEvent('RESULT', 'UPDATE', String(result.sampleNumber));
+      broadcastEvent('SAMPLE', 'UPDATE', String(result.sampleNumber));
+    }
+
+    return NextResponse.json({
+      ...result,
+      inboxLogId: inboxLogId ?? undefined,
+      dedupHash: deterministicHash || undefined,
+    });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل معالجة واستقبال حزمة الجهاز' }, { status: 500 });
+    if (inboxLogId && isSqlitePrimaryEnabled()) {
+      try {
+        const client = await ensureDbReady();
+        await withSqliteRetry(
+          () =>
+            client.deviceRawLog.update({
+              where: { id: inboxLogId! },
+              data: {
+                status: 'ERROR',
+                error: err?.message || 'Unknown ingest error',
+                processedAt: new Date(),
+              },
+            }),
+          'device-inbox-error'
+        );
+      } catch {
+        // Best-effort inbox failure marking
+      }
+    }
+    return NextResponse.json(
+      { message: err?.message || 'فشل معالجة واستقبال حزمة الجهاز' },
+      { status: err?.message?.includes('API Key') ? 401 : 500 }
+    );
   }
 }

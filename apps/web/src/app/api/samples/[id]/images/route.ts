@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../../lib/serverStore';
+import { lookupSampleByIdOrNumber } from '../../../../../lib/repos';
 import { generateReportImages } from '../../../../../lib/puppeteerImageGenerator';
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const sample = store.samples.find(s => s.id === params.id || String(s.sampleNumber) === params.id);
+  const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
     return NextResponse.json({ error: 'Sample not found' }, { status: 404 });
@@ -13,12 +12,21 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const { searchParams } = new URL(request.url);
   const section = (searchParams.get('section') || 'all').toLowerCase();
   const format = (searchParams.get('format') || 'png').toLowerCase();
+  const paperSize = searchParams.get('paperSize') || undefined;
+  const hidePrevious = searchParams.get('hidePrevious') === 'true' || searchParams.get('hidePrevious') === '1';
+  const testIds = (searchParams.get('testIds') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   try {
     const isPng = format !== 'jpeg' && format !== 'jpg';
     const images = await generateReportImages(sample.id, request.url, {
       section,
       format: isPng ? 'png' : 'jpeg',
+      paperSize,
+      hidePrevious,
+      testIds: testIds.length > 0 ? testIds : undefined,
     });
 
     const patient = sample.patient || { name: 'المريض' };

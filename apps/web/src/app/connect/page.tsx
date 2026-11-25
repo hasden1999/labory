@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import Link from 'next/link';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLab } from '../../components/LabContext';
+import { formatSupervisorsInline, resolveLabSupervisors } from '../../lib/supervisors';
 import {
   Wifi,
   Smartphone,
@@ -41,33 +41,61 @@ export default function ConnectPage() {
   const [activeTab, setActiveTab] = useState<'WINDOWS' | 'ANDROID' | 'IOS'>('WINDOWS');
   const [pingLatency, setPingLatency] = useState<number | null>(null);
   const [pinging, setPinging] = useState(false);
+  const [originUrl, setOriginUrl] = useState<string>('');
+  const [enterLabNotice, setEnterLabNotice] = useState<string>('');
+  const pairingCardRef = useRef<HTMLDivElement | null>(null);
 
-  // 1. Initial Device & Token Check + Auto-Pairing on LAN
+  const isLocalHostBrowser = () => {
+    if (typeof window === 'undefined') return false;
+    const h = window.location.hostname;
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+  };
+
+  const persistApprovedToken = (token: string, device?: any) => {
+    setDeviceToken(token);
+    setPairingStatus('APPROVED');
+    setEnterLabNotice('');
+    try {
+      localStorage.setItem('labryo_device_token', token);
+      localStorage.removeItem('labryo_pending_request_id');
+      localStorage.removeItem('labryo_pending_pair_code');
+    } catch {}
+    document.cookie = `labryo_device_token=${token}; path=/; max-age=31536000; SameSite=Lax`;
+    if (device) {
+      window.dispatchEvent(new CustomEvent('labryo:device-paired', { detail: device }));
+    }
+  };
+
+  // 1. Initial Device & Token Check + Auto-Pairing / Pending Request on LAN
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    setOriginUrl(window.location.origin);
+
     const ua = navigator.userAgent.toLowerCase();
+    const isTouchDevice = (navigator.maxTouchPoints || 0) > 0;
     let detectedPlatform: 'windows' | 'android' | 'ios' | 'other' = 'other';
-    if (ua.includes('android')) {
-      setActiveTab('ANDROID');
-      detectedPlatform = 'android';
-    } else if (ua.includes('iphone') || ua.includes('ipad')) {
+    if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod') || (ua.includes('macintosh') && isTouchDevice)) {
       setActiveTab('IOS');
       detectedPlatform = 'ios';
+    } else if (ua.includes('android') || (isTouchDevice && !ua.includes('windows'))) {
+      setActiveTab('ANDROID');
+      detectedPlatform = 'android';
     } else {
       setActiveTab('WINDOWS');
       detectedPlatform = 'windows';
     }
 
-    const defaultName = ua.includes('windows')
-      ? 'كمبيوتر ويندوز فرعي'
-      : ua.includes('android')
-      ? 'هاتف أندرويد'
-      : ua.includes('iphone')
-      ? 'هاتف آيفون'
-      : ua.includes('ipad')
-      ? 'جهاز آيباد'
-      : 'جهاز فرعي بالشبكة';
+    const defaultName =
+      detectedPlatform === 'windows'
+        ? 'كمبيوتر ويندوز فرعي'
+        : detectedPlatform === 'android'
+        ? 'هاتف أندرويد'
+        : ua.includes('ipad') || (ua.includes('macintosh') && isTouchDevice)
+        ? 'جهاز آيباد'
+        : detectedPlatform === 'ios'
+        ? 'هاتف آيفون'
+        : 'جهاز فرعي بالشبكة';
     setDeviceName(defaultName);
 
     // Check if URL has ?install=1
@@ -75,8 +103,13 @@ export default function ConnectPage() {
       setShowInstallGuideModal(true);
     }
 
-    // Verify stored token or auto-pair seamlessly
+    // Verify stored token, resume pending request, or create a pairing request
     const initPairing = async () => {
+      if (isLocalHostBrowser()) {
+        setPairingStatus('APPROVED');
+        return;
+      }
+
       const stored = localStorage.getItem('labryo_device_token');
       if (stored) {
         try {
@@ -87,15 +120,43 @@ export default function ConnectPage() {
           });
           const vData = await vRes.json();
           if (vData?.valid) {
-            setDeviceToken(stored);
-            setPairingStatus('APPROVED');
-            document.cookie = `labryo_device_token=${stored}; path=/; max-age=31536000; SameSite=Lax`;
+            const activeToken = vData?.device?.token || stored;
+            persistApprovedToken(activeToken);
             return;
+          }
+          if (vRes.ok && vData?.valid === false) {
+            localStorage.removeItem('labryo_device_token');
           }
         } catch {}
       }
 
-      // Perform automatic LAN pairing so the secondary device connects immediately
+      // Check if this browser already has an active pending pairing request
+      const savedReqId = localStorage.getItem('labryo_pending_request_id');
+      const savedCode = localStorage.getItem('labryo_pending_pair_code') || '';
+      if (savedReqId) {
+        try {
+          const cRes = await fetch('/api/network/pair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'check', requestId: savedReqId }),
+          });
+          const cData = await cRes.json();
+          if (cData?.status === 'APPROVED' && cData?.device?.token) {
+            persistApprovedToken(cData.device.token, cData.device);
+            return;
+          }
+          if (cData?.status === 'PENDING' && savedCode) {
+            setRequestId(savedReqId);
+            setPairCode(savedCode);
+            setPairingStatus('PENDING');
+            return;
+          }
+        } catch {}
+        localStorage.removeItem('labryo_pending_request_id');
+        localStorage.removeItem('labryo_pending_pair_code');
+      }
+
+      // Try automatic LAN pairing if enabled, otherwise immediately open a pending request for admin approval
       try {
         setPairingStatus('REQUESTING');
         const res = await fetch('/api/network/pair', {
@@ -107,14 +168,33 @@ export default function ConnectPage() {
             platform: detectedPlatform,
           }),
         });
-        const data = await res.json();
-        if (data?.success && data?.device?.token) {
-          const token = data.device.token;
-          setDeviceToken(token);
-          setPairingStatus('APPROVED');
-          localStorage.setItem('labryo_device_token', token);
-          document.cookie = `labryo_device_token=${token}; path=/; max-age=31536000; SameSite=Lax`;
-          window.dispatchEvent(new CustomEvent('labryo:device-paired', { detail: data.device }));
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && data?.device?.token) {
+            persistApprovedToken(data.device.token, data.device);
+            return;
+          }
+        }
+
+        // Fallback: automatically create a manual pairing request so the 6-digit code appears on the main PC right away
+        const reqRes = await fetch('/api/network/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'request',
+            name: defaultName,
+            platform: detectedPlatform,
+          }),
+        });
+        const reqData = await reqRes.json();
+        if (reqData?.success && reqData?.requestId) {
+          setPairCode(reqData.code);
+          setRequestId(reqData.requestId);
+          setPairingStatus('PENDING');
+          try {
+            localStorage.setItem('labryo_pending_request_id', reqData.requestId);
+            localStorage.setItem('labryo_pending_pair_code', reqData.code);
+          } catch {}
         } else {
           setPairingStatus('IDLE');
         }
@@ -166,16 +246,19 @@ export default function ConnectPage() {
   const handleStartPairing = async () => {
     try {
       setPairingStatus('REQUESTING');
+      setEnterLabNotice('');
       const ua = navigator.userAgent.toLowerCase();
-      const platform = ua.includes('windows')
-        ? 'windows'
-        : ua.includes('android')
-        ? 'android'
-        : ua.includes('iphone') || ua.includes('ipad')
-        ? 'ios'
-        : 'other';
+      const isTouchDevice = (navigator.maxTouchPoints || 0) > 0;
+      const platform =
+        ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod') || (ua.includes('macintosh') && isTouchDevice)
+          ? 'ios'
+          : ua.includes('android') || (isTouchDevice && !ua.includes('windows'))
+          ? 'android'
+          : ua.includes('windows')
+          ? 'windows'
+          : 'other';
 
-      // Try auto_pair first
+      // Try auto_pair first (only succeeds if server explicitly enabled LABRYO_ALLOW_AUTO_PAIR=1)
       const autoRes = await fetch('/api/network/pair', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -185,14 +268,12 @@ export default function ConnectPage() {
           platform,
         }),
       });
-      const autoData = await autoRes.json();
-      if (autoData?.success && autoData?.device?.token) {
-        setPairingStatus('APPROVED');
-        setDeviceToken(autoData.device.token);
-        localStorage.setItem('labryo_device_token', autoData.device.token);
-        document.cookie = `labryo_device_token=${autoData.device.token}; path=/; max-age=31536000; SameSite=Lax`;
-        window.dispatchEvent(new CustomEvent('labryo:device-paired', { detail: autoData.device }));
-        return;
+      if (autoRes.ok) {
+        const autoData = await autoRes.json();
+        if (autoData?.success && autoData?.device?.token) {
+          persistApprovedToken(autoData.device.token, autoData.device);
+          return;
+        }
       }
 
       const res = await fetch('/api/network/pair', {
@@ -210,6 +291,10 @@ export default function ConnectPage() {
         setPairCode(data.code);
         setRequestId(data.requestId);
         setPairingStatus('PENDING');
+        try {
+          localStorage.setItem('labryo_pending_request_id', data.requestId);
+          localStorage.setItem('labryo_pending_pair_code', data.code);
+        } catch {}
       } else {
         setPairingStatus('IDLE');
       }
@@ -234,17 +319,21 @@ export default function ConnectPage() {
         });
         const data = await res.json();
         if (data.status === 'APPROVED' && data.device) {
-          setPairingStatus('APPROVED');
-          setDeviceToken(data.device.token);
-          localStorage.setItem('labryo_device_token', data.device.token);
-          document.cookie = `labryo_device_token=${data.device.token}; path=/; max-age=31536000; SameSite=Lax`;
-          window.dispatchEvent(new CustomEvent('labryo:device-paired', { detail: data.device }));
+          persistApprovedToken(data.device.token, data.device);
           clearInterval(interval);
         } else if (data.status === 'REJECTED') {
           setPairingStatus('REJECTED');
+          try {
+            localStorage.removeItem('labryo_pending_request_id');
+            localStorage.removeItem('labryo_pending_pair_code');
+          } catch {}
           clearInterval(interval);
         } else if (data.status === 'EXPIRED') {
           setPairingStatus('EXPIRED');
+          try {
+            localStorage.removeItem('labryo_pending_request_id');
+            localStorage.removeItem('labryo_pending_pair_code');
+          } catch {}
           clearInterval(interval);
         }
       } catch {}
@@ -253,16 +342,47 @@ export default function ConnectPage() {
     return () => clearInterval(interval);
   }, [pairingStatus, requestId]);
 
-  // 5. Trigger PWA Install or Open Interactive Visual Guide / Windows Shortcut
+  // 5. Enter Lab Screen cleanly (full browser navigation avoids Next.js RSC prefetch cache redirect loop)
+  const handleEnterLab = async () => {
+    if (isLocalHostBrowser()) {
+      window.location.assign('/');
+      return;
+    }
+
+    const activeToken = deviceToken || localStorage.getItem('labryo_device_token');
+    if (pairingStatus === 'APPROVED' && activeToken) {
+      document.cookie = `labryo_device_token=${activeToken}; path=/; max-age=31536000; SameSite=Lax`;
+      window.location.assign('/');
+      return;
+    }
+
+    // Not yet approved: give immediate feedback, ensure a pending request exists, and scroll to pairing card
+    setShowInstallGuideModal(false);
+    if (pairingStatus === 'PENDING') {
+      setEnterLabNotice(
+        `بانتظار اعتماد هذا الجهاز من الحاسبة الرئيسية: افتح (الإعدادات ← الشبكة ← ربط جهاز جديد) واضغط «قبول واعتماد» للرمز ${pairCode}.`
+      );
+    } else {
+      setEnterLabNotice('يجب إتمام ربط الهاتف واعتماده من الحاسبة الرئيسية أولاً قبل فتح شاشة المختبر.');
+      await handleStartPairing();
+    }
+    pairingCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  // 6. Trigger PWA Install or Open Interactive Visual Guide / Windows Shortcut
   const handleInstallAction = async () => {
     if (installPromptEvent) {
-      installPromptEvent.prompt();
-      const { outcome } = await installPromptEvent.userChoice;
-      if (outcome === 'accepted') {
-        setIsInstalled(true);
-        setInstallPromptEvent(null);
+      try {
+        await installPromptEvent.prompt();
+        const { outcome } = await installPromptEvent.userChoice;
+        if (outcome === 'accepted') {
+          setIsInstalled(true);
+          setInstallPromptEvent(null);
+          return;
+        }
+      } catch {
+        // Fall through to visual guide if native prompt fails on LAN HTTP
       }
-      return;
     }
 
     if (activeTab === 'WINDOWS') {
@@ -307,12 +427,18 @@ export default function ConnectPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const lanUrl = serverInfo?.lanUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://192.168.1.100:8080');
+  const lanUrl = serverInfo?.lanUrl || originUrl || 'http://192.168.1.100:8080';
   const serverLabName =
     serverInfo?.labIdentity?.labName ||
     labProfile?.labName ||
     'المختبر المركزي (الحاسبة الرئيسية)';
+  const serverSupervisors = resolveLabSupervisors(
+    serverInfo?.labIdentity?.supervisors?.length || serverInfo?.labIdentity?.doctorName
+      ? serverInfo?.labIdentity
+      : labProfile
+  );
   const serverDoctorName =
+    formatSupervisorsInline(serverSupervisors) ||
     serverInfo?.labIdentity?.doctorName ||
     labProfile?.doctorName ||
     '';
@@ -400,28 +526,53 @@ export default function ConnectPage() {
               </button>
             )}
 
-            <Link
-              href="/"
+            <button
+              type="button"
+              onClick={handleEnterLab}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                background: '#10b981',
+                background: pairingStatus === 'APPROVED' ? '#10b981' : '#f59e0b',
                 color: '#fff',
                 border: 'none',
                 borderRadius: '8px',
                 padding: '9px 16px',
                 fontSize: '12.5px',
                 fontWeight: 800,
-                textDecoration: 'none',
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+                cursor: 'pointer',
+                boxShadow: pairingStatus === 'APPROVED'
+                  ? '0 4px 12px rgba(16, 185, 129, 0.3)'
+                  : '0 4px 12px rgba(245, 158, 11, 0.25)',
               }}
             >
-              <span>دخول النظام الآن</span>
+              <span>{pairingStatus === 'APPROVED' ? 'دخول النظام الآن' : 'ربط ودخول النظام'}</span>
               <ArrowRight size={15} />
-            </Link>
+            </button>
           </div>
         </div>
+
+        {enterLabNotice && (
+          <div
+            role="alert"
+            style={{
+              background: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              color: '#fde68a',
+              borderRadius: '12px',
+              padding: '12px 16px',
+              marginBottom: '16px',
+              fontSize: '13px',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+            }}
+          >
+            <AlertCircle size={18} color="#f59e0b" style={{ flexShrink: 0 }} />
+            <span>{enterLabNotice}</span>
+          </div>
+        )}
 
         {/* Central Server Lab Identity Card (Fetched Automatically from PC Server) */}
         <div
@@ -480,25 +631,29 @@ export default function ConnectPage() {
             </div>
           </div>
 
-          <Link
-            href="/"
+          <button
+            type="button"
+            onClick={handleEnterLab}
             style={{
-              background: '#10b981',
+              background: pairingStatus === 'APPROVED' ? '#10b981' : 'rgba(245, 158, 11, 0.9)',
               color: '#fff',
+              border: 'none',
               borderRadius: '10px',
               padding: '10px 20px',
               fontSize: '13px',
               fontWeight: 900,
-              textDecoration: 'none',
+              cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
-              boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
+              boxShadow: pairingStatus === 'APPROVED'
+                ? '0 4px 14px rgba(16, 185, 129, 0.35)'
+                : '0 4px 14px rgba(245, 158, 11, 0.28)',
             }}
           >
-            <span>فتح شاشة المختبر</span>
+            <span>{pairingStatus === 'APPROVED' ? 'فتح شاشة المختبر' : 'تأكيد الربط وفتح شاشة المختبر'}</span>
             <ArrowRight size={15} />
-          </Link>
+          </button>
         </div>
 
         {/* Prominent Install App Icon Card (Always Visible for Phone & PC) */}
@@ -643,13 +798,13 @@ export default function ConnectPage() {
               </div>
               <ol style={{ margin: 0, paddingRight: '20px' }}>
                 <li>
-                  اضغط على <strong>النقاط الثلاث الرأسية (⋮)</strong> في أعلى زاوية متصفح Chrome (بجانب شريط العنوان <code>{lanUrl}</code>).
+                  اضغط على <strong>النقاط الثلاث الرأسية (⋮)</strong> في أعلى زاوية متصفح Chrome (بجانب شريط العنوان <code dir="ltr">{lanUrl}</code>).
                 </li>
                 <li>
-                  اختر من القائمة <strong>&quot;الإضافة إلى الشاشة الرئيسية&quot; (Add to Home screen)</strong> أو <strong>&quot;تثبيت التطبيق&quot; (Install app)</strong>.
+                  اختر من القائمة <strong>&quot;الإضافة إلى الشاشة الرئيسية&quot; (Add to Home screen)</strong>.
                 </li>
                 <li>
-                  اضغط <strong>&quot;إضافة&quot; (Add)</strong> لتنزل أيقونة <strong>Labryo LIMS</strong> الرسمية مباشرة بين تطبيقات هاتفك وتفتح النظام بملء الشاشة!
+                  إذا ظهر خياران (<strong>&quot;تثبيت&quot;</strong> و<strong>&quot;إنشاء اختصار&quot;</strong>)، اختر <strong>&quot;إنشاء اختصار&quot; (Create shortcut)</strong> ثم <strong>&quot;إضافة&quot; (Add)</strong> — لأن خيار التثبيت الكامل يتطلب HTTPS وقد يظهر رسالة &quot;لا يمكن التثبيت&quot; على الشبكة المحلية، بينما إنشاء الاختصار يضيف أيقونة المختبر الرسمية فوراً!
                 </li>
               </ol>
             </div>
@@ -669,38 +824,53 @@ export default function ConnectPage() {
           )}
 
           {activeTab === 'WINDOWS' && (
-            <div style={{ background: 'rgba(15, 23, 42, 0.7)', padding: '14px 16px', borderRadius: '10px', fontSize: '13px', lineHeight: '1.7', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-              <div>
-                <strong style={{ color: '#38bdf8', display: 'block' }}>أيقونة سطح المكتب الجاهزة للكمبيوتر الفرعي:</strong>
-                <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                  قم بتحميل ملف الاختصار ووضعه على سطح المكتب لفتح نظام المختبر فوراً بنقرة مزدوجة:
-                </span>
+            <div style={{ background: 'rgba(15, 23, 42, 0.7)', padding: '14px 16px', borderRadius: '10px', fontSize: '13px', lineHeight: '1.7', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <strong style={{ color: '#38bdf8', display: 'block' }}>أيقونة سطح المكتب الجاهزة للكمبيوتر الفرعي:</strong>
+                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+                    قم بتحميل ملف الاختصار ووضعه على سطح المكتب لفتح نظام المختبر فوراً بنقرة مزدوجة (يعتمد اسم الحاسبة الدائم ليبقى متصلاً بعد إعادة تشغيل الراوتر):
+                  </span>
+                </div>
+                <a
+                  href="/api/network/shortcut"
+                  download="Labryo_LIMS.url"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: '#0284c7',
+                    color: '#fff',
+                    borderRadius: '8px',
+                    padding: '8px 16px',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    textDecoration: 'none',
+                  }}
+                >
+                  <Download size={14} />
+                  <span>تحميل أيقونة سطح المكتب (Labryo_LIMS.url)</span>
+                </a>
               </div>
-              <a
-                href="/api/network/shortcut"
-                download="Labryo_LIMS.url"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: '#0284c7',
-                  color: '#fff',
-                  borderRadius: '8px',
-                  padding: '8px 16px',
-                  fontSize: '12.5px',
-                  fontWeight: 800,
-                  textDecoration: 'none',
-                }}
-              >
-                <Download size={14} />
-                <span>تحميل أيقونة سطح المكتب (Labryo_LIMS.url)</span>
-              </a>
+              {serverInfo?.hostUrl && (
+                <div style={{ fontSize: '11.5px', color: '#34d399', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)', padding: '6px 10px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <span>رابط الاسم الثابت بالشبكة (يعمل حتى عند تغير IP الراوتر): <code dir="ltr">{serverInfo.hostUrl}</code></span>
+                  <button
+                    type="button"
+                    onClick={() => copyUrl(serverInfo.hostUrl)}
+                    style={{ background: 'rgba(16, 185, 129, 0.2)', color: '#6ee7b7', border: 'none', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    نسخ الرابط الثابت
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Pairing Authorization Status Card */}
         <div
+          ref={pairingCardRef}
           style={{
             background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.8) 0%, rgba(15, 23, 42, 0.9) 100%)',
             border: '1px solid rgba(6, 182, 212, 0.3)',
@@ -796,8 +966,34 @@ export default function ConnectPage() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '13px', color: '#f59e0b' }}>
                 <Clock size={16} className="animate-spin" />
-                <span>قيد انتظار اعتماد المدير من شاشة السيرفر...</span>
+                <span>قيد انتظار اعتماد المدير من شاشة الحاسبة الرئيسية (الإعدادات ← الشبكة ← ربط جهاز جديد)...</span>
               </div>
+            </div>
+          )}
+
+          {(pairingStatus === 'REJECTED' || pairingStatus === 'EXPIRED') && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '12px', padding: '14px 18px' }}>
+              <div style={{ fontSize: '13px', color: '#fca5a5', fontWeight: 700 }}>
+                {pairingStatus === 'REJECTED'
+                  ? 'تم رفض طلب الاقتران أو انتهى ارتباط الجهاز السابق.'
+                  : 'انتهت صلاحية رمز الاقتران السابق (10 دقائق).'}
+              </div>
+              <button
+                type="button"
+                onClick={handleStartPairing}
+                style={{
+                  background: 'linear-gradient(135deg, #0284c7 0%, #06b6d4 100%)',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '8px 16px',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                إرسال طلب ربط جديد
+              </button>
             </div>
           )}
 
@@ -811,8 +1007,9 @@ export default function ConnectPage() {
                   لديك الآن صلاحية كاملة لاستقبال المرضى وتسجيل العينات وحفظ النتائج ومزامنتها حياً مع الحاسبة.
                 </div>
               </div>
-              <Link
-                href="/"
+              <button
+                type="button"
+                onClick={handleEnterLab}
                 style={{
                   background: '#10b981',
                   color: '#fff',
@@ -821,12 +1018,12 @@ export default function ConnectPage() {
                   padding: '9px 18px',
                   fontSize: '13px',
                   fontWeight: 800,
-                  textDecoration: 'none',
+                  cursor: 'pointer',
                   boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
                 }}
               >
                 الانتقال لشاشة المختبر
-              </Link>
+              </button>
             </div>
           )}
         </div>
@@ -1018,7 +1215,7 @@ export default function ConnectPage() {
             {activeTab === 'ANDROID' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div style={{ background: 'rgba(6, 182, 212, 0.12)', border: '1px solid rgba(6, 182, 212, 0.3)', borderRadius: '12px', padding: '14px', fontSize: '13.5px', lineHeight: '1.7' }}>
-                  لأن الاتصال يتم عبر شبكة الواي فاي المحلية (<code>{lanUrl}</code>)، يتم وضع الأيقونة على شاشة الهاتف عبر قائمة المتصفح العلوية في خطوتين فقط:
+                  لأن الاتصال يتم عبر شبكة الواي فاي المحلية (<code dir="ltr">{lanUrl}</code>)، أضف الأيقونة كاختصار مباشر على شاشة الهاتف:
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: 'rgba(15, 23, 42, 0.8)', padding: '12px 14px', borderRadius: '10px' }}>
@@ -1026,7 +1223,7 @@ export default function ConnectPage() {
                     <MoreVertical size={20} color="#fff" />
                   </div>
                   <div style={{ fontSize: '13px', lineHeight: '1.5' }}>
-                    <strong>1. اضغط على النقاط الثلاث (⋮)</strong> الموجودة في أعلى يسار شاشة متصفح Chrome (بجانب شريط العنوان).
+                    <strong>1. اضغط على النقاط الثلاث (⋮)</strong> الموجودة في أعلى زاوية متصفح Chrome (بجانب شريط العنوان).
                   </div>
                 </div>
 
@@ -1035,7 +1232,7 @@ export default function ConnectPage() {
                     <PlusSquare size={20} color="#fff" />
                   </div>
                   <div style={{ fontSize: '13px', lineHeight: '1.5' }}>
-                    <strong>2. اختر &quot;الإضافة إلى الشاشة الرئيسية&quot;</strong> (Add to Home screen) أو <strong>&quot;تثبيت التطبيق&quot;</strong> ثم اضغط <strong>إضافة</strong>.
+                    <strong>2. اختر &quot;الإضافة إلى الشاشة الرئيسية&quot;</strong> (Add to Home screen)، وإذا ظهرت نافذة بخيارين اختر <strong>&quot;إنشاء اختصار&quot; (Create shortcut)</strong> ثم <strong>إضافة</strong> (تجنب &quot;تثبيت&quot; عبر HTTP حتى لا تظهر رسالة لا يمكن التثبيت).
                   </div>
                 </div>
               </div>
@@ -1072,22 +1269,24 @@ export default function ConnectPage() {
             )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', marginTop: '20px', paddingTop: '14px', borderTop: '1px solid rgba(255,255,255,0.1)' }}>
-              <Link
-                href="/"
+              <button
+                type="button"
+                onClick={handleEnterLab}
                 style={{
                   flex: 1,
                   textAlign: 'center',
-                  background: '#10b981',
+                  background: pairingStatus === 'APPROVED' ? '#10b981' : '#f59e0b',
                   color: '#fff',
+                  border: 'none',
                   borderRadius: '10px',
                   padding: '10px 16px',
                   fontSize: '13px',
                   fontWeight: 800,
-                  textDecoration: 'none',
+                  cursor: 'pointer',
                 }}
               >
-                دخول شاشة المختبر الآن
-              </Link>
+                {pairingStatus === 'APPROVED' ? 'دخول شاشة المختبر الآن' : 'الذهاب لإتمام الربط أولاً'}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowInstallGuideModal(false)}

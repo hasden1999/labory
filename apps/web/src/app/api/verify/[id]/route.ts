@@ -1,12 +1,18 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../lib/serverStore';
+import { lookupSampleByIdOrNumber } from '../../../../lib/repos';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
+export const dynamic = 'force-dynamic';
+
+export async function GET(_request: Request, { params }: { params: { id: string } }) {
   const targetId = (params.id || '').trim();
   // Security Guard (SEC-007): Prevent trivial sequential enumeration by matching unique UUID or 6+ digit numbers
-  const sample = store.samples.find((s: any) => s.id === targetId || (targetId.length >= 6 && String(s.sampleNumber) === targetId));
-  
+  const isNumericOnly = /^\d+$/.test(targetId);
+  if (!targetId || (isNumericOnly && targetId.length < 6)) {
+    return NextResponse.json({ error: 'لم يتم العثور على نتيجة العينة' }, { status: 404 });
+  }
+
+  const sample = await lookupSampleByIdOrNumber(targetId);
+
   if (!sample) {
     return NextResponse.json({ error: 'لم يتم العثور على نتيجة العينة' }, { status: 404 });
   }
@@ -21,16 +27,18 @@ export async function GET(request: Request, { params }: { params: { id: string }
     sampleNumber: sample.sampleNumber,
     patient: {
       name: maskedName,
-      gender: sample.patient?.gender || 'MALE'
+      gender: sample.patient?.gender || 'MALE',
     },
     status: sample.status,
     createdAt: sample.createdAt,
     doctor: {
-      name: sample.doctor?.name || ''
+      name: sample.doctor?.name || '',
     },
-    tests: sample.tests ? sample.tests.map((t: any) => ({
-      test: { name: t.test?.name || t.testCode || 'Test' },
-      status: t.status || 'COMPLETED'
-    })) : []
+    tests: sample.tests
+      ? sample.tests.map((t: any) => ({
+          test: { name: t.test?.name || t.testCode || 'Test' },
+          status: t.status || 'COMPLETED',
+        }))
+      : [],
   });
 }

@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useLab, FormTableColumn, DEFAULT_TABLE_COLUMNS } from '../LabContext';
 import { useToast } from '../Toast';
 import { apiRequest } from '../../lib/api';
-import { printUrlDirectly } from '../../lib/printHelper';
+import PrintPreviewModal from '../common/PrintPreviewModal';
 import {
   FileText,
   Printer,
@@ -42,6 +42,8 @@ import {
   Phone,
   HelpCircle,
   Microscope,
+  Plus,
+  UserCheck,
 } from 'lucide-react';
 import {
   SUPPORTED_CURRENCIES,
@@ -51,49 +53,14 @@ import {
 } from '../../lib/currencies';
 import { catalogCache } from '../../lib/catalogCache';
 import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
+import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../../lib/supervisors';
 import LogoSettingsControl from '../logo/LogoSettingsControl';
-
-export const HEADER_STYLE_TO_TEMPLATE_MAP: Record<string, string> = {
-  'default': 'CLASSIC',
-  'regal_box': 'BAGHDAD_ROYAL_DUAL',
-  'dual_wing': 'INDIAN_DUAL_WING',
-  'gradient_banner': 'MODERN',
-  'minimal_pure': 'MINIMAL_PURE_LINE',
-  'compact_strip': 'COMPACT_MICRO_STRIP',
-  'gold_frame': 'REGAL_GOLD_FRAME',
-  'smart_digital': 'SMART_DIGITAL',
-  'accredited_badge': 'MULTI_ACCREDITED',
-  'bauhaus_grid': 'BAUHAUS_GRID',
-  'aurora_wave': 'AZURE_WAVE',
-  'executive_dark': 'EXECUTIVE_LUXURY',
-  'vertical_accent': 'VERTICAL_SPINE',
-  'glass_capsule': 'GLASS_CAPSULE',
-};
-
-export const TEMPLATE_TO_HEADER_STYLE_MAP: Record<string, string> = {
-  'CLASSIC': 'default',
-  'ROYAL_CLASSIC': 'default',
-  'BAGHDAD_ROYAL_DUAL': 'regal_box',
-  'INDIAN_DUAL_WING': 'dual_wing',
-  'DR_LAL_CLINICAL': 'dual_wing',
-  'MODERN': 'gradient_banner',
-  'CLINICAL_FRAME': 'gradient_banner',
-  'MINIMAL_PURE_LINE': 'minimal_pure',
-  'COMPACT_MICRO_STRIP': 'compact_strip',
-  'COMPACT': 'compact_strip',
-  'COMPACT_GRID': 'compact_strip',
-  'REGAL_GOLD_FRAME': 'gold_frame',
-  'SMART_DIGITAL': 'smart_digital',
-  'MULTI_ACCREDITED': 'accredited_badge',
-  'BAUHAUS_GRID': 'bauhaus_grid',
-  'AZURE_WAVE': 'aurora_wave',
-  'EXECUTIVE_LUXURY': 'executive_dark',
-  'EXECUTIVE': 'executive_dark',
-  'VERTICAL_SPINE': 'vertical_accent',
-  'GLASS_CAPSULE': 'glass_capsule',
-  'BLACK_WHITE': 'minimal_pure',
-  'MONOCHROME_LASER': 'minimal_pure',
-};
+import {
+  HEADER_STYLE_TO_TEMPLATE_MAP,
+  REPORT_HEADER_OPTIONS,
+  TEMPLATE_TO_HEADER_STYLE_MAP,
+} from '@lab/domain';
+export { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP };
 
 export const CBC_LAYOUT_TEMPLATES_LIST = [
   {
@@ -140,7 +107,15 @@ export const CBC_LAYOUT_TEMPLATES_LIST = [
 
 export default function PaperDesignerV2() {
   const toast = useToast();
-  const { labProfile, updateLabProfile } = useLab();
+  const { labProfile, isServerSynced, updateLabProfile } = useLab();
+
+  const stripPlaceholderLicense = (val: unknown): string => {
+    const s = String(val ?? '').trim();
+    if (!s || s.toUpperCase() === 'MOH-IQ-2026-8842' || s.toUpperCase() === 'MOH-2026') {
+      return '';
+    }
+    return s;
+  };
 
   // Active Sub-Tab in Designer:
   // 1. 'IDENTITY_MARGINS' -> إعدادات الهوية والترويسة والورقة والهوامش (REG-01)
@@ -151,9 +126,19 @@ export default function PaperDesignerV2() {
   // 1. Identity & Base Profile States
   const [labName, setLabName] = useState(labProfile.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
   const [labSubtitle, setLabSubtitle] = useState(labProfile.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل');
-  const [doctorName, setDoctorName] = useState(labProfile.doctorName || 'د. أحمد الرضا');
-  const [doctorTitle, setDoctorTitle] = useState(labProfile.doctorTitle || 'استشاري التحليلات المرضية والمناعة السريرية');
-  const [labLicense, setLabLicense] = useState(labProfile.labLicense && labProfile.labLicense !== 'MOH-IQ-2026-8842' ? labProfile.labLicense : '');
+  const [supervisors, setSupervisors] = useState<LabSupervisor[]>(() => {
+    const resolved = resolveLabSupervisors(labProfile);
+    if (resolved.length > 0) return resolved;
+    return [
+      {
+        name: labProfile.doctorName || 'د. أحمد الرضا',
+        title: labProfile.doctorTitle || 'استشاري التحليلات المرضية والمناعة السريرية',
+      },
+    ];
+  });
+  const doctorName = supervisors[0]?.name || '';
+  const doctorTitle = supervisors[0]?.title || '';
+  const [labLicense, setLabLicense] = useState(stripPlaceholderLicense(labProfile.labLicense));
   const [phone, setPhone] = useState(labProfile.phone || '07701234567');
   const [whatsappNumber, setWhatsappNumber] = useState(labProfile.whatsappNumber || '07701234567');
   const [address, setAddress] = useState(labProfile.address || 'بغداد - شارع الأطباء - مقابل المجمع الطبي');
@@ -177,7 +162,8 @@ export default function PaperDesignerV2() {
   const [logoOffsetXMm, setLogoOffsetXMm] = useState<number | null>(labProfile.logoOffsetXMm ?? null);
   const [logoOffsetYMm, setLogoOffsetYMm] = useState<number | null>(labProfile.logoOffsetYMm ?? null);
 
-  // Millimeter Margins Calibration
+  // Paper Size (A4 / A5) & Millimeter Margins Calibration
+  const [paperSize, setPaperSize] = useState<'A4' | 'A5'>(labProfile.paperSize === 'A5' ? 'A5' : 'A4');
   const [topMarginMm, setTopMarginMm] = useState<number>(labProfile.topMarginMm ?? 15);
   const [bottomMarginMm, setBottomMarginMm] = useState<number>(labProfile.bottomMarginMm ?? 15);
   const [leftMarginMm, setLeftMarginMm] = useState<number>(labProfile.leftMarginMm ?? 12);
@@ -193,9 +179,16 @@ export default function PaperDesignerV2() {
   const [showFooter, setShowFooter] = useState<boolean>(labProfile.showFooter ?? true);
   const [showFooterSignature, setShowFooterSignature] = useState<boolean>(labProfile.showFooterSignature ?? true);
 
-  // QR Code Settings
+  // QR Code & 1D Barcode Settings
   const [enableQrCode, setEnableQrCode] = useState<boolean>(labProfile.enableQrCode ?? true);
   const [qrCodePosition, setQrCodePosition] = useState<'HEADER' | 'FOOTER'>(labProfile.qrCodePosition || 'HEADER');
+  const [qrCodeMode, setQrCodeMode] = useState<'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL'>(
+    (labProfile as any).qrCodeMode || 'OFFLINE_CARD'
+  );
+  const [showBarcode, setShowBarcode] = useState<boolean>((labProfile as any).showBarcode ?? true);
+  const [barcodePosition, setBarcodePosition] = useState<'HEADER' | 'PATIENT_BOX' | 'FOOTER'>(
+    ((labProfile as any).barcodePosition as any) || 'HEADER'
+  );
 
   // Security Watermark Customization
   const [enableWatermark, setEnableWatermark] = useState<boolean>(labProfile.enableWatermark ?? false);
@@ -236,10 +229,20 @@ export default function PaperDesignerV2() {
   );
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'ALL' | 'ROYAL' | 'INTERNATIONAL' | 'MODERN' | 'COMPACT' | 'SPECIALIZED' | 'STATIONERY'>('ALL');
   const [extractedColors, setExtractedColors] = useState<string[]>([]);
-  const [previewSimulationMode, setPreviewSimulationMode] = useState<'normal' | 'dense' | 'blank'>('normal');
+  const [previewSimulationMode, setPreviewSimulationMode] = useState<'normal' | 'dense' | 'blank' | 'unlined'>('normal');
+  const [livePreviewHtml, setLivePreviewHtml] = useState<string>('');
+  const [livePreviewPageCount, setLivePreviewPageCount] = useState<number>(1);
+  const [livePreviewLoading, setLivePreviewLoading] = useState<boolean>(false);
+  const [livePreviewError, setLivePreviewError] = useState<string | null>(null);
+  const [previewRetryTick, setPreviewRetryTick] = useState<number>(0);
+  const [previewZoom, setPreviewZoom] = useState<'fit' | number>('fit');
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const [previewContainerWidth, setPreviewContainerWidth] = useState<number>(500);
   const [customLetterheadUrl, setCustomLetterheadUrl] = useState<string>(labProfile.customLetterheadUrl || '');
   const [useLetterheadBackground, setUseLetterheadBackground] = useState<boolean>(Boolean(labProfile.useLetterheadBackground));
-  const [letterheadMode, setLetterheadMode] = useState<'PREPRINTED' | 'DIGITAL_BACKGROUND'>((labProfile.letterheadMode as any) || 'PREPRINTED');
+  const [letterheadMode, setLetterheadMode] = useState<'PREPRINTED' | 'DIGITAL_BACKGROUND'>(
+    (labProfile.letterheadMode as any) || (labProfile.headerMode === 'PREPRINTED' ? 'PREPRINTED' : 'DIGITAL_BACKGROUND')
+  );
   const [headerPaddingY, setHeaderPaddingY] = useState<number>(labProfile.headerPaddingY ?? 12);
   const letterheadFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -335,8 +338,9 @@ export default function PaperDesignerV2() {
 
   // Debounced Auto-Save State
   const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const isInitialMount = useRef(true);
+  const [hydratedVersion, setHydratedVersion] = useState(0);
   const hasHydratedRef = useRef(false);
+  const suppressAutoSaveRef = useRef(false);
 
   // Currency Converter states
   const [selectedCurrencyCode, setSelectedCurrencyCode] = useState<string>(() => {
@@ -349,132 +353,140 @@ export default function PaperDesignerV2() {
   const [resettingPrices, setResettingPrices] = useState<boolean>(false);
   const [conversionSuccessMsg, setConversionSuccessMsg] = useState<string | null>(null);
   const [showPreviewSamples, setShowPreviewSamples] = useState<boolean>(false);
+  const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
 
-  // Synchronize state when labProfile loads from remote (Initial Hydration Guard - runs once to prevent wiping user edits)
+  // Synchronize state once authoritative server settings finish loading (prevents stale localStorage from masking DB images or wiping DB via auto-save)
   useEffect(() => {
     if (hasHydratedRef.current) return;
-    if (!labProfile) return;
+    if (!isServerSynced || !labProfile) return;
 
-    if (labProfile.isConfigured || labProfile.labName || labProfile.headerStyle || labProfile.reportTemplate) {
-      hasHydratedRef.current = true;
-      setLabName(labProfile.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
-      setLabSubtitle(labProfile.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل');
-      setDoctorName(labProfile.doctorName || 'د. أحمد الرضا');
-      setDoctorTitle(labProfile.doctorTitle || 'استشاري التحليلات المرضية والمناعة السريرية');
-      setLabLicense(labProfile.labLicense && labProfile.labLicense !== 'MOH-IQ-2026-8842' ? labProfile.labLicense : '');
-      setPhone(labProfile.phone || '07701234567');
-      setWhatsappNumber(labProfile.whatsappNumber || '07701234567');
-      setAddress(labProfile.address || 'بغداد - شارع الأطباء - مقابل المجمع الطبي');
-      setCurrency(labProfile.currency || 'د.ع');
-      setReportFooter(labProfile.reportFooter || 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).');
-      setAccreditationBadge(labProfile.accreditationBadge || 'ISO 15189 Certified Lab');
-      const resolvedHeaderStyle = labProfile.headerStyle || (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) || 'default';
-      setHeaderStyle(resolvedHeaderStyle);
-      const syncedTemplate = (resolvedHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[resolvedHeaderStyle])
-        || labProfile.reportTemplate
-        || 'BAGHDAD_ROYAL_DUAL';
-      setReportTemplate(syncedTemplate as any);
-      if (labProfile.headerMode) setHeaderMode(labProfile.headerMode as any);
-      if (labProfile.primaryColor) setPrimaryColor(labProfile.primaryColor);
-      if (labProfile.logoUrl) setLogoUrl(labProfile.logoUrl);
-      setLogoWidthMm(labProfile.logoWidthMm ?? null);
-      setLogoAlign(labProfile.logoAlign ?? null);
-      setLogoOffsetXMm(labProfile.logoOffsetXMm ?? null);
-      setLogoOffsetYMm(labProfile.logoOffsetYMm ?? null);
+    hasHydratedRef.current = true;
+    suppressAutoSaveRef.current = true;
+    setLabName(labProfile.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
+    setLabSubtitle(labProfile.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل');
+    const hydratedSupervisors = resolveLabSupervisors(labProfile);
+    setSupervisors(
+      hydratedSupervisors.length > 0
+        ? hydratedSupervisors
+        : [{ name: 'د. أحمد الرضا', title: 'استشاري التحليلات المرضية والمناعة السريرية' }]
+    );
+    setLabLicense(stripPlaceholderLicense(labProfile.labLicense));
+    setPhone(labProfile.phone || '07701234567');
+    setWhatsappNumber(labProfile.whatsappNumber || '07701234567');
+    setAddress(labProfile.address || 'بغداد - شارع الأطباء - مقابل المجمع الطبي');
+    setCurrency(labProfile.currency || 'د.ع');
+    setReportFooter(labProfile.reportFooter || 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).');
+    setAccreditationBadge(labProfile.accreditationBadge || 'ISO 15189 Certified Lab');
+    const rawHeaderStyle = labProfile.headerStyle || (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) || 'default';
+    const mappedTemplateFromRaw = HEADER_STYLE_TO_TEMPLATE_MAP[rawHeaderStyle] || labProfile.reportTemplate || 'CLASSIC';
+    const resolvedHeaderStyle = TEMPLATE_TO_HEADER_STYLE_MAP[mappedTemplateFromRaw] || rawHeaderStyle;
+    setHeaderStyle(resolvedHeaderStyle);
+    const syncedTemplate = HEADER_STYLE_TO_TEMPLATE_MAP[resolvedHeaderStyle] || mappedTemplateFromRaw || 'CLASSIC';
+    setReportTemplate(syncedTemplate as any);
+    if (labProfile.headerMode) setHeaderMode(labProfile.headerMode as any);
+    if (labProfile.primaryColor) setPrimaryColor(labProfile.primaryColor);
+    setLogoUrl(labProfile.logoUrl || '');
+    setLogoWidthMm(labProfile.logoWidthMm ?? null);
+    setLogoAlign(labProfile.logoAlign ?? null);
+    setLogoOffsetXMm(labProfile.logoOffsetXMm ?? null);
+    setLogoOffsetYMm(labProfile.logoOffsetYMm ?? null);
 
-      setTopMarginMm(labProfile.topMarginMm ?? 15);
-      setBottomMarginMm(labProfile.bottomMarginMm ?? 15);
-      setLeftMarginMm(labProfile.leftMarginMm ?? 12);
-      setRightMarginMm(labProfile.rightMarginMm ?? 12);
-
-      setShowLabName(labProfile.showLabName ?? true);
-      setShowLabSubtitle(labProfile.showLabSubtitle ?? true);
-      setShowContactInfo(labProfile.showContactInfo ?? true);
-      setShowDoctorInfo(labProfile.showDoctorInfo ?? true);
-      setShowPatientBox(labProfile.showPatientBox ?? true);
-      setShowReportBorder(labProfile.showReportBorder ?? true);
-      setShowFooter(labProfile.showFooter ?? true);
-      setShowFooterSignature(labProfile.showFooterSignature ?? true);
-
-      setEnableQrCode(labProfile.enableQrCode ?? true);
-      if (labProfile.qrCodePosition) setQrCodePosition(labProfile.qrCodePosition);
-
-      setEnableWatermark(labProfile.enableWatermark ?? false);
-      setWatermarkType(labProfile.watermarkType || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'));
-      setWatermarkImage(labProfile.watermarkImage || '');
-      setWatermarkText(labProfile.watermarkText || '');
-      setWatermarkOpacity(labProfile.watermarkOpacity ?? 0.08);
-      setWatermarkAngle(labProfile.watermarkAngle ?? -30);
-      setWatermarkSize(labProfile.watermarkSize ?? 46);
-      setWatermarkColor(labProfile.watermarkColor || '#0f172a');
-
-      setLabNameFontSize(labProfile.labNameFontSize ?? 22);
-      setLabNameColor(labProfile.labNameColor || labProfile.primaryColor || '#0284c7');
-      setLabNameAlignment(labProfile.labNameAlignment || 'RIGHT');
-      setLabNameStyle(labProfile.labNameStyle || 'DEFAULT');
-
-      setFormBgColor(labProfile.formBgColor || '#ffffff');
-      setHeaderBgColor(labProfile.headerBgColor || labProfile.primaryColor || '#0284c7');
-      setHeaderTextColor(labProfile.headerTextColor || '#ffffff');
-      setTextColor(labProfile.textColor || '#0f172a');
-      setBorderColor(labProfile.borderColor || '#e2e8f0');
-
-      if (labProfile.fontFamily) setFontFamily(labProfile.fontFamily as any);
-      if (labProfile.fontSize) setFontSize(labProfile.fontSize as any);
-
-      setReportTitleFontSize(labProfile.reportTitleFontSize ?? 20);
-      setTestNameFontSize(labProfile.testNameFontSize ?? 12);
-      setResultValueFontSize(labProfile.resultValueFontSize ?? 12);
-      setUnitFontSize(labProfile.unitFontSize ?? 11);
-      setRefRangeFontSize(labProfile.refRangeFontSize ?? 11);
-      setSpecialFormFontSize(labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 13);
-      setPatientNameFontSize(labProfile.patientNameFontSize ?? 13);
-      setPatientInfoFontSize(labProfile.patientInfoFontSize ?? 11);
-
-      if (labProfile.testNameFontWeight) setTestNameFontWeight(labProfile.testNameFontWeight);
-      if (labProfile.resultValueFontWeight) setResultValueFontWeight(labProfile.resultValueFontWeight);
-
-      if (labProfile.tableColumns && Array.isArray(labProfile.tableColumns) && labProfile.tableColumns.length > 0) {
-        setTableColumns(labProfile.tableColumns);
-      }
-      setGroupByCategory(labProfile.groupByCategory ?? false);
-      setGroupingStyle(labProfile.groupingStyle || 'category');
-      setTableRowBorders(labProfile.tableRowBorders ?? true);
-      const isZebraSaved = Boolean(labProfile.tableZebraStriping || (labProfile as any).tableStyle === 'zebra');
-      setTableZebraStriping(isZebraSaved);
-      if (labProfile.tableRowSpacing) setTableRowSpacing(labProfile.tableRowSpacing);
-      if (labProfile.printRangeScope) setPrintRangeScope(labProfile.printRangeScope);
-
-      if (labProfile.labEmblem) setLabEmblem(labProfile.labEmblem);
-      if (labProfile.emblemPlacement) setEmblemPlacement(labProfile.emblemPlacement);
-      if (labProfile.secondaryColor) setSecondaryColor(labProfile.secondaryColor);
-      if (labProfile.showRangeBar !== undefined) setShowRangeBar(labProfile.showRangeBar);
-      if (labProfile.patientLayout) setPatientLayout(labProfile.patientLayout as any);
-      if (labProfile.headerStyle || labProfile.reportTemplate) {
-        const hs = labProfile.headerStyle || (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) || 'default';
-        setHeaderStyle(hs as any);
-        if (HEADER_STYLE_TO_TEMPLATE_MAP[hs]) {
-          setReportTemplate(HEADER_STYLE_TO_TEMPLATE_MAP[hs]);
-        }
-      }
-      if ((labProfile as any).tableStyle) {
-        setTableStyle((labProfile as any).tableStyle);
-      } else if (isZebraSaved) {
-        setTableStyle('zebra');
-      }
-      if ((labProfile as any).cbcLayoutTemplate) {
-        const validIds = new Set(CBC_LAYOUT_TEMPLATES_LIST.map((x) => x.id));
-        const savedCbcTpl = (labProfile as any).cbcLayoutTemplate;
-        setCbcLayoutTemplate(validIds.has(savedCbcTpl) ? savedCbcTpl : 'SWELAB_3PART');
-      }
-      if (labProfile.customLetterheadUrl !== undefined) setCustomLetterheadUrl(labProfile.customLetterheadUrl || '');
-      if (labProfile.useLetterheadBackground !== undefined) setUseLetterheadBackground(Boolean(labProfile.useLetterheadBackground));
-      if (labProfile.letterheadMode) setLetterheadMode(labProfile.letterheadMode as any);
-      if (labProfile.headerPaddingY !== undefined) setHeaderPaddingY(labProfile.headerPaddingY);
+    if (labProfile.paperSize === 'A5' || labProfile.paperSize === 'A4') {
+      setPaperSize(labProfile.paperSize);
     }
-  }, [labProfile]);
+    setTopMarginMm(labProfile.topMarginMm ?? 15);
+    setBottomMarginMm(labProfile.bottomMarginMm ?? 15);
+    setLeftMarginMm(labProfile.leftMarginMm ?? 12);
+    setRightMarginMm(labProfile.rightMarginMm ?? 12);
+
+    setShowLabName(labProfile.showLabName ?? true);
+    setShowLabSubtitle(labProfile.showLabSubtitle ?? true);
+    setShowContactInfo(labProfile.showContactInfo ?? true);
+    setShowDoctorInfo(labProfile.showDoctorInfo ?? true);
+    setShowPatientBox(labProfile.showPatientBox ?? true);
+    setShowReportBorder(labProfile.showReportBorder ?? true);
+    setShowFooter(labProfile.showFooter ?? true);
+    setShowFooterSignature(labProfile.showFooterSignature ?? true);
+
+    setEnableQrCode(labProfile.enableQrCode ?? true);
+    if (labProfile.qrCodePosition) setQrCodePosition(labProfile.qrCodePosition);
+    if ((labProfile as any).qrCodeMode) setQrCodeMode((labProfile as any).qrCodeMode);
+    if ((labProfile as any).showBarcode !== undefined) setShowBarcode(Boolean((labProfile as any).showBarcode));
+    if ((labProfile as any).barcodePosition) setBarcodePosition((labProfile as any).barcodePosition as any);
+
+    const hydratedWatermarkEnabled =
+      labProfile.enableWatermark !== undefined
+        ? Boolean(labProfile.enableWatermark)
+        : Boolean((labProfile as any).watermarkEnabled);
+    setEnableWatermark(hydratedWatermarkEnabled);
+    setWatermarkType(labProfile.watermarkType || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'));
+    setWatermarkImage(labProfile.watermarkImage || '');
+    setWatermarkText(labProfile.watermarkText || '');
+    setWatermarkOpacity(labProfile.watermarkOpacity ?? 0.08);
+    setWatermarkAngle(labProfile.watermarkAngle ?? -30);
+    setWatermarkSize(labProfile.watermarkSize ?? 46);
+    setWatermarkColor(labProfile.watermarkColor || '#0f172a');
+
+    setLabNameFontSize(labProfile.labNameFontSize ?? 22);
+    setLabNameColor(labProfile.labNameColor || labProfile.primaryColor || '#0284c7');
+    setLabNameAlignment(labProfile.labNameAlignment || 'RIGHT');
+    setLabNameStyle(labProfile.labNameStyle || 'DEFAULT');
+
+    setFormBgColor(labProfile.formBgColor || '#ffffff');
+    setHeaderBgColor(labProfile.headerBgColor || labProfile.primaryColor || '#0284c7');
+    setHeaderTextColor(labProfile.headerTextColor || '#ffffff');
+    setTextColor(labProfile.textColor || '#0f172a');
+    setBorderColor(labProfile.borderColor || '#e2e8f0');
+
+    if (labProfile.fontFamily) setFontFamily(labProfile.fontFamily as any);
+    if (labProfile.fontSize) setFontSize(labProfile.fontSize as any);
+
+    setReportTitleFontSize(labProfile.reportTitleFontSize ?? 20);
+    setTestNameFontSize(labProfile.testNameFontSize ?? 12);
+    setResultValueFontSize(labProfile.resultValueFontSize ?? 12);
+    setUnitFontSize(labProfile.unitFontSize ?? 11);
+    setRefRangeFontSize(labProfile.refRangeFontSize ?? 11);
+    setSpecialFormFontSize(labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 13);
+    setPatientNameFontSize(labProfile.patientNameFontSize ?? 13);
+    setPatientInfoFontSize(labProfile.patientInfoFontSize ?? 11);
+
+    if (labProfile.testNameFontWeight) setTestNameFontWeight(labProfile.testNameFontWeight);
+    if (labProfile.resultValueFontWeight) setResultValueFontWeight(labProfile.resultValueFontWeight);
+
+    if (labProfile.tableColumns && Array.isArray(labProfile.tableColumns) && labProfile.tableColumns.length > 0) {
+      setTableColumns(labProfile.tableColumns);
+    }
+    setGroupByCategory(labProfile.groupByCategory ?? false);
+    setGroupingStyle(labProfile.groupingStyle || 'category');
+    setTableRowBorders(labProfile.tableRowBorders ?? true);
+    const isZebraSaved = Boolean(labProfile.tableZebraStriping || (labProfile as any).tableStyle === 'zebra');
+    setTableZebraStriping(isZebraSaved);
+    if (labProfile.tableRowSpacing) setTableRowSpacing(labProfile.tableRowSpacing);
+    if (labProfile.printRangeScope) setPrintRangeScope(labProfile.printRangeScope);
+
+    if (labProfile.labEmblem) setLabEmblem(labProfile.labEmblem);
+    if (labProfile.emblemPlacement) setEmblemPlacement(labProfile.emblemPlacement);
+    if (labProfile.secondaryColor) setSecondaryColor(labProfile.secondaryColor);
+    if (labProfile.showRangeBar !== undefined) setShowRangeBar(labProfile.showRangeBar);
+    if (labProfile.patientLayout) setPatientLayout(labProfile.patientLayout as any);
+    if ((labProfile as any).tableStyle) {
+      setTableStyle((labProfile as any).tableStyle);
+    } else if (isZebraSaved) {
+      setTableStyle('zebra');
+    }
+    if ((labProfile as any).cbcLayoutTemplate) {
+      const validIds = new Set(CBC_LAYOUT_TEMPLATES_LIST.map((x) => x.id));
+      const savedCbcTpl = (labProfile as any).cbcLayoutTemplate;
+      setCbcLayoutTemplate(validIds.has(savedCbcTpl) ? savedCbcTpl : 'SWELAB_3PART');
+    }
+    if (labProfile.customLetterheadUrl !== undefined) setCustomLetterheadUrl(labProfile.customLetterheadUrl || '');
+    if (labProfile.useLetterheadBackground !== undefined) setUseLetterheadBackground(Boolean(labProfile.useLetterheadBackground));
+    if (labProfile.letterheadMode) setLetterheadMode(labProfile.letterheadMode as any);
+    if (labProfile.headerPaddingY !== undefined) setHeaderPaddingY(labProfile.headerPaddingY);
+    setHydratedVersion((v) => v + 1);
+  }, [labProfile, isServerSynced]);
 
   // Curated Medical Color Palettes (Harmonious Dual-Tone Branding)
   const CURATED_PALETTES = [
@@ -568,45 +580,104 @@ export default function PaperDesignerV2() {
     setTableColumns(newCols);
   };
 
+  // Canvas Image Downscaler (keeps PNG transparency, shrinks multi-MB uploads so SQLite/IPC/PDF stay fast & lossless)
+  const compressImageFileToDataUrl = (file: File, maxDim: number): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('فشل قراءة ملف الصورة'));
+      reader.onload = () => {
+        const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!rawDataUrl) {
+          reject(new Error('ملف صورة غير صالح'));
+          return;
+        }
+        // Keep SVGs lossless without rasterization
+        if (file.type === 'image/svg+xml' || rawDataUrl.startsWith('data:image/svg+xml')) {
+          resolve(rawDataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const w = img.naturalWidth || img.width;
+            const h = img.naturalHeight || img.height;
+            if (!w || !h) {
+              resolve(rawDataUrl);
+              return;
+            }
+            const needsScale = w > maxDim || h > maxDim;
+            if (!needsScale && rawDataUrl.length < 350_000) {
+              resolve(rawDataUrl);
+              return;
+            }
+            const ratio = Math.min(1, maxDim / Math.max(w, h));
+            const targetW = Math.max(1, Math.round(w * ratio));
+            const targetH = Math.max(1, Math.round(h * ratio));
+            const canvas = document.createElement('canvas');
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.clearRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            const isJpeg = file.type === 'image/jpeg' || file.type === 'image/jpg';
+            const outUrl = isJpeg ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png');
+            resolve(outUrl.length < rawDataUrl.length || needsScale ? outUrl : rawDataUrl);
+          } catch {
+            resolve(rawDataUrl);
+          }
+        };
+        img.onerror = () => resolve(rawDataUrl);
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
   // Camera & File Handlers
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error('حجم الشعار يجب ألا يتجاوز 2 ميجابايت', 'تنبيه');
+    if (file.size > 6 * 1024 * 1024) {
+      toast.error('حجم الشعار يجب ألا يتجاوز 6 ميجابايت', 'تنبيه');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setLogoUrl(reader.result);
-        extractColorsFromImage(reader.result);
-        toast.success('تم تحميل الشعار واستخراج ألوان الهوية بنجاح!', 'تم الشعار');
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimized = await compressImageFileToDataUrl(file, 800);
+      setLogoUrl(optimized);
+      extractColorsFromImage(optimized);
+      toast.success('تم تحميل الشعار واستخراج ألوان الهوية بنجاح!', 'تم الشعار');
+    } catch {
+      toast.error('تعذر معالجة ملف الشعار المختار', 'خطأ');
+    }
   };
 
-  const handleWatermarkLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleWatermarkLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      toast.error('حجم شعار العلامة المائية يجب ألا يتجاوز 3 ميجابايت', 'تنبيه');
+    if (file.size > 6 * 1024 * 1024) {
+      toast.error('حجم شعار العلامة المائية يجب ألا يتجاوز 6 ميجابايت', 'تنبيه');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setWatermarkImage(reader.result);
-        setWatermarkType('IMAGE');
-        setEnableWatermark(true);
-        if (watermarkAngle === -30) {
-          setWatermarkAngle(0);
-        }
-        toast.success('تم رفع شعار العلامة المائية وتفعيله بدل الكلام في وسط التقرير!', 'شعار العلامة المائية');
+    try {
+      const optimized = await compressImageFileToDataUrl(file, 1200);
+      setWatermarkImage(optimized);
+      setWatermarkType('IMAGE');
+      setEnableWatermark(true);
+      if (watermarkAngle === -30) {
+        setWatermarkAngle(0);
       }
-    };
-    reader.readAsDataURL(file);
+      if (watermarkOpacity <= 0.08) {
+        setWatermarkOpacity(0.14);
+      }
+      toast.success('تم رفع صورة العلامة المائية وتفعيلها وسط الورقة بنجاح!', 'العلامة المائية');
+    } catch {
+      toast.error('تعذر معالجة صورة العلامة المائية المختارة', 'خطأ');
+    }
   };
 
   const handleLetterheadUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -737,109 +808,118 @@ export default function PaperDesignerV2() {
     }
   };
 
+  const buildSettingsPayload = () => {
+    const cleanedSupervisors = normalizeSupervisorsList(supervisors);
+    return {
+      labName,
+      labSubtitle,
+      doctorName: cleanedSupervisors.length > 0 ? cleanedSupervisors[0].name : '',
+      doctorTitle: cleanedSupervisors.length > 0 ? cleanedSupervisors[0].title : '',
+      supervisors: cleanedSupervisors,
+      labLicense: stripPlaceholderLicense(labLicense),
+      whatsappNumber,
+      currency,
+      address,
+      phone,
+      reportFooter,
+      accreditationBadge,
+      reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate,
+      headerMode,
+      paperSize,
+      topMarginMm: Number(topMarginMm),
+      bottomMarginMm: Number(bottomMarginMm),
+      leftMarginMm: Number(leftMarginMm),
+      rightMarginMm: Number(rightMarginMm),
+      primaryColor,
+      logoUrl: logoUrl || '',
+      logoWidthMm,
+      logoAlign,
+      logoOffsetXMm,
+      logoOffsetYMm,
+
+      // 8 Element Switches
+      showLabName,
+      showLabSubtitle,
+      showContactInfo,
+      showDoctorInfo,
+      showPatientBox,
+      showReportBorder,
+      showFooter,
+      showFooterSignature,
+
+      // QR Code & 1D Barcode
+      enableQrCode,
+      qrCodePosition,
+      qrCodeMode,
+      showBarcode,
+      barcodePosition,
+
+      // Watermark
+      enableWatermark,
+      watermarkType,
+      watermarkImage: watermarkImage || '',
+      watermarkText: watermarkText.trim(),
+      watermarkOpacity: Number(watermarkOpacity),
+      watermarkAngle: Number(watermarkAngle),
+      watermarkSize: Number(watermarkSize),
+      watermarkColor,
+
+      // Header Typography
+      labNameFontSize: Number(labNameFontSize),
+      labNameColor,
+      labNameAlignment,
+      labNameStyle,
+
+      // Tab 1: Visual Design
+      formBgColor,
+      headerBgColor,
+      headerTextColor,
+      textColor,
+      borderColor,
+      fontFamily,
+      fontSize,
+      reportTitleFontSize: Number(reportTitleFontSize),
+      testNameFontSize: Number(testNameFontSize),
+      resultValueFontSize: Number(resultValueFontSize),
+      unitFontSize: Number(unitFontSize),
+      refRangeFontSize: Number(refRangeFontSize),
+      specialFormFontSize: Number(specialFormFontSize),
+      print_special_form_font_size: Number(specialFormFontSize),
+      patientNameFontSize: Number(patientNameFontSize),
+      patientInfoFontSize: Number(patientInfoFontSize),
+      testNameFontWeight,
+      resultValueFontWeight,
+
+      // Tab 2: Results & Columns Layout
+      tableColumns,
+      groupByCategory,
+      groupingStyle,
+      tableRowBorders,
+      tableZebraStriping,
+      tableRowSpacing,
+      printRangeScope,
+
+      // Flexible Clinical Architecture & Lego Block Extensions
+      labEmblem,
+      emblemPlacement,
+      secondaryColor,
+      showRangeBar,
+      patientLayout,
+      headerStyle,
+      tableStyle,
+      cbcLayoutTemplate,
+      customLetterheadUrl,
+      useLetterheadBackground,
+      letterheadMode,
+      headerPaddingY: Number(headerPaddingY),
+    };
+  };
+
   // Master Save Handler
   const handleSave = async () => {
     setSaving(true);
     try {
-      const payload = {
-        labName,
-        labSubtitle,
-        doctorName,
-        doctorTitle,
-        labLicense,
-        whatsappNumber,
-        currency,
-        address,
-        phone,
-        reportFooter,
-        accreditationBadge,
-        reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate,
-        headerMode,
-        topMarginMm: Number(topMarginMm),
-        bottomMarginMm: Number(bottomMarginMm),
-        leftMarginMm: Number(leftMarginMm),
-        rightMarginMm: Number(rightMarginMm),
-        primaryColor,
-        logoUrl: logoUrl || '',
-        logoWidthMm,
-        logoAlign,
-        logoOffsetXMm,
-        logoOffsetYMm,
-
-        // 8 Element Switches
-        showLabName,
-        showLabSubtitle,
-        showContactInfo,
-        showDoctorInfo,
-        showPatientBox,
-        showReportBorder,
-        showFooter,
-        showFooterSignature,
-
-        // QR Code
-        enableQrCode,
-        qrCodePosition,
-
-        // Watermark
-        enableWatermark,
-        watermarkType,
-        watermarkImage: watermarkImage || '',
-        watermarkText: watermarkText.trim(),
-        watermarkOpacity: Number(watermarkOpacity),
-        watermarkAngle: Number(watermarkAngle),
-        watermarkSize: Number(watermarkSize),
-        watermarkColor,
-
-        // Header Typography
-        labNameFontSize: Number(labNameFontSize),
-        labNameColor,
-        labNameAlignment,
-        labNameStyle,
-
-        // Tab 1: Visual Design
-        formBgColor,
-        headerBgColor,
-        headerTextColor,
-        textColor,
-        borderColor,
-        fontFamily,
-        fontSize,
-        reportTitleFontSize: Number(reportTitleFontSize),
-        testNameFontSize: Number(testNameFontSize),
-        resultValueFontSize: Number(resultValueFontSize),
-        unitFontSize: Number(unitFontSize),
-        refRangeFontSize: Number(refRangeFontSize),
-        specialFormFontSize: Number(specialFormFontSize),
-        print_special_form_font_size: Number(specialFormFontSize),
-        patientNameFontSize: Number(patientNameFontSize),
-        patientInfoFontSize: Number(patientInfoFontSize),
-        testNameFontWeight,
-        resultValueFontWeight,
-
-        // Tab 2: Results & Columns Layout
-        tableColumns,
-        groupByCategory,
-        groupingStyle,
-        tableRowBorders,
-        tableZebraStriping,
-        tableRowSpacing,
-        printRangeScope,
-
-        // Flexible Clinical Architecture & Lego Block Extensions
-        labEmblem,
-        emblemPlacement,
-        secondaryColor,
-        showRangeBar,
-        patientLayout,
-        headerStyle,
-        tableStyle,
-        cbcLayoutTemplate,
-        customLetterheadUrl,
-        useLetterheadBackground,
-        letterheadMode,
-        headerPaddingY: Number(headerPaddingY),
-      };
-
+      const payload = buildSettingsPayload();
       await updateLabProfile(payload as any, false);
       await apiRequest('/settings', 'POST', payload);
       setAutoSaveStatus('saved');
@@ -852,108 +932,31 @@ export default function PaperDesignerV2() {
     }
   };
 
+  const openLivePrintPreview = async (url: string) => {
+    try {
+      const payload = buildSettingsPayload();
+      await updateLabProfile(payload as any, false);
+      await apiRequest('/settings', 'POST', payload);
+    } catch {
+      // Proceed to preview even if background sync fails
+    }
+    setPreviewModalUrl(url);
+  };
+
   // Debounced auto-save to ensure Live Preview and Server settings never drift apart
   useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
+    if (!isServerSynced || hydratedVersion === 0) {
+      return;
+    }
+    if (suppressAutoSaveRef.current) {
+      suppressAutoSaveRef.current = false;
       return;
     }
 
     const timer = setTimeout(async () => {
       setAutoSaveStatus('saving');
       try {
-        const payload = {
-          labName,
-          labSubtitle,
-          doctorName,
-          doctorTitle,
-          labLicense,
-          whatsappNumber,
-          currency,
-          address,
-          phone,
-          reportFooter,
-          accreditationBadge,
-          reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate,
-          headerMode,
-          topMarginMm: Number(topMarginMm),
-          bottomMarginMm: Number(bottomMarginMm),
-          leftMarginMm: Number(leftMarginMm),
-          rightMarginMm: Number(rightMarginMm),
-          primaryColor,
-          logoUrl: logoUrl || '',
-          logoWidthMm,
-          logoAlign,
-          logoOffsetXMm,
-          logoOffsetYMm,
-
-          showLabName,
-          showLabSubtitle,
-          showContactInfo,
-          showDoctorInfo,
-          showPatientBox,
-          showReportBorder,
-          showFooter,
-          showFooterSignature,
-
-          enableQrCode,
-          qrCodePosition,
-
-          enableWatermark,
-          watermarkType,
-          watermarkImage: watermarkImage || '',
-          watermarkText: watermarkText.trim(),
-          watermarkOpacity: Number(watermarkOpacity),
-          watermarkAngle: Number(watermarkAngle),
-          watermarkSize: Number(watermarkSize),
-          watermarkColor,
-
-          labNameFontSize: Number(labNameFontSize),
-          labNameColor,
-          labNameAlignment,
-          labNameStyle,
-
-          formBgColor,
-          headerBgColor,
-          headerTextColor,
-          textColor,
-          borderColor,
-          fontFamily,
-          fontSize,
-          reportTitleFontSize: Number(reportTitleFontSize),
-          testNameFontSize: Number(testNameFontSize),
-          resultValueFontSize: Number(resultValueFontSize),
-          unitFontSize: Number(unitFontSize),
-          refRangeFontSize: Number(refRangeFontSize),
-          specialFormFontSize: Number(specialFormFontSize),
-          print_special_form_font_size: Number(specialFormFontSize),
-          patientNameFontSize: Number(patientNameFontSize),
-          patientInfoFontSize: Number(patientInfoFontSize),
-          testNameFontWeight,
-          resultValueFontWeight,
-
-          tableColumns,
-          groupByCategory,
-          groupingStyle,
-          tableRowBorders,
-          tableZebraStriping,
-          tableRowSpacing,
-          printRangeScope,
-
-          labEmblem,
-          emblemPlacement,
-          secondaryColor,
-          showRangeBar,
-          patientLayout,
-          headerStyle,
-          tableStyle,
-          cbcLayoutTemplate,
-          customLetterheadUrl,
-          useLetterheadBackground,
-          letterheadMode,
-          headerPaddingY: Number(headerPaddingY),
-        };
-
+        const payload = buildSettingsPayload();
         await updateLabProfile(payload as any, false);
         await apiRequest('/settings', 'POST', payload);
         setAutoSaveStatus('saved');
@@ -968,14 +971,14 @@ export default function PaperDesignerV2() {
 
     return () => clearTimeout(timer);
   }, [
-    labName, labSubtitle, doctorName, doctorTitle, labLicense, whatsappNumber,
+    labName, labSubtitle, supervisors, labLicense, whatsappNumber,
     currency, address, phone, reportFooter, accreditationBadge,
-    headerStyle, reportTemplate, headerMode,
+    headerStyle, reportTemplate, headerMode, paperSize,
     topMarginMm, bottomMarginMm, leftMarginMm, rightMarginMm,
     primaryColor, logoUrl, logoWidthMm, logoAlign, logoOffsetXMm, logoOffsetYMm,
     showLabName, showLabSubtitle, showContactInfo, showDoctorInfo,
     showPatientBox, showReportBorder, showFooter, showFooterSignature,
-    enableQrCode, qrCodePosition,
+    enableQrCode, qrCodePosition, qrCodeMode, showBarcode, barcodePosition,
     enableWatermark, watermarkType, watermarkImage, watermarkText, watermarkOpacity, watermarkAngle, watermarkSize, watermarkColor,
     labNameFontSize, labNameColor, labNameAlignment, labNameStyle,
     formBgColor, headerBgColor, headerTextColor, textColor, borderColor,
@@ -985,72 +988,122 @@ export default function PaperDesignerV2() {
     tableColumns, groupByCategory, groupingStyle, tableRowBorders, tableZebraStriping,
     tableRowSpacing, printRangeScope,
     labEmblem, emblemPlacement, secondaryColor, showRangeBar, patientLayout,
-    tableStyle, cbcLayoutTemplate, customLetterheadUrl, useLetterheadBackground, letterheadMode, headerPaddingY
+    tableStyle, cbcLayoutTemplate, customLetterheadUrl, useLetterheadBackground, letterheadMode, headerPaddingY,
+    isServerSynced, hydratedVersion
   ]);
 
-  // Live Preview Sample Tests (STRICT REQUIREMENT: NO High/Low flags or alert colors!)
-  const sampleGroupsNormal = [
-    {
-      category: 'كيمياء سريرية (Clinical Chemistry)',
-      tests: [
-        { testName: 'Fasting Blood Sugar (FBS)', result: '142', unit: 'mg/dL', refRange: '70 - 110', notes: 'صائم 10 ساعات' },
-        { testName: 'HbA1c (Glycated Hemoglobin)', result: '7.8', unit: '%', refRange: '4.5 - 6.0', notes: 'متابعة دورية' },
-        { testName: 'Serum Creatinine', result: '0.9', unit: 'mg/dL', refRange: '0.6 - 1.2', notes: 'وظائف كلى' },
-      ],
-    },
-    {
-      category: 'دهون الدم (Lipid Profile)',
-      tests: [
-        { testName: 'Total Cholesterol', result: '215', unit: 'mg/dL', refRange: '130 - 200', notes: '-' },
-        { testName: 'Triglycerides', result: '140', unit: 'mg/dL', refRange: '50 - 150', notes: '-' },
-      ],
-    },
-  ];
+  // Measure live preview container width for exact 1:1 paper scaling (A4 = 210mm, A5 = 148mm)
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const w = el.clientWidth;
+      if (w > 100) setPreviewContainerWidth(w);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, []);
 
-  const sampleGroupsDense = [
-    {
-      category: 'فحص صورة الدم الشاملة (Complete Blood Count - CBC)',
-      tests: [
-        { testName: 'White Blood Cells (WBC)', result: '7.4', unit: 'x10^3/uL', refRange: '4.0 - 11.0', notes: 'طبيعي' },
-        { testName: 'Red Blood Cells (RBC)', result: '4.85', unit: 'x10^6/uL', refRange: '4.5 - 5.9', notes: 'طبيعي' },
-        { testName: 'Hemoglobin (HGB)', result: '14.6', unit: 'g/dL', refRange: '13.0 - 17.5', notes: 'طبيعي' },
-        { testName: 'Hematocrit (HCT)', result: '43.2', unit: '%', refRange: '40.0 - 52.0', notes: 'طبيعي' },
-        { testName: 'Platelets Count (PLT)', result: '265', unit: 'x10^3/uL', refRange: '150 - 450', notes: 'طبيعي' },
-      ],
-    },
-    {
-      category: 'وظائف الكلى والأملاح (Renal Function & Electrolytes)',
-      tests: [
-        { testName: 'Blood Urea Nitrogen (BUN)', result: '16', unit: 'mg/dL', refRange: '7 - 20', notes: '-' },
-        { testName: 'Serum Creatinine', result: '0.95', unit: 'mg/dL', refRange: '0.6 - 1.2', notes: '-' },
-        { testName: 'Serum Uric Acid', result: '5.4', unit: 'mg/dL', refRange: '3.5 - 7.2', notes: '-' },
-        { testName: 'Serum Sodium (Na+)', result: '141', unit: 'mmol/L', refRange: '136 - 145', notes: '-' },
-        { testName: 'Serum Potassium (K+)', result: '4.2', unit: 'mmol/L', refRange: '3.5 - 5.1', notes: '-' },
-      ],
-    },
-    {
-      category: 'وظائف الكبد والإنزيمات (Liver Function Tests)',
-      tests: [
-        { testName: 'ALT / SGPT', result: '28', unit: 'U/L', refRange: '7 - 45', notes: '-' },
-        { testName: 'AST / SGOT', result: '24', unit: 'U/L', refRange: '8 - 40', notes: '-' },
-        { testName: 'Alkaline Phosphatase (ALP)', result: '78', unit: 'U/L', refRange: '40 - 130', notes: '-' },
-        { testName: 'Total Bilirubin', result: '0.7', unit: 'mg/dL', refRange: '0.2 - 1.2', notes: '-' },
-      ],
-    },
-    {
-      category: 'دهون الدم وصحة القلب (Lipid Profile)',
-      tests: [
-        { testName: 'Total Cholesterol', result: '185', unit: 'mg/dL', refRange: '120 - 200', notes: '-' },
-        { testName: 'Triglycerides', result: '135', unit: 'mg/dL', refRange: '50 - 150', notes: '-' },
-        { testName: 'HDL Cholesterol', result: '48', unit: 'mg/dL', refRange: '> 40', notes: '-' },
-        { testName: 'LDL Cholesterol (Calculated)', result: '110', unit: 'mg/dL', refRange: '< 130', notes: '-' },
-      ],
-    },
-  ];
+  // Fetch exact 1:1 print HTML from server preview renderer whenever design changes
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLivePreviewLoading(true);
+      setLivePreviewError(null);
+      try {
+        const res = await fetch('/api/templates/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            settings: buildSettingsPayload(),
+            simulationMode: previewSimulationMode,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          let errMsg = `فشل توليد المعاينة (${res.status})`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.message) errMsg = String(errJson.message);
+          } catch {}
+          throw new Error(errMsg);
+        }
+        const data = await res.json();
+        if (!cancelled && data?.html) {
+          setLivePreviewHtml(String(data.html));
+          setLivePreviewPageCount(Number(data.pageCount) || 1);
+          setLivePreviewError(null);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('WYSIWYG preview error:', err);
+          if (!cancelled) {
+            setLivePreviewError(err?.message || 'تعذر توليد المعاينة المطابقة للطباعة');
+          }
+        }
+      } finally {
+        if (!cancelled) setLivePreviewLoading(false);
+      }
+    }, 180);
 
-  const sampleGroups = previewSimulationMode === 'dense' ? sampleGroupsDense : sampleGroupsNormal;
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    previewSimulationMode,
+    labName, labSubtitle, supervisors, labLicense, whatsappNumber,
+    currency, address, phone, reportFooter, accreditationBadge,
+    headerStyle, reportTemplate, headerMode, paperSize,
+    topMarginMm, bottomMarginMm, leftMarginMm, rightMarginMm,
+    primaryColor, logoUrl, logoWidthMm, logoAlign, logoOffsetXMm, logoOffsetYMm,
+    showLabName, showLabSubtitle, showContactInfo, showDoctorInfo,
+    showPatientBox, showReportBorder, showFooter, showFooterSignature,
+    enableQrCode, qrCodePosition, qrCodeMode, showBarcode, barcodePosition,
+    enableWatermark, watermarkType, watermarkImage, watermarkText, watermarkOpacity, watermarkAngle, watermarkSize, watermarkColor,
+    labNameFontSize, labNameColor, labNameAlignment, labNameStyle,
+    formBgColor, headerBgColor, headerTextColor, textColor, borderColor,
+    fontFamily, fontSize, reportTitleFontSize, testNameFontSize, resultValueFontSize,
+    unitFontSize, refRangeFontSize, specialFormFontSize, patientNameFontSize, patientInfoFontSize,
+    testNameFontWeight, resultValueFontWeight,
+    tableColumns, groupByCategory, groupingStyle, tableRowBorders, tableZebraStriping,
+    tableRowSpacing, printRangeScope,
+    labEmblem, emblemPlacement, secondaryColor, showRangeBar, patientLayout,
+    tableStyle, cbcLayoutTemplate, customLetterheadUrl, useLetterheadBackground, letterheadMode, headerPaddingY,
+    previewRetryTick
+  ]);
 
-  const visibleCols = tableColumns.filter((c) => c.visible);
+  const openSampleTestPrint = async (extraParams = '') => {
+    const resolvedTpl = HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate;
+    const baseQuery = `force=true&template=${encodeURIComponent(resolvedTpl)}&headerStyle=${encodeURIComponent(headerStyle)}&paperSize=${paperSize}${extraParams}&_t=${Date.now()}`;
+    try {
+      const payload = buildSettingsPayload();
+      await updateLabProfile(payload as any, false);
+      await apiRequest('/settings', 'POST', payload);
+    } catch {}
+    try {
+      const res = await fetch('/api/samples?limit=1');
+      if (res.ok) {
+        const data = await res.json();
+        const firstSample = Array.isArray(data) ? data[0] : (Array.isArray(data?.samples) ? data.samples[0] : null);
+        if (firstSample?.id) {
+          setPreviewModalUrl(`/api/samples/${encodeURIComponent(String(firstSample.id))}/print?${baseQuery}`);
+          return;
+        }
+      }
+    } catch {}
+    setPreviewModalUrl(
+      `/api/templates/blank/print?mode=sample&template=${encodeURIComponent(resolvedTpl)}&headerStyle=${encodeURIComponent(headerStyle)}&paperSize=${paperSize}&_t=${Date.now()}`
+    );
+  };
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) minmax(400px, 1fr)', gap: '20px', alignItems: 'start' }} dir="rtl">
@@ -1312,20 +1365,20 @@ export default function PaperDesignerV2() {
                       🧩 أنماط الترويسة ومُبدّل أجزاء الفورمة المستقل (Header &amp; Section Swapper)
                     </strong>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      اختر نمط الترويسة بالاسم مباشرة (14 ترويسة احترافية مميزة) مع معاينة حية ومطابقة 100% للطباعة
+                      اختر من بين {REPORT_HEADER_OPTIONS.length} تصميماً معتمداً ومميزاً (25 تصميماً حديثاً ومبتكراً + الكلاسيكي + البسيط النقي) مع معاينة ومطابقة 100% للطباعة
                     </span>
                   </div>
                 </div>
                 <span style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-cyan)', background: 'rgba(6, 182, 212, 0.1)', padding: '3px 8px', borderRadius: '6px' }}>
-                  14 ترويسة مميزة
+                  {REPORT_HEADER_OPTIONS.length} تصاميم معتمدة
                 </span>
               </div>
 
-              {/* Block A: Full-Width 14 Distinct Header Styles by Name */}
+              {/* Block A: Full-Width Curated Distinct Header Styles */}
               <div style={{ background: 'var(--bg-input-deep)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '12px', marginBottom: '14px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
-                    1. نمط الترويسة (Header Style — 14 نمطاً مميزاً بالاسم):
+                    1. نمط الترويسة (التصاميم المعتمدة):
                   </span>
                   <select
                     value={headerStyle}
@@ -1338,45 +1391,24 @@ export default function PaperDesignerV2() {
                       if (headerMode === 'PREPRINTED') {
                         setHeaderMode('DIGITAL');
                       }
+                      if (letterheadMode === 'PREPRINTED') {
+                        setLetterheadMode('DIGITAL_BACKGROUND');
+                      }
                       toast.success('تم تحديث نمط الترويسة في المعاينة والطباعة', 'نمط الترويسة');
                     }}
                     className="input-control"
                     style={{ maxWidth: '340px', height: '34px', fontSize: '11.5px', fontWeight: 800 }}
                   >
-                    <option value="default">1. الكلاسيكي الطبي المتوازن (Classic Medical Split)</option>
-                    <option value="regal_box">2. الإطار الملكي المزدوج (Regal Boxed Crest)</option>
-                    <option value="dual_wing">3. الجناحان المتناظران ثنائي اللغة (Bilingual Dual Wings)</option>
-                    <option value="gradient_banner">4. البانر المتدرج الحديث (Modern Gradient Banner)</option>
-                    <option value="minimal_pure">5. البسيط النقي (Minimal Pure Clean)</option>
-                    <option value="compact_strip">6. الشريط المدمج الاقتصادي (Compact Space-Saver Strip)</option>
-                    <option value="gold_frame">7. الترويسة الذهبية الفاخرة (Royal Gold Frame)</option>
-                    <option value="smart_digital">8. الترويسة الرقمية الذكية (Smart Digital Card)</option>
-                    <option value="accredited_badge">9. ترويسة الاعتماد الدولي (ISO/CAP Accredited)</option>
-                    <option value="bauhaus_grid">10. الشبكة الهندسية المؤطرة (Bauhaus Architectural Grid)</option>
-                    <option value="aurora_wave">11. الموجة الانسيابية العصرية (Aurora Dynamic Wave)</option>
-                    <option value="executive_dark">12. الترويسة التنفيذية الداكنة (Executive Luxury Banner)</option>
-                    <option value="vertical_accent">13. الشريط الجانبي البارز (Vertical Spine Accent)</option>
-                    <option value="glass_capsule">14. الكبسولة الطبية المقسمة (Modern Clinical Split Capsule)</option>
+                    {REPORT_HEADER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.titleAr} ({opt.titleEn})
+                      </option>
+                    ))}
                   </select>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '6px' }}>
-                  {[
-                    { id: 'default', title: 'الكلاسيكي الطبي المتوازن (Classic Medical Split)' },
-                    { id: 'regal_box', title: 'الإطار الملكي المزدوج (Regal Boxed Crest)' },
-                    { id: 'dual_wing', title: 'الجناحان المتناظران ثنائي اللغة (Bilingual Dual Wings)' },
-                    { id: 'gradient_banner', title: 'البانر المتدرج الحديث (Modern Gradient Banner)' },
-                    { id: 'minimal_pure', title: 'البسيط النقي (Minimal Pure Clean)' },
-                    { id: 'compact_strip', title: 'الشريط المدمج الاقتصادي (Compact Space-Saver Strip)' },
-                    { id: 'gold_frame', title: 'الترويسة الذهبية الفاخرة (Royal Gold Frame)' },
-                    { id: 'smart_digital', title: 'الترويسة الرقمية الذكية (Smart Digital Card)' },
-                    { id: 'accredited_badge', title: 'ترويسة الاعتماد الدولي (ISO/CAP Accredited)' },
-                    { id: 'bauhaus_grid', title: 'الشبكة الهندسية المؤطرة (Bauhaus Architectural Grid)' },
-                    { id: 'aurora_wave', title: 'الموجة الانسيابية العصرية (Aurora Dynamic Wave)' },
-                    { id: 'executive_dark', title: 'الترويسة التنفيذية الداكنة (Executive Luxury Banner)' },
-                    { id: 'vertical_accent', title: 'الشريط الجانبي البارز (Vertical Spine Accent)' },
-                    { id: 'glass_capsule', title: 'الكبسولة الطبية المقسمة (Modern Clinical Split Capsule)' },
-                  ].map((hs) => (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '6px' }}>
+                  {REPORT_HEADER_OPTIONS.map((hs) => (
                     <button
                       key={hs.id}
                       type="button"
@@ -1388,10 +1420,13 @@ export default function PaperDesignerV2() {
                         if (headerMode === 'PREPRINTED') {
                           setHeaderMode('DIGITAL');
                         }
-                        toast.success(`تم اختيار نمط الترويسة: ${hs.title}`, 'تحديث الترويسة');
+                        if (letterheadMode === 'PREPRINTED') {
+                          setLetterheadMode('DIGITAL_BACKGROUND');
+                        }
+                        toast.success(`تم اختيار نمط الترويسة: ${hs.titleAr}`, 'تحديث الترويسة');
                       }}
                       style={{
-                        padding: '7px 10px',
+                        padding: '8px 10px',
                         borderRadius: '7px',
                         border: headerStyle === hs.id ? '2px solid var(--accent-cyan)' : '1px solid var(--border-color)',
                         background: headerStyle === hs.id ? 'rgba(6, 182, 212, 0.18)' : 'var(--bg-card)',
@@ -1400,12 +1435,14 @@ export default function PaperDesignerV2() {
                         fontWeight: 700,
                         cursor: 'pointer',
                         textAlign: 'right',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '6px',
                       }}
                     >
-                      {hs.title}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hs.titleAr}</span>
+                      <span style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(15,23,42,0.08)', color: 'var(--text-muted)', flexShrink: 0 }}>{hs.badge}</span>
                     </button>
                   ))}
                 </div>
@@ -1428,6 +1465,9 @@ export default function PaperDesignerV2() {
                         setShowLabName(true);
                         if (headerMode === 'PREPRINTED') {
                           setHeaderMode('DIGITAL');
+                        }
+                        if (letterheadMode === 'PREPRINTED') {
+                          setLetterheadMode('DIGITAL_BACKGROUND');
                         }
                         toast.success(`تم تطبيق نمط وتأطير الاسم: ${ns.title}`, 'معاينة فورية');
                       }}
@@ -1562,7 +1602,17 @@ export default function PaperDesignerV2() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setEnableWatermark(!enableWatermark)}
+                      onClick={() => {
+                        const nextEnabled = !enableWatermark;
+                        setEnableWatermark(nextEnabled);
+                        if (nextEnabled && watermarkType === 'IMAGE') {
+                          if (!watermarkImage && logoUrl) {
+                            setWatermarkImage(logoUrl);
+                            if (watermarkAngle === -30) setWatermarkAngle(0);
+                          }
+                          if (watermarkOpacity <= 0.08) setWatermarkOpacity(0.14);
+                        }
+                      }}
                       style={{
                         padding: '6px 4px',
                         borderRadius: '6px',
@@ -2134,6 +2184,7 @@ export default function PaperDesignerV2() {
                           setLabNameStyle(st.id as any);
                           if (!showLabName) setShowLabName(true);
                           if (headerMode === 'PREPRINTED') setHeaderMode('DIGITAL');
+                          if (letterheadMode === 'PREPRINTED') setLetterheadMode('DIGITAL_BACKGROUND');
                           toast.success(`تم تطبيق نمط وتأطير الاسم: ${st.title}`, 'تحديث اسم المختبر');
                         }}
                         style={{
@@ -2467,7 +2518,9 @@ export default function PaperDesignerV2() {
 
                 <button
                   type="button"
-                  onClick={() => printUrlDirectly(`/api/samples/1001/print?section=cbc&cbcLayout=${encodeURIComponent(cbcLayoutTemplate)}`)}
+                  onClick={() =>
+                    void openSampleTestPrint(`&section=cbc&cbcLayout=${encodeURIComponent(cbcLayoutTemplate)}`)
+                  }
                   className="btn-cyan-primary"
                   style={{
                     padding: '6px 14px',
@@ -2537,7 +2590,7 @@ export default function PaperDesignerV2() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            printUrlDirectly(`/api/samples/1001/print?section=cbc&cbcLayout=${encodeURIComponent(tpl.id)}`);
+                            void openSampleTestPrint(`&section=cbc&cbcLayout=${encodeURIComponent(tpl.id)}`);
                           }}
                           style={{ fontSize: '10px', fontWeight: 800, color: 'var(--accent-cyan)', background: 'transparent', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', padding: 0 }}
                         >
@@ -2575,6 +2628,7 @@ export default function PaperDesignerV2() {
                   type="button"
                   onClick={() => {
                     setHeaderMode('PREPRINTED');
+                    setLetterheadMode('PREPRINTED');
                     setTopMarginMm(35);
                     setBottomMarginMm(25);
                     setShowLabName(false);
@@ -2599,6 +2653,7 @@ export default function PaperDesignerV2() {
                   type="button"
                   onClick={() => {
                     setHeaderMode('DIGITAL');
+                    setLetterheadMode('DIGITAL_BACKGROUND');
                     setTopMarginMm(15);
                     setBottomMarginMm(15);
                     setShowLabName(true);
@@ -2637,6 +2692,69 @@ export default function PaperDesignerV2() {
                 >
                   <span>🖨️ نمط أبيض وأسود ليزري</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Paper Size Selector (A4 / A5) */}
+            <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FileText size={16} color="var(--accent-cyan)" />
+                  <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>حجم ورق الطباعة المعتمد (Paper Size - A4 / A5):</strong>
+                </div>
+                <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', background: 'rgba(6, 182, 212, 0.12)', padding: '2px 8px', borderRadius: '6px' }}>
+                  الحجم الحالي: {paperSize === 'A5' ? 'ورق A5 نصفي (148×210 mm)' : 'ورق A4 قياسي (210×297 mm)'}
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                {[
+                  {
+                    id: 'A4' as const,
+                    title: '📄 ورق A4 قياسي كامل (210 × 297 ملم)',
+                    desc: 'الحجم الرسمي القياسي للتقارير الشاملة وباقات الفحوصات وصور الدم (CBC)',
+                  },
+                  {
+                    id: 'A5' as const,
+                    title: '📃 ورق A5 نصفي مدمج (148 × 210 ملم)',
+                    desc: 'مناسب للفحوصات المنفردة والقصيرة وتوفير الورق والوصولات مع تقسيم صفحات تلقائي',
+                  },
+                ].map((opt) => {
+                  const isSelected = paperSize === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setPaperSize(opt.id);
+                        updateLabProfile({ paperSize: opt.id }, true);
+                        toast.success(`تم اعتماد حجم الورق الافتراضي: ${opt.id}`, 'حجم الورق');
+                      }}
+                      style={{
+                        textAlign: 'right',
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        border: isSelected ? '2px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                        background: isSelected ? 'rgba(6, 182, 212, 0.12)' : 'var(--bg-input-deep)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '12.5px', color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)' }}>
+                          {opt.title}
+                        </strong>
+                        {isSelected && <CheckCircle2 size={16} color="var(--accent-cyan)" />}
+                      </div>
+                      <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                        {opt.desc}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -2753,6 +2871,127 @@ export default function PaperDesignerV2() {
                     style={{ width: '100%' }}
                   />
                 </div>
+
+                <div style={{ gridColumn: '1 / -1', background: 'var(--bg-input-deep)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-main)', fontWeight: 700 }}>حشوة الترويسة العمودية (Header Padding Y):</span>
+                    <strong style={{ fontSize: '11.5px', color: 'var(--accent-cyan)' }}>{headerPaddingY} px</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={36}
+                    value={headerPaddingY}
+                    onChange={(e) => setHeaderPaddingY(Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              </div>
+
+              {/* Letterhead Background Upload & Preprinted Mode Control */}
+              <div style={{ marginTop: '12px', padding: '12px', background: 'var(--bg-input-deep)', borderRadius: '10px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div>
+                    <strong style={{ fontSize: '12px', color: 'var(--text-main)', display: 'block' }}>
+                      ورقة المختبر المروّسة (Letterhead / Pre-printed Paper):
+                    </strong>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                      اختر الطباعة الرقمية، الورق المروّس الجاهز بالمطبعة، أو ارفع صورة فورمة المختبر كخلفية
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderMode('DIGITAL');
+                        setUseLetterheadBackground(false);
+                        setLetterheadMode('DIGITAL_BACKGROUND');
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: headerMode === 'DIGITAL' && !useLetterheadBackground ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                        background: headerMode === 'DIGITAL' && !useLetterheadBackground ? 'rgba(6, 182, 212, 0.14)' : 'transparent',
+                        color: headerMode === 'DIGITAL' && !useLetterheadBackground ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                      }}
+                    >
+                      ترويسة رقمية
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderMode('PREPRINTED');
+                        setUseLetterheadBackground(false);
+                        setLetterheadMode('PREPRINTED');
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: headerMode === 'PREPRINTED' && !useLetterheadBackground ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                        background: headerMode === 'PREPRINTED' && !useLetterheadBackground ? 'rgba(6, 182, 212, 0.14)' : 'transparent',
+                        color: headerMode === 'PREPRINTED' && !useLetterheadBackground ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                      }}
+                    >
+                      ورق مروّس جاهز (فراغ علوي)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => letterheadFileInputRef.current?.click()}
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', fontSize: '10.5px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <Upload size={12} />
+                      <span>{customLetterheadUrl ? 'تغيير صورة الفورمة' : 'رفع صورة فورمة كاملة'}</span>
+                    </button>
+                    <input
+                      ref={letterheadFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleLetterheadUpload}
+                      style={{ display: 'none' }}
+                    />
+                  </div>
+                </div>
+
+                {customLetterheadUrl && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '8px', background: 'var(--bg-card)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <img src={customLetterheadUrl} alt="Letterhead Preview" style={{ width: '44px', height: '58px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-color)' }} />
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '11px', fontWeight: 700, color: 'var(--text-main)' }}>
+                        <input
+                          type="checkbox"
+                          checked={useLetterheadBackground}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUseLetterheadBackground(checked);
+                            setLetterheadMode(checked ? 'DIGITAL_BACKGROUND' : 'PREPRINTED');
+                            if (checked) setHeaderMode('DIGITAL');
+                          }}
+                          style={{ width: '15px', height: '15px' }}
+                        />
+                        <span>استخدام صورة الفورمة كخلفية عند الطباعة</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomLetterheadUrl('');
+                        setUseLetterheadBackground(false);
+                        setLetterheadMode(headerMode === 'PREPRINTED' ? 'PREPRINTED' : 'DIGITAL_BACKGROUND');
+                        toast.info('تم إزالة خلفية الفورمة المخصصة');
+                      }}
+                      style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid rgba(239,68,68,0.35)', background: 'rgba(239,68,68,0.1)', color: '#ef4444', fontSize: '10.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      حذف الصورة
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2820,29 +3059,107 @@ export default function PaperDesignerV2() {
                 </label>
 
                 {enableQrCode && (
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    {(['HEADER', 'FOOTER'] as const).map((pos) => (
-                      <button
-                        key={pos}
-                        type="button"
-                        onClick={() => setQrCodePosition(pos)}
-                        style={{
-                          padding: '4px 8px',
-                          borderRadius: '4px',
-                          fontSize: '10.5px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          border: qrCodePosition === pos ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                          background: qrCodePosition === pos ? 'rgba(6, 182, 212, 0.15)' : 'transparent',
-                          color: qrCodePosition === pos ? 'var(--accent-cyan)' : 'var(--text-muted)',
-                        }}
-                      >
-                        {pos === 'HEADER' ? 'في الترويسة' : 'في التذييل'}
-                      </button>
-                    ))}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', width: '100%' }}>
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                      {(['HEADER', 'FOOTER'] as const).map((pos) => (
+                        <button
+                          key={pos}
+                          type="button"
+                          onClick={() => setQrCodePosition(pos)}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: '4px',
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            border: qrCodePosition === pos ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                            background: qrCodePosition === pos ? 'rgba(6, 182, 212, 0.15)' : 'transparent',
+                            color: qrCodePosition === pos ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {pos === 'HEADER' ? 'في الترويسة' : 'في التذييل'}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginLeft: '4px' }}>محتوى الكود عند المسح:</span>
+                      {[
+                        { id: 'OFFLINE_CARD', label: 'بطاقة النتائج أوفلاين (يعمل خارج الشبكة)' },
+                        { id: 'WHATSAPP_LINK', label: 'رسالة تحقق واتساب المختبر' },
+                        { id: 'VERIFY_URL', label: 'رابط الشبكة المحلي (URL)' },
+                      ].map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setQrCodeMode(m.id as any)}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: '4px',
+                            fontSize: '10px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            border: qrCodeMode === m.id ? '1.5px solid #0d9488' : '1px solid var(--border-color)',
+                            background: qrCodeMode === m.id ? 'rgba(13, 148, 136, 0.14)' : 'transparent',
+                            color: qrCodeMode === m.id ? '#0d9488' : 'var(--text-muted)',
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Linear Sample Barcode (Code-128) Settings */}
+            <div style={{ marginTop: '14px', padding: '14px', borderRadius: '10px', background: 'var(--bg-card)', border: '1px solid var(--border-color)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: showBarcode ? '10px' : 0 }}>
+                <label style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span>باركود رقم العينة الخطي (Code-128)</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', color: showBarcode ? '#0284c7' : 'var(--text-muted)' }}>
+                  <input
+                    type="checkbox"
+                    checked={showBarcode}
+                    onChange={(e) => setShowBarcode(e.target.checked)}
+                    style={{ width: '15px', height: '15px', accentColor: '#0284c7' }}
+                  />
+                  <span>{showBarcode ? 'مفعّل' : 'مخفي'}</span>
+                </label>
+              </div>
+              {showBarcode && (
+                <div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '6px', fontWeight: 700 }}>
+                    موضع الباركود في التقرير المطبوع والمعاينة:
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                    {([
+                      { id: 'HEADER', label: 'في الهيدر العلوي' },
+                      { id: 'PATIENT_BOX', label: 'مع بيانات المريض' },
+                      { id: 'FOOTER', label: 'في التذييل السفلي' },
+                    ] as const).map((pos) => (
+                      <button
+                        key={pos.id}
+                        type="button"
+                        onClick={() => setBarcodePosition(pos.id)}
+                        style={{
+                          padding: '7px 6px',
+                          borderRadius: '7px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: barcodePosition === pos.id ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
+                          background: barcodePosition === pos.id ? 'rgba(2,132,199,0.12)' : 'var(--bg-input)',
+                          color: barcodePosition === pos.id ? '#0284c7' : 'var(--text-primary)',
+                        }}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Security Watermark */}
@@ -2860,6 +3177,11 @@ export default function PaperDesignerV2() {
                       onClick={() => {
                         setWatermarkType('IMAGE');
                         setEnableWatermark(true);
+                        if (!watermarkImage && logoUrl) {
+                          setWatermarkImage(logoUrl);
+                          if (watermarkAngle === -30) setWatermarkAngle(0);
+                        }
+                        if (watermarkOpacity <= 0.08) setWatermarkOpacity(0.14);
                       }}
                       style={{
                         padding: '3px 8px',
@@ -2899,7 +3221,17 @@ export default function PaperDesignerV2() {
                     <input
                       type="checkbox"
                       checked={enableWatermark}
-                      onChange={(e) => setEnableWatermark(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEnableWatermark(checked);
+                        if (checked && watermarkType === 'IMAGE') {
+                          if (!watermarkImage && logoUrl) {
+                            setWatermarkImage(logoUrl);
+                            if (watermarkAngle === -30) setWatermarkAngle(0);
+                          }
+                          if (watermarkOpacity <= 0.08) setWatermarkOpacity(0.14);
+                        }
+                      }}
                       style={{ width: '15px', height: '15px' }}
                     />
                     <span style={{ fontSize: '11px', fontWeight: 800, color: enableWatermark ? '#10b981' : '#ef4444' }}>
@@ -2924,9 +3256,71 @@ export default function PaperDesignerV2() {
                       />
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
-                      <ImageIcon size={15} color="var(--accent-cyan)" />
-                      <span>يتم عرض <strong>شعار العلامة المائية</strong> بدل الكلام (يمكن رفعه من قسم الشعار أدناه).</span>
+                    <div style={{ gridColumn: '1 / -1', background: 'var(--bg-input-deep)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '10px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                      {(watermarkImage || logoUrl) ? (
+                        <div style={{ position: 'relative', width: '58px', height: '58px', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '4px', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                          <img
+                            src={watermarkImage || logoUrl}
+                            alt="صورة العلامة المائية"
+                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', opacity: Math.min(1, Math.max(0.35, watermarkOpacity * 2.5)) }}
+                          />
+                          {watermarkImage && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWatermarkImage('');
+                                toast.info('تم حذف صورة العلامة المائية');
+                              }}
+                              style={{ position: 'absolute', top: '-6px', right: '-6px', background: '#ef4444', color: '#fff', border: 'none', borderRadius: '50%', width: '18px', height: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                              title="حذف صورة العلامة المائية"
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div style={{ width: '58px', height: '58px', border: '1px dashed #f59e0b', borderRadius: '8px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#f59e0b', gap: '2px', flexShrink: 0 }}>
+                          <ImageIcon size={20} />
+                          <span style={{ fontSize: '8.5px', fontWeight: 800 }}>بلا صورة</span>
+                        </div>
+                      )}
+
+                      <div style={{ flex: 1, minWidth: '180px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <label className="btn-cyan-primary" style={{ padding: '5px 12px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 800 }}>
+                            <Upload size={13} />
+                            <span>{watermarkImage ? 'تغيير صورة العلامة المائية' : 'رفع صورة العلامة المائية'}</span>
+                            <input type="file" accept="image/*" onChange={handleWatermarkLogoUpload} style={{ display: 'none' }} />
+                          </label>
+                          {logoUrl && watermarkImage !== logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWatermarkImage(logoUrl);
+                                setWatermarkType('IMAGE');
+                                setEnableWatermark(true);
+                                if (watermarkAngle === -30) setWatermarkAngle(0);
+                                if (watermarkOpacity <= 0.08) setWatermarkOpacity(0.14);
+                                toast.success('تم استخدام شعار الترويسة كعلامة مائية في وسط الورقة!', 'تم التطبيق');
+                              }}
+                              className="btn-secondary"
+                              style={{ padding: '5px 10px', fontSize: '10.5px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                            >
+                              <Sparkles size={12} />
+                              <span>استخدام شعار الترويسة</span>
+                            </button>
+                          )}
+                        </div>
+                        {!(watermarkImage || logoUrl) ? (
+                          <div style={{ fontSize: '10.5px', color: '#f59e0b', fontWeight: 700 }}>
+                            لم يتم اختيار صورة بعد — اضغط «رفع صورة العلامة المائية» لتظهر وسط الورقة عند المعاينة والطباعة.
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                            {watermarkImage ? 'يتم عرض الصورة المختارة كعلامة مائية وسط التقرير.' : 'سيتم استخدام شعار الترويسة تلقائياً كعلامة مائية وسط التقرير.'}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -2938,7 +3332,7 @@ export default function PaperDesignerV2() {
                     <input
                       type="range"
                       min={0.03}
-                      max={0.35}
+                      max={0.45}
                       step={0.01}
                       value={watermarkOpacity}
                       onChange={(e) => setWatermarkOpacity(Number(e.target.value))}
@@ -2965,7 +3359,9 @@ export default function PaperDesignerV2() {
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
                       <span style={{ fontSize: '11px', color: 'var(--text-main)', fontWeight: 700 }}>{watermarkType === 'IMAGE' ? 'حجم الشعار:' : 'حجم الخط:'}</span>
-                      <strong style={{ fontSize: '11px', color: 'var(--accent-cyan)' }}>{watermarkSize}px</strong>
+                      <strong style={{ fontSize: '11px', color: 'var(--accent-cyan)' }}>
+                        {watermarkType === 'IMAGE' ? `${Math.round(watermarkSize * 4.8)}px` : `${watermarkSize}px`}
+                      </strong>
                     </div>
                     <input
                       type="range"
@@ -3011,27 +3407,170 @@ export default function PaperDesignerV2() {
                   />
                 </div>
 
-                <div>
-                  <label className="input-label" style={{ fontSize: '11px' }}>الطبيب أو المشرف الفني *</label>
-                  <input
-                    type="text"
-                    required
-                    className="input-control"
-                    value={doctorName}
-                    onChange={(e) => setDoctorName(e.target.value)}
-                    style={{ height: '32px', fontSize: '11px' }}
-                  />
-                </div>
+                <div style={{ gridColumn: '1 / -1', background: 'var(--bg-input-deep)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <UserCheck size={14} color="var(--accent-cyan)" />
+                      <strong style={{ fontSize: '11.5px', color: 'var(--text-main)' }}>
+                        الأطباء والمشرفون الفنيون واختصاصاتهم
+                      </strong>
+                      {supervisors.length > 1 && (
+                        <span style={{ fontSize: '10px', background: 'rgba(6, 182, 212, 0.15)', color: 'var(--accent-cyan)', padding: '1px 7px', borderRadius: '999px', fontWeight: 800 }}>
+                          {supervisors.length} مشرفين
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSupervisors((prev) => [...prev, { name: '', title: '' }])}
+                      style={{
+                        height: '28px',
+                        padding: '0 10px',
+                        borderRadius: '6px',
+                        border: '1px solid rgba(6, 182, 212, 0.4)',
+                        background: 'rgba(6, 182, 212, 0.12)',
+                        color: 'var(--accent-cyan)',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                      }}
+                    >
+                      <Plus size={13} />
+                      <span>إضافة مشرف آخر</span>
+                    </button>
+                  </div>
 
-                <div>
-                  <label className="input-label" style={{ fontSize: '11px' }}>اللقب والاختصاص العلمي</label>
-                  <input
-                    type="text"
-                    className="input-control"
-                    value={doctorTitle}
-                    onChange={(e) => setDoctorTitle(e.target.value)}
-                    style={{ height: '32px', fontSize: '11px' }}
-                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {supervisors.map((sup, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: supervisors.length > 1 ? '1fr 1fr auto' : '1fr 1fr',
+                          gap: '8px',
+                          alignItems: 'end',
+                        }}
+                      >
+                        <div>
+                          <label className="input-label" style={{ fontSize: '11px' }}>
+                            {supervisors.length === 1 ? 'الطبيب أو المشرف الفني *' : `الطبيب أو المشرف الفني (${idx + 1})${idx === 0 ? ' *' : ''}`}
+                          </label>
+                          <input
+                            type="text"
+                            required={idx === 0}
+                            className="input-control"
+                            value={sup.name}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSupervisors((prev) => prev.map((item, i) => (i === idx ? { ...item, name: val } : item)));
+                            }}
+                            placeholder="مثال: د. أحمد الرضا"
+                            style={{ height: '32px', fontSize: '11px' }}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="input-label" style={{ fontSize: '11px' }}>
+                            {supervisors.length === 1 ? 'اللقب والاختصاص العلمي' : `اللقب والاختصاص العلمي (${idx + 1})`}
+                          </label>
+                          <input
+                            type="text"
+                            className="input-control"
+                            value={sup.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSupervisors((prev) => prev.map((item, i) => (i === idx ? { ...item, title: val } : item)));
+                            }}
+                            placeholder="مثال: استشاري التحليلات المرضية والمناعة السريرية"
+                            style={{ height: '32px', fontSize: '11px' }}
+                          />
+                        </div>
+
+                        {supervisors.length > 1 && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              title="تقديم للأعلى"
+                              onClick={() => {
+                                if (idx === 0) return;
+                                setSupervisors((prev) => {
+                                  const next = [...prev];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  return next;
+                                });
+                              }}
+                              style={{
+                                height: '32px',
+                                width: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border-color)',
+                                background: 'var(--bg-card)',
+                                color: idx === 0 ? 'var(--text-muted)' : 'var(--text-main)',
+                                opacity: idx === 0 ? 0.4 : 1,
+                                cursor: idx === 0 ? 'not-allowed' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <MoveUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === supervisors.length - 1}
+                              title="تأخير للأسفل"
+                              onClick={() => {
+                                if (idx === supervisors.length - 1) return;
+                                setSupervisors((prev) => {
+                                  const next = [...prev];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  return next;
+                                });
+                              }}
+                              style={{
+                                height: '32px',
+                                width: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border-color)',
+                                background: 'var(--bg-card)',
+                                color: idx === supervisors.length - 1 ? 'var(--text-muted)' : 'var(--text-main)',
+                                opacity: idx === supervisors.length - 1 ? 0.4 : 1,
+                                cursor: idx === supervisors.length - 1 ? 'not-allowed' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <MoveDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف المشرف"
+                              onClick={() => setSupervisors((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+                              style={{
+                                height: '32px',
+                                width: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid rgba(239, 68, 68, 0.35)',
+                                background: 'rgba(239, 68, 68, 0.1)',
+                                color: '#ef4444',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
                 <div>
@@ -3229,6 +3768,7 @@ export default function PaperDesignerV2() {
                               setWatermarkImage(logoUrl);
                               if (watermarkAngle === -30) setWatermarkAngle(0);
                             }
+                            if (watermarkOpacity <= 0.08) setWatermarkOpacity(0.14);
                           } else {
                             setEnableWatermark(false);
                           }
@@ -3244,7 +3784,7 @@ export default function PaperDesignerV2() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                     {watermarkImage ? (
                       <div style={{ position: 'relative', width: '80px', height: '80px', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '4px', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <img src={watermarkImage} alt="Watermark Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', opacity: Math.min(1, watermarkOpacity * 4.5) }} />
+                        <img src={watermarkImage} alt="Watermark Logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', opacity: Math.min(1, Math.max(0.35, watermarkOpacity * 2.5)) }} />
                         <button
                           type="button"
                           onClick={() => {
@@ -3282,6 +3822,9 @@ export default function PaperDesignerV2() {
                             if (watermarkAngle === -30) {
                               setWatermarkAngle(0);
                             }
+                            if (watermarkOpacity <= 0.08) {
+                              setWatermarkOpacity(0.14);
+                            }
                             toast.success('تم اعتماد شعار الترويسة ليكون أيضاً شعار العلامة المائية!', 'تم التطبيق');
                           }}
                           className="btn-secondary"
@@ -3304,12 +3847,12 @@ export default function PaperDesignerV2() {
                       <input
                         type="range"
                         min={0.03}
-                        max={0.35}
+                        max={0.45}
                         step={0.01}
                         value={watermarkOpacity}
                         onChange={(e) => {
                           setWatermarkOpacity(Number(e.target.value));
-                          if (watermarkImage) {
+                          if (watermarkImage || logoUrl) {
                             setWatermarkType('IMAGE');
                             setEnableWatermark(true);
                           }
@@ -3321,7 +3864,7 @@ export default function PaperDesignerV2() {
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
                         <span style={{ fontSize: '10.5px', color: 'var(--text-main)', fontWeight: 700 }}>حجم الشعار:</span>
-                        <strong style={{ fontSize: '10.5px', color: 'var(--accent-cyan)' }}>{Math.round(watermarkSize * 4.2)}px</strong>
+                        <strong style={{ fontSize: '10.5px', color: 'var(--accent-cyan)' }}>{Math.round(watermarkSize * 4.8)}px</strong>
                       </div>
                       <input
                         type="range"
@@ -3330,7 +3873,7 @@ export default function PaperDesignerV2() {
                         value={watermarkSize}
                         onChange={(e) => {
                           setWatermarkSize(Number(e.target.value));
-                          if (watermarkImage) {
+                          if (watermarkImage || logoUrl) {
                             setWatermarkType('IMAGE');
                             setEnableWatermark(true);
                           }
@@ -3457,15 +4000,19 @@ export default function PaperDesignerV2() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
           <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <Eye size={14} color="var(--accent-cyan)" />
-            <span>معاينة حية ومطابقة للطباعة (A4 Live Preview)</span>
+            <span>معاينة حية مطابقة للطباعة 1:1 ({paperSize} — {livePreviewPageCount} صفحة)</span>
+            {livePreviewLoading && (
+              <RefreshCw size={12} color="var(--accent-cyan)" style={{ animation: 'spin 1s linear infinite' }} />
+            )}
           </span>
 
           {/* Simulation Switcher Pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'var(--bg-input-deep)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'var(--bg-input-deep)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
             {[
-              { id: 'normal', label: '🧪 عادي (5)' },
-              { id: 'dense', label: '📋 كثيف (25+)' },
-              { id: 'blank', label: '📄 فورمة فارغة' },
+              { id: 'normal', label: 'عادي (5)' },
+              { id: 'dense', label: 'كثيف (25+)' },
+              { id: 'blank', label: 'مسطرة' },
+              { id: 'unlined', label: 'بدون خطوط' },
             ].map((sim) => (
               <button
                 key={sim.id}
@@ -3488,1068 +4035,194 @@ export default function PaperDesignerV2() {
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              printUrlDirectly(
-                previewSimulationMode === 'blank'
-                  ? `/api/templates/blank/print?mode=blank&template=${HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate}&headerStyle=${headerStyle}`
-                  : `/api/samples/1001/print?template=${HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate}&headerStyle=${headerStyle}`
-              )
-            }
-            className="btn-secondary"
-            style={{ padding: '4px 8px', fontSize: '10.5px', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title={previewSimulationMode === 'blank' ? 'طباعة الفورمة الفارغة بدون خطوط' : 'فتح واجهة الطباعة التجريبية مباشرة'}
-          >
-            <Printer size={12} />
-            <span>{previewSimulationMode === 'blank' ? 'طباعة الفورمة الفارغة' : 'تجربة الطباعة'}</span>
-          </button>
-        </div>
-
-        {/* Real-Time Live Font Injection & Scaled A4 Simulated Sheet */}
-        <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Cairo:wght@400;600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Tajawal:wght@400;500;700;800;900&display=swap');
-          .live-paper-sheet,
-          .live-paper-sheet h1,
-          .live-paper-sheet h2,
-          .live-paper-sheet h3,
-          .live-paper-sheet h4,
-          .live-paper-sheet p,
-          .live-paper-sheet span:not(.font-mono),
-          .live-paper-sheet td:not(.font-mono),
-          .live-paper-sheet th,
-          .live-paper-sheet strong:not(.font-mono),
-          .live-paper-sheet div:not(.font-mono) {
-            font-family: ${activeFontFamilyCss} !important;
-          }
-        `}</style>
-        <div
-          className="glass-card live-paper-sheet"
-          style={{
-            background: formBgColor,
-            backgroundImage: useLetterheadBackground && customLetterheadUrl ? `url(${customLetterheadUrl})` : undefined,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            color: textColor,
-            fontFamily: activeFontFamilyCss,
-            border: showReportBorder ? `2px solid ${borderColor}` : '1px solid #e2e8f0',
-            padding: `${topMarginMm * 1.5}px ${leftMarginMm * 1.5}px ${bottomMarginMm * 1.5}px ${rightMarginMm * 1.5}px`,
-            borderRadius: '6px',
-            boxShadow: '0 12px 30px rgba(0,0,0,0.35)',
-            direction: 'ltr',
-            minHeight: '520px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            position: 'relative',
-            overflow: 'hidden',
-            transition: 'all 0.2s ease',
-          }}
-        >
-          {/* Watermark Overlay Layer */}
-          {enableWatermark && (
-            <div
-              style={{
-                position: 'absolute',
-                top: '50%',
-                left: '50%',
-                transform: `translate(-50%, -50%) rotate(${watermarkAngle}deg)`,
-                fontSize: `${watermarkSize}px`,
-                fontWeight: 900,
-                color: watermarkColor,
-                opacity: watermarkOpacity,
-                whiteSpace: 'nowrap',
-                pointerEvents: 'none',
-                userSelect: 'none',
-                zIndex: 0,
-                textAlign: 'center',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                maxWidth: '90%',
-                lineHeight: 1.2,
-              }}
-            >
-              {watermarkImage && watermarkType !== 'TEXT' ? (
-                <img
-                  src={watermarkImage}
-                  alt="Watermark Logo"
-                  style={{
-                    width: `${Math.round(watermarkSize * 4.2)}px`,
-                    maxWidth: '380px',
-                    maxHeight: '380px',
-                    objectFit: 'contain',
-                  }}
-                />
-              ) : (
-                watermarkText || labName || 'ORIGINAL REPORT'
-              )}
-            </div>
-          )}
-
-          {/* Top Space or Digital Header */}
-          <div style={{ position: 'relative', zIndex: 1 }}>
-            {headerMode === 'PREPRINTED' ? (
-              <div
-                style={{
-                  height: `${Math.max(35, topMarginMm * 1.8)}px`,
-                  border: '1.5px dashed #94a3b8',
-                  borderRadius: '6px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'rgba(0,0,0,0.02)',
-                  color: '#64748b',
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  marginBottom: '10px',
-                }}
-              >
-                📄 Pre-Printed Lab Stationery Reserved Space ({topMarginMm}mm)
-              </div>
-            ) : (showLabName || showLabSubtitle || showContactInfo || showDoctorInfo || (enableQrCode && qrCodePosition === 'HEADER')) ? (() => {
-              const hasCustomPreviewLogo = Boolean(
-                logoUrl && (
-                  logoWidthMm !== null ||
-                  logoAlign !== null ||
-                  logoOffsetXMm !== null ||
-                  logoOffsetYMm !== null
-                )
-              );
-              const previewWidthPx = Math.round((logoWidthMm ?? 25) * 2.2);
-              const previewAlign = logoAlign ?? 'right';
-              const previewOffsetXPx = Math.round((logoOffsetXMm ?? 0) * 2.2);
-              const previewOffsetYPx = Math.round((logoOffsetYMm ?? 0) * 2.2);
-
-              const renderCustomPreviewLogo = () => (
-                <div style={{ display: 'inline-flex', justifyContent: previewAlign === 'center' ? 'center' : previewAlign === 'left' ? 'flex-start' : 'flex-end', overflow: 'hidden', verticalAlign: 'middle' }}>
-                  <img
-                    src={logoUrl}
-                    alt="Logo"
-                    style={{
-                      width: `${previewWidthPx}px`,
-                      maxWidth: '100%',
-                      height: 'auto',
-                      objectFit: 'contain',
-                      transform: `translate(${previewOffsetXPx}px, ${previewOffsetYPx}px)`,
-                    }}
-                  />
-                </div>
-              );
-
-              const activeHeader = headerStyle || 'default';
-
-              const renderStyledLabName = (isDarkBg = false, fallbackColor = primaryColor || '#1e3a8a', fontSizeOverride?: number) => {
-                if (!showLabName) return null;
-                const effectiveColor = isDarkBg ? (headerTextColor || '#ffffff') : (labNameColor || primaryColor || fallbackColor);
-                const fSize = fontSizeOverride || labNameFontSize || 18;
-
-                const styleObj: React.CSSProperties = {
-                  margin: 0,
-                  fontSize: `${fSize}px`,
-                  color: effectiveColor,
-                  lineHeight: 1.25,
-                  transition: 'all 0.15s ease',
-                  fontWeight: labNameStyle === 'BOLD' ? 950 : 800,
-                  display: (labNameStyle === 'MODERN_BADGE' || labNameStyle === 'ELEGANT_BORDER' || labNameStyle === 'BOLD') ? 'inline-block' : 'block',
-                };
-
-                if (labNameStyle === 'BOLD') {
-                  styleObj.letterSpacing = '-0.3px';
-                  styleObj.textShadow = isDarkBg ? '0 2px 4px rgba(0,0,0,0.45)' : '0 1px 2px rgba(0,0,0,0.15)';
-                  styleObj.borderBottom = isDarkBg ? '2.5px solid rgba(255,255,255,0.85)' : `2.5px solid ${secondaryColor || effectiveColor}`;
-                  styleObj.paddingBottom = '2px';
-                } else if (labNameStyle === 'MODERN_BADGE') {
-                  styleObj.background = isDarkBg ? 'rgba(255,255,255,0.22)' : `${effectiveColor}18`;
-                  styleObj.border = isDarkBg ? '1.5px solid rgba(255,255,255,0.45)' : `1.5px solid ${effectiveColor}45`;
-                  styleObj.padding = '3px 12px';
-                  styleObj.borderRadius = '8px';
-                } else if (labNameStyle === 'ELEGANT_BORDER') {
-                  styleObj.border = isDarkBg ? '2px double #ffffff' : `2px solid ${effectiveColor}`;
-                  styleObj.outline = isDarkBg ? '1px solid rgba(255,255,255,0.5)' : `1px solid ${secondaryColor || effectiveColor}`;
-                  styleObj.outlineOffset = '2px';
-                  styleObj.background = isDarkBg ? 'rgba(0,0,0,0.18)' : `${effectiveColor}08`;
-                  styleObj.padding = '3px 12px';
-                  styleObj.borderRadius = '4px';
-                }
-
-                return (
-                  <div style={{ textAlign: labNameAlignment.toLowerCase() as any, marginBottom: '2px' }}>
-                    <h1 style={styleObj}>
-                      {!hasCustomPreviewLogo && logoUrl && (
-                        <img src={logoUrl} alt="Logo" style={{ height: `${Math.max(20, fSize + 2)}px`, marginRight: '6px', marginLeft: '6px', verticalAlign: 'middle', objectFit: 'contain' }} />
-                      )}
-                      <span>{labName || 'مختبر الرضا التخصصي'}</span>
-                    </h1>
-                  </div>
-                );
-              };
-
-              if (activeHeader === 'regal_box') {
-                return (
-                  <div style={{ border: `2px solid ${primaryColor || '#1e3a8a'}`, borderRadius: '8px', padding: '10px 14px', marginBottom: '10px', background: '#ffffff', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `2px solid ${secondaryColor || '#b45309'}`, paddingBottom: '6px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
-                        <div style={{ width: '38px', height: '38px', borderRadius: '6px', background: primaryColor || '#1e3a8a', color: '#fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                          <Award size={22} color="#fbbf24" />
-                        </div>
-                        <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                          {renderStyledLabName(false, primaryColor || '#1e3a8a')}
-                          {showLabSubtitle && <div style={{ fontSize: '9px', fontWeight: 700, color: '#475569' }}>{labSubtitle}</div>}
-                          {showContactInfo && <div style={{ fontSize: '8.5px', color: '#64748b' }}>{address} | Tel: {phone}</div>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: 'left', flexShrink: 0 }} dir="ltr">
-                        {labLicense && labLicense !== 'MOH-IQ-2026-8842' ? (
-                          <div style={{ textAlign: 'right', borderRight: enableQrCode && qrCodePosition === 'HEADER' ? '1.5px solid #cbd5e1' : 'none', paddingRight: enableQrCode && qrCodePosition === 'HEADER' ? '6px' : '0' }}>
-                            <div style={{ fontSize: "7.5px", color: "#64748b" }}>{labLicense}</div>
-                          </div>
-                        ) : null}
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ border: `1px solid ${primaryColor || '#1e3a8a'}`, borderRadius: '4px', padding: '2px', background: '#fff' }}>
-                            <QrCode size={26} color={primaryColor || '#1e3a8a'} />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'dual_wing') {
-                return (
-                  <div style={{ borderBottom: `2.5px solid ${textColor || '#0f172a'}`, paddingBottom: '8px', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: primaryColor || '#0f172a', color: '#fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                          <Microscope size={22} color="#fbbf24" />
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: labNameAlignment === 'CENTER' ? 'center' : labNameAlignment === 'LEFT' ? 'flex-start' : 'flex-end' }}>
-                            {renderStyledLabName(false, '#0f172a')}
-                            
-                          </div>
-                          {showLabSubtitle && <div style={{ fontSize: '9px', fontWeight: 700, color: '#475569' }}>{labSubtitle}</div>}
-                          {showContactInfo && <div style={{ fontSize: '8px', color: '#64748b' }}>{labLicense && labLicense !== 'MOH-IQ-2026-8842' ? `${labLicense} • ` : ""}{address} | {phone}</div>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: 'left', flexShrink: 0 }} dir="ltr">
-                        
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ textAlign: 'center', border: '1px solid #cbd5e1', borderRadius: '4px', padding: '2px', background: '#ffffff' }}>
-                            <QrCode size={24} color="#0f172a" />
-                            
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'gradient_banner') {
-                return (
-                  <div
-                    style={{
-                      background: `linear-gradient(135deg, ${headerBgColor} 0%, ${secondaryColor || '#06b6d4'} 100%)`,
-                      color: headerTextColor,
-                      padding: '10px 14px',
-                      borderRadius: '8px',
-                      marginBottom: '10px',
-                      position: 'relative',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {hasCustomPreviewLogo && previewAlign === 'center' && (
-                      <div style={{ textAlign: 'center', marginBottom: '6px' }}>{renderCustomPreviewLogo()}</div>
-                    )}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      {hasCustomPreviewLogo && previewAlign === 'left' && (
-                        <div style={{ marginRight: '10px', flexShrink: 0 }}>{renderCustomPreviewLogo()}</div>
-                      )}
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        {renderStyledLabName(true, headerTextColor)}
-                        {showLabSubtitle && <p style={{ fontSize: '9.5px', opacity: 0.9, margin: 0 }}>{labSubtitle}</p>}
-                        {showContactInfo && <p style={{ fontSize: '8.5px', opacity: 0.8, margin: '2px 0 0 0' }}>العنوان: {address} | هاتف: {phone}</p>}
-                      </div>
-
-                      <div style={{ textAlign: 'right', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ width: '36px', height: '36px', background: '#fff', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#000' }}>
-                            <QrCode size={26} color={headerBgColor} />
-                          </div>
-                        )}
-                        {showDoctorInfo && (
-                          <div style={{ background: 'rgba(255,255,255,0.18)', padding: '4px 8px', borderRadius: '6px', textAlign: 'right' }}>
-                            <h4 style={{ fontSize: '10.5px', fontWeight: 800, color: headerTextColor, margin: 0 }}>{doctorName}</h4>
-                            <p style={{ fontSize: '8.5px', opacity: 0.9, margin: 0 }}>{doctorTitle}</p>
-                          </div>
-                        )}
-                      </div>
-                      {hasCustomPreviewLogo && previewAlign === 'right' && (
-                        <div style={{ marginLeft: '10px', flexShrink: 0 }}>{renderCustomPreviewLogo()}</div>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'minimal_pure') {
-                return (
-                  <div style={{ borderBottom: '1.5px solid #0f172a', paddingBottom: '8px', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
-                        <div style={{ width: '36px', height: '36px', border: '1.5px solid #0f172a', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0f172a', flexShrink: 0 }}>
-                          <FileText size={20} color="#0f172a" />
-                        </div>
-                        <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                          
-                          {renderStyledLabName(false, '#0f172a')}
-                          {showLabSubtitle && <div style={{ fontSize: '9px', color: '#475569' }}>{labSubtitle}</div>}
-                          {showContactInfo && <div style={{ fontSize: '8px', color: '#64748b' }}>{address} | {phone}</div>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: 'left', flexShrink: 0 }} dir="ltr">
-                        {labLicense && labLicense !== 'MOH-IQ-2026-8842' ? (
-                          <div style={{ fontSize: '7.5px', color: '#334155', borderLeft: enableQrCode && qrCodePosition === 'HEADER' ? '1.5px solid #0f172a' : 'none', paddingLeft: enableQrCode && qrCodePosition === 'HEADER' ? '6px' : '0', fontFamily: 'monospace' }}>
-                            <div>{labLicense}</div>
-                          </div>
-                        ) : null}
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ border: '1px solid #0f172a', padding: '2px', background: '#fff', borderRadius: '3px' }}>
-                            <QrCode size={22} color="#0f172a" />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'compact_strip') {
-                return (
-                  <div style={{ background: '#f1f5f9', border: `1px solid ${borderColor || '#cbd5e1'}`, borderRadius: '6px', padding: '6px 12px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                      <div style={{ width: '26px', height: '26px', background: '#0f172a', color: '#fbbf24', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                        <Award size={16} color="#fbbf24" />
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
-                        {renderStyledLabName(false, '#0f172a', Math.max(13, Math.min(18, labNameFontSize - 2)))}
-                        {showContactInfo && (
-                          <span style={{ fontSize: '8.5px', color: '#64748b' }}>{address} | {phone}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '8px', fontFamily: 'monospace', flexShrink: 0 }} dir="ltr">
-                      
-                      {enableQrCode && qrCodePosition === 'HEADER' && (
-                        <QrCode size={18} color="#0f172a" />
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'gold_frame') {
-                return (
-                  <div style={{ border: '2px solid #0f172a', borderTop: '5px solid #d97706', borderRadius: '8px', padding: '10px 14px', marginBottom: '10px', background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', color: '#ffffff', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
-                        <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'rgba(217, 119, 6, 0.2)', border: '1px solid #fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fbbf24', flexShrink: 0 }}>
-                          <Award size={22} color="#fbbf24" />
-                        </div>
-                        <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                            {renderStyledLabName(true, '#fbbf24')}
-                            
-                          </div>
-                          {showLabSubtitle && <div style={{ fontSize: '9px', color: '#e2e8f0' }}>{labSubtitle}</div>}
-                          {showContactInfo && <div style={{ fontSize: '8px', color: '#94a3b8' }}>Address: {address} | Tel: {phone}</div>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: 'left', flexShrink: 0 }} dir="ltr">
-                        {labLicense && labLicense !== 'MOH-IQ-2026-8842' ? (
-                          <div style={{ color: '#fbbf24', fontSize: '8.5px', fontWeight: 800 }}>
-                            <div style={{ fontSize: "7.5px", color: "#cbd5e1" }}>{labLicense}</div>
-                          </div>
-                        ) : null}
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ background: '#ffffff', padding: '2px', borderRadius: '4px' }}>
-                            <QrCode size={24} color="#0f172a" />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'smart_digital') {
-                return (
-                  <div style={{ background: '#0f172a', color: '#ffffff', borderBottom: `3px solid ${headerBgColor || primaryColor || '#38bdf8'}`, padding: '10px 14px', borderRadius: '8px', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        
-                        {renderStyledLabName(true, '#ffffff')}
-                        {showLabSubtitle && <p style={{ margin: '1px 0 0 0', fontSize: '9px', color: '#94a3b8' }}>{labSubtitle}</p>}
-                        {showContactInfo && <p style={{ margin: '1px 0 0 0', fontSize: '8px', color: '#64748b' }}>{address} | {phone}</p>}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }} dir="ltr">
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ background: '#ffffff', padding: '3px', borderRadius: '5px', textAlign: 'center' }}>
-                            <QrCode size={24} color="#0f172a" />
-                          </div>
-                        )}
-                        {showDoctorInfo && (
-                          <div style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', padding: '4px 8px', borderRadius: '6px', textAlign: 'left' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#ffffff' }}>{doctorName}</div>
-                            <div style={{ fontSize: '8px', color: '#94a3b8' }}>{doctorTitle}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'accredited_badge') {
-                return (
-                  <div style={{ borderRadius: '8px', overflow: 'hidden', marginBottom: '10px', border: '1px solid #cbd5e1', position: 'relative' }}>
-                    <div style={{ background: headerBgColor || primaryColor || '#0c4a6e', color: '#ffffff', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        {renderStyledLabName(true, '#ffffff')}
-                        {showLabSubtitle && <div style={{ fontSize: '9px', opacity: 0.9 }}>{labSubtitle}</div>}
-                        {showContactInfo && <div style={{ fontSize: '8px', opacity: 0.8 }}>{address} | {phone}</div>}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }} dir="ltr">
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ background: '#fff', padding: '2px', borderRadius: '4px' }}>
-                            <QrCode size={24} color="#0f172a" />
-                          </div>
-                        )}
-                        {showDoctorInfo && (
-                          <div style={{ background: 'rgba(255,255,255,0.18)', padding: '4px 8px', borderRadius: '6px', textAlign: 'left' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#ffffff' }}>{doctorName}</div>
-                            <div style={{ fontSize: '8px', opacity: 0.9 }}>{doctorTitle}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'bauhaus_grid') {
-                return (
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 0.8fr', background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ padding: '8px 12px', borderLeft: '1px solid #cbd5e1', textAlign: labNameAlignment.toLowerCase() as any }}>
-                      
-                      {renderStyledLabName(false, '#0f172a')}
-                      {showLabSubtitle && <div style={{ fontSize: '8.5px', color: '#475569' }}>{labSubtitle}</div>}
-                      {showContactInfo && <div style={{ fontSize: '8px', color: '#94a3b8' }}>{address} | {phone}</div>}
-                    </div>
-                    <div style={{ padding: '8px 10px', borderLeft: '1px solid #cbd5e1', background: '#f1f5f9', textAlign: 'left' }} dir="ltr">
-                      
-                      <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#0f172a' }}>{doctorName}</div>
-                      <div style={{ fontSize: '8px', color: '#64748b' }}>{doctorTitle}</div>
-                      {labLicense && labLicense !== 'MOH-IQ-2026-8842' ? <div style={{ fontSize: '7.5px', color: '#94a3b8' }}>{labLicense}</div> : null}
-                    </div>
-                    <div style={{ padding: '8px', background: '#e2e8f0', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
-                      {enableQrCode && qrCodePosition === 'HEADER' ? (
-                        <QrCode size={26} color="#0f172a" />
-                      ) : (
-                        <>
-                          
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'aurora_wave') {
-                return (
-                  <div style={{ position: 'relative', background: `linear-gradient(135deg, ${headerBgColor || '#0f172a'} 0%, #0369a1 50%, ${secondaryColor || '#0284c7'} 100%)`, color: '#ffffff', padding: '12px 14px 18px 14px', borderRadius: '10px', marginBottom: '10px', overflow: 'hidden' }}>
-                    <svg style={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: '22px', pointerEvents: 'none', opacity: 0.3 }} viewBox="0 0 1200 120" preserveAspectRatio="none">
-                      <path d="M0,25 C150,75 350,-20 500,35 C650,90 900,10 1200,40 L1200,120 L0,120 Z" fill="#ffffff" />
-                    </svg>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative', zIndex: 2 }}>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        
-                        {renderStyledLabName(true, '#ffffff')}
-                        {showLabSubtitle && <div style={{ fontSize: '9px', color: '#e0f2fe' }}>{labSubtitle}</div>}
-                        {showContactInfo && <div style={{ fontSize: '8px', color: '#bae6fd' }}>{address} | {phone}</div>}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }} dir="ltr">
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ background: '#ffffff', padding: '3px', borderRadius: '5px' }}>
-                            <QrCode size={24} color="#0f172a" />
-                          </div>
-                        )}
-                        {showDoctorInfo && (
-                          <div style={{ background: 'rgba(255,255,255,0.18)', border: '1px solid rgba(255,255,255,0.3)', padding: '5px 9px', borderRadius: '6px', textAlign: 'left' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#ffffff' }}>{doctorName}</div>
-                            <div style={{ fontSize: '8px', color: '#e0f2fe' }}>{doctorTitle}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'executive_dark') {
-                return (
-                  <div style={{ background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', color: '#f8fafc', borderBottom: '3.5px solid #b45309', padding: '10px 14px', borderRadius: '6px', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        {renderStyledLabName(true, '#fbbf24')}
-                        {showLabSubtitle && <div style={{ fontSize: '9px', color: '#cbd5e1', fontWeight: 600 }}>{labSubtitle}</div>}
-                        {showContactInfo && <div style={{ fontSize: '8px', color: '#94a3b8' }}>Address: {address} | Tel: {phone}</div>}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }} dir="ltr">
-                        {enableQrCode && qrCodePosition === 'HEADER' && (
-                          <div style={{ background: '#ffffff', padding: '3px', borderRadius: '5px' }}>
-                            <QrCode size={24} color="#b45309" />
-                          </div>
-                        )}
-                        {showDoctorInfo && (
-                          <div style={{ background: 'rgba(180, 83, 9, 0.22)', border: '1px solid #b45309', padding: '5px 9px', borderRadius: '6px', textAlign: 'left' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#fbbf24' }}>{doctorName}</div>
-                            <div style={{ fontSize: '8px', color: '#cbd5e1' }}>{doctorTitle}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'vertical_accent') {
-                return (
-                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden', marginBottom: '10px', display: 'flex', background: '#ffffff', position: 'relative' }}>
-                    <div style={{ width: '12px', background: `linear-gradient(180deg, ${headerBgColor || primaryColor || '#7c3aed'} 0%, ${secondaryColor || '#4f46e5'} 100%)` }} />
-                    <div style={{ flex: 1, padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        
-                        {renderStyledLabName(false, '#0f172a')}
-                        {showLabSubtitle && <div style={{ fontSize: '8.5px', color: '#64748b' }}>{labSubtitle}</div>}
-                        {showContactInfo && <div style={{ fontSize: '8px', color: '#94a3b8' }}>{address} | {phone}</div>}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }} dir="ltr">
-                        {enableQrCode && qrCodePosition === 'HEADER' && <QrCode size={24} color="#0f172a" />}
-                        {showDoctorInfo && (
-                          <div style={{ borderRight: '2px solid #ede9fe', paddingRight: '8px', textAlign: 'left' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 800, color: '#0f172a' }}>{doctorName}</div>
-                            <div style={{ fontSize: '8px', color: '#64748b' }}>{doctorTitle}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (activeHeader === 'glass_capsule') {
-                const capPrimary = headerBgColor || primaryColor || '#0284c7';
-                const capSecondary = secondaryColor || '#0d9488';
-                return (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'stretch', gap: '8px', marginBottom: '10px', position: 'relative' }}>
-                    <div style={{ flex: 1.5, background: `linear-gradient(135deg, ${capPrimary}14 0%, ${capSecondary}0d 100%)`, border: `1.5px solid ${capPrimary}45`, borderRight: `5px solid ${capPrimary}`, borderRadius: '12px', padding: '8px 12px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ width: '34px', height: '34px', borderRadius: '10px', background: capPrimary, color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                        <Microscope size={18} color="#ffffff" />
-                      </div>
-                      <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                        {renderStyledLabName(false, capPrimary)}
-                        {showLabSubtitle && <div style={{ fontSize: '8.5px', fontWeight: 700, color: '#334155' }}>{labSubtitle}</div>}
-                        {showContactInfo && <div style={{ fontSize: '8px', color: '#64748b' }}>{address} | {phone}</div>}
-                      </div>
-                    </div>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '12px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }} dir="ltr">
-                      {showDoctorInfo ? (
-                        <div style={{ textAlign: 'left' }}>
-                          
-                          <div style={{ fontSize: '9.5px', fontWeight: 900, color: '#0f172a' }}>{doctorName}</div>
-                          <div style={{ fontSize: '8px', color: '#475569' }}>{doctorTitle}</div>
-                        </div>
-                      ) : <div />}
-                      {enableQrCode && qrCodePosition === 'HEADER' && (
-                        <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '2px', flexShrink: 0 }}>
-                          <QrCode size={22} color="#0f172a" />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              // Default Classic Header ('default')
-              return (
-                <div style={{ borderBottom: `2px solid ${borderColor}`, paddingBottom: '6px', marginBottom: '10px', position: 'relative' }}>
-                  {hasCustomPreviewLogo && previewAlign === 'center' && (
-                    <div style={{ textAlign: 'center', marginBottom: '8px' }}>{renderCustomPreviewLogo()}</div>
-                  )}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    {hasCustomPreviewLogo && previewAlign === 'left' && (
-                      <div style={{ marginRight: '12px', flexShrink: 0 }}>{renderCustomPreviewLogo()}</div>
-                    )}
-                    <div style={{ textAlign: labNameAlignment.toLowerCase() as any, flex: 1 }}>
-                      {renderStyledLabName(false, labNameColor || headerBgColor)}
-                      {showLabSubtitle && <p style={{ fontSize: '9.5px', color: '#64748b', fontWeight: 600, margin: 0 }}>{labSubtitle}</p>}
-                      {showContactInfo && <p style={{ fontSize: '8.5px', color: '#475569', margin: '2px 0 0 0' }}>العنوان: {address} | هاتف: {phone}</p>}
-                    </div>
-
-                    <div style={{ textAlign: 'right', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      {enableQrCode && qrCodePosition === 'HEADER' && (
-                        <div style={{ width: '34px', height: '34px', border: '1px solid #cbd5e1', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <QrCode size={24} color={headerBgColor} />
-                        </div>
-                      )}
-                      {showDoctorInfo && (
-                        <div style={{ textAlign: 'right' }}>
-                          <h4 style={{ fontSize: '10.5px', fontWeight: 800, color: textColor, margin: 0 }}>{doctorName}</h4>
-                          <p style={{ fontSize: '8.5px', color: '#64748b', margin: 0 }}>{doctorTitle}</p>
-                          {labLicense && labLicense !== 'MOH-IQ-2026-8842' && <p style={{ fontSize: '8px', color: headerBgColor, margin: 0 }}>{labLicense}</p>}
-                        </div>
-                      )}
-                    </div>
-                    {hasCustomPreviewLogo && previewAlign === 'right' && (
-                      <div style={{ marginLeft: '12px', flexShrink: 0 }}>{renderCustomPreviewLogo()}</div>
-                    )}
-                  </div>
-                </div>
-              );
-            })() : null}
-
-            {/* Patient Meta Demographics Box (Rendered across all 4 layouts) */}
-            {showPatientBox && (() => {
-              if (patientLayout === 'cards') {
-                return (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1.2fr 1.2fr', gap: '6px', marginBottom: '10px', fontSize: `${patientInfoFontSize}px` }} dir="ltr">
-                    <div style={{ background: '#f8fafc', border: `1px solid ${borderColor}`, borderRadius: '6px', padding: '5px 8px' }}>
-                      <div style={{ color: '#64748b', fontSize: `${Math.max(8, patientInfoFontSize - 1)}px`, fontWeight: 600 }}>Patient Name:</div>
-                      <div style={{ fontWeight: 800, color: '#0f172a', fontSize: `${patientNameFontSize}px` }}>Hayder Al-Khafaji</div>
-                      <div style={{ color: '#475569', fontSize: `${patientInfoFontSize}px`, marginTop: '1px' }}>Age / Sex: <strong>48y / Male</strong></div>
-                    </div>
-                    <div style={{ background: '#f8fafc', border: `1px solid ${borderColor}`, borderRadius: '6px', padding: '5px 8px' }}>
-                      <div style={{ color: '#64748b', fontSize: `${Math.max(8, patientInfoFontSize - 1)}px`, fontWeight: 600 }}>Referred By:</div>
-                      <div style={{ fontWeight: 700, color: '#0f172a', fontSize: `${patientInfoFontSize}px` }}>Direct Consultation</div>
-                      <div style={{ color: '#64748b', fontSize: `${patientInfoFontSize}px`, marginTop: '1px' }}>Date: <span style={{ color: '#334155' }}>2026-09-30</span></div>
-                    </div>
-                    <div style={{ background: '#f8fafc', border: `1px solid ${borderColor}`, borderRadius: '6px', padding: '5px 8px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ color: '#64748b', fontSize: `${Math.max(8, patientInfoFontSize - 1)}px`, fontWeight: 600 }}>Sample ID:</span>
-                        <strong style={{ color: headerBgColor, fontSize: `${patientInfoFontSize}px`, fontFamily: 'monospace' }}>#1001</strong>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px' }}>
-                        <span style={{ color: '#64748b', fontSize: '8.5px' }}>Status:</span>
-                        <span style={{ color: '#16a34a', fontWeight: 800, fontSize: '9px' }}>Verified (Final)</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-              if (patientLayout === 'compact') {
-                return (
-                  <div style={{ background: '#f8fafc', border: `1px solid ${borderColor}`, borderRadius: '6px', padding: '4px 8px', marginBottom: '10px', fontSize: `${patientInfoFontSize}px` }} dir="ltr">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px dashed ${borderColor}`, paddingBottom: '2px' }}>
-                      <div><span style={{ color: '#64748b' }}>Patient Name: </span><strong style={{ color: '#0f172a', fontSize: `${patientNameFontSize}px` }}>Hayder Al-Khafaji</strong> (48y / Male)</div>
-                      <div><span style={{ color: '#64748b' }}>Sample ID: </span><strong style={{ color: headerBgColor, fontFamily: 'monospace' }}>#1001</strong></div>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px', fontSize: `${patientInfoFontSize}px` }}>
-                      <div><span style={{ color: '#64748b' }}>Referred By: </span><strong style={{ color: '#334155' }}>Direct Consultation</strong></div>
-                      <div><span style={{ color: '#64748b' }}>Date: </span>2026-09-30 | <strong style={{ color: '#16a34a' }}>Verified (Final)</strong></div>
-                    </div>
-                  </div>
-                );
-              }
-              if (patientLayout === 'classic_box') {
-                return (
-                  <div style={{ background: '#ffffff', border: `1.5px solid ${borderColor || '#0f172a'}`, borderRadius: '4px', padding: '6px 10px', marginBottom: '10px', fontSize: `${patientInfoFontSize}px` }} dir="ltr">
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr', gap: '6px', borderBottom: `1px solid ${borderColor}`, paddingBottom: '3px' }}>
-                      <div><span style={{ color: '#64748b' }}>Patient Name: </span><strong style={{ color: '#0f172a', fontSize: `${patientNameFontSize}px` }}>Hayder Al-Khafaji</strong></div>
-                      <div><span style={{ color: '#64748b' }}>Age / Sex: </span><strong style={{ color: '#0f172a' }}>48y / Male</strong></div>
-                      <div><span style={{ color: '#64748b' }}>Sample ID: </span><strong style={{ color: headerBgColor, fontFamily: 'monospace' }}>#1001</strong></div>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr', gap: '6px', marginTop: '3px', fontSize: `${patientInfoFontSize}px`, color: '#475569' }}>
-                      <div><span style={{ color: '#64748b' }}>Referred By: </span><strong>Direct Consultation</strong></div>
-                      <div><span style={{ color: '#64748b' }}>Date: </span><span>2026-09-30</span></div>
-                      <div><span style={{ color: '#64748b' }}>Status: </span><strong style={{ color: '#16a34a' }}>Verified (Final)</strong></div>
-                    </div>
-                  </div>
-                );
-              }
-              // Default: 'grid' (3-Row Comprehensive Grid)
-              return (
-                <div style={{ border: `1px solid ${borderColor}`, borderRadius: '6px', overflow: 'hidden', marginBottom: '10px', fontSize: `${patientInfoFontSize}px`, background: '#f8fafc' }} dir="ltr">
-                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                    <tbody>
-                      <tr style={{ borderBottom: `1px solid ${borderColor}` }}>
-                        <td style={{ padding: '3px 6px', width: '22%', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Patient Name:</td>
-                        <td style={{ padding: '3px 6px', width: '28%', fontWeight: 800, color: '#0f172a', fontSize: `${patientNameFontSize}px` }}>Hayder Al-Khafaji</td>
-                        <td style={{ padding: '3px 6px', width: '22%', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Sample ID:</td>
-                        <td style={{ padding: '3px 6px', width: '28%', fontWeight: 800, color: headerBgColor, fontFamily: 'monospace' }}>#1001</td>
-                      </tr>
-                      <tr style={{ borderBottom: `1px solid ${borderColor}` }}>
-                        <td style={{ padding: '3px 6px', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Age / Sex:</td>
-                        <td style={{ padding: '3px 6px', fontWeight: 700, color: '#1e293b' }}>48y / Male</td>
-                        <td style={{ padding: '3px 6px', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Referred By:</td>
-                        <td style={{ padding: '3px 6px', fontWeight: 700, color: '#1e293b' }}>Direct Consultation</td>
-                      </tr>
-                      <tr>
-                        <td style={{ padding: '3px 6px', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Collection Date:</td>
-                        <td style={{ padding: '3px 6px', color: '#334155', fontFamily: 'monospace' }}>2026-09-30</td>
-                        <td style={{ padding: '3px 6px', background: '#f1f5f9', color: '#475569', fontWeight: 600 }}>Report Status:</td>
-                        <td style={{ padding: '3px 6px', fontWeight: 800, color: '#16a34a' }}>
-                          <span style={{ background: '#dcfce7', color: '#15803d', padding: '1px 5px', borderRadius: '3px', fontSize: '8.5px' }}>Verified (Final)</span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              );
-            })()}
-
-            {/* Dynamic Results Table Simulation */}
-            {previewSimulationMode === 'blank' ? (
-              <div
-                style={{
-                  marginBottom: '10px',
-                  border: '1.5px dashed #cbd5e1',
-                  borderRadius: '8px',
-                  background: '#ffffff',
-                  minHeight: '260px',
-                  padding: '36px 20px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '10px',
-                  textAlign: 'center',
-                }}
-              >
-                <div style={{ width: '48px', height: '48px', borderRadius: '50%', background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <FileText size={24} color="#64748b" />
-                </div>
-                <div>
-                  <h4 style={{ margin: '0 0 4px 0', fontSize: '13px', fontWeight: 800, color: '#334155' }}>
-                    📄 فورمة طباعة فارغة رسمية (بدون خطوط - Unlined Blank Canvas)
-                  </h4>
-                  <p style={{ margin: 0, fontSize: '10.5px', color: '#64748b', maxWidth: '380px', lineHeight: 1.5 }}>
-                    مساحة مفرغة بالكامل ونقية 100% خالية من أي جداول أو تسطير أفقي، مخصصة لكتابة التقارير الحرة أو إرفاق فحوصات خارجية معتمدة بترويسة المختبر.
-                  </p>
-                </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            {/* Zoom Controls */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--bg-input-deep)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+              {([
+                { id: 'fit', label: 'ملاءمة' },
+                { id: 0.75, label: '75%' },
+                { id: 1, label: '100%' },
+              ] as const).map((z) => (
                 <button
+                  key={String(z.id)}
                   type="button"
-                  onClick={() =>
-                    printUrlDirectly(
-                      `/api/templates/blank/print?mode=blank&template=${HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate}&headerStyle=${headerStyle}`
-                    )
-                  }
-                  className="btn-primary"
+                  onClick={() => setPreviewZoom(z.id)}
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 14px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    borderRadius: '6px',
-                    marginTop: '4px',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
                     border: 'none',
+                    fontSize: '10px',
+                    fontWeight: previewZoom === z.id ? 800 : 500,
+                    background: previewZoom === z.id ? 'rgba(14,165,233,0.2)' : 'transparent',
+                    color: previewZoom === z.id ? 'var(--accent-cyan)' : 'var(--text-muted)',
                     cursor: 'pointer',
                   }}
                 >
-                  <Printer size={13} />
-                  <span>طباعة الفورمة الفارغة الآن (A4 بدون خطوط)</span>
+                  {z.label}
                 </button>
-              </div>
-            ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '10px' }}>
-                <thead>
-                  <tr style={{ background: headerBgColor, color: headerTextColor }}>
-                    {visibleCols.map((col) => (
-                      <th
-                        key={col.id}
-                        style={{
-                          padding: tableStyle === 'compact' || tableRowSpacing === 'COMPACT' ? '3px 6px' : tableRowSpacing === 'RELAXED' ? '8px 10px' : '5px 8px',
-                          textAlign: col.align as any,
-                          fontSize: `${testNameFontSize}px`,
-                          border: tableStyle === 'grid' ? `1px solid ${borderColor}` : undefined,
-                        }}
-                      >
-                        {col.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {groupByCategory ? (
-                    sampleGroups.map((grp, gIdx) => (
-                      <React.Fragment key={gIdx}>
-                        <tr style={{ background: 'rgba(0,0,0,0.035)' }}>
-                          <td
-                            colSpan={visibleCols.length}
-                            style={{
-                              padding: '4px 8px',
-                              fontWeight: 800,
-                              fontSize: `${testNameFontSize}px`,
-                              color: headerBgColor,
-                              borderBottom: `1.5px solid ${borderColor}`,
-                              border: tableStyle === 'grid' ? `1px solid ${borderColor}` : undefined,
-                            }}
-                          >
-                            📂 {grp.category}
-                          </td>
-                        </tr>
-                        {grp.tests.map((t, tIdx) => {
-                          const isZebraRow = (tableStyle === 'zebra' || tableZebraStriping) && tIdx % 2 === 1;
-                          const cellPad = tableStyle === 'compact' || tableRowSpacing === 'COMPACT' ? '3px 6px' : tableRowSpacing === 'RELAXED' ? '7px 10px' : '4px 8px';
-                          const cellBorder = tableStyle === 'grid' ? `1px solid ${borderColor}` : undefined;
-                          return (
-                            <tr
-                              key={tIdx}
-                              style={{
-                                borderBottom: tableRowBorders ? `1px solid ${borderColor}` : 'none',
-                                backgroundColor: isZebraRow ? '#edf2f7' : 'transparent',
-                              }}
-                            >
-                              {visibleCols.map((col) => {
-                                if (col.id === 'testName') {
-                                  return (
-                                    <td
-                                      key={col.id}
-                                      style={{
-                                        padding: cellPad,
-                                        fontWeight: testNameFontWeight === 'bold' ? 800 : 500,
-                                        fontSize: `${testNameFontSize}px`,
-                                        color: textColor,
-                                        textAlign: col.align as any,
-                                        border: cellBorder,
-                                      }}
-                                    >
-                                      {t.testName}
-                                    </td>
-                                  );
-                                }
-                                if (col.id === 'result') {
-                                  return (
-                                    <td
-                                      key={col.id}
-                                      style={{
-                                        padding: cellPad,
-                                        fontWeight: resultValueFontWeight === 'bold' ? 800 : 500,
-                                        fontSize: `${resultValueFontSize}px`,
-                                        color: textColor,
-                                        textAlign: col.align as any,
-                                        border: cellBorder,
-                                      }}
-                                    >
-                                      {t.result}
-                                    </td>
-                                  );
-                                }
-                                if (col.id === 'unit') {
-                                  return (
-                                    <td
-                                      key={col.id}
-                                      style={{
-                                        padding: cellPad,
-                                        fontSize: `${unitFontSize}px`,
-                                        color: textColor,
-                                        opacity: 0.85,
-                                        textAlign: col.align as any,
-                                        border: cellBorder,
-                                      }}
-                                    >
-                                      {t.unit}
-                                    </td>
-                                  );
-                                }
-                                if (col.id === 'refRange') {
-                                  return (
-                                    <td
-                                      key={col.id}
-                                      style={{
-                                        padding: cellPad,
-                                        fontSize: `${refRangeFontSize}px`,
-                                        color: textColor,
-                                        opacity: 0.85,
-                                        textAlign: col.align as any,
-                                        border: cellBorder,
-                                      }}
-                                    >
-                                      {t.refRange}
-                                    </td>
-                                  );
-                                }
-                                if (col.id === 'notes') {
-                                  return (
-                                    <td
-                                      key={col.id}
-                                      style={{
-                                        padding: cellPad,
-                                        fontSize: `${unitFontSize}px`,
-                                        color: textColor,
-                                        opacity: 0.85,
-                                        textAlign: col.align as any,
-                                        border: cellBorder,
-                                      }}
-                                    >
-                                      {t.notes}
-                                    </td>
-                                  );
-                                }
-                                return null;
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    ))
-                  ) : (
-                    sampleGroups.flatMap((g) => g.tests).map((t, idx) => {
-                      const isZebraRow = (tableStyle === 'zebra' || tableZebraStriping) && idx % 2 === 1;
-                      const cellPad = tableStyle === 'compact' || tableRowSpacing === 'COMPACT' ? '3px 6px' : tableRowSpacing === 'RELAXED' ? '7px 10px' : '4px 8px';
-                      const cellBorder = tableStyle === 'grid' ? `1px solid ${borderColor}` : undefined;
-                      return (
-                        <tr
-                          key={idx}
-                          style={{
-                            borderBottom: tableRowBorders ? `1px solid ${borderColor}` : 'none',
-                            backgroundColor: isZebraRow ? '#edf2f7' : 'transparent',
-                          }}
-                        >
-                          {visibleCols.map((col) => {
-                            if (col.id === 'testName') {
-                              return (
-                                <td
-                                  key={col.id}
-                                  style={{
-                                    padding: cellPad,
-                                    fontWeight: testNameFontWeight === 'bold' ? 800 : 500,
-                                    fontSize: `${testNameFontSize}px`,
-                                    color: textColor,
-                                    textAlign: col.align as any,
-                                    border: cellBorder,
-                                  }}
-                                >
-                                  {t.testName}
-                                </td>
-                              );
-                            }
-                            if (col.id === 'result') {
-                              return (
-                                <td
-                                  key={col.id}
-                                  style={{
-                                    padding: cellPad,
-                                    fontWeight: resultValueFontWeight === 'bold' ? 800 : 500,
-                                    fontSize: `${resultValueFontSize}px`,
-                                    color: textColor,
-                                    textAlign: col.align as any,
-                                    border: cellBorder,
-                                  }}
-                                >
-                                  {t.result}
-                                </td>
-                              );
-                            }
-                            if (col.id === 'unit') {
-                              return (
-                                <td
-                                  key={col.id}
-                                  style={{
-                                    padding: cellPad,
-                                    fontSize: `${unitFontSize}px`,
-                                    color: textColor,
-                                    opacity: 0.85,
-                                    textAlign: col.align as any,
-                                    border: cellBorder,
-                                  }}
-                                >
-                                  {t.unit}
-                                </td>
-                              );
-                            }
-                            if (col.id === 'refRange') {
-                              return (
-                                <td
-                                  key={col.id}
-                                  style={{
-                                    padding: cellPad,
-                                    fontSize: `${refRangeFontSize}px`,
-                                    color: textColor,
-                                    opacity: 0.85,
-                                    textAlign: col.align as any,
-                                    border: cellBorder,
-                                  }}
-                                >
-                                  {t.refRange}
-                                </td>
-                              );
-                            }
-                            if (col.id === 'notes') {
-                              return (
-                                <td
-                                  key={col.id}
-                                  style={{
-                                    padding: cellPad,
-                                    fontSize: `${unitFontSize}px`,
-                                    color: textColor,
-                                    opacity: 0.85,
-                                    textAlign: col.align as any,
-                                    border: cellBorder,
-                                  }}
-                                >
-                                  {t.notes}
-                                </td>
-                              );
-                            }
-                            return null;
-                          })}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            )}
-          </div>
-
-          {/* Footer Area */}
-          {showFooter && (
-            <div style={{ position: 'relative', zIndex: 1, borderTop: `1px dashed ${borderColor}`, paddingTop: '6px', fontSize: '8.5px', color: '#64748b' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ textAlign: 'left' }}>
-                  <p style={{ margin: 0 }}>{reportFooter}</p>
-                  {accreditationBadge && (
-                    <span style={{ fontWeight: 800, color: headerBgColor, display: 'inline-block', marginTop: '2px' }}>
-                      🛡️ {accreditationBadge}
-                    </span>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {enableQrCode && qrCodePosition === 'FOOTER' && (
-                    <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <span style={{ fontSize: '8px' }}>Verify:</span>
-                      <QrCode size={22} color={headerBgColor} />
-                    </div>
-                  )}
-                  {showFooterSignature && (
-                    <div style={{ textAlign: 'right', fontWeight: 800, color: textColor, fontSize: '8.5px' }}>
-                      <div>Approved by Lab Director</div>
-                      <div style={{ fontSize: '7.5px', color: '#94a3b8' }}>Verified Electronically</div>
-                    </div>
-                  )}
-                </div>
-              </div>
+              ))}
             </div>
-          )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const tpl = HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate;
+                if (previewSimulationMode === 'blank') {
+                  void openLivePrintPreview(
+                    `/api/templates/blank/print?mode=blank&template=${tpl}&headerStyle=${headerStyle}&paperSize=${paperSize}&_t=${Date.now()}`
+                  );
+                } else if (previewSimulationMode === 'unlined') {
+                  void openLivePrintPreview(
+                    `/api/templates/blank/print?mode=blank&unlined=1&template=${tpl}&headerStyle=${headerStyle}&paperSize=${paperSize}&_t=${Date.now()}`
+                  );
+                } else {
+                  void openSampleTestPrint();
+                }
+              }}
+              className="btn-secondary"
+              style={{ padding: '4px 8px', fontSize: '10.5px', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
+              title={
+                previewSimulationMode === 'unlined'
+                  ? 'طباعة الفورمة الفارغة بدون خطوط'
+                  : previewSimulationMode === 'blank'
+                    ? 'طباعة الفورمة الفارغة المسطرة'
+                    : 'فتح واجهة الطباعة الفعلية للمعاينة والطباعة'
+              }
+            >
+              <Printer size={12} />
+              <span>
+                {previewSimulationMode === 'unlined'
+                  ? 'طباعة بدون خطوط'
+                  : previewSimulationMode === 'blank'
+                    ? 'طباعة فورمة مسطرة'
+                    : 'تجربة الطباعة'}
+              </span>
+            </button>
+          </div>
         </div>
+
+        {/* 1:1 WYSIWYG Scaled Server-Rendered HTML Preview Container */}
+        {(() => {
+          const isA5 = paperSize === 'A5';
+          const pageWidthPx = isA5 ? 560 : 794;
+          const pageHeightPx = isA5 ? 794 : 1123;
+          const totalUnscaledHeight = Math.max(1, livePreviewPageCount) * pageHeightPx + Math.max(0, livePreviewPageCount - 1) * 16 + 24;
+          const availableWidth = Math.max(300, (previewContainerWidth || 520) - 16);
+          const scale = previewZoom === 'fit' ? Math.min(1, availableWidth / pageWidthPx) : Number(previewZoom);
+          const scaledWidth = Math.round(pageWidthPx * scale);
+          const scaledHeight = Math.round(totalUnscaledHeight * scale);
+
+          return (
+            <div
+              ref={previewContainerRef}
+              style={{
+                width: '100%',
+                borderRadius: '10px',
+                background: 'rgba(15, 23, 42, 0.35)',
+                border: '1px solid var(--border-color)',
+                padding: '10px 8px',
+                overflowX: previewZoom === 1 ? 'auto' : 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                minHeight: '460px',
+                position: 'relative',
+              }}
+            >
+              {livePreviewHtml ? (
+                <div
+                  style={{
+                    width: `${scaledWidth}px`,
+                    height: `${scaledHeight}px`,
+                    position: 'relative',
+                    direction: 'ltr',
+                    flexShrink: 0,
+                  }}
+                >
+                  <iframe
+                    title="معاينة التقرير الحقيقية المطابقة للطباعة"
+                    srcDoc={livePreviewHtml}
+                    sandbox="allow-same-origin"
+                    scrolling="no"
+                    style={{
+                      width: `${pageWidthPx}px`,
+                      height: `${totalUnscaledHeight}px`,
+                      border: 'none',
+                      background: 'transparent',
+                      transform: `scale(${scale})`,
+                      transformOrigin: 'top left',
+                      display: 'block',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </div>
+              ) : livePreviewError && !livePreviewLoading ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minHeight: '420px',
+                    gap: '12px',
+                    padding: '24px',
+                    textAlign: 'center',
+                    color: '#dc2626',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>{livePreviewError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewRetryTick((t) => t + 1)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 16px',
+                      borderRadius: '8px',
+                      border: '1px solid rgba(220, 38, 38, 0.35)',
+                      background: 'rgba(220, 38, 38, 0.08)',
+                      color: '#dc2626',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <RefreshCw size={14} />
+                    <span>إعادة توليد المعاينة</span>
+                  </button>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minHeight: '420px',
+                    gap: '10px',
+                    color: 'var(--text-muted)',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <RefreshCw size={22} color="var(--accent-cyan)" style={{ animation: 'spin 1s linear infinite' }} />
+                  <span>جاري توليد المعاينة المطابقة للطباعة...</span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
+
+      <PrintPreviewModal
+        previewUrl={previewModalUrl}
+        onClose={() => setPreviewModalUrl(null)}
+        onChangeUrl={setPreviewModalUrl}
+        defaultPaperSize={paperSize}
+      />
     </div>
   );
 }

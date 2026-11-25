@@ -1,6 +1,5 @@
 'use client';
 
-export const dynamic = 'force-dynamic';
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { usePathname } from 'next/navigation';
@@ -21,8 +20,11 @@ import {
   ArrowDownRight,
   Check,
   Printer,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
+import PrintPreviewModal from '../../components/common/PrintPreviewModal';
 
 function UnifiedFinancialsView({
   initialRightTab = 'DEBTS',
@@ -39,13 +41,37 @@ function UnifiedFinancialsView({
   const [rightTab, setRightTab] = useState<'DEBTS' | 'DOCTORS'>(initialRightTab);
   const [leftFilter, setLeftFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>(initialLeftFilter);
 
-  const [samples, setSamples] = useState<any[]>([]);
-  const [expenses, setExpenses] = useState<any[]>([]);
+  const [summaryData, setSummaryData] = useState<{
+    income: number;
+    expense: number;
+    net: number;
+    totalDebt: number;
+    totalDiscounts: number;
+  }>({
+    income: 0,
+    expense: 0,
+    net: 0,
+    totalDebt: 0,
+    totalDiscounts: 0,
+  });
+  const [ledgerRows, setLedgerRows] = useState<any[]>([]);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
+
+  const [unpaidList, setUnpaidList] = useState<any[]>([]);
+  const [debtPage, setDebtPage] = useState(1);
+  const [unpaidTotal, setUnpaidTotal] = useState(0);
+  const [unpaidTotalPages, setUnpaidTotalPages] = useState(1);
+
   const [doctors, setDoctors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [rightSearch, setRightSearch] = useState('');
+  const [debouncedRightSearch, setDebouncedRightSearch] = useState('');
   const [leftSearch, setLeftSearch] = useState('');
+  const [debouncedLeftSearch, setDebouncedLeftSearch] = useState('');
 
   // Expense Modal
   const [showExpenseModal, setShowExpenseModal] = useState(false);
@@ -67,142 +93,185 @@ function UnifiedFinancialsView({
   const [payAmountInput, setPayAmountInput] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  // Social Security Receipt Preview Modal
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+
+  const handleOpenReceipt = (sampleId: string) => {
+    const paperSize = labProfile?.paperSize || 'A5';
+    setPreviewReceiptUrl(`/api/samples/${sampleId}/receipt?force=true&paperSize=${paperSize}&_t=${Date.now()}`);
+  };
+
+  useEffect(() => {
+    const trimmed = leftSearch.trim();
+    if (trimmed === debouncedLeftSearch) return;
+    const timer = setTimeout(() => {
+      setDebouncedLeftSearch(trimmed);
+      setLedgerPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [leftSearch, debouncedLeftSearch]);
+
+  useEffect(() => {
+    const trimmed = rightSearch.trim();
+    if (trimmed === debouncedRightSearch) return;
+    const timer = setTimeout(() => {
+      setDebouncedRightSearch(trimmed);
+      setDebtPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [rightSearch, debouncedRightSearch]);
+
+  const loadAll = useCallback(async (silent?: unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) {
+      setLoading(true);
+      setLoadError(null);
+    }
     try {
-      const [samplesRes, expensesRes, doctorsRes] = await Promise.all([
-        apiRequest('/samples').catch(() => []),
-        apiRequest('/expenses').catch(() => []),
-        apiRequest('/doctors').catch(() => []),
+      const ledgerParams = new URLSearchParams({
+        timeframe,
+        type: leftFilter,
+        page: String(ledgerPage),
+        limit: '50',
+      });
+      if (debouncedLeftSearch) {
+        ledgerParams.set('query', debouncedLeftSearch);
+      }
+
+      const debtParams = new URLSearchParams({
+        unpaidOnly: 'true',
+        page: String(debtPage),
+        limit: '50',
+      });
+      if (debouncedRightSearch) {
+        debtParams.set('query', debouncedRightSearch);
+      }
+
+      const [sumOutcome, ledgerOutcome, debtOutcome, doctorsOutcome] = await Promise.allSettled([
+        apiRequest(`/financials/summary?timeframe=${encodeURIComponent(timeframe)}`),
+        apiRequest(`/financials/ledger?${ledgerParams.toString()}`),
+        apiRequest(`/samples?${debtParams.toString()}`),
+        apiRequest('/doctors'),
       ]);
-      setSamples(Array.isArray(samplesRes) ? samplesRes : []);
-      setExpenses(Array.isArray(expensesRes) ? expensesRes : []);
+
+      const failures = [sumOutcome, ledgerOutcome, debtOutcome, doctorsOutcome].filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected'
+      );
+
+      if (failures.length > 0) {
+        const firstMsg = failures[0].reason?.message || 'تعذر الاتصال بخادم الحسابات والمالية';
+        setLoadError(firstMsg);
+        if (!isSilent && failures.length >= 3) {
+          toast.error(firstMsg);
+        }
+      } else {
+        setLoadError(null);
+      }
+
+      const sumRes = sumOutcome.status === 'fulfilled' ? sumOutcome.value : null;
+      const ledgerRes = ledgerOutcome.status === 'fulfilled' ? ledgerOutcome.value : null;
+      const debtRes = debtOutcome.status === 'fulfilled' ? debtOutcome.value : null;
+      const doctorsRes = doctorsOutcome.status === 'fulfilled' ? doctorsOutcome.value : [];
+
+      if (sumRes) {
+        setSummaryData({
+          income: Number(sumRes.income ?? sumRes.totalPaid ?? 0),
+          expense: Number(sumRes.expense ?? sumRes.totalExpenses ?? 0),
+          net: Number(sumRes.net ?? Number(sumRes.income || 0) - Number(sumRes.expense || 0)),
+          totalDebt: Number(sumRes.totalDebt ?? 0),
+          totalDiscounts: Number(sumRes.totalDiscounts ?? 0),
+        });
+      }
+
+      const rawItems = Array.isArray(ledgerRes?.items)
+        ? ledgerRes.items
+        : Array.isArray(ledgerRes?.transactions)
+          ? ledgerRes.transactions
+          : Array.isArray(ledgerRes)
+            ? ledgerRes
+            : [];
+      const mappedLedger = rawItems.map((item: any) => {
+        const isSample = item.source === 'SAMPLE';
+        const rawId = isSample
+          ? String(item.sampleId || String(item.id || '').replace(/^smp-/, ''))
+          : String(item.id || '');
+        const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
+        return {
+          id: String(item.id),
+          rawId,
+          source: String(item.source || ''),
+          sampleId: item.sampleId ?? null,
+          type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+          title: isSample
+            ? item.patientName || 'مراجع مختبر'
+            : item.description || item.category || 'حركة مالية',
+          subtitle: isSample
+            ? item.description || `عينة ${sampleNum}`
+            : item.patientName
+              ? `${item.category || 'عام'} • ${item.patientName}`
+              : item.category || 'مصاريف عامة',
+          category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
+          amount: Number(item.amount || 0),
+          date: item.createdAt || new Date().toISOString(),
+        };
+      });
+      setLedgerRows(mappedLedger);
+      setLedgerTotal(typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length);
+      setLedgerTotalPages(typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1);
+
+      const rawDebts = Array.isArray(debtRes?.samples)
+        ? debtRes.samples
+        : Array.isArray(debtRes)
+          ? debtRes
+          : [];
+      const mappedDebts = rawDebts
+        .map((s: any) => {
+          const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? Math.max(0, (s.priceTotal || 0) - (s.discount || 0)));
+          const paidAmt = Number(s.paidAmount ?? finalAmt);
+          const rem = Math.max(0, Number(s.remainingAmount ?? finalAmt - paidAmt));
+          return { ...s, remainingCalc: rem, finalCalc: finalAmt, paidCalc: paidAmt };
+        })
+        .filter((s: any) => s.remainingCalc > 0);
+      setUnpaidList(mappedDebts);
+      setUnpaidTotal(typeof debtRes?.total === 'number' ? debtRes.total : mappedDebts.length);
+      setUnpaidTotalPages(typeof debtRes?.totalPages === 'number' ? Math.max(1, debtRes.totalPages) : 1);
+
       setDoctors(Array.isArray(doctorsRes) ? doctorsRes : []);
     } catch (err: any) {
-      toast.error(err.message || 'تعذر تحميل البيانات المالية');
+      if (!isSilent) {
+        toast.error(err.message || 'تعذر تحميل البيانات المالية');
+      }
     } finally {
-      setLoading(false);
+      if (!isSilent) setLoading(false);
     }
-  }, [toast]);
+  }, [timeframe, leftFilter, ledgerPage, debouncedLeftSearch, debtPage, debouncedRightSearch, toast]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
-  const isWithinTimeframe = useCallback(
-    (dateStr: string) => {
-      if (timeframe === 'all' || !dateStr) return true;
-      const d = new Date(dateStr);
-      if (Number.isNaN(d.getTime())) return true;
-      const now = new Date();
-      if (timeframe === 'today') {
-        return d.toISOString().slice(0, 10) === now.toISOString().slice(0, 10);
-      }
-      if (timeframe === 'week') {
-        const diffDays = (now.getTime() - d.getTime()) / (1000 * 3600 * 24);
-        return diffDays <= 7;
-      }
-      if (timeframe === 'month') {
-        const diffDays = (now.getTime() - d.getTime()) / (1000 * 3600 * 24);
-        return diffDays <= 31;
-      }
-      return true;
-    },
-    [timeframe]
-  );
-
-  // Combined Ledger (Income from Samples + Expenses)
-  const ledgerItems = useMemo(() => {
-    const items: any[] = [];
-
-    samples.forEach((s) => {
-      const dateStr = s.collectionTime || s.createdAt || new Date().toISOString();
-      if (!isWithinTimeframe(dateStr)) return;
-      const paid = Number(s.paidAmount ?? s.finalAmount ?? 0);
-      const discount = Number(s.discount ?? 0);
-      if (paid > 0) {
-        items.push({
-          id: `sample-${s.id}`,
-          rawId: s.id,
-          type: 'INCOME',
-          title: s.patient?.name || 'مراجع مختبر',
-          subtitle: discount > 0 
-            ? `عينة #${s.sampleNumber || s.id.slice(-4)} (خصم: ${discount.toLocaleString()} ${currency})`
-            : `عينة #${s.sampleNumber || s.id.slice(-4)}`,
-          category: 'فحوصات طبية',
-          amount: paid,
-          date: dateStr,
-        });
-      }
-    });
-
-    expenses.forEach((ex) => {
-      const dateStr = ex.date || ex.createdAt || new Date().toISOString();
-      if (!isWithinTimeframe(dateStr)) return;
-      const amt = Number(ex.amount || 0);
-      if (amt > 0) {
-        items.push({
-          id: `exp-${ex.id}`,
-          rawId: ex.id,
-          type: 'EXPENSE',
-          title: ex.description || ex.title || 'مصروف تشغيلي',
-          subtitle: ex.category || 'مصاريف عامة',
-          category: ex.category || 'مصاريف تشغيلية',
-          amount: amt,
-          date: dateStr,
-        });
-      }
-    });
-
-    return items.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  }, [samples, expenses, isWithinTimeframe]);
-
-  // Summary Totals
-  const summary = useMemo(() => {
-    let income = 0;
-    let expense = 0;
-    ledgerItems.forEach((item) => {
-      if (item.type === 'INCOME') income += item.amount;
-      else expense += item.amount;
-    });
-    const totalDebt = samples.reduce((acc, s) => {
-      const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? 0);
-      const paidAmt = Number(s.paidAmount ?? finalAmt);
-      const rem = Math.max(0, Number(s.remainingAmount ?? finalAmt - paidAmt));
-      return acc + rem;
-    }, 0);
-    const totalDiscounts = samples.reduce((acc, s) => {
-      const dateStr = s.collectionTime || s.createdAt || '';
-      if (!isWithinTimeframe(dateStr)) return acc;
-      return acc + Number(s.discount || 0);
-    }, 0);
-    return {
-      income,
-      expense,
-      net: income - expense,
-      totalDebt,
-      totalDiscounts,
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        loadAll(true);
+      }, 250);
     };
-  }, [ledgerItems, samples, isWithinTimeframe]);
+    window.addEventListener('labryo:financial', scheduleRefresh);
+    window.addEventListener('labryo:sample', scheduleRefresh);
+    window.addEventListener('labryo:sync-reconnect', scheduleRefresh);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('labryo:financial', scheduleRefresh);
+      window.removeEventListener('labryo:sample', scheduleRefresh);
+      window.removeEventListener('labryo:sync-reconnect', scheduleRefresh);
+    };
+  }, [loadAll]);
 
-  // Unpaid Samples (Debts List)
-  const unpaidSamples = useMemo(() => {
-    const q = toEnglishDigits(rightSearch).toLowerCase().trim();
-    return samples
-      .map((s) => {
-        const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? 0);
-        const paidAmt = Number(s.paidAmount ?? finalAmt);
-        const rem = Math.max(0, Number(s.remainingAmount ?? finalAmt - paidAmt));
-        return { ...s, remainingCalc: rem, finalCalc: finalAmt, paidCalc: paidAmt };
-      })
-      .filter((s) => s.remainingCalc > 0)
-      .filter((s) => {
-        if (!q) return true;
-        const pName = (s.patient?.name || '').toLowerCase();
-        const sNum = String(s.sampleNumber || '').toLowerCase();
-        return pName.includes(q) || sNum.includes(q);
-      });
-  }, [samples, rightSearch]);
+  const summary = summaryData;
+  const unpaidSamples = unpaidList;
 
   // Filtered Doctors List
   const filteredDoctors = useMemo(() => {
@@ -213,19 +282,7 @@ function UnifiedFinancialsView({
     });
   }, [doctors, rightSearch]);
 
-  // Filtered Ledger Items
-  const filteredLedger = useMemo(() => {
-    const q = toEnglishDigits(leftSearch).toLowerCase().trim();
-    return ledgerItems.filter((item) => {
-      if (leftFilter !== 'ALL' && item.type !== leftFilter) return false;
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.subtitle.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
-      );
-    });
-  }, [ledgerItems, leftFilter, leftSearch]);
+  const filteredLedger = ledgerRows;
 
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -432,7 +489,10 @@ function UnifiedFinancialsView({
               <button
                 key={tf.id}
                 type="button"
-                onClick={() => setTimeframe(tf.id as any)}
+                onClick={() => {
+                  setTimeframe(tf.id as any);
+                  setLedgerPage(1);
+                }}
                 style={{
                   padding: '5px 11px',
                   borderRadius: '6px',
@@ -556,6 +616,48 @@ function UnifiedFinancialsView({
         </div>
       </header>
 
+      {loadError && (
+        <div
+          style={{
+            margin: '6px 16px 0 16px',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: 'rgba(220, 38, 38, 0.1)',
+            border: '1px solid rgba(220, 38, 38, 0.35)',
+            color: '#b91c1c',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            fontSize: '12.5px',
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          <span>تعذر جلب البيانات المالية من الخادم: {loadError}</span>
+          <button
+            type="button"
+            onClick={() => loadAll()}
+            style={{
+              padding: '5px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              backgroundColor: '#dc2626',
+              color: '#ffffff',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <RefreshCw size={13} />
+            <span>إعادة المحاولة</span>
+          </button>
+        </div>
+      )}
+
       {/* 2. Split Workspace (Right: Debts & Referring Doctors | Left: Cash Box & Expenses Ledger) */}
       <div
         style={{
@@ -615,7 +717,7 @@ function UnifiedFinancialsView({
                 }}
               >
                 <CreditCard size={15} />
-                <span>ديون المرضى ({unpaidSamples.length})</span>
+                <span>ديون المرضى ({unpaidTotal})</span>
               </button>
 
               <button
@@ -682,7 +784,8 @@ function UnifiedFinancialsView({
             }}
           >
             {rightTab === 'DEBTS' ? (
-              unpaidSamples.length === 0 ? (
+              <>
+              {unpaidSamples.length === 0 ? (
                 <div style={{ padding: '40px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
                   🎉 لا توجد ديون متبقية على المرضى
                 </div>
@@ -746,7 +849,68 @@ function UnifiedFinancialsView({
                     </button>
                   </div>
                 ))
-              )
+              )}
+              {unpaidTotalPages > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    paddingTop: '6px',
+                    borderTop: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={debtPage <= 1}
+                    onClick={() => setDebtPage((p) => Math.max(1, p - 1))}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '4px 9px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: debtPage <= 1 ? 'var(--text-muted)' : 'var(--text-main)',
+                      opacity: debtPage <= 1 ? 0.5 : 1,
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: debtPage <= 1 ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <ChevronRight size={13} />
+                    <span>السابق</span>
+                  </button>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>
+                    {debtPage} / {unpaidTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={debtPage >= unpaidTotalPages}
+                    onClick={() => setDebtPage((p) => Math.min(unpaidTotalPages, p + 1))}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '4px 9px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: debtPage >= unpaidTotalPages ? 'var(--text-muted)' : 'var(--text-main)',
+                      opacity: debtPage >= unpaidTotalPages ? 0.5 : 1,
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: debtPage >= unpaidTotalPages ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <span>التالي</span>
+                    <ChevronLeft size={13} />
+                  </button>
+                </div>
+              )}
+            </>
             ) : filteredDoctors.length === 0 ? (
               <div style={{ padding: '40px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
                 لا يوجد أطباء مسجلون حالياً
@@ -831,7 +995,10 @@ function UnifiedFinancialsView({
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setLeftFilter(f.id as any)}
+                  onClick={() => {
+                    setLeftFilter(f.id as any);
+                    setLedgerPage(1);
+                  }}
                   style={{
                     padding: '5px 12px',
                     borderRadius: '999px',
@@ -941,7 +1108,28 @@ function UnifiedFinancialsView({
                           {isIncome ? '+' : '-'} {item.amount.toLocaleString()} {currency}
                         </td>
                         <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                          {!isIncome && (
+                          {isIncome ? (
+                            item.sampleId || item.source === 'SAMPLE' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReceipt(item.sampleId || item.rawId)}
+                                title="طباعة وصل الضمان الاجتماعي"
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#0284c7',
+                                  cursor: 'pointer',
+                                  padding: '4px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  borderRadius: '4px',
+                                }}
+                              >
+                                <Receipt size={16} />
+                              </button>
+                            ) : null
+                          ) : item.source === 'EXPENSE' ? (
                             <button
                               type="button"
                               onClick={() => handleDeleteExpense(item.rawId)}
@@ -950,7 +1138,7 @@ function UnifiedFinancialsView({
                             >
                               <Trash2 size={15} />
                             </button>
-                          )}
+                          ) : null}
                         </td>
                       </tr>
                     );
@@ -959,6 +1147,69 @@ function UnifiedFinancialsView({
               </tbody>
             </table>
           </div>
+
+          {(ledgerTotalPages > 1 || ledgerTotal > 0) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '10px 16px',
+                borderTop: '1px solid var(--border-subtle)',
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                disabled={ledgerPage <= 1}
+                onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: ledgerPage <= 1 ? 'var(--text-muted)' : 'var(--text-main)',
+                  opacity: ledgerPage <= 1 ? 0.5 : 1,
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: ledgerPage <= 1 ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <ChevronRight size={14} />
+                <span>السابق</span>
+              </button>
+
+              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)' }}>
+                صفحة {ledgerPage} من {ledgerTotalPages} • إجمالي الحركات: {ledgerTotal}
+              </span>
+
+              <button
+                type="button"
+                disabled={ledgerPage >= ledgerTotalPages}
+                onClick={() => setLedgerPage((p) => Math.min(ledgerTotalPages, p + 1))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: ledgerPage >= ledgerTotalPages ? 'var(--text-muted)' : 'var(--text-main)',
+                  opacity: ledgerPage >= ledgerTotalPages ? 0.5 : 1,
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: ledgerPage >= ledgerTotalPages ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <span>التالي</span>
+                <ChevronLeft size={14} />
+              </button>
+            </div>
+          )}
         </section>
       </div>
 
@@ -1181,6 +1432,15 @@ function UnifiedFinancialsView({
           </form>
         </div>
       )}
+
+      {/* Social Security Receipt Preview Modal */}
+      <PrintPreviewModal
+        previewUrl={previewReceiptUrl}
+        onClose={() => setPreviewReceiptUrl(null)}
+        onChangeUrl={setPreviewReceiptUrl}
+        defaultPaperSize={labProfile?.paperSize || 'A5'}
+        zIndex={110}
+      />
     </div>
   );
 }

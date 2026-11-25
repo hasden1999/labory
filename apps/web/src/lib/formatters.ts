@@ -213,6 +213,45 @@ export interface ClinicalRangeEvaluation {
  *
  * Backed by the central pure domain function classifyResultRange.
  */
+export function formatTestDisplayName(name?: string | null, fallbackCode?: string | null): string {
+  const raw = String(name || '').trim();
+  if (!raw) return String(fallbackCode || '').trim();
+
+  const arabicCharRegex = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+  if (!arabicCharRegex.test(raw)) {
+    return raw;
+  }
+
+  const cleaned = raw
+    .replace(/\s*[-–—]\s*[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF].*$/, '')
+    .replace(/^[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]+\s*[-–—]\s*/, '')
+    .replace(/\s*\(\s*[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF][^)]*\)\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (cleaned && !arabicCharRegex.test(cleaned) && /[A-Za-z0-9]/.test(cleaned)) {
+    return cleaned;
+  }
+
+  const parenMatch = raw.match(/\(([A-Za-z0-9\s&,.'\/\-+]+)\)/);
+  if (parenMatch && parenMatch[1].trim().length > 1) {
+    return parenMatch[1].trim();
+  }
+
+  const stripped = cleaned
+    .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+/g, ' ')
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/^\s*[-–—]\s*|\s*[-–—]\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (stripped && /[A-Za-z0-9]/.test(stripped)) {
+    return stripped;
+  }
+
+  return String(fallbackCode || '').trim() || raw;
+}
+
 export function evaluateClinicalResult(val: any, test: any, patientContext?: PatientRangeContext): ClinicalRangeEvaluation {
   if (val === null || val === undefined || isBloodGroupTest(test)) {
     return { status: 'NORMAL', arrow: '', color: '', isAbnormal: false };

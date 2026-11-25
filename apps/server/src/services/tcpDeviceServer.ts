@@ -16,6 +16,7 @@
  * - HL7 MLLP: <VT> (0x0B) ... <FS> (0x1C) [<CR> (0x0D)] -> Immediate ACK^R01 + DB ingest.
  */
 
+import crypto from 'crypto';
 import net from 'net';
 import { prisma } from '../prisma';
 import { processDeviceIngest } from './deviceEngine';
@@ -32,19 +33,142 @@ const LF  = 0x0a;
 const VT  = 0x0b;
 const FS  = 0x1c;
 
+const DEDUP_WINDOW_MS = 15 * 60 * 1000;
+const TIMESTAMP_TOKEN_RE = /^\d{8,14}(?:[+-]\d{4})?$/;
+
+interface PendingInboxState {
+  inboxLogId: string;
+  deviceId: string;
+  deviceApiKey: string;
+  dedupHash: string;
+  duplicate: boolean;
+  fullMessage: string;
+}
+
 interface ClientSession {
   buffer: Buffer;
   frames: string[];
   hasChecksumError: boolean;
   errorReason?: string;
   clientInfo: string;
+  deviceId?: string;
   deviceApiKey?: string;
+  inboxWriteFailed?: boolean;
+  pendingInbox?: PendingInboxState;
+  processingPromise: Promise<void>;
 }
 
 let tcpServerInstance: net.Server | null = null;
 const activeSockets = new Set<net.Socket>();
 const outboundClients = new Map<string, { socket: net.Socket; host: string; port: number }>();
 let clientSyncInterval: NodeJS.Timeout | null = null;
+
+async function withSqliteBusyRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      const isBusy =
+        msg.includes('SQLITE_BUSY') ||
+        msg.includes('database is locked') ||
+        err?.code === 'P1008';
+      if (!isBusy || attempt >= maxRetries) {
+        throw err;
+      }
+      const delayMs = 20 * Math.pow(2, attempt);
+      attempt += 1;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
+
+/**
+ * Strips volatile timestamps (HL7 MSH-7/OBR-7/OBX-14, ASTM H/R timestamps) and ASTM frame sequence/checksums
+ * so duplicate analyzer retransmissions across minute boundaries normalize identically.
+ */
+export function normalizeAnalyzerPayload(raw: string): string {
+  const cleaned = raw
+    .replace(/\r?[\x03\x17][0-9A-Fa-f]{2}\r?\n?/g, '\n')
+    .replace(/[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  const outLines: string[] = [];
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const astmMatch = line.match(/^(\d*)([HPORCLMQ])\|(.*)$/i);
+    if (astmMatch) {
+      const rec = astmMatch[2].toUpperCase();
+      const parts = [rec, ...astmMatch[3].split('|')];
+      if (rec === 'H') {
+        if (parts.length > 13) parts[13] = '';
+        for (let i = 10; i < parts.length; i++) {
+          if (TIMESTAMP_TOKEN_RE.test(parts[i].trim())) parts[i] = '';
+        }
+      } else if (rec === 'R') {
+        if (parts.length > 11) parts[11] = '';
+        if (parts.length > 12) parts[12] = '';
+        for (let i = 11; i < parts.length; i++) {
+          if (TIMESTAMP_TOKEN_RE.test(parts[i].trim())) parts[i] = '';
+        }
+      }
+      outLines.push(parts.join('|'));
+      continue;
+    }
+
+    const upperPrefix = line.slice(0, 4).toUpperCase();
+    if (upperPrefix === 'MSH|' || upperPrefix === 'OBR|' || upperPrefix === 'OBX|') {
+      const parts = line.split('|');
+      if (upperPrefix === 'MSH|' && parts.length > 6) parts[6] = '';
+      if (upperPrefix === 'OBR|' && parts.length > 7) parts[7] = '';
+      if (upperPrefix === 'OBX|' && parts.length > 14) parts[14] = '';
+      outLines.push(parts.join('|'));
+      continue;
+    }
+
+    outLines.push(line);
+  }
+
+  return outLines.join('\n');
+}
+
+export function computeDeterministicDedupHash(deviceId: string, rawPayload: string): string {
+  const normalized = normalizeAnalyzerPayload(rawPayload);
+  return crypto
+    .createHash('sha256')
+    .update(`${deviceId}:${normalized}`)
+    .digest('hex');
+}
+
+function extractSampleHint(rawPayload: string, logMessage?: string | null): number | null {
+  if (logMessage) {
+    const m = logMessage.match(/#(\d+)/);
+    if (m) return Number(m[1]);
+  }
+  const normalized = normalizeAnalyzerPayload(rawPayload);
+  for (const line of normalized.split('\n')) {
+    if (line.startsWith('O|')) {
+      const parts = line.split('|');
+      const m = (parts[2] || parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+    if (line.startsWith('OBR|')) {
+      const parts = line.split('|');
+      const m = (parts[2] || parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+    if (line.startsWith('PID|')) {
+      const parts = line.split('|');
+      const m = (parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+  }
+  return null;
+}
 
 /**
  * Calculates ASTM E1381 2-digit Hex Checksum
@@ -59,9 +183,9 @@ export function calculateAstmChecksum(data: Buffer | Uint8Array): string {
 }
 
 /**
- * Builds a Mindray & HL7 v2.3.1 compliant MLLP ACK^R01 message.
+ * Builds a Mindray & HL7 v2.3.1 compliant MLLP ACK^R01 / AE NACK message.
  */
-export function buildHl7Ack(hl7Message: string): string {
+export function buildHl7Ack(hl7Message: string, ackCode: 'AA' | 'AE' | 'AR' = 'AA'): string {
   const firstSegment = (hl7Message || '').split(/\r\n|\r|\n/)[0] || '';
   const fields = firstSegment.split('|');
   const sendingApp = fields[2] || 'BC-30s';
@@ -71,10 +195,11 @@ export function buildHl7Ack(hl7Message: string): string {
   const versionId = fields[11] || '2.3.1';
   const charSet = fields[17] || 'UNICODE';
   const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const errCode = ackCode === 'AA' ? '0' : '207';
 
   return (
     `\x0bMSH|^~\\&|LIS|LAB|${sendingApp}|${sendingFac}|${ts}||ACK^R01|${msgControlId}|${procId}|${versionId}||||||${charSet}\r` +
-    `MSA|AA|${msgControlId}||||0\r\x1c\r`
+    `MSA|${ackCode}|${msgControlId}||||${errCode}\r\x1c\r`
   );
 }
 
@@ -140,12 +265,22 @@ export async function getOrRegisterAstmDevice() {
  */
 async function syncOutboundTcpClients() {
   try {
+    if (process.env.LAB_LAN_CLIENT_MODE === '1') {
+      for (const conn of outboundClients.values()) {
+        try { conn.socket.destroy(); } catch {}
+      }
+      outboundClients.clear();
+      return;
+    }
+
     const devices = await prisma.labDevice.findMany({
       where: { isActive: true },
     });
 
     const desired = new Map<string, { id: string; name: string; host: string; port: number; apiKey: string }>();
+    const seenEndpoints = new Set<string>();
     for (const dev of devices) {
+      if (!dev || !dev.isActive || dev.status === 'DISABLED') continue;
       const ip = (dev.ipAddress || '').trim();
       const port = Number(dev.port) || 5100;
       const isClient =
@@ -153,6 +288,10 @@ async function syncOutboundTcpClients() {
         (ip && (port === 5100 || (dev.model && dev.model.toUpperCase().includes('BC-30'))));
 
       if (isClient && ip && ip !== '0.0.0.0') {
+        const endpointKey = `${ip.toLowerCase()}:${port}`;
+        if (seenEndpoints.has(endpointKey)) continue;
+        seenEndpoints.add(endpointKey);
+
         desired.set(dev.id, {
           id: dev.id,
           name: dev.name,
@@ -181,7 +320,9 @@ async function syncOutboundTcpClients() {
           frames: [],
           hasChecksumError: false,
           clientInfo: `${target.host}:${target.port} (${target.name})`,
+          deviceId: target.id,
           deviceApiKey: target.apiKey,
+          processingPromise: Promise.resolve(),
         };
 
         socket.connect(target.port, target.host, () => {
@@ -190,18 +331,20 @@ async function syncOutboundTcpClients() {
           console.log(`✅ [HL7 TCP Client] Connected to analyzer ${target.name} at ${target.host}:${target.port}`);
         });
 
-        socket.on('data', async (chunk) => {
-          try {
-            if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
-              session.buffer = Buffer.alloc(0);
-              session.frames = [];
-              return;
-            }
-            session.buffer = Buffer.concat([session.buffer, chunk]);
-            await processSessionBuffer(socket, session);
-          } catch (err: any) {
-            console.error(`❌ [HL7 TCP Client] Error processing chunk from ${session.clientInfo}:`, err.message);
-          }
+        socket.on('data', (chunk) => {
+          session.processingPromise = session.processingPromise
+            .then(async () => {
+              if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
+                session.buffer = Buffer.alloc(0);
+                session.frames = [];
+                return;
+              }
+              session.buffer = Buffer.concat([session.buffer, chunk]);
+              await processSessionBuffer(socket, session);
+            })
+            .catch((err: any) => {
+              console.error(`❌ [HL7 TCP Client] Error processing chunk from ${session.clientInfo}:`, err?.message);
+            });
         });
 
         socket.on('close', () => {
@@ -248,21 +391,24 @@ export function startTcpDeviceServer(port?: number): Promise<net.Server> {
         frames: [],
         hasChecksumError: false,
         clientInfo,
+        processingPromise: Promise.resolve(),
       };
 
-      socket.on('data', async (chunk) => {
-        try {
-          if (session.buffer.length + chunk.length > 1024 * 1024) {
-            console.warn(`⚠️ [ASTM TCP] Runaway buffer detected (>1MB) from ${clientInfo}. Flushing.`);
-            session.buffer = Buffer.alloc(0);
-            session.frames = [];
-            return;
-          }
-          session.buffer = Buffer.concat([session.buffer, chunk]);
-          await processSessionBuffer(socket, session);
-        } catch (err: any) {
-          console.error(`❌ [ASTM TCP] Error processing chunk from ${clientInfo}:`, err.message);
-        }
+      socket.on('data', (chunk) => {
+        session.processingPromise = session.processingPromise
+          .then(async () => {
+            if (session.buffer.length + chunk.length > 1024 * 1024) {
+              console.warn(`⚠️ [ASTM TCP] Runaway buffer detected (>1MB) from ${clientInfo}. Flushing.`);
+              session.buffer = Buffer.alloc(0);
+              session.frames = [];
+              return;
+            }
+            session.buffer = Buffer.concat([session.buffer, chunk]);
+            await processSessionBuffer(socket, session);
+          })
+          .catch((err: any) => {
+            console.error(`❌ [ASTM TCP] Error processing chunk from ${clientInfo}:`, err?.message);
+          });
       });
 
       socket.on('close', () => {
@@ -290,6 +436,202 @@ export function startTcpDeviceServer(port?: number): Promise<net.Server> {
   });
 }
 
+async function resolveSessionDevice(
+  session: ClientSession,
+  protocol: 'ASTM_1394' | 'HL7_V2',
+  rawPayload: string
+) {
+  if (session.deviceId) {
+    const byId = await prisma.labDevice.findUnique({ where: { id: session.deviceId } });
+    if (byId) return byId;
+  }
+  if (session.deviceApiKey) {
+    const byKey = await prisma.labDevice.findUnique({ where: { apiKey: session.deviceApiKey } });
+    if (byKey) {
+      session.deviceId = byKey.id;
+      return byKey;
+    }
+  }
+
+  const candidates = await prisma.labDevice.findMany({
+    where: {
+      isActive: true,
+      protocol,
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  if (candidates.length > 0) {
+    const upperPayload = rawPayload.toUpperCase();
+    const senderMatch = candidates.find(
+      (d) =>
+        (d.model && upperPayload.includes(d.model.toUpperCase())) ||
+        (d.brand && upperPayload.includes(d.brand.toUpperCase())) ||
+        (d.name && upperPayload.includes(d.name.toUpperCase()))
+    );
+    const tcpIpMatch = candidates.find((d) => d.connectionType === 'TCP_IP');
+    const chosen = senderMatch || tcpIpMatch || candidates[0];
+    return chosen;
+  }
+
+  const fallback = await getOrRegisterAstmDevice();
+  return fallback;
+}
+
+async function persistInboxBeforeAck(params: {
+  session: ClientSession;
+  rawPayload: string;
+  protocol: 'ASTM_1394' | 'HL7_V2';
+}): Promise<{ ok: boolean; pending?: PendingInboxState; error?: string }> {
+  try {
+    const device = await resolveSessionDevice(params.session, params.protocol, params.rawPayload);
+    const dedupHash = computeDeterministicDedupHash(device.id, params.rawPayload);
+    const cutoff = new Date(Date.now() - DEDUP_WINDOW_MS);
+
+    const existing = await withSqliteBusyRetry(() =>
+      prisma.deviceRawLog.findFirst({
+        where: {
+          deviceId: device.id,
+          dedupHash,
+          createdAt: { gte: cutoff },
+          status: { in: ['PENDING', 'APPLIED', 'UNMATCHED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+    );
+
+    let isDuplicate = Boolean(existing);
+    if (existing && existing.status === 'APPLIED' && (existing.parsedCount ?? 0) > 0) {
+      const sampleHint = extractSampleHint(params.rawPayload, existing.message);
+      const activeIncomingCount = await withSqliteBusyRetry(() =>
+        prisma.incomingResult.count({
+          where: {
+            deviceId: device.id,
+            ...(sampleHint && Number.isFinite(sampleHint) ? { sampleNumber: sampleHint } : {}),
+            receivedAt: { gte: new Date(existing.createdAt.getTime() - 2000) },
+          },
+        })
+      );
+      if (activeIncomingCount === 0) {
+        isDuplicate = false;
+      }
+    }
+
+    if (isDuplicate) {
+      const dupLog = await withSqliteBusyRetry(() =>
+        prisma.deviceRawLog.create({
+          data: {
+            deviceId: device.id,
+            direction: 'INCOMING',
+            protocol: params.protocol,
+            message: 'تم تجاهل حزمة مكررة خلال نافذة 15 دقيقة (DUPLICATE)',
+            rawPayload: params.rawPayload,
+            parsedCount: 0,
+            dedupHash,
+            status: 'DUPLICATE',
+            processedAt: new Date(),
+          },
+        })
+      );
+      return {
+        ok: true,
+        pending: {
+          inboxLogId: dupLog.id,
+          deviceId: device.id,
+          deviceApiKey: device.apiKey,
+          dedupHash,
+          duplicate: true,
+          fullMessage: params.rawPayload,
+        },
+      };
+    }
+
+    const inboxRow = await withSqliteBusyRetry(() =>
+      prisma.deviceRawLog.create({
+        data: {
+          deviceId: device.id,
+          direction: 'INCOMING',
+          protocol: params.protocol,
+          message: `حزمة ${params.protocol} محفوظة في صندوق الوارد (PENDING)`,
+          rawPayload: params.rawPayload,
+          parsedCount: 0,
+          dedupHash,
+          status: 'PENDING',
+        },
+      })
+    );
+
+    return {
+      ok: true,
+      pending: {
+        inboxLogId: inboxRow.id,
+        deviceId: device.id,
+        deviceApiKey: device.apiKey,
+        dedupHash,
+        duplicate: false,
+        fullMessage: params.rawPayload,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Failed to persist DeviceRawLog Inbox',
+    };
+  }
+}
+
+async function finalizeInboxLog(params: {
+  inboxLogId: string;
+  deviceId: string;
+  applyStartedAt: Date;
+  sampleNumber?: number;
+  totalItems: number;
+  appliedItems: number;
+  protocol: string;
+}) {
+  const finalStatus = params.totalItems > 0 ? 'APPLIED' : 'UNMATCHED';
+  const sampleTag = params.sampleNumber ? ` لعينة #${params.sampleNumber}` : '';
+  await withSqliteBusyRetry(() =>
+    prisma.$transaction(async (tx) => {
+      await tx.deviceRawLog.deleteMany({
+        where: {
+          deviceId: params.deviceId,
+          id: { not: params.inboxLogId },
+          createdAt: { gte: params.applyStartedAt },
+          dedupHash: null,
+        },
+      });
+      await tx.deviceRawLog.update({
+        where: { id: params.inboxLogId },
+        data: {
+          status: finalStatus,
+          parsedCount: params.totalItems,
+          message:
+            finalStatus === 'APPLIED'
+              ? `استقبال حزمة ${params.protocol} تحوي (${params.totalItems}) فحص${sampleTag} (تم التطبيق: ${params.appliedItems})`
+              : `استقبال حزمة ${params.protocol} بدون بنود مطابقة${sampleTag}`,
+          processedAt: new Date(),
+        },
+      });
+    })
+  );
+}
+
+async function markInboxLogError(inboxLogId: string, errorMessage: string) {
+  try {
+    await withSqliteBusyRetry(() =>
+      prisma.deviceRawLog.update({
+        where: { id: inboxLogId },
+        data: {
+          status: 'ERROR',
+          error: errorMessage,
+          processedAt: new Date(),
+        },
+      })
+    );
+  } catch {}
+}
+
 /**
  * Process buffered bytes according to ASTM E1381 / E1394 & HL7 protocol state machine.
  */
@@ -305,6 +647,8 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
       session.frames = [];
       session.hasChecksumError = false;
       session.errorReason = undefined;
+      session.inboxWriteFailed = false;
+      session.pendingInbox = undefined;
       socket.write(Buffer.from([ACK]));
       session.buffer = session.buffer.subarray(1);
       progress = true;
@@ -316,30 +660,58 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
       console.log(`🏁 [ASTM TCP] <EOT> received from ${session.clientInfo}`);
       session.buffer = session.buffer.subarray(1);
 
-      if (session.hasChecksumError) {
+      if (session.hasChecksumError || session.inboxWriteFailed) {
         console.warn(
-          `🚫 [ASTM TCP] REJECTED: Transmission completed with checksum errors (${session.errorReason}). ` +
+          `🚫 [ASTM TCP] REJECTED: ${session.inboxWriteFailed ? 'Inbox persistence failure' : `checksum errors (${session.errorReason})`}. ` +
           `Refusing to save ${session.frames.length} frames to database.`
         );
+      } else if (session.pendingInbox?.duplicate) {
+        console.log(`🔁 [ASTM TCP] Duplicate transmission ignored within 15-min window (hash=${session.pendingInbox.dedupHash.slice(0, 12)})`);
       } else if (session.frames.length > 0) {
-        console.log(`✅ [ASTM TCP] Transmission SUCCESS (${session.frames.length} frames). Saving to DB...`);
+        console.log(`✅ [ASTM TCP] Transmission SUCCESS (${session.frames.length} frames). Applying to DB...`);
         const fullMessage = session.frames.join('\r\n');
-        
-        try {
-          const apiKey = session.deviceApiKey || (await getOrRegisterAstmDevice()).apiKey;
-          const ingestResult = await processDeviceIngest({
-            apiKey,
-            rawFrame: fullMessage,
+        let pending = session.pendingInbox;
+
+        if (!pending) {
+          const inboxRes = await persistInboxBeforeAck({
+            session,
+            rawPayload: fullMessage,
             protocol: 'ASTM_1394',
           });
-          console.log(`🎉 [ASTM TCP] Ingest completed:`, {
-            sampleNumber: ingestResult.sampleNumber,
-            totalItems: ingestResult.totalItems,
-            matchedItems: ingestResult.matchedItems,
-            appliedItems: ingestResult.appliedItems,
-          });
-        } catch (dbErr: any) {
-          console.error(`❌ [ASTM TCP] Ingestion processing failed:`, dbErr.message);
+          if (!inboxRes.ok || !inboxRes.pending) {
+            console.error(`❌ [ASTM TCP] Inbox write failed at <EOT>: ${inboxRes.error}`);
+          } else {
+            pending = inboxRes.pending;
+          }
+        }
+
+        if (pending && !pending.duplicate) {
+          try {
+            const applyStartedAt = new Date();
+            const ingestResult = await processDeviceIngest({
+              apiKey: pending.deviceApiKey,
+              rawFrame: fullMessage,
+              protocol: 'ASTM_1394',
+            });
+            await finalizeInboxLog({
+              inboxLogId: pending.inboxLogId,
+              deviceId: pending.deviceId,
+              applyStartedAt,
+              sampleNumber: ingestResult.sampleNumber,
+              totalItems: ingestResult.totalItems ?? 0,
+              appliedItems: ingestResult.appliedItems ?? 0,
+              protocol: 'ASTM_1394',
+            });
+            console.log(`🎉 [ASTM TCP] Ingest completed:`, {
+              sampleNumber: ingestResult.sampleNumber,
+              totalItems: ingestResult.totalItems,
+              matchedItems: ingestResult.matchedItems,
+              appliedItems: ingestResult.appliedItems,
+            });
+          } catch (dbErr: any) {
+            console.error(`❌ [ASTM TCP] Ingestion processing failed:`, dbErr.message);
+            await markInboxLogError(pending.inboxLogId, dbErr.message || 'ASTM ingest error');
+          }
         }
       }
 
@@ -347,6 +719,8 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
       session.frames = [];
       session.hasChecksumError = false;
       session.errorReason = undefined;
+      session.inboxWriteFailed = false;
+      session.pendingInbox = undefined;
       progress = true;
       continue;
     }
@@ -379,8 +753,33 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
           if (receivedChecksum === expectedChecksum) {
             const frameContent = session.buffer.toString('utf8', 1, endCharIdx);
             session.frames.push(frameContent);
-            console.log(`📦 [ASTM TCP] Frame validated [CS: ${receivedChecksum}] -> Sending <ACK> (0x06)`);
-            socket.write(Buffer.from([ACK]));
+
+            const isTerminator = frameContent
+              .split(/\r\n|\r|\n/)
+              .some((line) => /^\d*L\|/i.test(line.trim()));
+
+            if (isTerminator && !session.hasChecksumError) {
+              const fullMessage = session.frames.join('\r\n');
+              const inboxRes = await persistInboxBeforeAck({
+                session,
+                rawPayload: fullMessage,
+                protocol: 'ASTM_1394',
+              });
+              if (!inboxRes.ok || !inboxRes.pending) {
+                session.inboxWriteFailed = true;
+                console.error(`❌ [ASTM TCP] Inbox-Before-ACK failed -> Sending <NAK> (0x15): ${inboxRes.error}`);
+                socket.write(Buffer.from([NAK]));
+              } else {
+                session.pendingInbox = inboxRes.pending;
+                console.log(
+                  `📦 [ASTM TCP] Terminator validated & Inbox persisted (${inboxRes.pending.duplicate ? 'DUPLICATE' : 'PENDING'}) -> Sending <ACK> (0x06)`
+                );
+                socket.write(Buffer.from([ACK]));
+              }
+            } else {
+              console.log(`📦 [ASTM TCP] Frame validated [CS: ${receivedChecksum}] -> Sending <ACK> (0x06)`);
+              socket.write(Buffer.from([ACK]));
+            }
           } else {
             session.hasChecksumError = true;
             session.errorReason = `Checksum mismatch: expected '${expectedChecksum}', received '${receivedChecksum}'`;
@@ -403,7 +802,7 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
       }
     }
 
-    // 4. Check for HL7 MLLP (0x0B ... 0x1C [0x0D])
+    // 4. Check for HL7 MLLP (0x0B ... 0x1C [0x0D]) -> Strict Inbox-Before-ACK
     const vtIdx = session.buffer.indexOf(VT);
     if (vtIdx !== -1) {
       const fsIdx = session.buffer.indexOf(FS, vtIdx + 1);
@@ -419,24 +818,50 @@ async function processSessionBuffer(socket: net.Socket, session: ClientSession) 
         session.buffer = session.buffer.subarray(advanceIdx);
         console.log(`🏥 [HL7 TCP] MLLP Message received (${hl7Message.length} chars) from ${session.clientInfo}`);
 
-        // Send HL7 ACK immediately
-        try {
-          const ackMsg = buildHl7Ack(hl7Message);
-          socket.write(ackMsg);
-        } catch (ackErr: any) {
-          console.error(`⚠️ [HL7 TCP] Failed to write ACK:`, ackErr.message);
-        }
+        const inboxRes = await persistInboxBeforeAck({
+          session,
+          rawPayload: hl7Message,
+          protocol: 'HL7_V2',
+        });
 
-        try {
-          const apiKey = session.deviceApiKey || (await getOrRegisterAstmDevice()).apiKey;
-          const ingestResult = await processDeviceIngest({
-            apiKey,
-            rawFrame: hl7Message,
-            protocol: 'HL7_V2',
-          });
-          console.log(`✅ [HL7 TCP] ACK transmitted, ingest:`, ingestResult.sampleNumber);
-        } catch (err: any) {
-          console.error(`❌ [HL7 TCP] Processing error:`, err.message);
+        if (!inboxRes.ok || !inboxRes.pending) {
+          console.error(`❌ [HL7 TCP] Inbox-Before-ACK failed -> Sending MSA|AE:`, inboxRes.error);
+          try {
+            socket.write(buildHl7Ack(hl7Message, 'AE'));
+          } catch {}
+        } else if (inboxRes.pending.duplicate) {
+          try {
+            socket.write(buildHl7Ack(hl7Message, 'AA'));
+          } catch {}
+          console.log(`🔁 [HL7 TCP] Duplicate message ACKed and ignored (15-min window)`);
+        } else {
+          try {
+            socket.write(buildHl7Ack(hl7Message, 'AA'));
+          } catch (ackErr: any) {
+            console.error(`⚠️ [HL7 TCP] Failed to write ACK:`, ackErr.message);
+          }
+
+          try {
+            const applyStartedAt = new Date();
+            const ingestResult = await processDeviceIngest({
+              apiKey: inboxRes.pending.deviceApiKey,
+              rawFrame: hl7Message,
+              protocol: 'HL7_V2',
+            });
+            await finalizeInboxLog({
+              inboxLogId: inboxRes.pending.inboxLogId,
+              deviceId: inboxRes.pending.deviceId,
+              applyStartedAt,
+              sampleNumber: ingestResult.sampleNumber,
+              totalItems: ingestResult.totalItems ?? 0,
+              appliedItems: ingestResult.appliedItems ?? 0,
+              protocol: 'HL7_V2',
+            });
+            console.log(`✅ [HL7 TCP] Inbox-Before-ACK transmitted & applied, sample:`, ingestResult.sampleNumber);
+          } catch (err: any) {
+            console.error(`❌ [HL7 TCP] Processing error:`, err.message);
+            await markInboxLogError(inboxRes.pending.inboxLogId, err.message || 'HL7 ingest error');
+          }
         }
 
         progress = true;

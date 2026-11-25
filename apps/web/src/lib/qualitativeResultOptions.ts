@@ -76,6 +76,16 @@ const TITER_OPTIONS = [
   'Positive',
 ];
 
+const LATEX_SEMI_QUANT_OPTIONS = [
+  'Negative',
+  'Positive',
+  'Positive (+)',
+  'Positive (++)',
+  'Positive (+++)',
+  'Weakly Positive',
+  'Borderline',
+];
+
 const STANDARD_SEROLOGY_OPTIONS = [
   'Negative',
   'Positive',
@@ -102,6 +112,141 @@ const STRIP_SEVERITY_OPTIONS = [
   '++++ (4+)',
   'Positive',
 ];
+
+function hasNumericBounds(test?: any): boolean {
+  if (!test) return false;
+  const hasLow =
+    test.refRangeLow !== null &&
+    test.refRangeLow !== undefined &&
+    String(test.refRangeLow).trim() !== '';
+  const hasHigh =
+    test.refRangeHigh !== null &&
+    test.refRangeHigh !== undefined &&
+    String(test.refRangeHigh).trim() !== '';
+  return hasLow || hasHigh;
+}
+
+const QUANTITATIVE_ONLY_CODE_LIST = [
+  'HS-CRP',
+  'HSCRP',
+  'CRP-Q',
+  'CRP-CARD',
+  'BHCG',
+  'B-HCG',
+  'HCG',
+  'FREE-BHCG',
+  'FBHCG',
+  'GCT',
+  'TSH-PREG',
+  'OGTT-PREG',
+  'ICP',
+  'UDS-PREG',
+  'PREG-S',
+];
+
+const QUANTITATIVE_ONLY_CODES = new Set(QUANTITATIVE_ONLY_CODE_LIST);
+
+const PREGNANCY_EXCLUSION_CODES = new Set([
+  ...QUANTITATIVE_ONLY_CODE_LIST,
+  'FTS',
+  'QUAD',
+  'TRIPLE',
+  'HCG-STIM',
+]);
+
+function isQuantitativeOnlyTest(code: string, name: string, arName: string): boolean {
+  if (QUANTITATIVE_ONLY_CODES.has(code)) return true;
+  if (
+    name.includes('high-sensitivity') ||
+    name.includes('high sensitivity') ||
+    name.includes('hs-crp') ||
+    name.includes('ultrasensitive') ||
+    name.includes('cardiac risk') ||
+    name.includes('prothrombin') ||
+    name.includes('glucose challenge') ||
+    name.includes('glucose tolerance') ||
+    name.includes('ogtt') ||
+    name.includes('cholestasis') ||
+    name.includes('pregabalin') ||
+    name.includes('pregnenolone') ||
+    name.includes('trimester') ||
+    name.includes('pregnancy quantitative') ||
+    arName.includes('حمل رقمي')
+  ) {
+    return true;
+  }
+  const isExplicitDualMode =
+    code === 'CRP' ||
+    code === 'RF' ||
+    code === 'ASO' ||
+    code === 'ASOT' ||
+    code === 'ANTI-HBS' ||
+    name.includes('qualitative / quantitative') ||
+    name.includes('qualitative/quantitative');
+  if (!isExplicitDualMode && name.includes('quantitative') && !name.includes('qualitative')) {
+    return true;
+  }
+  return false;
+}
+
+function isPregnancyExcluded(code: string, name: string, arName: string, test: any): boolean {
+  if (PREGNANCY_EXCLUSION_CODES.has(code)) return true;
+  if (code === 'PT' && (hasNumericBounds(test) || name.includes('prothrombin'))) return true;
+  if (
+    name.includes('glucose challenge') ||
+    name.includes('glucose tolerance') ||
+    name.includes('ogtt') ||
+    name.includes('trimester') ||
+    name.includes('cholestasis') ||
+    name.includes('pregabalin') ||
+    name.includes('pregnenolone') ||
+    name.includes('prothrombin') ||
+    name.includes('free beta') ||
+    name.includes('free-bhcg') ||
+    name.includes('free b-hcg') ||
+    name.includes('beta-hcg quantitative') ||
+    name.includes('hcg quantitative') ||
+    name.includes('pregnancy quantitative') ||
+    arName.includes('حمل رقمي')
+  ) {
+    return true;
+  }
+  if (!name.includes('qualitative') && (name.includes('beta-hcg') || name.includes('b-hcg')) && hasNumericBounds(test)) {
+    return true;
+  }
+  return false;
+}
+
+const DUAL_MODE_SEROLOGY_CODES = new Set([
+  'CRP',
+  'RF',
+  'ASO',
+  'ASOT',
+  'ANTI-HBS',
+]);
+
+/**
+ * Returns true if the test accepts BOTH numeric results (quantitative analyzers)
+ * and qualitative/semi-quantitative selections (slide latex / strip / qualitative method).
+ */
+export function isHybridQualitativeNumericTest(test?: any): boolean {
+  if (!test) return false;
+  const code = String(test.code || test.testCode || test.id || '').toUpperCase().trim();
+  const name = String(test.name || test.testName || '').toLowerCase().trim();
+  const arName = String(test.arabicName || '').toLowerCase().trim();
+
+  if (isQuantitativeOnlyTest(code, name, arName)) return false;
+  if (!hasNumericBounds(test)) return false;
+
+  const kind = getQualitativeTestKind(test);
+  return (
+    DUAL_MODE_SEROLOGY_CODES.has(code) ||
+    kind === 'immunity' ||
+    getAntibodySubfields(test) !== null ||
+    name.includes('qualitative / quantitative') ||
+    name.includes('qualitative/quantitative')
+  );
+}
 
 /**
  * Categorizes a test into its clinical qualitative kind.
@@ -137,20 +282,24 @@ export function getQualitativeTestKind(test?: any): QualitativeTestKind {
 
   // 2. Pregnancy Tests (Physiological state)
   if (
-    code === 'PT' ||
-    code === 'PREG' ||
-    code === 'PREGNANCY' ||
-    code === 'HCG-U' ||
-    code === 'HCG-S' ||
-    code === 'URINE-PREG' ||
-    code === 'HCG_QUAL' ||
-    name.includes('pregnancy test') ||
-    name.includes('urine hcg') ||
-    name.includes('gravindex') ||
-    name.includes('upt') ||
-    (name.includes('pregnancy') && !name.includes('panel')) ||
-    arName.includes('فحص الحمل') ||
-    arName.includes('اختبار الحمل')
+    !isPregnancyExcluded(code, name, arName, test) &&
+    (code === 'PREG' ||
+      code === 'PREGNANCY' ||
+      code === 'PREG-QUAL' ||
+      code === 'LATEX-PREG' ||
+      code === 'HCG-U' ||
+      code === 'HCG-S' ||
+      code === 'URINE-PREG' ||
+      code === 'HCG_QUAL' ||
+      (code === 'PT' && !hasNumericBounds(test) && (!name || name.includes('pregnancy') || arName.includes('حمل'))) ||
+      name.includes('pregnancy test') ||
+      name.includes('urine hcg') ||
+      name.includes('serum qualitative') ||
+      name.includes('gravindex') ||
+      name.includes('upt') ||
+      (name.includes('pregnancy') && !name.includes('panel') && !name.includes('pre-pregnancy')) ||
+      arName.includes('فحص الحمل') ||
+      arName.includes('اختبار الحمل'))
   ) {
     return 'pregnancy';
   }
@@ -213,20 +362,46 @@ export function getQualitativeVisualTokens(
     };
   }
 
+  // Pure numeric results are governed by numeric reference ranges
+  if (Number.isFinite(Number(val))) {
+    return {
+      color: 'var(--text-main)',
+      borderColor: 'var(--border-color)',
+      backgroundColor: 'var(--bg-input)',
+      isAbnormal: false,
+    };
+  }
+
   const lower = val.toLowerCase();
-  const isPos =
-    lower.includes('pos') ||
-    lower.includes('react') ||
-    lower.includes('+') ||
-    lower.includes('موجب') ||
-    lower.includes('إيجابي') ||
-    lower.includes('حامل');
-  const isNeg =
-    lower.includes('neg') ||
-    lower.includes('non') ||
-    lower.includes('-') ||
+  const isExplicitNegative =
+    lower.includes('non-reactive') ||
+    lower.includes('non reactive') ||
+    lower.includes('non-immune') ||
+    lower.includes('non immune') ||
+    lower.includes('not detected') ||
+    lower.includes('غير تفاعلي') ||
+    lower.includes('غير محصن') ||
+    lower.includes('negative') ||
     lower.includes('سلبي') ||
     lower.includes('غير حامل');
+
+  const isNeg =
+    isExplicitNegative ||
+    lower.includes('neg') ||
+    lower.startsWith('non') ||
+    /(^|\s|\()-(\s|\)|$)/.test(lower) ||
+    lower === '-';
+
+  const isPos =
+    !isExplicitNegative &&
+    !isNeg &&
+    (lower.includes('pos') ||
+      lower.includes('react') ||
+      lower.includes('detected') ||
+      lower.includes('+') ||
+      lower.includes('موجب') ||
+      lower.includes('إيجابي') ||
+      lower.includes('حامل'));
 
   // Category 1: Blood Group / Phenotype
   // Normal phenotype variant: both Positive (+ve) and Negative (-ve) are completely normal!
@@ -318,7 +493,7 @@ export function getQualitativeVisualTokens(
     };
   }
 
-  // Category 5: True Infectious / Pathological screen (HBsAg, HCV, HIV, Syphilis, Widal, Brucella, FOBT, Drugs)
+  // Category 5: True Infectious / Pathological screen (HBsAg, HCV, HIV, Syphilis, Widal, Brucella, FOBT, CRP Latex)
   // Negative = Normal (Green/Neutral), Positive = Abnormal (Red alert)
   if (isPos) {
     return {
@@ -346,17 +521,28 @@ export function getQualitativeVisualTokens(
 }
 
 /**
- * Returns an array of selectable options if the test is qualitative/text-based, or null if quantitative/numeric.
+ * Returns an array of selectable options if the test is qualitative/text-based (or hybrid dual-mode),
+ * or null if strictly quantitative/numeric.
  */
 export function getQualitativeOptionsForTest(test?: any): string[] | null {
   if (!test) return null;
 
-  const kind = getQualitativeTestKind(test);
   const code = String(test.code || test.testCode || test.id || '').toUpperCase().trim();
   const name = String(test.name || test.testName || '').toLowerCase().trim();
+  const arName = String(test.arabicName || '').toLowerCase().trim();
   const category = String(test.category || '').toLowerCase().trim();
   const unit = String(test.unit || '').trim();
-  const refText = String(test.refRangeText || test.refDisplay || test.rangeText || test.text || '').toLowerCase().trim();
+  const refText = String(
+    test.refRangeText || test.normalRange || test.refDisplay || test.rangeText || test.text || ''
+  )
+    .toLowerCase()
+    .trim();
+
+  if (isQuantitativeOnlyTest(code, name, arName)) {
+    return null;
+  }
+
+  const kind = getQualitativeTestKind(test);
 
   // 1. Blood Group / ABO / Rh
   if (kind === 'blood_group') {
@@ -391,15 +577,43 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
   // 5. Titer / Agglutination Tests (Widal, Brucella, Rose Bengal, Wright)
   if (
     code.includes('WIDAL') ||
+    code === 'ROSE' ||
+    code.includes('ROSE_BENGAL') ||
+    code.includes('ROSE-BENGAL') ||
+    code.includes('BRUC-ROSE') ||
+    code.includes('BRUC-STA') ||
+    code.includes('BRUC-WRIGHT') ||
+    code.includes('BRUC-2ME') ||
+    code.includes('BRUC-COOMBS') ||
     code.includes('BRUCELLA') ||
     code.includes('WRIGHT') ||
-    code.includes('ROSE_BENGAL') ||
     name.includes('widal') ||
-    name.includes('brucella') ||
     name.includes('wright') ||
-    name.includes('rose bengal')
+    name.includes('rose bengal') ||
+    (name.includes('brucella') && !name.includes('elisa') && !name.includes('pcr'))
   ) {
     return TITER_OPTIONS;
+  }
+
+  // 5b. Latex / Slide & Dual-Mode Serology Tests (CRP, RF, ASO / ASOT, CRP-LATEX, RF-LATEX, ASO-LATEX)
+  if (
+    code === 'CRP' ||
+    code === 'RF' ||
+    code === 'ASO' ||
+    code === 'ASOT' ||
+    code === 'CRP-LATEX' ||
+    code === 'RF-LATEX' ||
+    code === 'ASO-LATEX' ||
+    name.includes('crp (latex)') ||
+    name.includes('crp latex') ||
+    name.includes('aso (latex)') ||
+    name.includes('aso latex') ||
+    name.includes('rf (latex)') ||
+    name.includes('rf latex') ||
+    name.includes('qualitative / quantitative') ||
+    name.includes('qualitative/quantitative')
+  ) {
+    return LATEX_SEMI_QUANT_OPTIONS;
   }
 
   // 6. Inspect structured reference ranges for explicit valueType === 'text'
@@ -413,18 +627,26 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
       if (rawText.toLowerCase().includes('non-reactive') || rawText.toLowerCase().includes('non reactive')) {
         return NON_REACTIVE_OPTIONS;
       }
-      if (rawText.toLowerCase().includes('negative') || rawText.toLowerCase().includes('positive') || rawText.includes('سلبي') || rawText.includes('موجب')) {
+      if (
+        rawText.toLowerCase().includes('negative') ||
+        rawText.toLowerCase().includes('positive') ||
+        rawText.includes('سلبي') ||
+        rawText.includes('موجب')
+      ) {
         return STANDARD_SEROLOGY_OPTIONS;
       }
       return ['Negative', 'Positive', 'Normal', 'Nil', 'Borderline'];
     }
   }
 
-  // 7. If test has explicit numeric boundaries, it is quantitative (e.g. Glucose 70-110, Creatinine 0.7-1.2)
-  const hasNumericLow = test.refRangeLow !== null && test.refRangeLow !== undefined && test.refRangeLow !== '';
-  const hasNumericHigh = test.refRangeHigh !== null && test.refRangeHigh !== undefined && test.refRangeHigh !== '';
-  if (hasNumericLow || hasNumericHigh) {
-    // If unit is numeric or reference range is like "70 - 110", it is NOT qualitative
+  // 6b. Combined Antibody Subfields (e.g. Chlamydia IgG / IgM, Dengue IgG/IgM, Brucella IgG/IgM)
+  // Must appear before numeric-bounds bailout so panels with ELISA numeric cutoffs still support separated IgG & IgM selection.
+  if (getAntibodySubfields(test) !== null) {
+    return STANDARD_SEROLOGY_OPTIONS;
+  }
+
+  // 7. If non-hybrid test has explicit numeric boundaries, it is quantitative (e.g. Glucose 70-110, PT 11-13.5)
+  if (hasNumericBounds(test)) {
     return null;
   }
 
@@ -455,9 +677,6 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
     code === 'TOXO' ||
     code === 'CMV' ||
     code === 'RUBELLA' ||
-    code === 'CRP' ||
-    code === 'ASO' ||
-    code === 'RF' ||
     code === 'LATEX' ||
     code === 'DENGUE' ||
     code === 'MALARIA' ||
@@ -472,13 +691,10 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
     name.includes('vdrl') ||
     name.includes('tpha') ||
     name.includes('pylori') ||
-    name.includes('crp (latex)') ||
-    name.includes('aso (latex)') ||
-    name.includes('rf (latex)') ||
     name.includes('occult blood') ||
     name.includes('troponin i rapid');
 
-  if (isQualitativeSerology) {
+  if (isQualitativeSerology || getAntibodySubfields(test) !== null) {
     return STANDARD_SEROLOGY_OPTIONS;
   }
 
@@ -497,3 +713,224 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
 
   return null;
 }
+
+const KNOWN_DUAL_IGG_IGM_CODES = new Set([
+  'DENGUE-IGM',
+  'BRUC-IGM',
+  'TYPHI-IGM',
+  'TYPH-RAPID',
+  'CHLAM-IGG',
+  'CPN',
+  'MYCO-PN',
+  'FTA-ABS',
+]);
+
+/**
+ * Detects combined antibody panel tests (e.g. IgG / IgM, Dengue NS1 + IgG/IgM)
+ * that must record separate results for each immunoglobulin fraction.
+ */
+export function getAntibodySubfields(test?: any): string[] | null {
+  if (!test) return null;
+  const code = String(test.code || test.testCode || test.id || '').toUpperCase().trim();
+  const name = String(test.name || test.testName || '').toLowerCase();
+  const arName = String(test.arabicName || '').toLowerCase();
+  const combined = `${name} ${arName}`;
+
+  const hasIgg = /\bigg\b/i.test(combined) || combined.includes('igg/') || combined.includes('/igg');
+  const hasIgm = /\bigm\b/i.test(combined) || combined.includes('igm/') || combined.includes('/igm');
+  const hasIga = /\biga\b/i.test(combined) || combined.includes('iga/') || combined.includes('/iga');
+  const hasNs1 = /\bns1\b/i.test(combined);
+  const hasTotal = /\btotal\b/i.test(combined);
+
+  if (code === 'DENGUE' || (hasNs1 && hasIgg && hasIgm)) {
+    return ['NS1 Ag', 'IgG', 'IgM'];
+  }
+  if (KNOWN_DUAL_IGG_IGM_CODES.has(code) || (hasIgg && hasIgm)) {
+    return ['IgG', 'IgM'];
+  }
+  if (hasIga && hasIgg && !hasIgm) {
+    return ['IgA', 'IgG'];
+  }
+  if ((code === 'HDVAB' || hasTotal) && hasIgm && !hasIgg) {
+    return ['Total', 'IgM'];
+  }
+  return null;
+}
+
+/**
+ * Parses a structured composite result string like "IgG: Negative | IgM: Positive"
+ * into per-subfield values.
+ */
+export function parseAntibodySubfieldValues(
+  value: string | number | null | undefined,
+  subfields: string[]
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const raw = String(value ?? '').trim();
+  if (!raw || subfields.length === 0) return result;
+
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const sf of subfields) {
+          if (parsed[sf] !== undefined && parsed[sf] !== null) {
+            result[sf] = String(parsed[sf]).trim();
+          }
+        }
+        return result;
+      }
+    } catch {
+      // Fall through to text parser
+    }
+  }
+
+  const segments = raw.split(/\s*\|\s*|\r?\n+/).map((s) => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    const colonIdx = seg.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const labelPart = seg.slice(0, colonIdx).trim().toLowerCase();
+    const valPart = seg.slice(colonIdx + 1).trim();
+    const matched = subfields.find((sf) => sf.toLowerCase() === labelPart);
+    if (matched) {
+      result[matched] = valPart;
+    }
+  }
+  return result;
+}
+
+export function hasStructuredAntibodySubfields(
+  value: string | number | null | undefined,
+  subfields: string[] | null
+): boolean {
+  if (!subfields || subfields.length === 0) return false;
+  const parsed = parseAntibodySubfieldValues(value, subfields);
+  return Object.keys(parsed).length > 0;
+}
+
+export function serializeAntibodySubfieldValues(
+  valuesMap: Record<string, string>,
+  subfields: string[]
+): string {
+  const parts: string[] = [];
+  for (const sf of subfields) {
+    const v = String(valuesMap[sf] ?? '').trim();
+    if (v !== '') {
+      parts.push(`${sf}: ${v}`);
+    }
+  }
+  return parts.join(' | ');
+}
+
+/**
+ * Formats a clean English row title for a split antibody fraction on printed reports
+ * (e.g. "Brucella IgM / IgG ELISA" -> "Brucella ELISA - IgG").
+ */
+export function formatAntibodySubtestName(baseName: string, subfield: string): string {
+  let clean = String(baseName || '').trim();
+  clean = clean
+    .replace(/\(\s*(?:NS1\s*Ag\s*&\s*)?(?:IgG|IgM|IgA|Total)\s*(?:\/|&|,|-)\s*(?:IgG|IgM|IgA|Total)(?:\s*Ab)?\s*\)/gi, '')
+    .replace(/(\bAnti-[^\s)]+)\s+(?:IgG|IgM|IgA|Total)\s*(?:\/|&)\s*(?:IgG|IgM|IgA|Total)\)/gi, '$1)')
+    .replace(/\b(?:IgG|IgM|IgA|Total)\s*(?:\/|&)\s*(?:IgG|IgM|IgA|Total)\b/gi, '')
+    .replace(/\s*\(\s*\)\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s*-\s*$/g, '')
+    .trim();
+  return clean ? `${clean} - ${subfield}` : subfield;
+}
+
+/**
+ * Shared qualitative evaluation helper used across UI and save handlers.
+ * Returns null when the test is strictly numeric OR when a hybrid test currently holds a pure number.
+ */
+export function evaluateQualitativeResult(
+  value: string | number | null | undefined,
+  test?: any
+): {
+  kind: QualitativeTestKind;
+  options: string[];
+  isHybrid: boolean;
+  visualTokens: QualitativeVisualTokens;
+  isAbnormal: boolean;
+  statusLabel?: string;
+} | null {
+  const options = getQualitativeOptionsForTest(test);
+  if (!options) return null;
+  const valStr = String(value ?? '').trim();
+  const isPureNumeric = valStr !== '' && Number.isFinite(Number(valStr));
+  if (isPureNumeric) return null;
+
+  const kind = getQualitativeTestKind(test);
+  const isHybrid = isHybridQualitativeNumericTest(test);
+
+  const subfields = getAntibodySubfields(test);
+  if (subfields && hasStructuredAntibodySubfields(valStr, subfields)) {
+    const parsedMap = parseAntibodySubfieldValues(valStr, subfields);
+    const subResults = subfields
+      .map((sf) => ({ sf, val: parsedMap[sf] || '' }))
+      .filter((entry) => entry.val !== '');
+
+    if (subResults.length > 0) {
+      const highCut = test?.refRangeHigh != null && test.refRangeHigh !== '' ? Number(test.refRangeHigh) : NaN;
+      const tokenEntries = subResults.map((entry) => {
+        const numSub = Number(entry.val);
+        if (Number.isFinite(numSub) && Number.isFinite(highCut) && numSub > highCut) {
+          return {
+            sf: entry.sf,
+            val: entry.val,
+            tokens: {
+              color: '#ef4444',
+              borderColor: '#ef4444',
+              backgroundColor: 'rgba(239, 68, 68, 0.08)',
+              statusLabel: `High (${entry.val})`,
+              isAbnormal: true,
+            },
+          };
+        }
+        return {
+          sf: entry.sf,
+          val: entry.val,
+          tokens: getQualitativeVisualTokens(entry.val, kind),
+        };
+      });
+      const abnormalEntries = tokenEntries.filter((e) => e.tokens.isAbnormal);
+      const isAnyAbnormal = abnormalEntries.length > 0;
+      const repTokens: QualitativeVisualTokens = isAnyAbnormal
+        ? {
+            color: '#ef4444',
+            borderColor: '#ef4444',
+            backgroundColor: 'rgba(239, 68, 68, 0.08)',
+            statusLabel: abnormalEntries.map((e) => `${e.sf}: ${e.val}`).join(' | '),
+            isAbnormal: true,
+          }
+        : {
+            color: '#10b981',
+            borderColor: 'var(--border-color)',
+            backgroundColor: 'var(--bg-input)',
+            statusLabel: subResults.length === subfields.length ? 'Normal' : undefined,
+            isAbnormal: false,
+          };
+
+      return {
+        kind,
+        options,
+        isHybrid,
+        visualTokens: repTokens,
+        isAbnormal: isAnyAbnormal,
+        statusLabel: repTokens.statusLabel,
+      };
+    }
+  }
+
+  const visualTokens = getQualitativeVisualTokens(valStr, kind);
+  return {
+    kind,
+    options,
+    isHybrid,
+    visualTokens,
+    isAbnormal: Boolean(visualTokens.isAbnormal),
+    statusLabel: visualTokens.statusLabel,
+  };
+}
+
+export { STRIP_SEVERITY_OPTIONS };

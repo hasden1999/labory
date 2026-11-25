@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { apiRequest } from '../../../lib/api';
-import { toEnglishDigits } from '../../../lib/formatters';
+import { toEnglishDigits, formatTestDisplayName } from '../../../lib/formatters';
 import { useToast } from '../../../components/Toast';
 import { normalizeAgeToBirthDate } from '@lab-manager/domain';
+import { handleArabicAutoKeyDown } from '../../../lib/arabicInputMapper';
 
 interface PatientCardPanelProps {
   workspace: UnifiedWorkspaceReturn;
+  className?: string;
 }
 
 function cleanSearch(text: string): string {
@@ -31,7 +33,7 @@ function cleanSearch(text: string): string {
     .trim();
 }
 
-export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
+export default function PatientCardPanel({ workspace, className }: PatientCardPanelProps) {
   const toast = useToast();
 
   const {
@@ -42,14 +44,15 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
     setAgeDays,
     setBirthDate,
     selectExistingPatient,
-    tubeBadges,
     doctors,
   } = workspace;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [isArabicAutoMode, setIsArabicAutoMode] = useState(true);
   const [suggestions, setSuggestions] = useState<any[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const selectedPatientNameRef = useRef<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const suggestionsBoxRef = useRef<HTMLDivElement>(null);
   const yearsInputRef = useRef<HTMLInputElement>(null);
@@ -155,6 +158,7 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
 
   const handleSelectPatient = useCallback(
     (p: any) => {
+      selectedPatientNameRef.current = String(p?.name || '').trim();
       selectExistingPatient(p);
       setSearchQuery('');
       setSuggestions([]);
@@ -192,7 +196,10 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
       setShowSuggestions(false);
       yearsInputRef.current?.focus();
       yearsInputRef.current?.select();
+      return;
     }
+
+    handleArabicAutoKeyDown(e, isArabicAutoMode);
   };
 
   const handleYearsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -280,7 +287,10 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
           firstResult.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
       }
+      return;
     }
+
+    handleArabicAutoKeyDown(e, isArabicAutoMode);
   };
 
   // Age input handlers with boundary validation
@@ -351,6 +361,7 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
   return (
     <div
       dir="rtl"
+      className={className}
       style={{
         width: 'clamp(280px, 22vw, 312px)',
         minWidth: '280px',
@@ -447,19 +458,60 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
       >
         {/* Field 1: Full name */}
         <div style={{ position: 'relative' }}>
-          <label
+          <div
             style={{
-              fontSize: '13px',
-              fontWeight: 800,
-              color: 'var(--text-main)',
-              display: 'block',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
               marginBottom: '5px',
-              textAlign: 'right',
             }}
           >
-            <span style={{ color: 'var(--color-danger)', marginLeft: '3px' }}>*</span>
-            الاسم الكامل
-          </label>
+            <label
+              style={{
+                fontSize: '13px',
+                fontWeight: 800,
+                color: 'var(--text-main)',
+                textAlign: 'right',
+                margin: 0,
+              }}
+            >
+              <span style={{ color: 'var(--color-danger)', marginLeft: '3px' }}>*</span>
+              الاسم الكامل
+            </label>
+            <button
+              type="button"
+              onClick={() => setIsArabicAutoMode((prev) => !prev)}
+              title={
+                isArabicAutoMode
+                  ? 'الكتابة بالعربية تلقائياً مفعلة حتى لو كان كيبورد الجهاز إنجليزي (انقر للتبديل للإنجليزية)'
+                  : 'الكتابة بالإنجليزية مفعلة (انقر للتحويل إلى العربية التلقائية)'
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                fontSize: '11px',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: '6px',
+                border: isArabicAutoMode ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid var(--border-color)',
+                backgroundColor: isArabicAutoMode ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-card-hover)',
+                color: isArabicAutoMode ? '#059669' : 'var(--text-muted)',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor: isArabicAutoMode ? '#10b981' : '#94a3b8',
+                }}
+              />
+              {isArabicAutoMode ? 'عربي تلقائي' : 'English'}
+            </button>
+          </div>
           <div style={{ position: 'relative' }}>
             <input
               ref={searchInputRef}
@@ -470,8 +522,13 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
               dir="auto"
               data-shift-nav="patient"
               onChange={(e) => {
-                updatePatientField('name', e.target.value);
-                setSearchQuery(e.target.value);
+                const nextVal = e.target.value;
+                updatePatientField('name', nextVal);
+                if (patient.id && selectedPatientNameRef.current && nextVal.trim() !== selectedPatientNameRef.current) {
+                  updatePatientField('id', null);
+                  selectedPatientNameRef.current = '';
+                }
+                setSearchQuery(nextVal);
               }}
               onFocus={() => {
                 if (suggestions.length > 0) setShowSuggestions(true);
@@ -497,6 +554,8 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
                 type="button"
                 onClick={() => {
                   updatePatientField('name', '');
+                  updatePatientField('id', null);
+                  selectedPatientNameRef.current = '';
                   setSearchQuery('');
                   setShowSuggestions(false);
                 }}
@@ -965,6 +1024,7 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
                   placeholder="ابحث باسم الطبيب..."
                   value={doctorSearch}
                   onChange={(e) => setDoctorSearch(e.target.value)}
+                  onKeyDown={(e) => handleArabicAutoKeyDown(e, isArabicAutoMode)}
                   autoFocus
                   style={{
                     width: '100%',
@@ -1020,7 +1080,45 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
           )}
         </div>
 
-        {/* Field 6: Notes or address */}
+        {/* Field 6: Company / Guarantee Entity (Optional, Free-Text) */}
+        <div>
+          <label
+            style={{
+              fontSize: '13px',
+              fontWeight: 800,
+              color: 'var(--text-main)',
+              display: 'block',
+              marginBottom: '5px',
+              textAlign: 'right',
+            }}
+          >
+            الشركة أو جهة الضمان (اختياري)
+          </label>
+          <input
+            type="text"
+            data-shift-nav="patient"
+            placeholder="مثال: شركة نفط البصرة..."
+            value={patient.companyName || ''}
+            dir="auto"
+            onChange={(e) => updatePatientField('companyName', e.target.value)}
+            onKeyDown={(e) => handleArabicAutoKeyDown(e, isArabicAutoMode)}
+            style={{
+              width: '100%',
+              height: '38px',
+              padding: '0 12px',
+              fontSize: '14px',
+              fontWeight: 600,
+              borderRadius: '8px',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--bg-input)',
+              color: 'var(--text-main)',
+              outline: 'none',
+              boxSizing: 'border-box',
+            }}
+          />
+        </div>
+
+        {/* Field 7: Notes or address */}
         <div>
           <label
             style={{
@@ -1058,116 +1156,6 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
             }}
           />
         </div>
-      </div>
-
-      {/* 3. Bottom Section: Tubes to draw */}
-      <div
-        style={{
-          flexShrink: 0,
-          borderTop: '1px solid var(--border-color)',
-          paddingTop: '12px',
-          marginTop: '10px',
-        }}
-      >
-        <div
-          style={{
-            fontSize: '13px',
-            fontWeight: 800,
-            color: 'var(--text-main)',
-            marginBottom: '8px',
-            textAlign: 'right',
-          }}
-        >
-          أنابيب السحب المطلوبة
-        </div>
-
-        {tubeBadges.length === 0 ? (
-          <div
-            style={{
-              border: '1.5px dashed var(--border-color)',
-              borderRadius: '8px',
-              padding: '14px',
-              textAlign: 'center',
-              color: 'var(--text-muted)',
-              fontSize: '12.5px',
-              fontWeight: 500,
-            }}
-          >
-            تظهر أنابيب السحب المطلوبة هنا فور اختيار الفحوصات
-          </div>
-        ) : (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-            }}
-          >
-            {tubeBadges.map((badge) => (
-              <div
-                key={badge.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '6px 10px',
-                  borderRadius: '6px',
-                  backgroundColor: 'var(--bg-card-subtle)',
-                  border: '1px solid var(--border-color)',
-                  fontSize: '13px',
-                }}
-              >
-                {/* Tube Type and Color Dot (Right side in RTL) */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <div
-                    style={{
-                      width: '10px',
-                      height: '10px',
-                      borderRadius: '9999px',
-                      backgroundColor: badge.dotColor || badge.color,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                    {badge.name}
-                  </span>
-                  <span
-                    style={{
-                      fontWeight: 800,
-                      color: 'var(--accent-teal)',
-                      backgroundColor: 'rgba(20, 184, 166, 0.14)',
-                      padding: '1px 6px',
-                      borderRadius: '4px',
-                      fontSize: '12px',
-                    }}
-                  >
-                    {badge.count}
-                  </span>
-                </div>
-
-                {/* Member Test Codes (Left side in RTL) */}
-                <span
-                  dir="ltr"
-                  style={{
-                    fontSize: '12px',
-                    color: 'var(--text-muted)',
-                    fontWeight: 600,
-                    maxWidth: '140px',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    direction: 'ltr',
-                    unicodeBidi: 'isolate',
-                  }}
-                >
-                  {badge.testCodes && badge.testCodes.length > 0
-                    ? badge.testCodes.join(', ')
-                    : badge.testNames.join(', ')}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* 4. Quick Add Doctor Modal */}
@@ -1229,6 +1217,7 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
                   placeholder="e.g. Dr. Ahmed Al-Taie"
                   value={newDoctorName}
                   onChange={(e) => setNewDoctorName(e.target.value)}
+                  onKeyDown={(e) => handleArabicAutoKeyDown(e, isArabicAutoMode)}
                   autoFocus
                   required
                   style={{
@@ -1407,7 +1396,7 @@ export default function PatientCardPanel({ workspace }: PatientCardPanelProps) {
                           fontWeight: 700,
                         }}
                       >
-                        {t.name || t.code}: <span dir="ltr">{t.resultValue || '-'}</span>
+                        {formatTestDisplayName(t.name, t.code) || t.code}: <span dir="ltr">{t.resultValue || '-'}</span>
                       </span>
                     ))}
                   </div>

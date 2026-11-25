@@ -2,7 +2,6 @@
 
 import React, { useState, useCallback, useMemo } from 'react';
 import nextDynamic from 'next/dynamic';
-import ReceptionSidebar from './ReceptionSidebar';
 import ReceptionHeader from './ReceptionHeader';
 import PatientCardPanel from './PatientCardPanel';
 import CatalogCartPanel from './CatalogCartPanel';
@@ -10,6 +9,15 @@ import ResultsGridPanel from './ResultsGridPanel';
 import UnifiedActionBar from './UnifiedActionBar';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useShiftNavigation } from '../lib/useShiftNavigation';
+import {
+  isGueTest,
+  isGseTest,
+  isCbcTest,
+  isSfaTest,
+  isCultureTest,
+  isAmhTest,
+  isBhcgTest,
+} from '../../../lib/testClassifier';
 
 // Specialized Workstation Modals (SSR disabled for performance)
 const UrineFormModal = nextDynamic(() => import('../../../components/UrineFormModal'), { ssr: false });
@@ -32,6 +40,15 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
   // Active Specialized Workstation Modal state
   const [activeSpecialModal, setActiveSpecialModal] = useState<SpecialModalType>(null);
   const [targetSpecialTestId, setTargetSpecialTestId] = useState<string | null>(null);
+  const [mobileTab, setMobileTab] = useState<'patient' | 'catalog' | 'results'>('patient');
+
+  const selectedCount = workspace.selectedTests?.length || 0;
+  const completedCount = useMemo(() => {
+    return (workspace.selectedTests || []).filter((t) => {
+      const val = workspace.results[t.id]?.value;
+      return val !== undefined && val !== null && String(val).trim() !== '';
+    }).length;
+  }, [workspace.selectedTests, workspace.results]);
 
   // Wire Shift navigation hook (disabled if modal is open)
   useShiftNavigation({
@@ -50,16 +67,17 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
 
   // Helper to locate target test item in current results
   const findTargetResultItem = useCallback(
-    (matcher: (code: string, name: string) => boolean) => {
+    (predicate: (t: { code: string; name: string }) => boolean) => {
       if (targetSpecialTestId && workspace.results[targetSpecialTestId]) {
         return workspace.results[targetSpecialTestId];
       }
       const entries = Object.values(workspace.results);
-      return entries.find((e) => {
-        const c = (e.testCode || e.testId || '').toUpperCase().trim();
-        const n = (e.testName || '').toLowerCase().trim();
-        return matcher(c, n);
-      });
+      return entries.find((e) =>
+        predicate({
+          code: (e.testCode || e.testId || '').toUpperCase().trim(),
+          name: (e.testName || '').toLowerCase().trim(),
+        })
+      );
     },
     [workspace.results, targetSpecialTestId]
   );
@@ -94,11 +112,12 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
   return (
     <div
       dir="rtl"
+      className="unified-workspace-root"
       style={{
-        height: '100vh',
-        width: '100vw',
-        maxHeight: '100vh',
-        maxWidth: '100vw',
+        height: '100%',
+        width: '100%',
+        maxHeight: '100%',
+        maxWidth: '100%',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'row',
@@ -110,10 +129,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
         transition: 'background-color 0.15s ease, color 0.15s ease',
       }}
     >
-      {/* 1. Sections Sidebar on the RIGHT edge (RTL) */}
-      <ReceptionSidebar />
-
-      {/* 2. Main Reception Workspace Area */}
+      {/* Main Reception Workspace Area (Sidebar is rendered persistently by AppShell) */}
       <div
         style={{
           flex: 1,
@@ -127,8 +143,57 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
         {/* Top Header Bar with Quick Action Buttons & Status */}
         <ReceptionHeader workspace={workspace} />
 
+        {/* Mobile 3-Step Tab Switcher (< 768px only) */}
+        <div
+          className="mobile-only-flex"
+          role="tablist"
+          aria-label="خطوات العمل"
+          style={{
+            display: 'none',
+            padding: '6px 8px 0 8px',
+            gap: '6px',
+            flexShrink: 0,
+            backgroundColor: 'var(--bg-primary)',
+          }}
+        >
+          {[
+            { id: 'patient' as const, label: '1. المريض', color: '#2563eb' },
+            { id: 'catalog' as const, label: `2. الفحوصات (${selectedCount})`, color: '#0d9488' },
+            { id: 'results' as const, label: `3. النتائج (${completedCount}/${selectedCount})`, color: '#059669' },
+          ].map((tab) => {
+            const active = mobileTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileTab(tab.id)}
+                style={{
+                  flex: 1,
+                  minHeight: '40px',
+                  padding: '6px 8px',
+                  borderRadius: '9px',
+                  border: active ? `2px solid ${tab.color}` : '1px solid var(--border-color)',
+                  backgroundColor: active ? `${tab.color}18` : 'var(--bg-card)',
+                  color: active ? tab.color : 'var(--text-muted)',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Panels Container (Right to Left: Patient -> Tests -> Results) */}
         <div
+          className="unified-panels-row"
           style={{
             flex: 1,
             display: 'flex',
@@ -141,18 +206,23 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           }}
         >
           {/* Panel 1: Patient (~312px) */}
-          <PatientCardPanel workspace={workspace} />
+          <PatientCardPanel
+            workspace={workspace}
+            className={`workspace-panel-patient${mobileTab === 'patient' ? '' : ' panel-mobile-hidden'}`}
+          />
 
           {/* Panel 2: Tests (Flexible) */}
           <CatalogCartPanel
             workspace={workspace}
             onOpenSpecialModal={handleOpenSpecialModal}
+            className={`workspace-panel-catalog${mobileTab === 'catalog' ? '' : ' panel-mobile-hidden'}`}
           />
 
           {/* Panel 3: Results (~588px, collapses to 68px strip when no test is selected) */}
           <ResultsGridPanel
             workspace={workspace}
             onOpenSpecialModal={handleOpenSpecialModal}
+            className={`workspace-panel-results${mobileTab === 'results' ? '' : ' panel-mobile-hidden'}`}
           />
         </div>
 
@@ -170,13 +240,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sampleNumber="INTAKE"
           initialData={
             (() => {
-              const item = findTargetResultItem((c, n) => c === 'GUE' || c.includes('URINE') || n.includes('urine') || n.includes('إدرار') || n.includes('ادرار') || n.includes('بول'));
+              const item = findTargetResultItem(isGueTest);
               return item?.value || '';
             })()
           }
           onApply={(formattedResult: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c === 'GUE' || c.includes('URINE') || n.includes('urine') || n.includes('إدرار') || n.includes('ادرار') || n.includes('بول'));
+            const item = findTargetResultItem(isGueTest);
             if (item) {
               workspace.updateResultValue(item.testId, formattedResult);
             }
@@ -192,13 +262,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sample={syntheticSample}
           initialValue={
             (() => {
-              const item = findTargetResultItem((c, n) => c === 'GSE' || c.includes('STOOL') || n.includes('stool') || n.includes('خروج') || n.includes('براز') || n.includes('غائط'));
+              const item = findTargetResultItem(isGseTest);
               return item?.value || '';
             })()
           }
           onSave={(serialized: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c === 'GSE' || c.includes('STOOL') || n.includes('stool') || n.includes('خروج') || n.includes('براز') || n.includes('غائط'));
+            const item = findTargetResultItem(isGseTest);
             if (item) {
               workspace.updateResultValue(item.testId, serialized);
             }
@@ -214,13 +284,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sample={syntheticSample}
           initialValue={
             (() => {
-              const item = findTargetResultItem((c, n) => c === 'CBC' || n.includes('cbc') || n.includes('blood count') || n.includes('صورة دم') || n.includes('تعداد دم'));
+              const item = findTargetResultItem(isCbcTest);
               return item?.value || '';
             })()
           }
           onSave={(serialized: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c === 'CBC' || n.includes('cbc') || n.includes('blood count') || n.includes('صورة دم') || n.includes('تعداد دم'));
+            const item = findTargetResultItem(isCbcTest);
             if (item) {
               workspace.updateResultValue(item.testId, serialized);
             }
@@ -237,29 +307,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sampleNumber="INTAKE"
           initialData={
             (() => {
-              const item = findTargetResultItem(
-                (c, n) =>
-                  c === 'SFA' ||
-                  c === 'SEMEN' ||
-                  n.includes('semen') ||
-                  n.includes('seminal') ||
-                  n.includes('منوي') ||
-                  n.includes('سائل منوي')
-              );
+              const item = findTargetResultItem(isSfaTest);
               return item?.value || '';
             })()
           }
           onApply={(formattedResult: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem(
-              (c, n) =>
-                c === 'SFA' ||
-                c === 'SEMEN' ||
-                n.includes('semen') ||
-                n.includes('seminal') ||
-                n.includes('منوي') ||
-                n.includes('سائل منوي')
-            );
+            const item = findTargetResultItem(isSfaTest);
             if (item) {
               workspace.updateResultValue(item.testId, formattedResult);
             }
@@ -275,13 +329,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sample={syntheticSample}
           initialValue={
             (() => {
-              const item = findTargetResultItem((c, n) => c.includes('CHOL') || c.includes('CREAT') || c.includes('UREA') || n.includes('chemistry'));
+              const item = findTargetResultItem(({ code, name }) => code.includes('CHOL') || code.includes('CREAT') || code.includes('UREA') || name.includes('chemistry'));
               return item?.value || '';
             })()
           }
           onSave={async (serialized: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c.includes('CHOL') || c.includes('CREAT') || c.includes('UREA') || n.includes('chemistry'));
+            const item = findTargetResultItem(({ code, name }) => code.includes('CHOL') || code.includes('CREAT') || code.includes('UREA') || name.includes('chemistry'));
             if (item) {
               workspace.updateResultValue(item.testId, serialized);
             }
@@ -297,13 +351,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           sample={syntheticSample}
           initialValue={
             (() => {
-              const item = findTargetResultItem((c, n) => c.includes('CULTURE') || n.includes('culture') || n.includes('مزرعة'));
+              const item = findTargetResultItem(isCultureTest);
               return item?.value || '';
             })()
           }
           onSave={async (serialized: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c.includes('CULTURE') || n.includes('culture') || n.includes('مزرعة'));
+            const item = findTargetResultItem(isCultureTest);
             if (item) {
               workspace.updateResultValue(item.testId, serialized);
             }
@@ -321,13 +375,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           patientAge={workspace.patient.ageYears !== '' ? workspace.patient.ageYears : undefined}
           initialData={
             (() => {
-              const item = findTargetResultItem((c, n) => c === 'AMH' || c.includes('AMH') || n.includes('anti-mullerian') || n.includes('mullerian') || n.includes('amh') || n.includes('مخزون'));
+              const item = findTargetResultItem(isAmhTest);
               return item?.value || '';
             })()
           }
           onApply={(formattedResult: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c === 'AMH' || c.includes('AMH') || n.includes('anti-mullerian') || n.includes('mullerian') || n.includes('amh') || n.includes('مخزون'));
+            const item = findTargetResultItem(isAmhTest);
             if (item) {
               workspace.updateResultValue(item.testId, formattedResult);
             }
@@ -345,13 +399,13 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           patientAge={workspace.patient.ageYears !== '' ? workspace.patient.ageYears : undefined}
           initialData={
             (() => {
-              const item = findTargetResultItem((c, n) => c === 'BHCG' || c === 'B-HCG' || c === 'HCG' || n.includes('beta-hcg') || n.includes('b-hcg') || n.includes('β-hcg') || n.includes('حمل رقمي') || (n.includes('hcg') && !n.includes('rapid')));
+              const item = findTargetResultItem(isBhcgTest);
               return item?.value || '';
             })()
           }
           onApply={(formattedResult: string) => {
             handleCloseSpecialModal();
-            const item = findTargetResultItem((c, n) => c === 'BHCG' || c === 'B-HCG' || c === 'HCG' || n.includes('beta-hcg') || n.includes('b-hcg') || n.includes('β-hcg') || n.includes('حمل رقمي') || (n.includes('hcg') && !n.includes('rapid')));
+            const item = findTargetResultItem(isBhcgTest);
             if (item) {
               workspace.updateResultValue(item.testId, formattedResult);
             }

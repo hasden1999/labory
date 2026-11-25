@@ -24,7 +24,8 @@
 
   ; 2. إيقاف أي عملية Node تابعة لمحرك النظام الداخلي
   DetailPrint "Stopping internal backend engine processes..."
-  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like \"*@lab-managerdesktop*\" } | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' -or $$_.Path -like $\'*Labryo*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  nsExec::Exec 'powershell -NoProfile -Command "netstat -ano -p tcp | ForEach-Object { if ($$_ -match $\':8080\s+.*LISTENING\s+(\d+)$\') { Stop-Process -Id $$Matches[1] -Force -ErrorAction SilentlyContinue } }"'
   
   ; 3. إيقاف أي خدمة ويندوز مرتبطة بالنظام بأمان في حال كانت قيد التشغيل
   DetailPrint "Stopping Windows Services if running..."
@@ -57,6 +58,6 @@
   ; عند إلغاء التثبيت: إغلاق العمليات والخدمات مع الإبقاء التام على بيانات المختبر
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
-  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like \"*@lab-managerdesktop*\" } | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' -or $$_.Path -like $\'*Labryo*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
   nsExec::Exec 'powershell -NoProfile -Command "Get-Service -Name LabryoLIMS, LabryoService, LabManager -ErrorAction SilentlyContinue | Where-Object { $$_.Status -eq \"Running\" } | Stop-Service -Force -ErrorAction SilentlyContinue"'
 !macroend

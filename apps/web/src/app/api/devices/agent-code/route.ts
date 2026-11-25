@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getStore } from '../../../../lib/serverStore';
+import { findDeviceSql, listDevicesSql } from '../../../../lib/repos';
 
 function generateAgentCode(device: any): string {
   const apiKey = device?.apiKey || '';
@@ -109,11 +109,10 @@ function sendToLisServer(payload) {
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const deviceId = searchParams.get('deviceId');
-  const store = getStore();
 
   const device = deviceId
-    ? (store.devices || []).find((d) => d.id === deviceId)
-    : (store.devices || [])[0];
+    ? await findDeviceSql(deviceId)
+    : (await listDevicesSql())[0];
 
   if (deviceId && !device) {
     return NextResponse.json({ error: 'Device not found' }, { status: 404 });

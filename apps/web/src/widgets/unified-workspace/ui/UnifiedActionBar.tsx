@@ -1,23 +1,32 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import nextDynamic from 'next/dynamic';
 import {
   Save,
   Printer,
+  Receipt,
   Send,
-  Barcode,
+  FileDown,
   UserPlus,
   Loader2,
   CheckCircle2,
   Percent,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
+const PrintPreviewModal = nextDynamic(
+  () => import('../../../components/common/PrintPreviewModal'),
+  { ssr: false }
+);
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useToast } from '../../../components/Toast';
 import { useLab } from '../../../components/LabContext';
 import { apiRequest } from '../../../lib/api';
-import { printUrlDirectly } from '../../../lib/printHelper';
-import { shareReportToWhatsApp, autoSendReportViaWhatsAppWeb } from '../../../lib/shareReportToWhatsApp';
+import {
+  shareReportToWhatsApp,
+  autoSendReportViaWhatsAppWeb,
+  downloadReportPdf,
+} from '../../../lib/shareReportToWhatsApp';
 import {
   normalizeIraqiPhone,
   buildWhatsAppMessage,
@@ -42,7 +51,13 @@ export default function UnifiedActionBar({
   const { labProfile } = useLab();
   const [savedSample, setSavedSample] = useState<any>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [sameDayVisitCandidate, setSameDayVisitCandidate] = useState<{
+    sampleId: string;
+    sampleNumber: string | number;
+  } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const { patient, selectedTests, results, invoice } = workspace;
@@ -95,16 +110,96 @@ export default function UnifiedActionBar({
   // Actions
   // --------------------------------------------------------------------------
 
-  // Save Order (F9)
-  const handleSave = useCallback(async () => {
-    if (!canSave) {
-      if (!hasName) toast.warning('اسم المريض مطلوب');
-      else if (!hasAge) toast.warning('عمر المريض مطلوب');
-      else if (!hasSex) toast.warning('جنس المريض مطلوب لتحديد المعدلات الطبيعية');
-      else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل للحفظ');
-      return null;
+  // Helper: detect if the selected existing patient already has a visit recorded today
+  const findSameDayExistingVisit = useCallback((): { sampleId: string; sampleNumber: string | number } | null => {
+    const priorVisits = Array.isArray(patient.priorVisits) ? patient.priorVisits : [];
+    if (priorVisits.length === 0) return null;
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    for (const pv of priorVisits) {
+      if (!pv?.id || !pv?.createdAt) continue;
+      const d = new Date(pv.createdAt);
+      if (isNaN(d.getTime())) continue;
+      const dKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (dKey === todayKey) {
+        return { sampleId: String(pv.id), sampleNumber: pv.sampleNumber || pv.id };
+      }
     }
+    return null;
+  }, [patient.priorVisits]);
 
+  // Helper: append new cart tests and sync entered results into an already-saved sample (zero duplicate patients/samples)
+  const syncIntoExistingSample = useCallback(
+    async (targetSampleId: string, existingTests: any[] = []): Promise<any | null> => {
+      const existingIds = new Set(
+        (existingTests || []).map((st: any) => String(st.testId || st.test?.id || ''))
+      );
+      const missingCartItems = selectedTests.filter((t) => !existingIds.has(String(t.id)));
+      let currentSample: any = savedSample?.id === targetSampleId ? savedSample : null;
+
+      if (missingCartItems.length > 0) {
+        const priceOverrides: Record<string, number> = {};
+        for (const item of missingCartItems) {
+          if (item.autoIncludedBy || item.price === 0) {
+            priceOverrides[item.id] = Number(item.price) || 0;
+          }
+        }
+        currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}/tests`, 'POST', {
+          testIds: missingCartItems.map((t) => t.id),
+          paymentMode: invoice.paymentMethod === 'DEBT' ? 'DEBT' : 'CASH',
+          ...(Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
+        });
+      } else if (!currentSample) {
+        currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}`);
+      }
+
+      if (currentSample?.id && Array.isArray(currentSample.tests)) {
+        const resultsPayload = currentSample.tests
+          .map((st: any) => {
+            const testId = st.testId || st.test?.id;
+            const testCode = (st.test?.code || '').toUpperCase().trim();
+            const entered =
+              results[testId] ||
+              (testCode
+                ? Object.values(results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
+                : undefined);
+            if (!entered || String(entered.value || '').trim() === '') return null;
+            return {
+              sampleTestId: st.id,
+              testId: st.testId,
+              testCode: st.test?.code,
+              resultValue: entered.value,
+              isAbnormal: entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC',
+              interpretation: entered.status || 'Normal',
+            };
+          })
+          .filter(Boolean);
+
+        if (resultsPayload.length > 0) {
+          const updated = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}/results`, 'PUT', {
+            results: resultsPayload,
+            tests: resultsPayload,
+            status: isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+            markReady: isComplete,
+          });
+          if (updated?.id) currentSample = updated;
+        }
+      }
+
+      if (currentSample?.id) {
+        if (currentSample.patientId && !patient.id) {
+          workspace.updatePatientField('id', currentSample.patientId);
+        }
+        setSavedSample(currentSample);
+        if (onSavedSample) onSavedSample(currentSample);
+      }
+      return currentSample;
+    },
+    [savedSample, selectedTests, invoice.paymentMethod, results, isComplete, patient.id, workspace, onSavedSample]
+  );
+
+  // Save Order (F9)
+  const executeCreateNewSample = useCallback(async () => {
     setIsProcessing(true);
     workspace.setIsSaving(true);
 
@@ -120,6 +215,8 @@ export default function UnifiedActionBar({
         patientBirthDate: patient.birthDate || undefined,
         patientBirthDateEstimated: patient.birthDateEstimated,
         doctorId: patient.doctorId || undefined,
+        referringDoctorName: patient.doctorName || undefined,
+        companyName: patient.companyName || undefined,
         isUrgent: patient.isUrgent,
         tests: selectedTests.map((t) => t.id),
         testIds: selectedTests.map((t) => t.id),
@@ -134,6 +231,11 @@ export default function UnifiedActionBar({
 
       const result = await apiRequest('/samples', 'POST', payload);
       let finalSample = result;
+
+      // Immediately bind resolved patientId so subsequent actions never create a duplicate Patient row
+      if (result?.patientId && !patient.id) {
+        workspace.updatePatientField('id', result.patientId);
+      }
 
       // Persist results if any were entered
       if (result?.id && result.tests && Array.isArray(result.tests)) {
@@ -188,6 +290,8 @@ export default function UnifiedActionBar({
           sampleId: result.id,
           phone: normalizedPhone,
           caption,
+          format: waFormat,
+          paperSize: labProfile?.paperSize || 'A4',
         }).then((waRes) => {
           if (waRes.ok) {
             toast.success(waRes.message, 'واتساب التلقائي');
@@ -197,7 +301,7 @@ export default function UnifiedActionBar({
         });
       }
 
-      return result;
+      return finalSample;
     } catch (err: any) {
       toast.error(err.message || 'فشل حفظ الطلب');
       return null;
@@ -206,11 +310,6 @@ export default function UnifiedActionBar({
       workspace.setIsSaving(false);
     }
   }, [
-    canSave,
-    hasName,
-    hasAge,
-    hasSex,
-    hasTests,
     patient,
     selectedTests,
     results,
@@ -219,15 +318,90 @@ export default function UnifiedActionBar({
     hasPhone,
     normalizedPhone,
     labProfile,
+    waFormat,
     onSavedSample,
     toast,
     workspace,
   ]);
 
-  // Print Report (F10) - Auto-saves silently if not yet saved, then opens Print Preview Modal (or prints directly if preview is already open)
+  const handleSave = useCallback(async () => {
+    if (!canSave) {
+      if (!hasName) toast.warning('اسم المريض مطلوب');
+      else if (!hasAge) toast.warning('عمر المريض مطلوب');
+      else if (!hasSex) toast.warning('جنس المريض مطلوب لتحديد المعدلات الطبيعية');
+      else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل للحفظ');
+      return null;
+    }
+
+    // If this session already saved a sample, update it instead of creating a duplicate visit/patient
+    if (savedSample?.id) {
+      setIsProcessing(true);
+      workspace.setIsSaving(true);
+      try {
+        const synced = await syncIntoExistingSample(savedSample.id, savedSample.tests || []);
+        if (synced?.id) {
+          toast.success(`تم تحديث العينة #${synced.sampleNumber || synced.id} بنجاح بدون تكرار`);
+        }
+        return synced;
+      } catch (err: any) {
+        toast.error(err.message || 'فشل تحديث العينة');
+        return null;
+      } finally {
+        setIsProcessing(false);
+        workspace.setIsSaving(false);
+      }
+    }
+
+    // If an existing patient already has a visit today, prompt to merge into today's visit instead of duplicating
+    const todayVisit = findSameDayExistingVisit();
+    if (todayVisit) {
+      setSameDayVisitCandidate(todayVisit);
+      return null;
+    }
+
+    return await executeCreateNewSample();
+  }, [
+    canSave,
+    hasName,
+    hasAge,
+    hasSex,
+    hasTests,
+    savedSample,
+    syncIntoExistingSample,
+    findSameDayExistingVisit,
+    executeCreateNewSample,
+    toast,
+    workspace,
+  ]);
+
+  const handleMergeIntoSameDayVisit = useCallback(async () => {
+    if (!sameDayVisitCandidate) return;
+    const candidate = sameDayVisitCandidate;
+    setSameDayVisitCandidate(null);
+    setIsProcessing(true);
+    workspace.setIsSaving(true);
+    try {
+      const existing = await apiRequest(`/samples/${encodeURIComponent(candidate.sampleId)}`);
+      const merged = await syncIntoExistingSample(candidate.sampleId, existing?.tests || []);
+      if (merged?.id) {
+        toast.success(`تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح ✓`);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر دمج الفحوصات في زيارة اليوم');
+    } finally {
+      setIsProcessing(false);
+      workspace.setIsSaving(false);
+    }
+  }, [sameDayVisitCandidate, syncIntoExistingSample, toast, workspace]);
+
+  // Print Report (F10) - Strictly blocks empty reports; prints only completed tests
   const handlePrint = useCallback(async () => {
     if (previewUrl) {
-      printUrlDirectly(previewUrl);
+      window.dispatchEvent(new CustomEvent('labryo-preview-print'));
+      return;
+    }
+    if (completedCount === 0) {
+      toast.warning('لا يمكن طباعة التقرير: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
       return;
     }
     let target = savedSample;
@@ -239,92 +413,193 @@ export default function UnifiedActionBar({
         else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
         return;
       }
-      target = await handleSave();
+      target = await executeCreateNewSample();
       if (!target?.id) return;
     } else {
-      // If already saved, sync any latest entered results before printing
       try {
-        if (target.tests && Array.isArray(target.tests)) {
-          const resultsPayload = target.tests.map((st: any) => {
-            const testId = st.testId || st.test?.id;
-            const testCode = (st.test?.code || '').toUpperCase().trim();
-            const entered = results[testId] || (testCode ? Object.values(results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode) : undefined);
-            return {
-              sampleTestId: st.id,
-              testId: st.testId,
-              testCode: st.test?.code,
-              resultValue: entered ? entered.value : '',
-              isAbnormal: entered ? entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC' : false,
-              interpretation: entered ? entered.status : 'Normal',
-            };
-          }).filter((r: any) => r.resultValue !== '');
-          if (resultsPayload.length > 0) {
-            await apiRequest(`/samples/${target.id}/results`, 'PUT', {
-              results: resultsPayload,
-              tests: resultsPayload,
-              status: isComplete ? 'COMPLETED' : 'IN_PROGRESS',
-              markReady: isComplete,
-            });
-          }
-        }
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
       } catch (err) {
         console.warn('Failed to auto-sync latest results before print:', err);
       }
     }
-    const printUrl = `/api/samples/${target.id}/print?force=true&_t=${Date.now()}`;
-    setPreviewUrl(printUrl);
-  }, [previewUrl, savedSample, canSave, hasName, hasAge, hasSex, hasTests, handleSave, results, isComplete, toast]);
+    const completedTestIds = selectedTests
+      .filter((t) => {
+        const val = results[t.id]?.value;
+        return val !== undefined && val !== null && String(val).trim() !== '';
+      })
+      .map((t) => t.id);
 
-  // Send WhatsApp (F8)
-  const handleWhatsApp = useCallback(async () => {
-    if (!canWhatsApp) {
-      if (!hasPhone) {
-        toast.warning('رقم هاتف المريض مطلوب للإرسال عبر واتساب');
-      } else if (!isComplete) {
-        toast.warning(`لا يمكن إرسال واتساب: يتبقى ${remainingCount} فحص بدون نتيجة`);
+    if (remainingCount > 0) {
+      toast.info(`تم استبعاد ${remainingCount} فحص بدون نتيجة تلقائياً من الطباعة.`);
+    }
+
+    const currentSize = labProfile?.paperSize || 'A4';
+    const qs = new URLSearchParams({
+      force: 'true',
+      paperSize: currentSize,
+      _t: String(Date.now()),
+    });
+    if (completedTestIds.length > 0) {
+      qs.set('testIds', completedTestIds.join(','));
+    }
+    const printUrl = `/api/samples/${target.id}/print?${qs.toString()}`;
+    setPreviewUrl(printUrl);
+  }, [
+    previewUrl,
+    completedCount,
+    remainingCount,
+    savedSample,
+    canSave,
+    hasName,
+    hasAge,
+    hasSex,
+    hasTests,
+    executeCreateNewSample,
+    syncIntoExistingSample,
+    selectedTests,
+    results,
+    labProfile?.paperSize,
+    toast,
+  ]);
+
+  // Download PDF directly
+  const handleDownloadPdf = useCallback(async () => {
+    if (isDownloadingPdf) return;
+    if (completedCount === 0) {
+      toast.warning('لا يمكن تصدير PDF: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
+      return;
+    }
+    setIsDownloadingPdf(true);
+    try {
+      let target = savedSample;
+      if (!target?.id) {
+        if (!canSave) {
+          toast.warning('يرجى إكمال بيانات المريض أولاً قبل حفظ ملف PDF.');
+          return;
+        }
+        target = await executeCreateNewSample();
+        if (!target?.id) return;
+      } else {
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
       }
+      const completedTestIds = selectedTests
+        .filter((t) => {
+          const val = results[t.id]?.value;
+          return val !== undefined && val !== null && String(val).trim() !== '';
+        })
+        .map((t) => t.id);
+      const res = await downloadReportPdf({
+        sampleId: target.id,
+        sampleNumber: target.sampleNumber,
+        patientName: patient.name,
+        paperSize: labProfile?.paperSize || 'A4',
+        testIds: completedTestIds.length > 0 ? completedTestIds : undefined,
+      });
+      if (res.ok) {
+        toast.success(res.message, 'حفظ PDF');
+      } else {
+        toast.error(res.message, 'تعذر حفظ PDF');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  }, [
+    isDownloadingPdf,
+    completedCount,
+    savedSample,
+    canSave,
+    executeCreateNewSample,
+    syncIntoExistingSample,
+    selectedTests,
+    results,
+    patient.name,
+    labProfile?.paperSize,
+    toast,
+  ]);
+
+  // Print Social Security Receipt (F7)
+  const handleReceipt = useCallback(async () => {
+    let target = savedSample;
+    if (!target?.id) {
+      if (!canSave) {
+        if (!hasName) toast.warning('يرجى إدخال اسم المريض أولاً');
+        else if (!hasAge) toast.warning('يرجى إدخال عمر المريض');
+        else if (!hasSex) toast.warning('يرجى تحديد جنس المريض');
+        else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
+        return;
+      }
+      target = await executeCreateNewSample();
+      if (!target?.id) return;
+    }
+    const currentSize = labProfile?.paperSize || 'A5';
+    const receiptUrl = `/api/samples/${target.id}/receipt?force=true&paperSize=${currentSize}&_t=${Date.now()}`;
+    setPreviewUrl(receiptUrl);
+  }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, labProfile?.paperSize, toast]);
+
+  // Send WhatsApp (F8) - Supports image or PDF format
+  const handleWhatsApp = useCallback(async (overrideFormat?: 'image' | 'pdf') => {
+    const activeFormat = overrideFormat || waFormat;
+    if (!hasPhone) {
+      toast.warning('رقم هاتف المريض مطلوب للإرسال عبر واتساب');
+      return;
+    }
+    if (completedCount === 0) {
+      toast.warning('لا يمكن إرسال واتساب: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
       return;
     }
 
     let target = savedSample;
     if (!target?.id) {
-      target = await handleSave();
+      if (!canSave) {
+        toast.warning('يرجى إكمال بيانات المريض أولاً قبل الإرسال.');
+        return;
+      }
+      target = await executeCreateNewSample();
+    } else {
+      target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
     }
     if (!target?.id) return;
 
     try {
-      const formattedLines = selectedTests.map((t) => {
-        const entered = results[t.id];
-        return {
-          name: t.name,
-          value: entered ? entered.value : '',
-          unit: t.unit || '',
-          refRange: entered?.refRangeText || t.refRangeText || '',
-          flag: entered?.status || 'NORMAL',
-        };
-      });
+      const completedTestIds = selectedTests
+        .filter((t) => {
+          const val = results[t.id]?.value;
+          return val !== undefined && val !== null && String(val).trim() !== '';
+        })
+        .map((t) => t.id);
 
       const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
       const caption = `مرحباً ${patient.name}، يسر ${currentLabName} إرفاق نتائج فحصكم رقم (#${target.sampleNumber || target.id}). نتمنى لكم دوام الصحة والعافية.`;
 
-      // Unified share: desktop app (image + caption auto-paste) or browser fallback
-      toast.info('جاري تجهيز صورة التقرير وفتح واتساب لمحادثة المريض...');
-      const shareResult = await shareReportToWhatsApp({ sampleId: target.id, phone: normalizedPhone, caption });
+      toast.info(
+        activeFormat === 'pdf'
+          ? 'جاري تجهيز ملف PDF وإرساله عبر واتساب...'
+          : 'جاري تجهيز صورة التقرير وفتح واتساب لمحادثة المريض...'
+      );
+      const shareResult = await shareReportToWhatsApp({
+        sampleId: target.id,
+        phone: normalizedPhone,
+        caption,
+        format: activeFormat,
+        paperSize: labProfile?.paperSize || 'A4',
+        testIds: completedTestIds.length > 0 ? completedTestIds : undefined,
+      });
       if (shareResult.ok) {
         toast.success(shareResult.message);
       } else {
         toast.error(shareResult.message, 'واتساب');
       }
     } catch (err: any) {
-      toast.error('فشل في فتح واتساب');
+      toast.error('فشل في إرسال التقرير عبر واتساب');
     }
   }, [
-    canWhatsApp,
+    waFormat,
     hasPhone,
-    isComplete,
-    remainingCount,
+    completedCount,
     savedSample,
-    handleSave,
+    canSave,
+    executeCreateNewSample,
+    syncIntoExistingSample,
     selectedTests,
     results,
     patient.name,
@@ -332,43 +607,6 @@ export default function UnifiedActionBar({
     normalizedPhone,
     toast,
   ]);
-
-  // Barcode (F2)
-  const handleBarcode = useCallback(async () => {
-    let target = savedSample;
-    if (!target?.id) {
-      if (!canSave) {
-        toast.warning('يرجى إكمال بيانات المريض وحفظه لطباعة الباركود');
-        return;
-      }
-      target = await handleSave();
-    }
-    if (!target?.id) return;
-
-    try {
-      const printUrl = `/api/samples/${target.id}/barcode?autoprint=true`;
-      const printIframe = document.createElement('iframe');
-      printIframe.style.position = 'fixed';
-      printIframe.style.left = '-9999px';
-      printIframe.style.bottom = '-9999px';
-      printIframe.style.width = '10px';
-      printIframe.style.height = '10px';
-      printIframe.style.border = '0';
-      printIframe.style.opacity = '0';
-      printIframe.src = printUrl;
-      document.body.appendChild(printIframe);
-
-      setTimeout(() => {
-        try {
-          document.body.removeChild(printIframe);
-        } catch (e) {}
-      }, 30000);
-
-      toast.success(`جارٍ طباعة الباركود للعينة #${target.sampleNumber || ''} (F2)`);
-    } catch (e) {
-      window.open(`/api/samples/${target.id}/barcode?autoprint=true`, '_blank');
-    }
-  }, [savedSample, canSave, handleSave, toast]);
 
   // Execute safe reset for starting a fresh patient
   const executeNewPatientReset = useCallback(() => {
@@ -402,7 +640,7 @@ export default function UnifiedActionBar({
   }, [hasName, hasTests, savedSample, executeNewPatientReset]);
 
   // --------------------------------------------------------------------------
-  // Keyboard Shortcuts Listener (F1, F2, F8, F9, F10)
+  // Keyboard Shortcuts Listener (F1, F7, F8, F9, F10)
   // --------------------------------------------------------------------------
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -412,12 +650,12 @@ export default function UnifiedActionBar({
       } else if (e.key === 'F10') {
         e.preventDefault();
         handlePrint();
+      } else if (e.key === 'F7') {
+        e.preventDefault();
+        handleReceipt();
       } else if (e.key === 'F8') {
         e.preventDefault();
         handleWhatsApp();
-      } else if (e.key === 'F2') {
-        e.preventDefault();
-        handleBarcode();
       } else if (e.key === 'F1') {
         e.preventDefault();
         handleNewPatient();
@@ -426,9 +664,9 @@ export default function UnifiedActionBar({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, handlePrint, handleWhatsApp, handleBarcode, handleNewPatient]);
+  }, [handleSave, handlePrint, handleReceipt, handleWhatsApp, handleNewPatient]);
 
-  // Synchronize Top Header Actions (New Patient, Print, WhatsApp, Barcode)
+  // Synchronize Top Header Actions (New Patient, Print, WhatsApp)
   useEffect(() => {
     const handleLabryoAction = (e: any) => {
       const action = e.detail?.action;
@@ -436,10 +674,10 @@ export default function UnifiedActionBar({
         handleNewPatient();
       } else if (action === 'print') {
         handlePrint();
+      } else if (action === 'receipt') {
+        handleReceipt();
       } else if (action === 'whatsapp') {
         handleWhatsApp();
-      } else if (action === 'barcode') {
-        handleBarcode();
       } else if (action === 'save') {
         handleSave();
       }
@@ -447,10 +685,11 @@ export default function UnifiedActionBar({
 
     window.addEventListener('labryo-action', handleLabryoAction);
     return () => window.removeEventListener('labryo-action', handleLabryoAction);
-  }, [handleNewPatient, handlePrint, handleWhatsApp, handleBarcode, handleSave]);
+  }, [handleNewPatient, handlePrint, handleReceipt, handleWhatsApp, handleSave]);
 
   return (
     <div
+      className="unified-action-bar"
       style={{
         height: '56px',
         backgroundColor: 'var(--bg-card)',
@@ -467,7 +706,7 @@ export default function UnifiedActionBar({
       }}
     >
       {/* 1. Right to Left Actions (In RTL layout: Save is rightmost) */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
         {/* Save (F9) Primary Teal */}
         <button
           type="button"
@@ -545,78 +784,30 @@ export default function UnifiedActionBar({
           </span>
         </button>
 
-        {/* WhatsApp (F8) */}
+        {/* Social Security Receipt (F7) */}
         <button
           type="button"
-          onClick={handleWhatsApp}
-          disabled={!canWhatsApp}
-          title={
-            !hasPhone
-              ? 'أدخل رقم هاتف المريض للإرسال عبر واتساب'
-              : !isComplete
-              ? `يتبقى ${remainingCount} فحص بدون نتيجة`
-              : 'إرسال عبر واتساب'
-          }
-          style={{
-            height: '38px',
-            padding: '0 14px',
-            backgroundColor: canWhatsApp ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
-            color: canWhatsApp ? 'var(--text-main)' : 'var(--text-dim)',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '13px',
-            fontWeight: 600,
-            cursor: canWhatsApp ? 'pointer' : 'not-allowed',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          <Send size={15} />
-          <span>واتساب</span>
-          {!isComplete && hasTests && (
-            <span style={{ fontSize: '11px', color: 'var(--color-warning)', fontWeight: 500 }}>
-              (متبقي {remainingCount})
-            </span>
-          )}
-          <span
-            style={{
-              fontSize: '11px',
-              color: 'var(--text-muted)',
-              backgroundColor: 'var(--bg-card-hover)',
-              padding: '1px 5px',
-              borderRadius: '4px',
-              direction: 'ltr',
-              unicodeBidi: 'isolate',
-            }}
-          >
-            F8
-          </span>
-        </button>
-
-        {/* Barcode (F2) */}
-        <button
-          type="button"
-          onClick={handleBarcode}
+          onClick={handleReceipt}
+          disabled={!canPrint}
+          title="طباعة وصل مالي رسمي لغرض الضمان الاجتماعي أو التأمين"
           style={{
             height: '38px',
             padding: '0 12px',
-            backgroundColor: 'var(--bg-input)',
-            color: 'var(--text-main)',
+            backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
+            color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
             borderRadius: '8px',
             fontSize: '13px',
             fontWeight: 600,
-            cursor: 'pointer',
+            cursor: canPrint ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
             transition: 'all 0.15s ease',
           }}
         >
-          <Barcode size={15} />
-          <span>باركود</span>
+          <Receipt size={15} color="#0284c7" />
+          <span>وصل ضمان</span>
           <span
             style={{
               fontSize: '11px',
@@ -628,9 +819,106 @@ export default function UnifiedActionBar({
               unicodeBidi: 'isolate',
             }}
           >
-            F2
+            F7
           </span>
         </button>
+
+        {/* Save PDF */}
+        <button
+          type="button"
+          onClick={handleDownloadPdf}
+          disabled={completedCount === 0 || isProcessing || isDownloadingPdf}
+          title={
+            completedCount === 0
+              ? 'أدخل نتيجة لفحص واحد على الأقل لحفظ ملف PDF'
+              : 'حفظ النتيجة كملف PDF'
+          }
+          style={{
+            height: '38px',
+            padding: '0 12px',
+            backgroundColor: completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
+            color: completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
+            border: '1px solid var(--border-color)',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 600,
+            cursor: completedCount > 0 && !isDownloadingPdf ? 'pointer' : 'not-allowed',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          {isDownloadingPdf ? <Loader2 size={15} className="animate-spin" /> : <FileDown size={15} color="#dc2626" />}
+          <span>PDF</span>
+        </button>
+
+        {/* WhatsApp (F8) + Image/PDF toggle */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+          <button
+            type="button"
+            onClick={() => handleWhatsApp()}
+            disabled={!(hasPhone && completedCount > 0 && !isProcessing)}
+            title={
+              !hasPhone
+                ? 'أدخل رقم هاتف المريض للإرسال عبر واتساب'
+                : completedCount === 0
+                ? 'أدخل نتيجة لفحص واحد على الأقل للإرسال عبر واتساب'
+                : waFormat === 'pdf'
+                ? 'إرسال التقرير كملف PDF عبر واتساب'
+                : 'إرسال التقرير كصورة عبر واتساب'
+            }
+            style={{
+              height: '38px',
+              padding: '0 12px',
+              backgroundColor: hasPhone && completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
+              color: hasPhone && completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              fontSize: '13px',
+              fontWeight: 600,
+              cursor: hasPhone && completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <Send size={15} color="#16a34a" />
+            <span>{waFormat === 'pdf' ? 'واتساب PDF' : 'واتساب'}</span>
+            <span
+              style={{
+                fontSize: '11px',
+                color: 'var(--text-muted)',
+                backgroundColor: 'var(--bg-card-hover)',
+                padding: '1px 5px',
+                borderRadius: '4px',
+                direction: 'ltr',
+                unicodeBidi: 'isolate',
+              }}
+            >
+              F8
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWaFormat((prev) => (prev === 'image' ? 'pdf' : 'image'))}
+            title={waFormat === 'image' ? 'التبديل لإرسال النتيجة كملف PDF' : 'التبديل لإرسال النتيجة كصورة'}
+            style={{
+              height: '38px',
+              padding: '0 8px',
+              backgroundColor: waFormat === 'pdf' ? 'rgba(220, 38, 38, 0.1)' : 'var(--bg-input)',
+              color: waFormat === 'pdf' ? '#dc2626' : 'var(--text-muted)',
+              border: waFormat === 'pdf' ? '1px solid rgba(220, 38, 38, 0.35)' : '1px solid var(--border-color)',
+              borderRadius: '8px',
+              fontSize: '11px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            {waFormat === 'pdf' ? 'PDF' : 'صورة'}
+          </button>
+        </div>
 
         {/* New patient (F1) */}
         <button
@@ -671,7 +959,7 @@ export default function UnifiedActionBar({
       </div>
 
       {/* 2. Middle & Left Side: Discount Control + Status + Test Count + Total */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
         {/* Interactive Discount Slider & Quick Pills */}
         {invoice.canSeePrices && invoice.grossTotal > 0 && (
           <div
@@ -821,108 +1109,44 @@ export default function UnifiedActionBar({
         </div>
       </div>
 
-      <ConfirmModal
-        isOpen={showResetConfirm}
-        title="بدء مريض جديد"
-        message="هل تريد إلغاء البيانات الحالية غير المحفوظة والبدء بمريض جديد؟"
-        confirmText="نعم، بدء مريض جديد"
-        cancelText="إلغاء والعودة"
-        onConfirm={() => {
-          setShowResetConfirm(false);
-          executeNewPatientReset();
-        }}
-        onCancel={() => setShowResetConfirm(false)}
-      />
+      {showResetConfirm && (
+        <ConfirmModal
+          isOpen={showResetConfirm}
+          title="بدء مريض جديد"
+          message="هل تريد إلغاء البيانات الحالية غير المحفوظة والبدء بمريض جديد؟"
+          confirmText="نعم، بدء مريض جديد"
+          cancelText="إلغاء والعودة"
+          onConfirm={() => {
+            setShowResetConfirm(false);
+            executeNewPatientReset();
+          }}
+          onCancel={() => setShowResetConfirm(false)}
+        />
+      )}
+
+      {sameDayVisitCandidate && (
+        <ConfirmModal
+          isOpen={Boolean(sameDayVisitCandidate)}
+          title="توجد زيارة مسجلة لهذا المريض اليوم"
+          message={`المريض (${patient.name}) مسجل لديه زيارة اليوم بالفعل (عينة #${sameDayVisitCandidate.sampleNumber}). هل تريد إضافة هذه الفحوصات إلى نفس زيارة اليوم (بدون تكرار المريض)، أم فتح زيارة جديدة منفصلة؟`}
+          confirmText="نعم، إضافة لنفس زيارة اليوم"
+          cancelText="لا، فتح زيارة جديدة"
+          onConfirm={handleMergeIntoSameDayVisit}
+          onCancel={() => {
+            setSameDayVisitCandidate(null);
+            executeCreateNewSample();
+          }}
+        />
+      )}
 
       {/* Print Preview Modal */}
       {previewUrl && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.72)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '24px',
-          }}
-        >
-          <div
-            style={{
-              width: '920px',
-              maxWidth: '95vw',
-              height: '90vh',
-              backgroundColor: '#ffffff',
-              borderRadius: '14px',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
-            }}
-          >
-            <div
-              dir="rtl"
-              style={{
-                padding: '10px 16px',
-                backgroundColor: '#1e293b',
-                color: '#ffffff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <span style={{ fontWeight: 800, fontSize: '14px' }}>معاينة التقرير قبل الطباعة</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (previewUrl) {
-                      printUrlDirectly(previewUrl);
-                    }
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    backgroundColor: '#0284c7',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '6px',
-                    padding: '6px 14px',
-                    cursor: 'pointer',
-                    fontWeight: 700,
-                    fontSize: '12.5px',
-                  }}
-                >
-                  <Printer size={14} />
-                  <span>طباعة التقرير</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewUrl(null)}
-                  style={{
-                    background: 'rgba(255,255,255,0.15)',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '6px',
-                    padding: '6px 12px',
-                    cursor: 'pointer',
-                    fontWeight: 700,
-                    fontSize: '12.5px',
-                  }}
-                >
-                  إغلاق ✕
-                </button>
-              </div>
-            </div>
-            <iframe
-              src={previewUrl}
-              style={{ flex: 1, width: '100%', border: 'none', backgroundColor: '#fff' }}
-              title="Report Preview"
-            />
-          </div>
-        </div>
+        <PrintPreviewModal
+          previewUrl={previewUrl}
+          onClose={() => setPreviewUrl(null)}
+          onChangeUrl={setPreviewUrl}
+          defaultPaperSize={labProfile?.paperSize || 'A4'}
+        />
       )}
     </div>
   );

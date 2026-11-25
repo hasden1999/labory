@@ -1,101 +1,94 @@
 import { NextResponse } from 'next/server';
-import { getStore, addSample, enrichSamplesWithDeltaCheck } from '../../../lib/serverStore';
+import {
+  createSampleSql,
+  isSqlitePrimaryEnabled,
+  listSamplesSql,
+} from '../../../lib/repos';
+import { withAuditActor } from '../../../lib/auditContext';
+import { broadcastEvent } from '../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET(request: Request) {
-  const store = getStore();
-  let samples = enrichSamplesWithDeltaCheck([...(store.samples || [])]);
+  try {
+    const { searchParams } = new URL(request.url);
+    const patientId = searchParams.get('patientId') || undefined;
+    const dateFilter = searchParams.get('dateFilter') || undefined;
+    const customDate = searchParams.get('customDate') || undefined;
+    const status = searchParams.get('status') || undefined;
+    const activePendingOnly = searchParams.get('activePendingOnly') === 'true';
+    const unpaidOnly = searchParams.get('unpaidOnly') === 'true' || searchParams.get('debtOnly') === 'true';
+    const urgentOnly = searchParams.get('urgentOnly') === 'true' || searchParams.get('urgent') === 'true';
+    const query = searchParams.get('query') || searchParams.get('search') || undefined;
+    const doctorId = searchParams.get('doctorId') || undefined;
+    const includeDeltaCheck = searchParams.get('includeDeltaCheck') !== 'false';
+    const pageParam = searchParams.get('page');
+    const limitParam = searchParams.get('limit');
 
-  const { searchParams } = new URL(request.url);
-  const patientId = searchParams.get('patientId');
-  const dateFilter = searchParams.get('dateFilter');
-  const customDate = searchParams.get('customDate');
-  const status = searchParams.get('status');
-  const unpaidOnly = searchParams.get('unpaidOnly');
-  const urgentOnly = searchParams.get('urgentOnly');
-  const query = searchParams.get('query');
+    const hasPagination = pageParam !== null || limitParam !== null;
+    const result = await listSamplesSql({
+      patientId,
+      dateFilter,
+      customDate,
+      status,
+      activePendingOnly,
+      debtOnly: unpaidOnly,
+      urgent: urgentOnly,
+      search: query,
+      doctorId,
+      includeDeltaCheck,
+      page: hasPagination ? Number(pageParam || 1) : 1,
+      limit: hasPagination ? Number(limitParam || 50) : 200,
+    });
 
-  if (patientId) {
-    samples = samples.filter((s) => s.patientId === patientId || s.patient?.id === patientId);
-  }
+    if (hasPagination) {
+      return NextResponse.json({
+        samples: result.samples,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+        stats: result.stats,
+      });
+    }
 
-  if (status && status !== 'ALL') {
-    samples = samples.filter((s) => s.status === status);
-  }
-
-  if (unpaidOnly === 'true') {
-    samples = samples.filter((s) => (s.remainingAmount || 0) > 0);
-  }
-
-  if (urgentOnly === 'true') {
-    samples = samples.filter((s) => !!s.isUrgent);
-  }
-
-  if (query) {
-    const q = query.trim().toLowerCase();
-    samples = samples.filter((s) =>
-      String(s.sampleNumber).includes(q) ||
-      (s.patient?.name && s.patient.name.toLowerCase().includes(q)) ||
-      (s.patient?.phone && s.patient.phone.includes(q))
+    return NextResponse.json(result.samples);
+  } catch (err: any) {
+    return NextResponse.json(
+      { message: err?.message || 'فشل جلب العينات' },
+      { status: 500 }
     );
   }
-
-  // Date Range Filtering
-  if (customDate) {
-    const c = new Date(customDate);
-    const start = new Date(c.getFullYear(), c.getMonth(), c.getDate(), 0, 0, 0, 0).getTime();
-    const end = new Date(c.getFullYear(), c.getMonth(), c.getDate(), 23, 59, 59, 999).getTime();
-    samples = samples.filter((s) => {
-      const t = new Date(s.createdAt).getTime();
-      return t >= start && t <= end;
-    });
-  } else if (dateFilter && dateFilter !== 'ALL') {
-    const now = new Date();
-    if (dateFilter === 'TODAY') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
-      samples = samples.filter((s) => {
-        const t = new Date(s.createdAt).getTime();
-        return t >= start && t <= end;
-      });
-    } else if (dateFilter === 'YESTERDAY') {
-      const y = new Date(now);
-      y.setDate(y.getDate() - 1);
-      const start = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 0, 0, 0, 0).getTime();
-      const end = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 23, 59, 59, 999).getTime();
-      samples = samples.filter((s) => {
-        const t = new Date(s.createdAt).getTime();
-        return t >= start && t <= end;
-      });
-    } else if (dateFilter === 'WEEK') {
-      const start = new Date(now);
-      start.setDate(start.getDate() - 7);
-      start.setHours(0, 0, 0, 0);
-      samples = samples.filter((s) => new Date(s.createdAt).getTime() >= start.getTime());
-    } else if (dateFilter === 'MONTH') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
-      samples = samples.filter((s) => new Date(s.createdAt).getTime() >= start);
-    }
-  }
-
-  return NextResponse.json(samples);
 }
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const newSample = addSample(body);
+    const newSample = await withAuditActor(request, () => createSampleSql(body));
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SAMPLE', 'CREATE', newSample.id, {
+        sampleNumber: newSample.sampleNumber,
+        status: newSample.status,
+      });
+    }
+
     return NextResponse.json(newSample, { status: 201 });
   } catch (err: any) {
-    if (err?.code === 'DUPLICATE_ENTRY') {
+    if (err?.code === 'DUPLICATE_ENTRY' || err?.code === 'DUPLICATE_SAMPLE') {
       return NextResponse.json(
         {
           duplicate: true,
-          duplicateSampleNumber: err.duplicateSampleNumber,
+          duplicateSampleNumber: err.duplicateSampleNumber ?? err.existingSampleNumber,
           message: err.message,
         },
         { status: 409 }
       );
     }
-    return NextResponse.json({ message: err.message || 'فشل إضافة العينة' }, { status: 500 });
+    return NextResponse.json(
+      { message: err.message || 'فشل إضافة العينة' },
+      { status: 500 }
+    );
   }
 }

@@ -94,6 +94,25 @@ function getDataDir(): string {
 }
 
 const DEVICES_FILE = path.join(getDataDir(), 'network_devices.json');
+const SERVER_ID_FILE = path.join(getDataDir(), 'network_server_id.txt');
+
+function getOrCreateServerId(): string {
+  try {
+    if (fs.existsSync(SERVER_ID_FILE)) {
+      const existing = fs.readFileSync(SERVER_ID_FILE, 'utf-8').trim();
+      if (existing) return existing;
+    }
+    const created = `srv_${crypto.randomBytes(6).toString('hex')}`;
+    const dir = path.dirname(SERVER_ID_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(SERVER_ID_FILE, created, 'utf-8');
+    return created;
+  } catch {
+    return `srv_${os.hostname()}`;
+  }
+}
 
 function loadPersistedDevices() {
   if (state.isInitialized) return;
@@ -194,9 +213,15 @@ export function getServerStatus() {
     }
   }
 
+  const hostname = os.hostname();
+  const hostUrl = hostname ? `http://${hostname}:${port}` : `http://${ip}:${port}`;
+
   return {
     ip,
     port,
+    serverId: getOrCreateServerId(),
+    hostname,
+    hostUrl,
     lanUrl: `http://${ip}:${port}`,
     mdnsHost: 'labryo.local',
     mdnsUrl: `http://labryo.local:${port}`,
@@ -258,12 +283,42 @@ export function getPendingRequests(): PendingPairRequest[] {
   return list.sort((a, b) => b.requestedAt - a.requestedAt);
 }
 
+function getDeviceTokenSecret(): string {
+  // Keep identical between Node.js route handlers and Edge middleware.ts.
+  // Never depend on BACKUP_ADMIN_SECRET because backupAuth.ts populates it lazily in Node.js only.
+  return process.env.JWT_SECRET || process.env.LABRYO_DEVICE_SECRET || 'labryo_device_seal';
+}
+
+function isCurrentDeviceTokenSignatureValid(token: string): boolean {
+  if (!token || !token.startsWith('lab_') || token.length !== 52) return false;
+  const hex = token.slice(4);
+  if (!/^[0-9a-f]{48}$/.test(hex)) return false;
+  const nonce = hex.slice(0, 32);
+  const sig = hex.slice(32);
+  const expected = crypto
+    .createHmac('sha256', getDeviceTokenSecret())
+    .update(`device:${nonce}`)
+    .digest('hex')
+    .slice(0, 16);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig, 'utf8'), Buffer.from(expected, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+export function createSignedDeviceToken(): string {
+  const nonce = crypto.randomBytes(16).toString('hex'); // 32 hex chars
+  const sig = crypto.createHmac('sha256', getDeviceTokenSecret()).update(`device:${nonce}`).digest('hex').slice(0, 16); // 16 hex chars
+  return `lab_${nonce}${sig}`; // exactly 'lab_' + 48 hex chars = 52 chars
+}
+
 export function approvePairingRequest(requestId: string, role: PairedDevice['role'] = 'OPERATOR'): PairedDevice | null {
   loadPersistedDevices();
   const req = state.pendingRequests.get(requestId);
   if (!req) return null;
 
-  const token = `lab_${crypto.randomBytes(24).toString('hex')}`;
+  const token = createSignedDeviceToken();
   const paired: PairedDevice = {
     id: req.deviceId,
     name: req.name,
@@ -319,7 +374,7 @@ export function autoPairLanDevice(
   }
 
   const deviceId = crypto.randomBytes(8).toString('hex');
-  const token = `lab_${crypto.randomBytes(24).toString('hex')}`;
+  const token = createSignedDeviceToken();
   const paired: PairedDevice = {
     id: deviceId,
     name: (name || '').trim() || `جهاز شبكة (${cleanIp})`,
@@ -428,10 +483,24 @@ export function verifyDeviceToken(token: string | null | undefined, clientIp: st
   if (!token) return { valid: false };
 
   loadPersistedDevices();
+  const cleanIp = (clientIp || '').replace(/^::ffff:/i, '').trim();
   for (const dev of Array.from(state.pairedDevices.values())) {
     if (dev.token === token && !dev.isBlocked) {
-      // Update last seen
+      let dirty = false;
+      // Self-heal tokens issued under a prior/mismatched secret so Edge middleware accepts them
+      if (!isCurrentDeviceTokenSignatureValid(dev.token)) {
+        dev.token = createSignedDeviceToken();
+        dirty = true;
+      }
+      // Update last seen & refresh DHCP IP dynamically if router reassigned LAN IPs
       dev.lastSeenAt = Date.now();
+      if (cleanIp && cleanIp !== '127.0.0.1' && dev.ip !== cleanIp) {
+        dev.ip = cleanIp;
+        dirty = true;
+      }
+      if (dirty) {
+        savePersistedDevices();
+      }
       return { valid: true, device: dev };
     }
   }

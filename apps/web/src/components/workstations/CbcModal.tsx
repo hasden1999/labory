@@ -22,7 +22,9 @@ import {
   EyeOff,
   Sliders,
   Save,
-  RotateCw
+  RotateCw,
+  Globe,
+  Lock
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { 
@@ -35,6 +37,7 @@ import { toEnglishDigits } from '../../lib/formatters';
 import {
   CbcDeviceId,
   CbcFieldMeta,
+  CbcRangeMode,
   CBC_DEVICE_PROFILES,
   getDeviceCbcFields,
   saveDeviceCbcCustomizations,
@@ -44,12 +47,16 @@ import {
   getLastSelectedCbcDevice,
   saveLastSelectedCbcDevice,
   CbcDemographicBracketId,
+  CBC_GENERAL_BRACKET,
   CBC_DEMOGRAPHIC_BRACKETS,
   DEFAULT_CBC_DEMOGRAPHIC_MATRIX,
   resolveCbcDemographicBracket,
+  getCbcDemographicBracketMeta,
   getCbcParamDemographicRange,
+  getSavedCbcRangeMode,
   getSavedCbcDemographicMatrix,
-  saveCbcDemographicMatrix,
+  saveCbcRangeConfig,
+  fetchCbcRangeConfigFromServer,
   resetCbcDemographicMatrix,
   getPatientDeviceCbcFields,
 } from '../../lib/cbcDeviceConfig';
@@ -172,8 +179,8 @@ export const DEFAULT_CBC_DATA: CbcAnalysisData = {
   eosinophilsAbs: '0.22',
   basophils: '1.0',
   basophilsAbs: '0.07',
-  morphology: 'Normocytic Normochromic red blood cells. Normal leukocyte and platelet morphology.',
-  comments: 'Normal hematological profile.'
+  morphology: '',
+  comments: ''
 };
 
 export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MINDRAY_5PART'): string {
@@ -423,10 +430,14 @@ export default function CbcModal({
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Demographic References & Range Customization States
-  const resolvedBracketId = resolveCbcDemographicBracket(sample?.patient);
-  const currentBracket = CBC_DEMOGRAPHIC_BRACKETS.find((b) => b.id === resolvedBracketId) || CBC_DEMOGRAPHIC_BRACKETS[4];
+  const [rangeMode, setRangeMode] = useState<CbcRangeMode>(() => getSavedCbcRangeMode());
+  const [draftRangeMode, setDraftRangeMode] = useState<CbcRangeMode>(() => getSavedCbcRangeMode());
+  const naturalPatientBracketId = resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
+  const resolvedBracketId = resolveCbcDemographicBracket(sample?.patient, rangeMode);
+  const currentBracket = getCbcDemographicBracketMeta(resolvedBracketId);
   const [customizerBracketId, setCustomizerBracketId] = useState<CbcDemographicBracketId>(resolvedBracketId);
   const [demographicMatrix, setDemographicMatrix] = useState<Record<string, Record<string, { min?: number; max?: number }>>>(() => getSavedCbcDemographicMatrix());
+  const [draftMatrix, setDraftMatrix] = useState<Record<string, Record<string, { min?: number; max?: number }>>>(() => getSavedCbcDemographicMatrix());
 
   // Device & Dynamic Field Customization States
   const [selectedDevice, setSelectedDevice] = useState<CbcDeviceId>('SWELAB_3PART');
@@ -440,34 +451,68 @@ export default function CbcModal({
   const resolvedSampleNumber = sampleNumber || sample?.sampleNumber || sample?.id || '---';
 
   useEffect(() => {
-    if (isOpen) {
-      const storedDev = getLastSelectedCbcDevice();
-      let devToUse: CbcDeviceId = storedDev;
-      if (initialValue && initialValue.includes('CBC')) {
-        const detected = parseCbcDevice(initialValue);
-        if (detected) devToUse = detected;
-        setData(parseCbc(initialValue));
-      } else {
-        // Clean empty form for new sample!
-        setData({ ...EMPTY_CBC_DATA });
-      }
-      setSelectedDevice(devToUse);
-      const matrix = getSavedCbcDemographicMatrix();
-      setDemographicMatrix(matrix);
-      const fields = getPatientDeviceCbcFields(devToUse, sample?.patient, matrix);
-      setDeviceFields(fields);
-      setActiveFieldKeys(getActiveCbcFieldKeys(devToUse));
-      const profile = CBC_DEVICE_PROFILES[devToUse];
-      setDiffMode(profile?.is3Part ? '3PART' : '5PART');
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const storedDev = getLastSelectedCbcDevice();
+    let devToUse: CbcDeviceId = storedDev;
+    if (initialValue && initialValue.includes('CBC')) {
+      const detected = parseCbcDevice(initialValue);
+      if (detected) devToUse = detected;
+      setData(parseCbc(initialValue));
+    } else {
+      // Clean empty form for new sample!
+      setData({ ...EMPTY_CBC_DATA });
     }
+    setSelectedDevice(devToUse);
+    const localMode = getSavedCbcRangeMode();
+    const localMatrix = getSavedCbcDemographicMatrix();
+    setRangeMode(localMode);
+    setDemographicMatrix(localMatrix);
+    setDeviceFields(getPatientDeviceCbcFields(devToUse, sample?.patient, localMatrix, localMode));
+    setActiveFieldKeys(getActiveCbcFieldKeys(devToUse));
+    const profile = CBC_DEVICE_PROFILES[devToUse];
+    setDiffMode(profile?.is3Part ? '3PART' : '5PART');
+
+    // Sync latest range mode & matrix from server settings (multi-workstation LAN consistency)
+    fetchCbcRangeConfigFromServer().then((serverCfg) => {
+      if (cancelled || !serverCfg) return;
+      setRangeMode(serverCfg.rangeMode);
+      setDemographicMatrix(serverCfg.matrix);
+      setDeviceFields(getPatientDeviceCbcFields(devToUse, sample?.patient, serverCfg.matrix, serverCfg.rangeMode));
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, initialValue, sample?.patient]);
 
   if (!isOpen) return null;
 
+  const populateCustomizerFieldsForBracket = (
+    bId: CbcDemographicBracketId,
+    matrix: Record<string, Record<string, { min?: number; max?: number }>>,
+    existingFields?: CbcFieldMeta[]
+  ): CbcFieldMeta[] => {
+    const baseFields = existingFields && existingFields.length > 0
+      ? existingFields
+      : getDeviceCbcFields(selectedDevice);
+    return baseFields.map((f) => {
+      const customVal = matrix[bId]?.[f.key];
+      const defVal = DEFAULT_CBC_DEMOGRAPHIC_MATRIX[bId]?.[f.key];
+      const resolved = getCbcParamDemographicRange(bId, f.key, matrix);
+      return {
+        ...f,
+        refMin: customVal?.min !== undefined ? customVal.min : (defVal?.min ?? resolved.min ?? f.refMin),
+        refMax: customVal?.max !== undefined ? customVal.max : (defVal?.max ?? resolved.max ?? f.refMax),
+      };
+    });
+  };
+
   const handleSelectDevice = (newDev: CbcDeviceId) => {
     setSelectedDevice(newDev);
     saveLastSelectedCbcDevice(newDev);
-    const fields = getPatientDeviceCbcFields(newDev, sample?.patient, demographicMatrix);
+    const fields = getPatientDeviceCbcFields(newDev, sample?.patient, demographicMatrix, rangeMode);
     setDeviceFields(fields);
     setActiveFieldKeys(getActiveCbcFieldKeys(newDev));
     const profile = CBC_DEVICE_PROFILES[newDev];
@@ -519,37 +564,34 @@ export default function CbcModal({
   };
 
   const openCustomizer = () => {
-    const curBracket = resolveCbcDemographicBracket(sample?.patient);
-    setCustomizerBracketId(curBracket);
-    const matrix = getSavedCbcDemographicMatrix();
-    setDemographicMatrix(matrix);
-    const baseFields = getDeviceCbcFields(selectedDevice);
-    const populated = baseFields.map((f) => {
-      const customVal = matrix[curBracket]?.[f.key];
-      const defVal = DEFAULT_CBC_DEMOGRAPHIC_MATRIX[curBracket]?.[f.key];
-      return {
-        ...f,
-        refMin: customVal?.min !== undefined ? customVal.min : (defVal?.min ?? f.refMin),
-        refMax: customVal?.max !== undefined ? customVal.max : (defVal?.max ?? f.refMax),
-      };
-    });
-    setCustomizerFields(JSON.parse(JSON.stringify(populated)));
+    const curMode = rangeMode;
+    const clonedMatrix: Record<string, Record<string, { min?: number; max?: number }>> = JSON.parse(
+      JSON.stringify(demographicMatrix || getSavedCbcDemographicMatrix())
+    );
+    const targetBracket: CbcDemographicBracketId =
+      curMode === 'GENERAL' ? 'GENERAL' : resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
+
+    setDraftRangeMode(curMode);
+    setDraftMatrix(clonedMatrix);
+    setCustomizerBracketId(targetBracket);
+    setCustomizerFields(JSON.parse(JSON.stringify(populateCustomizerFieldsForBracket(targetBracket, clonedMatrix))));
     setShowCustomizer(true);
   };
 
+  const handleToggleDraftGeneralMode = (enableGeneral: boolean) => {
+    const nextMode: CbcRangeMode = enableGeneral ? 'GENERAL' : 'DEMOGRAPHIC';
+    const nextBracket: CbcDemographicBracketId = enableGeneral
+      ? 'GENERAL'
+      : resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
+    setDraftRangeMode(nextMode);
+    setCustomizerBracketId(nextBracket);
+    setCustomizerFields(populateCustomizerFieldsForBracket(nextBracket, draftMatrix, customizerFields));
+  };
+
   const handleSelectCustomizerBracket = (bId: CbcDemographicBracketId) => {
+    if (draftRangeMode === 'GENERAL') return;
     setCustomizerBracketId(bId);
-    const baseFields = getDeviceCbcFields(selectedDevice);
-    const populated = baseFields.map((f) => {
-      const customVal = demographicMatrix[bId]?.[f.key];
-      const defVal = DEFAULT_CBC_DEMOGRAPHIC_MATRIX[bId]?.[f.key];
-      return {
-        ...f,
-        refMin: customVal?.min !== undefined ? customVal.min : (defVal?.min ?? f.refMin),
-        refMax: customVal?.max !== undefined ? customVal.max : (defVal?.max ?? f.refMax),
-      };
-    });
-    setCustomizerFields(populated);
+    setCustomizerFields(populateCustomizerFieldsForBracket(bId, draftMatrix, customizerFields));
   };
 
   const handleUpdateCustomizerRange = (idx: number, key: string, newMin?: number, newMax?: number) => {
@@ -557,7 +599,7 @@ export default function CbcModal({
     updated[idx] = { ...updated[idx], refMin: newMin, refMax: newMax };
     setCustomizerFields(updated);
 
-    setDemographicMatrix((prev) => {
+    setDraftMatrix((prev) => {
       const bracketObj = { ...(prev[customizerBracketId] || {}) };
       bracketObj[key] = { min: newMin, max: newMax };
       return { ...prev, [customizerBracketId]: bracketObj };
@@ -565,8 +607,11 @@ export default function CbcModal({
   };
 
   const handleSaveCustomizer = () => {
-    // 1. Save demographic matrix persistently
-    saveCbcDemographicMatrix(demographicMatrix);
+    // 1. Commit & persist range mode + matrix atomically to localStorage and central /api/settings
+    const committedMatrix = JSON.parse(JSON.stringify(draftMatrix));
+    setDemographicMatrix(committedMatrix);
+    setRangeMode(draftRangeMode);
+    saveCbcRangeConfig(committedMatrix, draftRangeMode);
 
     // 2. Save device name / label customizations
     const customMap: Record<string, Partial<CbcFieldMeta>> = {};
@@ -581,39 +626,51 @@ export default function CbcModal({
     }
     saveDeviceCbcCustomizations(selectedDevice, customMap);
 
-    // 3. Re-evaluate active fields for this patient
-    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, demographicMatrix);
+    // 3. Re-evaluate active fields for this patient using the newly saved mode & matrix
+    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, committedMatrix, draftRangeMode);
     setDeviceFields(fresh);
     setShowCustomizer(false);
-    toast.success('تم حفظ التعديلات والمديات المرجعية بنجاح ومزامنتها دائمياً!', 'تم الحفظ');
+    toast.success(
+      draftRangeMode === 'GENERAL'
+        ? 'تم تفعيل وحفظ المديات المرجعية العامة لكل الأعمار ومزامنتها مع الطباعة دائمياً!'
+        : 'تم حفظ التعديلات والمديات المرجعية الديموغرافية بنجاح ومزامنتها دائمياً!',
+      'تم الحفظ'
+    );
   };
 
   const handleResetCurrentBracket = () => {
+    const nextDraft = { ...draftMatrix };
+    delete nextDraft[customizerBracketId];
+    setDraftMatrix(nextDraft);
     resetCbcDemographicMatrix(customizerBracketId);
-    const freshMatrix = getSavedCbcDemographicMatrix();
-    setDemographicMatrix(freshMatrix);
-    const baseFields = getDeviceCbcFields(selectedDevice);
-    const populated = baseFields.map((f) => {
-      const defVal = DEFAULT_CBC_DEMOGRAPHIC_MATRIX[customizerBracketId]?.[f.key];
-      return {
-        ...f,
-        refMin: defVal?.min ?? f.refMin,
-        refMax: defVal?.max ?? f.refMax,
-      };
+    setDemographicMatrix((prev) => {
+      const copy = { ...prev };
+      delete copy[customizerBracketId];
+      return copy;
     });
-    setCustomizerFields(populated);
-    const bracketMeta = CBC_DEMOGRAPHIC_BRACKETS.find((b) => b.id === customizerBracketId);
-    toast.info(`تمت استعادة المديات المعتمدة لفئة: ${bracketMeta?.nameAr}`, 'استعادة الفئة');
+    setCustomizerFields(populateCustomizerFieldsForBracket(customizerBracketId, nextDraft, customizerFields));
+    const bracketMeta = getCbcDemographicBracketMeta(customizerBracketId);
+    toast.info(
+      customizerBracketId === 'GENERAL'
+        ? 'تمت استعادة المديات العامة الافتراضية لكل الأعمار'
+        : `تمت استعادة المديات المعتمدة لفئة: ${bracketMeta.nameAr}`,
+      'استعادة الفئة'
+    );
   };
 
   const handleResetAllBrackets = () => {
     resetCbcDemographicMatrix();
     resetDeviceCbcCustomizations(selectedDevice);
     setDemographicMatrix({});
-    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, {});
+    setDraftMatrix({});
+    setRangeMode('DEMOGRAPHIC');
+    setDraftRangeMode('DEMOGRAPHIC');
+    const naturalBracket = resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
+    setCustomizerBracketId(naturalBracket);
+    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, {}, 'DEMOGRAPHIC');
     setDeviceFields(fresh);
     setCustomizerFields(JSON.parse(JSON.stringify(fresh)));
-    toast.info('تمت استعادة كافة المديات المعتمدة لجميع الفئات', 'استعادة الكل');
+    toast.info('تمت استعادة كافة المديات المعتمدة لجميع الفئات والعودة للوضع الديموغرافي', 'استعادة الكل');
   };
 
   const isFieldActive = (fieldKey: string): boolean => {
@@ -622,6 +679,17 @@ export default function CbcModal({
 
   const getFieldMeta = (fieldKey: string): CbcFieldMeta | undefined => {
     return deviceFields.find((f) => f.key === fieldKey);
+  };
+
+  const isParamOutOfRange = (fieldKey: string, rawVal?: string): boolean => {
+    if (!rawVal || !rawVal.trim()) return false;
+    const num = parseFloat(rawVal);
+    if (isNaN(num)) return false;
+    const meta = getFieldMeta(fieldKey);
+    if (!meta) return false;
+    if (typeof meta.refMin === 'number' && num < meta.refMin) return true;
+    if (typeof meta.refMax === 'number' && num > meta.refMax) return true;
+    return false;
   };
 
   // Safe Keystroke for Erythroid Indices (Auto-fill only if indices are empty)
@@ -722,10 +790,15 @@ export default function CbcModal({
   const isAbnormal =
     hasCriticalPanic ||
     !isDiffValid ||
-    (rbcNum > 0 && (rbcNum < 4.0 || rbcNum > 6.2)) ||
-    (parseFloat(data.hgb) < 11.5 || parseFloat(data.hgb) > 17.5) ||
-    (parseFloat(data.plt) < 140 || parseFloat(data.plt) > 460) ||
-    (totalWbcNum < 4.0 || totalWbcNum > 11.0);
+    isParamOutOfRange('rbc', data.rbc) ||
+    isParamOutOfRange('hgb', data.hgb) ||
+    isParamOutOfRange('hct', data.hct) ||
+    isParamOutOfRange('mcv', data.mcv) ||
+    isParamOutOfRange('mch', data.mch) ||
+    isParamOutOfRange('mchc', data.mchc) ||
+    isParamOutOfRange('rdw', data.rdw) ||
+    isParamOutOfRange('plt', data.plt) ||
+    isParamOutOfRange('wbc', data.wbc);
 
   const applyPreset = (presetName: 'NORMAL' | 'ANEMIA' | 'INFECTION' | 'PANCYTOPENIA' | 'SWELAB_SAMPLE') => {
     if (presetName === 'SWELAB_SAMPLE') {
@@ -760,8 +833,8 @@ export default function CbcModal({
         monocytesAbs: '0.3',
         eosinophils: '0.0',
         basophils: '0.0',
-        morphology: 'Microcytic hypochromic red blood cells. Normal leukocyte and platelet distribution on smear.',
-        comments: 'Swelab Alfa 3-Part automated analyzer run matching printed slip.',
+        morphology: '',
+        comments: '',
       });
       setDiffMode('3PART');
       toast.success('تم تطبيق نتيجة جهاز سوي لاب (Swelab Alfa Slip) بنجاح!', 'نموذج مطابق');
@@ -787,8 +860,8 @@ export default function CbcModal({
         monocytes: '6.0',
         eosinophils: '3.0',
         basophils: '1.0',
-        morphology: 'Microcytic hypochromic red blood cells with anisocytosis. Pencil cells and occasional target cells noted.',
-        comments: 'Microcytic hypochromic anemia picture highly suggestive of Iron Deficiency Anemia (IDA). Mentzer Index > 13.',
+        morphology: '',
+        comments: '',
       });
       toast.warning('تم تطبيق نموذج فقر الدم بعوز الحديد (Microcytic Hypochromic / IDA)', 'تم التحميل');
     } else if (presetName === 'INFECTION') {
@@ -810,8 +883,8 @@ export default function CbcModal({
         monocytes: '4.0',
         eosinophils: '1.5',
         basophils: '0.5',
-        morphology: 'Marked neutrophilic leukocytosis with left shift. Toxic granulations and occasional band forms observed.',
-        comments: 'Leukocytosis with absolute neutrophilia and toxic changes, suggestive of acute bacterial infection or inflammatory response.',
+        morphology: '',
+        comments: '',
       });
       toast.warning('تم تطبيق نموذج الالتهاب البكتيري الحاد (Leukocytosis / Left Shift)', 'تم التحميل');
     } else if (presetName === 'PANCYTOPENIA') {
@@ -833,8 +906,8 @@ export default function CbcModal({
         monocytes: '6.0',
         eosinophils: '1.5',
         basophils: '0.5',
-        morphology: 'Normocytic normochromic red cells with severe thrombocytopenia and marked leukopenia.',
-        comments: 'CRITICAL PANIC FINDING: Severe pancytopenia. Immediate clinical notification required. Further bone marrow evaluation recommended.',
+        morphology: '',
+        comments: '',
       });
       toast.error('تم تطبيق نموذج النقص الشامل الحاد (Pancytopenia)', 'قيم حرجة');
     }
@@ -1071,9 +1144,9 @@ export default function CbcModal({
                   <span
                     style={{
                       fontSize: '11px',
-                      background: '#eff6ff',
-                      color: '#1d4ed8',
-                      border: '1px solid #bfdbfe',
+                      background: rangeMode === 'GENERAL' ? '#f5f3ff' : '#eff6ff',
+                      color: rangeMode === 'GENERAL' ? '#6d28d9' : '#1d4ed8',
+                      border: rangeMode === 'GENERAL' ? '1px solid #c4b5fd' : '1px solid #bfdbfe',
                       padding: '2px 8px',
                       borderRadius: '4px',
                       fontWeight: 800,
@@ -1082,9 +1155,11 @@ export default function CbcModal({
                       gap: '4px',
                     }}
                   >
-                    <Activity size={12} />
+                    {rangeMode === 'GENERAL' ? <Globe size={12} /> : <Activity size={12} />}
                     <span>فئة المديات: {currentBracket.nameAr}</span>
-                    <span style={{ fontSize: '10px', opacity: 0.85 }}>({currentBracket.ageRange})</span>
+                    {rangeMode !== 'GENERAL' && (
+                      <span style={{ fontSize: '10px', opacity: 0.85 }}>({currentBracket.ageRange})</span>
+                    )}
                   </span>
                   {hasCriticalPanic ? (
                     <span style={{ fontSize: '11px', background: '#dc2626', color: '#ffffff', padding: '1px 8px', borderRadius: '4px', fontWeight: 900, display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -1600,7 +1675,130 @@ export default function CbcModal({
                 </button>
               </div>
 
-              {/* Demographic Category Selector Tabs */}
+              {/* Universal General Reference Ranges Toggle Card (All Ages & Both Genders) */}
+              <div
+                style={{
+                  padding: '12px 20px',
+                  background: draftRangeMode === 'GENERAL' ? 'rgba(124, 58, 237, 0.08)' : 'var(--bg-card)',
+                  borderBottom: '1px solid var(--border-color)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                  transition: 'background 0.15s ease',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '260px' }}>
+                  <div
+                    style={{
+                      width: '36px',
+                      height: '36px',
+                      borderRadius: '10px',
+                      background: draftRangeMode === 'GENERAL' ? '#7c3aed' : 'var(--bg-input)',
+                      color: draftRangeMode === 'GENERAL' ? '#ffffff' : 'var(--text-muted)',
+                      border: draftRangeMode === 'GENERAL' ? '1px solid #6d28d9' : '1px solid var(--border-color)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <Globe size={18} />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '13px', color: draftRangeMode === 'GENERAL' ? '#6d28d9' : 'var(--text-main)' }}>
+                        {CBC_GENERAL_BRACKET.nameAr}
+                      </strong>
+                      {draftRangeMode === 'GENERAL' ? (
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            background: '#7c3aed',
+                            color: '#ffffff',
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            fontWeight: 800,
+                          }}
+                        >
+                          مفعّل — الفئات العمرية والجنسية موقفة
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            background: 'var(--bg-input)',
+                            color: 'var(--text-muted)',
+                            border: '1px solid var(--border-color)',
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          غير مفعّل — التفاعل التلقائي بالعمر والجنس نشط
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      عند تفعيل هذا الخيار تسقط بقية الخيارات العمرية والجنسية وتُعتمد المديات العامة الموحّدة أدناه على جميع المرضى دون التفاعل مع العمر أو الجنس.
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draftRangeMode === 'GENERAL'}
+                  aria-label="تفعيل المديات المرجعية العامة لكل الأعمار والجنسين"
+                  onClick={() => handleToggleDraftGeneralMode(draftRangeMode !== 'GENERAL')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '7px 14px',
+                    borderRadius: '10px',
+                    border: draftRangeMode === 'GENERAL' ? '1.5px solid #7c3aed' : '1px solid var(--border-color)',
+                    background: draftRangeMode === 'GENERAL' ? '#7c3aed' : 'var(--bg-input)',
+                    color: draftRangeMode === 'GENERAL' ? '#ffffff' : 'var(--text-main)',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '34px',
+                      height: '18px',
+                      borderRadius: '999px',
+                      background: draftRangeMode === 'GENERAL' ? 'rgba(255,255,255,0.32)' : '#cbd5e1',
+                      position: 'relative',
+                      display: 'inline-block',
+                      transition: 'background 0.15s ease',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '50%',
+                        background: '#ffffff',
+                        position: 'absolute',
+                        top: '2px',
+                        left: draftRangeMode === 'GENERAL' ? '2px' : '18px',
+                        transition: 'left 0.15s ease',
+                        boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                      }}
+                    />
+                  </span>
+                  <span>{draftRangeMode === 'GENERAL' ? 'المديات العامة مفعّلة ✓' : 'تفعيل المديات العامة'}</span>
+                </button>
+              </div>
+
+              {/* Demographic Category Selector Tabs (Disabled/Dropped while GENERAL mode is active) */}
               <div
                 style={{
                   padding: '10px 20px',
@@ -1610,18 +1808,44 @@ export default function CbcModal({
                   gap: '6px',
                   overflowX: 'auto',
                   alignItems: 'center',
+                  opacity: draftRangeMode === 'GENERAL' ? 0.55 : 1,
+                  transition: 'opacity 0.15s ease',
                 }}
               >
-                <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-muted)', whiteSpace: 'nowrap', marginLeft: '6px' }}>
-                  الفئة المراد تعديل مدياتها:
-                </span>
+                {draftRangeMode === 'GENERAL' ? (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      color: '#6d28d9',
+                      background: '#f5f3ff',
+                      border: '1px solid #ddd6fe',
+                      padding: '4px 9px',
+                      borderRadius: '6px',
+                      whiteSpace: 'nowrap',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      marginLeft: '4px',
+                    }}
+                  >
+                    <Lock size={12} />
+                    <span>الفئات العمرية موقفة حالياً:</span>
+                  </span>
+                ) : (
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-muted)', whiteSpace: 'nowrap', marginLeft: '6px' }}>
+                    الفئة المراد تعديل مدياتها:
+                  </span>
+                )}
                 {CBC_DEMOGRAPHIC_BRACKETS.map((b) => {
-                  const isSelected = b.id === customizerBracketId;
-                  const isPatientCurrent = b.id === resolvedBracketId;
+                  const isDisabled = draftRangeMode === 'GENERAL';
+                  const isSelected = !isDisabled && b.id === customizerBracketId;
+                  const isPatientCurrent = !isDisabled && b.id === naturalPatientBracketId;
                   return (
                     <button
                       key={b.id}
                       type="button"
+                      disabled={isDisabled}
                       onClick={() => handleSelectCustomizerBracket(b.id)}
                       style={{
                         padding: '6px 12px',
@@ -1631,11 +1855,13 @@ export default function CbcModal({
                         color: isSelected ? '#1d4ed8' : 'var(--text-main)',
                         fontWeight: isSelected ? 800 : 600,
                         fontSize: '11.5px',
-                        cursor: 'pointer',
+                        cursor: isDisabled ? 'not-allowed' : 'pointer',
                         whiteSpace: 'nowrap',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '5px',
+                        opacity: isDisabled ? 0.5 : 1,
+                        textDecoration: isDisabled ? 'line-through' : 'none',
                         transition: 'all 0.15s',
                       }}
                     >
@@ -1662,7 +1888,9 @@ export default function CbcModal({
                       <th style={{ padding: '8px 10px', width: '12%' }}>الوحدة</th>
                       <th style={{ padding: '8px 10px', width: '14%' }}>أدنى قيمة</th>
                       <th style={{ padding: '8px 10px', width: '14%' }}>أعلى قيمة</th>
-                      <th style={{ padding: '8px 10px', width: '14%', textAlign: 'center' }}>المرجع المعتمد (العراق)</th>
+                      <th style={{ padding: '8px 10px', width: '14%', textAlign: 'center' }}>
+                        {draftRangeMode === 'GENERAL' ? 'المرجع العام الافتراضي' : 'المرجع المعتمد (العراق)'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1823,7 +2051,7 @@ export default function CbcModal({
                     }}
                   >
                     <RotateCw size={13} />
-                    <span>استعادة مديات هذه الفئة</span>
+                    <span>{draftRangeMode === 'GENERAL' ? 'استعادة المديات العامة الافتراضية' : 'استعادة مديات هذه الفئة'}</span>
                   </button>
                   <button
                     type="button"
@@ -2979,6 +3207,20 @@ export default function CbcModal({
                   >
                     {activeDeviceProfile.is3Part ? '3-PART ANALYZER' : '5-PART ANALYZER'}
                   </span>
+                  {rangeMode === 'GENERAL' && (
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        background: '#7c3aed',
+                        color: '#ffffff',
+                        padding: '2px 6px',
+                        borderRadius: '4px',
+                        fontWeight: 800,
+                      }}
+                    >
+                      GENERAL RANGES
+                    </span>
+                  )}
                 </div>
                 <h4 style={{ fontSize: '13px', fontWeight: 900, color: '#0f172a', margin: '4px 0 0 0', textAlign: 'left' }}>
                   CBC • {activeDeviceProfile.name}
@@ -3003,25 +3245,25 @@ export default function CbcModal({
                     <tbody>
                       <tr>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>RBC:</td>
-                        <td style={{ fontWeight: 700, color: rbcNum < 4.0 || rbcNum > 6.2 ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.rbc || '-'} 10^6</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('rbc', data.rbc) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.rbc || '-'} 10^6</td>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>HGB:</td>
-                        <td style={{ fontWeight: 800, color: parseFloat(data.hgb) < 12.0 ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.hgb || '-'} g/dL</td>
+                        <td style={{ fontWeight: 800, color: isParamOutOfRange('hgb', data.hgb) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.hgb || '-'} g/dL</td>
                       </tr>
                       <tr>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>HCT:</td>
-                        <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left', width: '28%' }}>{data.hct || '-'} %</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('hct', data.hct) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.hct || '-'} %</td>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>MCV:</td>
-                        <td style={{ fontWeight: 700, color: parseFloat(data.mcv) < 80 ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.mcv || '-'} fL</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('mcv', data.mcv) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.mcv || '-'} fL</td>
                       </tr>
                       <tr>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>MCH:</td>
-                        <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left', width: '28%' }}>{data.mch || '-'} pg</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('mch', data.mch) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.mch || '-'} pg</td>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>MCHC:</td>
-                        <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left', width: '28%' }}>{data.mchc || '-'} g/dL</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('mchc', data.mchc) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.mchc || '-'} g/dL</td>
                       </tr>
                       <tr>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>RDW:</td>
-                        <td style={{ fontWeight: 700, color: parseFloat(data.rdw) > 15 ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.rdw || '-'} %</td>
+                        <td style={{ fontWeight: 700, color: isParamOutOfRange('rdw', data.rdw) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.rdw || '-'} %</td>
                         {data.rdwSd ? (
                           <>
                             <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>RDW-SD:</td>
@@ -3057,7 +3299,7 @@ export default function CbcModal({
                       {data.wbc && (
                         <tr>
                           <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '25%' }}>Total WBC:</td>
-                          <td colSpan={3} style={{ fontWeight: 800, color: totalWbcNum < 4.0 || totalWbcNum > 11.0 ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
+                          <td colSpan={3} style={{ fontWeight: 800, color: isParamOutOfRange('wbc', data.wbc) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
                             {data.wbc} x10^3/uL
                           </td>
                         </tr>
@@ -3114,7 +3356,7 @@ export default function CbcModal({
                     <tbody>
                       <tr>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>PLT:</td>
-                        <td style={{ fontWeight: 800, color: parseFloat(data.plt) < 150 ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.plt || '-'} x10^3</td>
+                        <td style={{ fontWeight: 800, color: isParamOutOfRange('plt', data.plt) ? '#dc2626' : '#0f172a', textAlign: 'left', width: '28%' }}>{data.plt || '-'} x10^3</td>
                         <td style={{ color: '#64748b', padding: '3px 0', textAlign: 'left', width: '22%' }}>MPV:</td>
                         <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left', width: '28%' }}>{data.mpv || '-'} fL</td>
                       </tr>
@@ -3148,18 +3390,6 @@ export default function CbcModal({
                   </div>
                 )}
               </div>
-
-              {/* Section 4: Morphology & Comments */}
-              {data.morphology && (
-                <div dir="ltr" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', padding: '6px 8px', borderRadius: '4px', fontSize: '10.5px', direction: 'ltr', textAlign: 'left' }}>
-                  <strong>Morphology:</strong> {data.morphology}
-                </div>
-              )}
-              {data.comments && (
-                <div dir="ltr" style={{ background: '#f1f5f9', border: '1px solid #e2e8f0', padding: '6px 8px', borderRadius: '4px', fontSize: '10.5px', color: '#334155', direction: 'ltr', textAlign: 'left' }}>
-                  <strong>Comments:</strong> {data.comments}
-                </div>
-              )}
             </div>
 
             {/* Stamp / verification text */}

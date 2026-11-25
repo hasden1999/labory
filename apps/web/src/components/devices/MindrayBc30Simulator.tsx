@@ -628,7 +628,7 @@ export default function MindrayBc30Simulator({
   // Fetch Latest Sample from Labryo Reception
   const handleFetchLatestSample = async () => {
     try {
-      const res = await apiRequest('/samples');
+      const res = await apiRequest('/samples?limit=1&page=1');
       const list = Array.isArray(res) ? res : res?.samples || [];
       if (list.length > 0) {
         const top = list[0];

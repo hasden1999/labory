@@ -49,7 +49,7 @@ export async function verifyBackupSessionToken(
   const clean = token.replace(/^Bearer\s+/i, '').trim();
   if (!clean) return false;
 
-  if (clean === secret) return true;
+  if (timingSafeEqualStr(clean, secret)) return true;
 
   if (!clean.startsWith('lbs1.')) return false;
   const parts = clean.split('.');
@@ -62,4 +62,23 @@ export async function verifyBackupSessionToken(
 
   const expectedSig = await signHmacHex(`${issuedAtStr}.${nonce}`, secret);
   return timingSafeEqualStr(providedSig, expectedSig);
+}
+
+/**
+ * Validates `lbs1.` backup session token structure and TTL without needing the secret.
+ */
+export function isValidBackupSessionTokenFormat(token: string | null | undefined): boolean {
+  if (!token) return false;
+  const clean = token.replace(/^Bearer\s+/i, '').trim();
+  if (!clean.startsWith('lbs1.')) return false;
+  const parts = clean.split('.');
+  if (parts.length !== 4) return false;
+
+  const [, issuedAtStr, nonce, providedSig] = parts;
+  if (!/^\d{10,16}$/.test(issuedAtStr)) return false;
+  const issuedAt = Number(issuedAtStr);
+  if (!Number.isFinite(issuedAt) || Math.abs(Date.now() - issuedAt) > BACKUP_SESSION_TTL_MS) {
+    return false;
+  }
+  return /^[0-9a-f]{32}$/.test(nonce) && /^[0-9a-f]{64}$/.test(providedSig);
 }

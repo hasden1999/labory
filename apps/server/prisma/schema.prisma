@@ -12,6 +12,7 @@ model Staff {
   id           String   @id @default(cuid())
   name         String
   username     String   @unique
+  email        String?
   passwordHash String
   role         String   @default("TECHNICIAN") // OWNER, TECHNICIAN, RECEPTION, PATHOLOGIST
   phone        String?
@@ -36,52 +37,77 @@ model ReferringDoctor {
 model Patient {
   id                  String           @id @default(cuid())
   name                String
+  normalizedName      String?
   phone               String?
+  normalizedPhone     String?
   age                 Int?
+  ageMonths           Int?
+  ageDays             Int?
   birthDate           DateTime?
   birthDateEstimated  Boolean?         @default(false)
   gender              String?  // ذكر / أنثى
   referringDoctorId   String?
+  referringDoctorName String?
+  companyName         String?
+  address             String?
+  notes               String?
   referringDoctor     ReferringDoctor? @relation(fields: [referringDoctorId], references: [id], onDelete: SetNull)
   isDeleted           Boolean          @default(false)
   deletedAt           DateTime?
   createdAt           DateTime         @default(now())
+  updatedAt           DateTime?        @updatedAt
   samples             Sample[]
   financialTransactions FinancialTransaction[]
 
   @@index([name])
   @@index([phone])
   @@index([referringDoctorId])
+  @@index([isDeleted, normalizedName])
+  @@index([isDeleted, normalizedPhone])
+  @@index([isDeleted, createdAt(sort: Desc)])
 }
 
 model Sample {
-  id              String           @id @default(cuid())
-  sampleNumber    Int              @unique
-  patientId       String
-  patient         Patient          @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  doctorId        String?
-  doctor          ReferringDoctor? @relation(fields: [doctorId], references: [id])
-  status          String           @default("RECEIVED") // RECEIVED, IN_PROGRESS, READY, DELIVERED
-  isUrgent        Boolean          @default(false)      // STAT / Emergency
-  priceTotal      Float            @default(0)
-  discount        Float            @default(0)
-  discountPercent Float            @default(0)
-  paidAmount      Float            @default(0)
-  remainingAmount Float            @default(0)
-  paymentMethod   String           @default("نقداً")     // نقداً / بطاقة / آجل
-  notes           String?
-  createdById     String           @default("single_operator")
-  collectionTime  DateTime         @default(now())
-  deliveredAt     DateTime?
-  isDeleted       Boolean          @default(false)
-  deletedAt       DateTime?
-  createdAt       DateTime         @default(now())
-  tests           SampleTest[]
-  debtRecords     DebtRecord[]
+  id                   String           @id @default(cuid())
+  sampleNumber         Int              @unique
+  patientId            String
+  patient              Patient          @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  doctorId             String?
+  doctor               ReferringDoctor? @relation(fields: [doctorId], references: [id])
+  referringDoctorName  String?
+  companyName          String?
+  doctorCommission     Float            @default(0)
+  status               String           @default("RECEIVED") // RECEIVED, IN_PROGRESS, READY, DELIVERED
+  isUrgent             Boolean          @default(false)      // STAT / Emergency
+  priceTotal           Float            @default(0)
+  discount             Float            @default(0)
+  discountPercent      Float            @default(0)
+  paidAmount           Float            @default(0)
+  remainingAmount      Float            @default(0)
+  paymentStatus        String?
+  paymentMethod        String           @default("نقداً")     // نقداً / بطاقة / آجل
+  notes                String?
+  rejectionReason      String?
+  rejectionNotes       String?
+  rejectedAt           DateTime?
+  rejectedBy           String?
+  criticalCallLogsJson String?
+  createdById          String           @default("single_operator")
+  collectionTime       DateTime         @default(now())
+  deliveredAt          DateTime?
+  isDeleted            Boolean          @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime?        @updatedAt
+  tests                SampleTest[]
+  debtRecords          DebtRecord[]
   financialTransactions FinancialTransaction[]
 
   @@index([patientId, createdAt(sort: Desc)])
   @@index([isDeleted, status, isUrgent, createdAt(sort: Desc)])
+  @@index([isDeleted, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([isDeleted, sampleNumber(sort: Desc)])
+  @@index([isDeleted, remainingAmount])
   @@index([createdAt(sort: Desc)])
 }
 
@@ -145,13 +171,17 @@ model SampleTest {
   testId          String
   sample          Sample      @relation(fields: [sampleId], references: [id], onDelete: Cascade)
   test            TestCatalog @relation(fields: [testId], references: [id], onDelete: Cascade)
-  resultValue     String?
-  notes           String?     // ملاحظات الفحص السريرية
-  isAbnormal      Boolean?    @default(false)
-  isCritical      Boolean?    @default(false) // قيمة حرجة تستوجب تنبيه الطبيب
-  interpretation  String?     // التفسير التشخيصي للنتيجة
-  technicianNotes String?
-  crystals        String?     // حقل الكريستالات المنظم (FEAT-02)
+  resultValue      String?
+  status           String      @default("PENDING")
+  notes            String?     // ملاحظات الفحص السريرية
+  isAbnormal       Boolean?    @default(false)
+  isCritical       Boolean?    @default(false) // قيمة حرجة تستوجب تنبيه الطبيب
+  interpretation   String?     // التفسير التشخيصي للنتيجة
+  technicianNotes  String?
+  crystals         String?     // حقل الكريستالات المنظم (FEAT-02)
+  includePrevious  Boolean     @default(true)
+  isCalculated     Boolean     @default(false)
+  isDirectOverride Boolean     @default(false)
   priceAtTime     Float
   costAtTime      Float       @default(0)
   refRangeLow     Float?
@@ -216,35 +246,53 @@ model DeviceTestMapping {
 }
 
 model IncomingResult {
-  id                  String     @id @default(cuid())
-  deviceId            String
-  device              LabDevice  @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  sampleNumber        Int?       // رقم العينة المستخرج من الرسالة
-  sampleBarcode       String?    // الباركود
-  patientName         String?    // اسم المريض إن كان مرسلاً من الجهاز
-  testCode            String     // كود الفحص المستلم (e.g. WBC)
-  testName            String?
-  resultValue         String     // القيمة
-  unit                String?
-  isAbnormal          Boolean?   @default(false)
-  isCritical          Boolean?   @default(false)
-  rawFrame            String?    // الرسالة الخام
-  status              String     @default("PENDING") // PENDING / MATCHED / APPLIED / IGNORED
-  matchedSampleId     String?
-  matchedSampleTestId String?
-  receivedAt          DateTime   @default(now())
+  id                   String     @id @default(cuid())
+  deviceId             String
+  device               LabDevice  @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  deviceName           String?
+  protocol             String?
+  sampleNumber         Int?       // رقم العينة المستخرج من الرسالة
+  sampleBarcode        String?    // الباركود
+  patientName          String?    // اسم المريض إن كان مرسلاً من الجهاز
+  testCode             String     // كود الفحص المستلم (e.g. WBC)
+  testName             String?
+  resultValue          String     // القيمة
+  unit                 String?
+  flags                String?
+  isAbnormal           Boolean?   @default(false)
+  isCritical           Boolean?   @default(false)
+  rawFrame             String?    // الرسالة الخام
+  status               String     @default("PENDING") // PENDING / MATCHED / APPLIED / IGNORED
+  matchedSampleId      String?
+  matchedSampleNumber  Int?
+  matchedTestCatalogId String?
+  matchedSampleTestId  String?
+  appliedAt            DateTime?
+  receivedAt           DateTime   @default(now())
 
   @@index([sampleNumber, status, receivedAt(sort: Desc)])
   @@index([status, receivedAt(sort: Desc)])
+  @@index([deviceId, status, receivedAt(sort: Desc)])
 }
 
 model DeviceRawLog {
-  id        String    @id @default(cuid())
-  deviceId  String
-  device    LabDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  direction String    @default("INCOMING") // INCOMING / OUTGOING / ERROR / SYSTEM
-  message   String
-  createdAt DateTime  @default(now())
+  id          String    @id @default(cuid())
+  deviceId    String
+  device      LabDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  direction   String    @default("INCOMING") // INCOMING / OUTGOING / ERROR / SYSTEM
+  protocol    String?
+  message     String
+  rawPayload  String?
+  parsedCount Int?
+  dedupHash   String?
+  status      String    @default("APPLIED")
+  error       String?
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([deviceId, dedupHash, createdAt])
+  @@index([status, createdAt])
+  @@index([deviceId, createdAt(sort: Desc)])
 }
 
 model Debtor {
@@ -294,10 +342,12 @@ model FinancialTransaction {
   doctorId      String?
   doctor        ReferringDoctor? @relation(fields: [doctorId], references: [id], onDelete: SetNull)
   createdById   String           @default("single_operator")
+  description   String?
   notes         String?
   createdAt     DateTime         @default(now())
 
   @@index([type, createdAt(sort: Desc)])
+  @@index([type, createdAt, amount, paymentMethod])
   @@index([patientId, createdAt(sort: Desc)])
   @@index([debtorId, createdAt(sort: Desc)])
   @@index([doctorId, createdAt(sort: Desc)])
@@ -337,11 +387,13 @@ model InventoryItem {
   openVialDays       Int?                   // استقرار العبوة بعد الفتح بالأيام
   openedAt           DateTime?              // تاريخ فتح العبوة
   alertThresholdDays Int                    @default(30) // مهلة التنبيه قبل انتهاء الصلاحية بالأيام
-  storageCondition   String?                @default("2-8°C") // 2-8°C, 15-25°C, -20°C
-  supplier           String?
-  costPerUnit        Float
-  lotNumber          String?
-  transactions       InventoryTransaction[]
+  storageCondition          String?                @default("2-8°C") // 2-8°C, 15-25°C, -20°C
+  supplier                  String?
+  costPerUnit               Float
+  lotNumber                 String?
+  isActive                  Boolean                @default(true)
+  calculatedStabilityExpiry DateTime?
+  transactions              InventoryTransaction[]
 }
 
 model InventoryTransaction {
@@ -362,7 +414,11 @@ model Expense {
   amount        Float
   category      String   @default("مصاريف تشغيلية") // إيجار / كواشف ومواد / صيانة / رواتب / كهرباء ووقود / قرطاسية ومطبوعات
   paymentMethod String   @default("نقداً")
+  staffName     String?
   date          DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([date])
 }
 
 model ResultArchive {
@@ -416,6 +472,7 @@ model Settings {
   logoAlign            String? // 'left' | 'center' | 'right'
   logoOffsetXMm        Float?
   logoOffsetYMm        Float?
+  extendedJson         String?
 }
 
 model AuditLog {
@@ -498,5 +555,39 @@ model TestGroup {
   tests       TestCatalog[]
 
   @@index([specialtyId])
+}
+
+model DailyFinancialSummary {
+  day             String   @id
+  revenue         Float    @default(0)
+  expenses        Float    @default(0)
+  refunds         Float    @default(0)
+  cashTotal       Float    @default(0)
+  electronicTotal Float    @default(0)
+  sampleCount     Int      @default(0)
+  updatedAt       DateTime @default(now()) @updatedAt
+}
+
+model OutboxJob {
+  id             String   @id @default(cuid())
+  channel        String
+  payloadJson    String
+  status         String   @default("PENDING") // PENDING, PROCESSING, SENT, FAILED
+  attempts       Int      @default(0)
+  nextRetryAt    DateTime @default(now())
+  lastError      String?
+  sampleId       String?
+  idempotencyKey String?  @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  @@index([status, nextRetryAt])
+  @@index([sampleId])
+}
+
+model SystemKV {
+  key       String   @id
+  valueJson String
+  updatedAt DateTime @default(now()) @updatedAt
 }
 

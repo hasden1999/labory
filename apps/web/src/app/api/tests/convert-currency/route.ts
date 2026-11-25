@@ -1,5 +1,13 @@
 import { NextResponse } from 'next/server';
-import { convertAllTestPrices, getStore } from '../../../../lib/serverStore';
+import {
+  convertAllTestPricesSql,
+  getSettingsSql,
+  isSqlitePrimaryEnabled,
+  listCatalogTestsSql,
+  listPanelsSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,14 +20,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'العملة المستهدفة مطلوبة' }, { status: 400 });
     }
 
-    const result = convertAllTestPrices(targetCurrency, rate ? Number(rate) : undefined);
-    const store = getStore();
+    const result = await withAuditActor(request, () =>
+      convertAllTestPricesSql(targetCurrency, rate ? Number(rate) : undefined)
+    );
+    const [tests, panels, settings] = await Promise.all([
+      listCatalogTestsSql(),
+      listPanelsSql(),
+      getSettingsSql(),
+    ]);
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'UPDATE', 'tests_catalog');
+    }
 
     return NextResponse.json({
+      success: true,
       ...result,
-      tests: store.tests,
-      panels: store.panels,
-      settings: store.settings,
+      updatedTestsCount: result.updatedTests,
+      updatedPanelsCount: result.updatedPanels,
+      tests,
+      panels,
+      settings,
     });
   } catch (err: any) {
     console.error('[API] Error converting currency:', err);

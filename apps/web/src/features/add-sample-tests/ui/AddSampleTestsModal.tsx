@@ -18,6 +18,12 @@ import {
   CatalogTestItem,
   AddSampleTestsPaymentMode,
 } from '../api/addSampleTests';
+import { formatTestDisplayName } from '../../../lib/formatters';
+import {
+  isFastingGlucoseTest,
+  isFastingInsulinTest,
+  isHomaIrTest,
+} from '@lab-manager/domain';
 
 export interface AddSampleTestsModalProps {
   isOpen: boolean;
@@ -48,11 +54,13 @@ export function AddSampleTestsModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
+  const [homaAutoIncludedMap, setHomaAutoIncludedMap] = useState<Record<string, string>>({});
   const [paymentMode, setPaymentMode] = useState<AddSampleTestsPaymentMode>('CASH');
 
   useEffect(() => {
     if (!isOpen) return;
     setSelectedTestIds([]);
+    setHomaAutoIncludedMap({});
     setSearchQuery('');
     setSelectedCategory('ALL');
     setPaymentMode('CASH');
@@ -114,15 +122,86 @@ export function AddSampleTestsModal({
     return selectedTestIds.map((id) => map.get(id)).filter(Boolean) as CatalogTestItem[];
   }, [catalogTests, selectedTestIds]);
 
+  const effectivePriceOverrides = useMemo(() => {
+    const overrides: Record<string, number> = {};
+    for (const [depId, homaOwnerId] of Object.entries(homaAutoIncludedMap)) {
+      if (selectedTestIds.includes(depId) && selectedTestIds.includes(homaOwnerId)) {
+        overrides[depId] = 0;
+      }
+    }
+    return overrides;
+  }, [homaAutoIncludedMap, selectedTestIds]);
+
   const addedTotalAmount = useMemo(() => {
-    return selectedTestsList.reduce((sum, t) => sum + (Number(t.price) || 0), 0);
-  }, [selectedTestsList]);
+    return selectedTestsList.reduce((sum, t) => {
+      const price = effectivePriceOverrides[t.id] !== undefined ? effectivePriceOverrides[t.id] : Number(t.price) || 0;
+      return sum + price;
+    }, 0);
+  }, [selectedTestsList, effectivePriceOverrides]);
 
   const toggleTestSelection = (testId: string) => {
     if (existingSet.has(testId)) return;
-    setSelectedTestIds((prev) =>
-      prev.includes(testId) ? prev.filter((id) => id !== testId) : [...prev, testId]
-    );
+    const targetTest = catalogTests.find((t) => t.id === testId);
+    const isDeselecting = selectedTestIds.includes(testId);
+
+    if (isDeselecting) {
+      setSelectedTestIds((prev) => prev.filter((id) => id !== testId));
+      setHomaAutoIncludedMap((prev) => {
+        const next = { ...prev };
+        delete next[testId];
+        for (const [k, owner] of Object.entries(next)) {
+          if (owner === testId) delete next[k];
+        }
+        return next;
+      });
+      setError(null);
+      return;
+    }
+
+    if (targetTest && isHomaIrTest(targetTest)) {
+      const existingCatalogObjects = catalogTests.filter((ct) => existingSet.has(ct.id) || selectedTestIds.includes(ct.id));
+      const hasFbsAlready = existingCatalogObjects.some((ct) => isFastingGlucoseTest(ct));
+      const hasInsulinAlready = existingCatalogObjects.some((ct) => isFastingInsulinTest(ct));
+
+      const toAppend: string[] = [];
+      const newAutoMap: Record<string, string> = {};
+
+      if (!hasFbsAlready) {
+        const fbs =
+          catalogTests.find((ct) => ct.id === 't-fbs' && ct.active !== false) ||
+          catalogTests.find((ct) => (ct.code || '').toUpperCase().trim() === 'FBS' && ct.active !== false) ||
+          catalogTests.find((ct) => ct.active !== false && isFastingGlucoseTest(ct));
+        if (fbs && !existingSet.has(fbs.id)) {
+          toAppend.push(fbs.id);
+          newAutoMap[fbs.id] = testId;
+        }
+      }
+
+      if (!hasInsulinAlready) {
+        const ins =
+          catalogTests.find((ct) => ct.id === 't-insulin' && ct.active !== false) ||
+          catalogTests.find((ct) => (ct.code || '').toUpperCase().trim() === 'INSULIN' && ct.active !== false) ||
+          catalogTests.find((ct) => ct.active !== false && isFastingInsulinTest(ct));
+        if (ins && !existingSet.has(ins.id)) {
+          toAppend.push(ins.id);
+          newAutoMap[ins.id] = testId;
+        }
+      }
+
+      setSelectedTestIds((prev) => {
+        const next = new Set(prev);
+        for (const id of toAppend) next.add(id);
+        next.add(testId);
+        return Array.from(next);
+      });
+      if (Object.keys(newAutoMap).length > 0) {
+        setHomaAutoIncludedMap((prev) => ({ ...prev, ...newAutoMap }));
+      }
+      setError(null);
+      return;
+    }
+
+    setSelectedTestIds((prev) => [...prev, testId]);
     setError(null);
   };
 
@@ -140,6 +219,7 @@ export function AddSampleTestsModal({
         sampleId,
         testIds: selectedTestIds,
         paymentMode,
+        priceOverrides: effectivePriceOverrides,
       });
       onSuccess(updatedSample, selectedTestIds.length, paymentMode);
       onClose();
@@ -415,13 +495,11 @@ export function AddSampleTestsModal({
                         }}
                         dir="ltr"
                       >
-                        {test.code ? `${test.code} - ${test.name}` : test.name}
+                        {(() => {
+                          const displayName = formatTestDisplayName(test.name, test.code);
+                          return test.code ? `${test.code} - ${displayName}` : displayName;
+                        })()}
                       </div>
-                      {test.arabicName && (
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted, #64748b)', fontWeight: 600, marginTop: '2px' }}>
-                          {test.arabicName}
-                        </div>
-                      )}
                     </div>
 
                     {isAlreadyInSample ? (
@@ -461,10 +539,10 @@ export function AddSampleTestsModal({
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', fontWeight: 600 }}>
-                      {test.category || 'عام'}
+                      {effectivePriceOverrides[test.id] === 0 ? 'مشمول ضمن HOMA-IR' : (test.category || 'عام')}
                     </span>
-                    <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#0f766e' }}>
-                      {(Number(test.price) || 0).toLocaleString()} {currency}
+                    <span style={{ fontSize: '12.5px', fontWeight: 900, color: effectivePriceOverrides[test.id] === 0 ? '#0d9488' : '#0f766e' }}>
+                      {(effectivePriceOverrides[test.id] !== undefined ? effectivePriceOverrides[test.id] : Number(test.price) || 0).toLocaleString()} {currency}
                     </span>
                   </div>
                 </div>

@@ -38,7 +38,7 @@ export function LogoSettingsControl({
     logoOffsetYMm !== null;
 
   const currentWidth = logoWidthMm ?? 25;
-  const currentAlign = logoAlign ?? 'right';
+  const currentAlign = logoAlign;
   const currentOffsetX = logoOffsetXMm ?? 0;
   const currentOffsetY = logoOffsetYMm ?? 0;
 
@@ -130,9 +130,14 @@ export function LogoSettingsControl({
 
         {/* 2. Logo Alignment (Left, Center, Right) */}
         <div>
-          <label style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted, #94a3b8)', display: 'block', marginBottom: '6px' }}>
-            محاذاة الشعار بالترويسة (Alignment):
-          </label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+            <label style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted, #94a3b8)', display: 'block' }}>
+              محاذاة الشعار بالترويسة (Alignment):
+            </label>
+            <span style={{ fontSize: '10px', fontWeight: 800, color: currentAlign ? 'var(--accent-cyan, #06b6d4)' : 'var(--text-dim, #64748b)' }}>
+              {currentAlign === 'right' ? 'يمين' : currentAlign === 'center' ? 'وسط' : currentAlign === 'left' ? 'يسار' : 'تلقائي'}
+            </span>
+          </div>
           <div style={{ display: 'flex', gap: '6px' }}>
             {(
               [
@@ -146,6 +151,7 @@ export function LogoSettingsControl({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => onChange({ logoAlign: opt.id })}
                   style={{
                     flex: 1,

@@ -1,47 +1,20 @@
 import { NextResponse } from 'next/server';
 import { getOrCreateBackupSecret, createBackupSessionToken } from '../../../../lib/backupAuth';
+import { isStrictLoopbackAccessRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
+import { startRetentionScheduler } from '../../../../lib/retention';
 
+export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-function isStrictLoopbackHost(hostname: string): boolean {
-  const h = (hostname || '').trim().toLowerCase();
-  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
-}
 
 export async function GET(request: Request) {
   try {
-    const rawHost = request.headers.get('host') || '';
-    const host = rawHost.split(':')[0].toLowerCase();
-    if (!isStrictLoopbackHost(host)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'غير مصرح: الوصول لجلسة النسخ الاحتياطي مسموح فقط من هذا الجهاز المحلي (Local Loopback Only).',
-        },
-        { status: 403 }
-      );
+    if (!isStrictLoopbackAccessRequest(request)) {
+      return forbiddenLoopbackResponse();
     }
 
-    const origin = request.headers.get('origin');
-    if (origin) {
-      try {
-        const originHost = new URL(origin).hostname.toLowerCase();
-        if (!isStrictLoopbackHost(originHost)) {
-          return NextResponse.json(
-            {
-              success: false,
-              message: 'غير مصرح: تم رفض الطلب بسبب مصدر خارجي غير مصرح به (Origin Rejected).',
-            },
-            { status: 403 }
-          );
-        }
-      } catch {
-        return NextResponse.json(
-          { success: false, message: 'مصدر طلب غير صالح' },
-          { status: 403 }
-        );
-      }
-    }
+    try {
+      startRetentionScheduler();
+    } catch {}
 
     const secret = getOrCreateBackupSecret();
     const token = await createBackupSessionToken(secret);

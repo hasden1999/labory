@@ -53,6 +53,41 @@ export interface PanelItem {
   [key: string]: any;
 }
 
+export const CATALOG_SYNC_VERSION = '2026-11-16-v241-modern-reference-ranges';
+
+export const LEGACY_TEST_ID_ALIASES: Record<string, string> = {
+  "cmu8t1int0002ggs4qmmcozcv": "cmv3ykkqf0000tlzdlj2uzkep",
+  "cmt8fowwt0029ijmdb0ib3hd5": "t-psa-free",
+  "cmt8fowuf001jijmd4sy80buo": "t-prog",
+  "t-at3-2": "t-at3",
+  "t-cpep-2": "t-cpep",
+  "t-ca153-2": "t-ca153",
+  "t-ca199-2": "t-ca199",
+  "t-hscrp-2": "t-hscrp",
+  "t-igf1-2": "t-igf1",
+  "t-pt-2": "t-pt",
+  "t-psa-2": "t-psa",
+  "t-nonhdl-2": "t-nonhdl",
+  "t-oft": "t-osm-frag",
+  "t-si": "t-iron",
+  "t-pc": "t-prot-c",
+  "t-ins-f": "t-insulin",
+  "t-gad": "t-gad65-ab",
+  "t-osm-s": "t-osm",
+  "t-dbil": "t-dirbil",
+  "t-ibil": "cmt8fowsm0011ijmdf13h2j70",
+  "t-amy-u": "t-amy-urine",
+  "t-uamyl": "t-amy-urine",
+  "t-vitb1": "t-vit-b1-thi",
+  "t-ftesto": "t-free-testo",
+  "t-andro": "t-androst",
+  "t-uosm": "t-osm-urine",
+  "t-scl70": "t-anti-scl70",
+  "t-parvo-m": "t-parvo-b19-m",
+  "t-parvo-g": "t-parvo-b19-g",
+  "t-uamino": "t-aa-u"
+};
+
 export const INITIAL_TESTS_CATALOG: TestItem[] = [
   {
     "id": "t-cbc",
@@ -80,7 +115,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
   {
     "id": "t-hb",
     "code": "HB",
-    "name": "Hemoglobin",
+    "name": "Hemoglobin (Hb)",
     "arabicName": "الهيموغلوبين",
     "category": "أمراض الدم والتخثر",
     "price": 5000,
@@ -94,12 +129,105 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 15.5,
     "criticalLow": 7,
     "criticalHigh": 20,
-    "refRangeText": "M: 13.5 - 17.5 / F: 12.0 - 15.5 (Adult)",
-    "normalRange": "M: 13.5 - 17.5 / F: 12.0 - 15.5 (Adult)",
+    "refRangeText": "Newborns (0 - 1 week): 13.5 - 22 | Infants (2 - 5 months): 10 - 14 | Children (6m - 12y): 11 - 15.5 | Men (Adults): 13.5 - 17.5 | Women (Non-pregnant): 12 - 15.5 | Pregnant (Trimesters 1 & 3): 11 - 14.5 | Pregnant (Trimester 2): 10.5 - 14",
+    "normalRange": "Newborns (0 - 1 week): 13.5 - 22 | Infants (2 - 5 months): 10 - 14 | Children (6m - 12y): 11 - 15.5 | Men (Adults): 13.5 - 17.5 | Women (Non-pregnant): 12 - 15.5 | Pregnant (Trimesters 1 & 3): 11 - 14.5 | Pregnant (Trimester 2): 10.5 - 14",
     "unit": "g/dL",
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; WHO haemoglobin anaemia cutoffs 2023 (M <13.0/F <12.0); Mayo Clinic Laboratories"
+    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; WHO haemoglobin anaemia cutoffs 2023 (M <13.0/F <12.0); Mayo Clinic Laboratories",
+    "referenceRanges": [
+      {
+        "id": "rr-t-hb-1",
+        "label": "Newborns (0 - 1 week)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 7,
+        "ageUnit": "days",
+        "low": 13.5,
+        "high": 22,
+        "text": "13.5 - 22",
+        "unit": "g/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-hb-2",
+        "label": "Infants (2 - 5 months)",
+        "sex": "any",
+        "ageMin": 2,
+        "ageMax": 5,
+        "ageUnit": "months",
+        "low": 10,
+        "high": 14,
+        "text": "10 - 14",
+        "unit": "g/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-hb-3",
+        "label": "Children (6m - 12y)",
+        "sex": "any",
+        "ageMin": 6,
+        "ageMax": 144,
+        "ageUnit": "months",
+        "low": 11,
+        "high": 15.5,
+        "text": "11 - 15.5",
+        "unit": "g/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-hb-4",
+        "label": "Men (Adults)",
+        "sex": "M",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 13.5,
+        "high": 17.5,
+        "text": "13.5 - 17.5",
+        "unit": "g/dL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-hb-5",
+        "label": "Women (Non-pregnant)",
+        "sex": "F",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 12,
+        "high": 15.5,
+        "text": "12 - 15.5",
+        "unit": "g/dL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-hb-6",
+        "label": "Pregnant (Trimesters 1 & 3)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 11,
+        "high": 14.5,
+        "text": "11 - 14.5",
+        "unit": "g/dL",
+        "sortOrder": 5
+      },
+      {
+        "id": "rr-t-hb-7",
+        "label": "Pregnant (Trimester 2)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10.5,
+        "high": 14,
+        "text": "10.5 - 14",
+        "unit": "g/dL",
+        "sortOrder": 6
+      }
+    ]
   },
   {
     "id": "cmu8t1io60003ggs4wegn8m0a",
@@ -118,12 +246,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 48,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "M: 40 - 52 / F: 36 - 48 (Adult)",
-    "normalRange": "M: 40 - 52 / F: 36 - 48 (Adult)",
+    "refRangeText": "Newborns (0 - 1 week): 51 - 68 | Infants & Children (1m - 12y): 32 - 44 | Men (Adults): 40 - 52 | Women (Adults): 36 - 48",
+    "normalRange": "Newborns (0 - 1 week): 51 - 68 | Infants & Children (1m - 12y): 32 - 44 | Men (Adults): 40 - 52 | Women (Adults): 36 - 48",
     "unit": "%",
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; Mayo Clinic Laboratories HCT (M 38.3-48.6, F 35.5-44.9 as method-specific); WHO anaemia companion ranges"
+    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; Mayo Clinic Laboratories HCT (M 38.3-48.6, F 35.5-44.9 as method-specific); WHO anaemia companion ranges",
+    "referenceRanges": [
+      {
+        "id": "rr-cmu8t1io60003ggs4wegn8m0a-1",
+        "label": "Newborns (0 - 1 week)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 7,
+        "ageUnit": "days",
+        "low": 51,
+        "high": 68,
+        "text": "51 - 68",
+        "unit": "%",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-cmu8t1io60003ggs4wegn8m0a-2",
+        "label": "Infants & Children (1m - 12y)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 144,
+        "ageUnit": "months",
+        "low": 32,
+        "high": 44,
+        "text": "32 - 44",
+        "unit": "%",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-cmu8t1io60003ggs4wegn8m0a-3",
+        "label": "Men (Adults)",
+        "sex": "M",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 40,
+        "high": 52,
+        "text": "40 - 52",
+        "unit": "%",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-cmu8t1io60003ggs4wegn8m0a-4",
+        "label": "Women (Adults)",
+        "sex": "F",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 36,
+        "high": 48,
+        "text": "36 - 48",
+        "unit": "%",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "cmu8t1inj0001ggs4iqj7la41",
@@ -142,12 +324,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 5.2,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "M: 4.5 - 5.9 / F: 4.0 - 5.2 (Adult)",
-    "normalRange": "M: 4.5 - 5.9 / F: 4.0 - 5.2 (Adult)",
+    "refRangeText": "Newborns: 4.8 - 7.1 | Children: 3.8 - 5.2 | Men (Adults): 4.5 - 5.9 | Women (Adults): 4 - 5.2",
+    "normalRange": "Newborns: 4.8 - 7.1 | Children: 3.8 - 5.2 | Men (Adults): 4.5 - 5.9 | Women (Adults): 4 - 5.2",
     "unit": "10*6/uL",
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; Mayo Clinic Laboratories RBC (M 4.32-5.72, F 3.92-5.13 method-specific)"
+    "referenceSource": "Dacie and Lewis Practical Haematology 12th ed.; Mayo Clinic Laboratories RBC (M 4.32-5.72, F 3.92-5.13 method-specific)",
+    "referenceRanges": [
+      {
+        "id": "rr-cmu8t1inj0001ggs4iqj7la41-1",
+        "label": "Newborns",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 30,
+        "ageUnit": "days",
+        "low": 4.8,
+        "high": 7.1,
+        "text": "4.8 - 7.1",
+        "unit": "×10⁶/µL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-cmu8t1inj0001ggs4iqj7la41-2",
+        "label": "Children",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 3.8,
+        "high": 5.2,
+        "text": "3.8 - 5.2",
+        "unit": "×10⁶/µL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-cmu8t1inj0001ggs4iqj7la41-3",
+        "label": "Men (Adults)",
+        "sex": "M",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4.5,
+        "high": 5.9,
+        "text": "4.5 - 5.9",
+        "unit": "×10⁶/µL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-cmu8t1inj0001ggs4iqj7la41-4",
+        "label": "Women (Adults)",
+        "sex": "F",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4,
+        "high": 5.2,
+        "text": "4 - 5.2",
+        "unit": "×10⁶/µL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "cmu8t1im70000ggs4ngieis4e",
@@ -166,11 +402,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": null,
-    "normalRange": null,
+    "refRangeText": "Newborns (0 - 3 days): 9 - 34 | Infants (1m - 1y): 6 - 17.5 | Children (2 - 12 years): 4.5 - 14.5 | Adults: 4 - 11",
+    "normalRange": "Newborns (0 - 3 days): 9 - 34 | Infants (1m - 1y): 6 - 17.5 | Children (2 - 12 years): 4.5 - 14.5 | Adults: 4 - 11",
     "unit": "10*3/uL",
     "sampleType": "EDTA Whole Blood",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-cmu8t1im70000ggs4ngieis4e-1",
+        "label": "Newborns (0 - 3 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 3,
+        "ageUnit": "days",
+        "low": 9,
+        "high": 34,
+        "text": "9 - 34",
+        "unit": "×10³/µL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-cmu8t1im70000ggs4ngieis4e-2",
+        "label": "Infants (1m - 1y)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "months",
+        "low": 6,
+        "high": 17.5,
+        "text": "6 - 17.5",
+        "unit": "×10³/µL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-cmu8t1im70000ggs4ngieis4e-3",
+        "label": "Children (2 - 12 years)",
+        "sex": "any",
+        "ageMin": 2,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 4.5,
+        "high": 14.5,
+        "text": "4.5 - 14.5",
+        "unit": "×10³/µL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-cmu8t1im70000ggs4ngieis4e-4",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4,
+        "high": 11,
+        "text": "4 - 11",
+        "unit": "×10³/µL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-plt",
@@ -189,11 +479,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 30000,
     "criticalHigh": 1000000,
-    "refRangeText": "150,000 - 450,000",
-    "normalRange": "150,000 - 450,000",
+    "refRangeText": "General / Adults: 150000 - 450000 | 3rd Trimester (Physiological lower limit): 115000 - 450000",
+    "normalRange": "General / Adults: 150000 - 450000 | 3rd Trimester (Physiological lower limit): 115000 - 450000",
     "unit": "/uL",
     "sampleType": "EDTA Whole Blood",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-plt-1",
+        "label": "General / Adults",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 150000,
+        "high": 450000,
+        "text": "150000 - 450000",
+        "unit": "/µL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-plt-2",
+        "label": "3rd Trimester (Physiological lower limit)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 115000,
+        "high": 450000,
+        "text": "115000 - 450000",
+        "unit": "/µL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-mcv",
@@ -206,9 +524,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mch",
@@ -221,9 +545,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mchc",
@@ -236,9 +566,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rdw",
@@ -251,9 +587,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mpv",
@@ -266,9 +608,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-diff",
@@ -281,9 +629,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bf",
@@ -296,9 +650,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-retic",
@@ -311,9 +671,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-esr",
@@ -332,12 +698,79 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 20,
     "criticalLow": null,
     "criticalHigh": 100,
-    "refRangeText": "M <50y: 0-15 / F <50y: 0-20; M >=50y: 0-20 / F >=50y: 0-30 (Westergren)",
-    "normalRange": "M <50y: 0-15 / F <50y: 0-20; M >=50y: 0-20 / F >=50y: 0-30 (Westergren)",
+    "refRangeText": "Children: 0 - 10 | Men (< 50 years): 0 - 15 | Men (>= 50 years): 0 - 20 | Women (< 50 years): 0 - 20 | Women (>= 50 years): 0 - 30",
+    "normalRange": "Children: 0 - 10 | Men (< 50 years): 0 - 15 | Men (>= 50 years): 0 - 20 | Women (< 50 years): 0 - 20 | Women (>= 50 years): 0 - 30",
     "unit": "mm/1st hr",
     "sampleType": "EDTA / Citrate Blood",
     "active": true,
-    "referenceSource": "Westergren method; CLSI H02-A5; Mayo Clinic Laboratories ESR (M 0-22/F 0-29 method-specific; age formula M age/2, F (age+10)/2)"
+    "referenceSource": "Westergren method; CLSI H02-A5; Mayo Clinic Laboratories ESR (M 0-22/F 0-29 method-specific; age formula M age/2, F (age+10)/2)",
+    "referenceRanges": [
+      {
+        "id": "rr-t-esr-1",
+        "label": "Children",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "years",
+        "low": 0,
+        "high": 10,
+        "text": "0 - 10",
+        "unit": "mm/hr",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-esr-2",
+        "label": "Men (< 50 years)",
+        "sex": "M",
+        "ageMin": 15,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": 0,
+        "high": 15,
+        "text": "0 - 15",
+        "unit": "mm/hr",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-esr-3",
+        "label": "Men (>= 50 years)",
+        "sex": "M",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0,
+        "high": 20,
+        "text": "0 - 20",
+        "unit": "mm/hr",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-esr-4",
+        "label": "Women (< 50 years)",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": 0,
+        "high": 20,
+        "text": "0 - 20",
+        "unit": "mm/hr",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-esr-5",
+        "label": "Women (>= 50 years)",
+        "sex": "F",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0,
+        "high": 30,
+        "text": "0 - 30",
+        "unit": "mm/hr",
+        "sortOrder": 4
+      }
+    ]
   },
   {
     "id": "t-abs-eos",
@@ -350,9 +783,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-abs-neut",
@@ -365,9 +804,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-abs-lym",
@@ -380,9 +825,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nrbc",
@@ -395,11 +846,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": "0 /100 WBC",
+    "normalRange": "0",
     "refRangeText": "0",
     "unit": "/100 WBC",
     "refRangeLow": 0,
-    "refRangeHigh": 0
+    "refRangeHigh": 0,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sickle",
@@ -416,7 +871,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbelec",
@@ -431,7 +890,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hplc-hb",
@@ -446,7 +911,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbf",
@@ -463,7 +934,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "< 2.0 %",
     "unit": "%",
     "refRangeLow": 0,
-    "refRangeHigh": 2
+    "refRangeHigh": 2,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hba2",
@@ -476,11 +951,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": "2.2 - 3.5 %",
+    "normalRange": "2.2 - 3.5",
     "refRangeText": "2.2 - 3.5",
     "unit": "%",
     "refRangeLow": 2.2,
-    "refRangeHigh": 3.5
+    "refRangeHigh": 3.5,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kb",
@@ -495,7 +974,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-g6pd",
@@ -508,11 +993,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": "4.6 - 13.5 U/g Hb",
+    "normalRange": "4.6 - 13.5",
     "refRangeText": "4.6 - 13.5",
     "unit": "U/g Hb",
     "refRangeLow": 4.6,
-    "refRangeHigh": 13.5
+    "refRangeHigh": 13.5,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-g6pd-s",
@@ -525,9 +1014,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "EDTA Whole Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pk",
@@ -542,22 +1037,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-oft",
-    "code": "OFT",
-    "name": "Osmotic Fragility Test",
-    "arabicName": "فحص هشاشة الكريات الحمراء",
-    "category": "أمراض الدم والتخثر",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Heparin Blood",
-    "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ema",
@@ -572,7 +1058,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-heinz",
@@ -587,7 +1079,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-malaria",
@@ -606,8 +1104,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "Negative (No parasites seen)",
-    "normalRange": "Negative (No parasites seen)",
+    "refRangeText": "Negative",
+    "normalRange": "Negative",
     "unit": null,
     "sampleType": "EDTA Whole Blood",
     "active": true,
@@ -628,7 +1126,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative (Not seen)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leish-bf",
@@ -645,7 +1147,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative (Not seen)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-le-cell",
@@ -662,7 +1168,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ham",
@@ -677,7 +1187,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sucrose",
@@ -692,7 +1208,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bm-asp",
@@ -707,7 +1229,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bm-bx",
@@ -722,7 +1250,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bm-iron",
@@ -737,7 +1271,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mpo",
@@ -752,7 +1292,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sbb",
@@ -767,7 +1313,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nse",
@@ -777,7 +1329,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض الدم والتخثر",
     "price": 40000,
     "costEstimate": 9500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 16.3,
     "refRangeText": "< 16.3",
     "unit": "ng/mL",
@@ -791,7 +1343,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 16.3",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nse-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 16.3,
+        "text": "< 16.3",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pas",
@@ -806,7 +1373,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lap",
@@ -819,11 +1392,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Blood Smear",
     "active": true,
-    "normalRange": "20 - 100 Score",
+    "normalRange": "20 - 100",
     "refRangeText": "20 - 100",
     "unit": "Score",
     "refRangeLow": 20,
-    "refRangeHigh": 100
+    "refRangeHigh": 100,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trap",
@@ -838,7 +1415,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ferr",
@@ -851,26 +1434,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "15 - 300 ng/mL",
+    "normalRange": "Male: 30 - 300 | Female: 15 - 150",
     "refRangeText": "Male: 30 - 300 | Female: 15 - 150",
     "unit": "ng/mL",
     "refRangeLow": 15,
-    "refRangeHigh": 300
-  },
-  {
-    "id": "t-si",
-    "code": "SI",
-    "name": "Serum Iron",
-    "arabicName": "الحديد في المصل",
-    "category": "أمراض الدم والتخثر",
-    "price": 10000,
-    "cost": 2500,
-    "costEstimate": 2500,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": null,
-    "refRangeText": null,
-    "unit": null
+    "refRangeHigh": 300,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tibc",
@@ -906,9 +1478,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tsat",
@@ -921,9 +1499,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trf",
@@ -936,11 +1520,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "200 - 360 mg/dL",
+    "normalRange": "200 - 360",
     "refRangeText": "200 - 360",
     "unit": "mg/dL",
     "refRangeLow": 200,
-    "refRangeHigh": 360
+    "refRangeHigh": 360,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stfr",
@@ -964,7 +1552,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.9 - 2.3",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-stfr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.9,
+        "high": 2.3,
+        "text": "0.9 - 2.3",
+        "unit": "mg/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hapto",
@@ -988,7 +1591,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "30 - 200",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hapto-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 200,
+        "text": "30 - 200",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pfhb",
@@ -1001,11 +1619,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Plasma",
     "active": true,
-    "normalRange": "< 5.0 mg/dL",
+    "normalRange": "< 5.0",
     "refRangeText": "< 5.0",
     "unit": "mg/dL",
     "refRangeLow": 0,
-    "refRangeHigh": 5
+    "refRangeHigh": 5,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hemosid",
@@ -1022,7 +1644,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-coombs-d",
@@ -1087,7 +1713,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "< 1:32",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dl",
@@ -1102,7 +1732,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cryoglob",
@@ -1119,7 +1755,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Negative",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-visc",
@@ -1134,7 +1774,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-jak2",
@@ -1151,7 +1797,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-calr",
@@ -1168,7 +1818,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mpl",
@@ -1185,7 +1839,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bcrabl",
@@ -1202,7 +1860,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (< 0.1% IS)",
     "unit": "%",
     "refRangeLow": 0,
-    "refRangeHigh": 0.1
+    "refRangeHigh": 0.1,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bcrabl-q",
@@ -1219,7 +1881,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-flt3",
@@ -1236,7 +1902,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-npm1",
@@ -1253,7 +1923,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pmlrara",
@@ -1270,7 +1944,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cebpa",
@@ -1287,7 +1965,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Not detected (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igh",
@@ -1304,7 +1986,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "refRangeText": "Polyclonal (Negative)",
     "unit": null,
     "refRangeLow": null,
-    "refRangeHigh": null
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fish-hem",
@@ -1319,7 +2005,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-karyo",
@@ -1334,7 +2026,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-leuk",
@@ -1349,7 +2047,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-cd4",
@@ -1364,7 +2068,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-cd4cd8",
@@ -1379,7 +2089,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-lymsub",
@@ -1394,7 +2110,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-pnh",
@@ -1409,7 +2131,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-mrd",
@@ -1424,7 +2152,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-cd34",
@@ -1439,7 +2173,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-hlab27",
@@ -1454,7 +2194,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-cd138",
@@ -1469,7 +2215,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-plt",
@@ -1484,7 +2236,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fc-dhr",
@@ -1499,22 +2257,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
-  },
-  {
-    "id": "t-pt",
-    "code": "PT",
-    "name": "Prothrombin Time",
-    "arabicName": "زمن البروثرومبين",
-    "category": "أمراض الدم والتخثر",
-    "price": 6000,
-    "cost": 1500,
-    "costEstimate": 1500,
-    "sampleType": "Citrate Plasma",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-inr",
@@ -1529,7 +2278,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-aptt",
@@ -1544,7 +2299,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tt",
@@ -1587,12 +2348,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 100,
     "criticalHigh": 700,
-    "refRangeText": "200 - 400",
-    "normalRange": "200 - 400",
+    "refRangeText": "Non-pregnant adults: 200 - 400 | 1st & 2nd Trimester: 250 - 500 | 3rd Trimester: 300 - 600",
+    "normalRange": "Non-pregnant adults: 200 - 400 | 1st & 2nd Trimester: 250 - 500 | 3rd Trimester: 300 - 600",
     "unit": "mg/dL",
     "sampleType": "Citrate Plasma",
     "active": true,
-    "loincCode": "3255-7"
+    "loincCode": "3255-7",
+    "referenceRanges": [
+      {
+        "id": "rr-t-fib-1",
+        "label": "Non-pregnant adults",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 400,
+        "text": "200 - 400",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-fib-2",
+        "label": "1st & 2nd Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 250,
+        "high": 500,
+        "text": "250 - 500",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-fib-3",
+        "label": "3rd Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 300,
+        "high": 600,
+        "text": "300 - 600",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-ddimer",
@@ -1611,11 +2413,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 5,
-    "refRangeText": "< 0.5",
-    "normalRange": "< 0.5",
+    "refRangeText": "Non-pregnant (DVT/PE Rule-out): < 0.50 | 1st Trimester Pregnancy: < 0.75 | 2nd Trimester Pregnancy: < 1.00 | 3rd Trimester Pregnancy: < 1.50",
+    "normalRange": "Non-pregnant (DVT/PE Rule-out): < 0.50 | 1st Trimester Pregnancy: < 0.75 | 2nd Trimester Pregnancy: < 1.00 | 3rd Trimester Pregnancy: < 1.50",
     "unit": "ug/mL",
     "sampleType": "Citrate Plasma",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ddimer-1",
+        "label": "Non-pregnant (DVT/PE Rule-out)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.5,
+        "text": "< 0.50",
+        "unit": "µg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ddimer-2",
+        "label": "1st Trimester Pregnancy",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.75,
+        "text": "< 0.75",
+        "unit": "µg/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ddimer-3",
+        "label": "2nd Trimester Pregnancy",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1,
+        "text": "< 1.00",
+        "unit": "µg/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-ddimer-4",
+        "label": "3rd Trimester Pregnancy",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1.5,
+        "text": "< 1.50",
+        "unit": "µg/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-fdp",
@@ -1630,7 +2486,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bt",
@@ -1693,7 +2555,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mix-pt",
@@ -1708,7 +2576,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mix-aptt",
@@ -1723,7 +2597,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fviii",
@@ -1738,7 +2618,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fix",
@@ -1753,7 +2639,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fxi",
@@ -1768,7 +2660,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fxii",
@@ -1783,7 +2681,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fii",
@@ -1798,7 +2702,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fv",
@@ -1813,7 +2723,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fvii",
@@ -1828,7 +2744,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fx",
@@ -1843,7 +2765,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fxiii",
@@ -1858,7 +2786,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fxiii-s",
@@ -1873,7 +2807,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vwf-ag",
@@ -1897,7 +2837,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50 - 160",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vwf-ag-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 160,
+        "text": "50 - 160",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vwf-rco",
@@ -1912,7 +2867,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vwf-mult",
@@ -1927,7 +2888,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-inhib-8",
@@ -1942,7 +2909,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-la",
@@ -1957,7 +2930,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acl-g",
@@ -1972,7 +2951,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acl-m",
@@ -1987,7 +2972,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-b2gp-g",
@@ -2002,7 +2993,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-b2gp-m",
@@ -2017,22 +3014,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-pc",
-    "code": "PC",
-    "name": "Protein C Activity",
-    "arabicName": "بروتين C",
-    "category": "أمراض الدم والتخثر",
-    "price": 30000,
-    "cost": 7500,
-    "costEstimate": 7500,
-    "sampleType": "Citrate Plasma",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ps-f",
@@ -2046,8 +3034,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Citrate Plasma",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ps-a",
@@ -2062,22 +3056,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-at3",
-    "code": "AT3",
-    "name": "Antithrombin III Activity",
-    "arabicName": "مضاد الثرومبين III",
-    "category": "أمراض الدم والتخثر",
-    "price": 30000,
-    "cost": 7500,
-    "costEstimate": 7500,
-    "sampleType": "Citrate Plasma",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fvl",
@@ -2092,7 +3077,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-apcr",
@@ -2116,7 +3107,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "> 2.0 (Normal)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-apcr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 4.5,
+        "text": "> 2.0 (Normal)",
+        "unit": "Ratio",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pt20210",
@@ -2131,7 +3137,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mthfr",
@@ -2146,7 +3158,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcy",
@@ -2184,8 +3202,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Citrate Plasma",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-plg",
@@ -2200,7 +3224,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-antixa",
@@ -2215,7 +3245,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hit",
@@ -2230,7 +3266,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pltagg",
@@ -2245,7 +3287,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pfa",
@@ -2260,7 +3308,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-teg",
@@ -2275,7 +3329,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-doac",
@@ -2290,7 +3350,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-abo",
@@ -2305,7 +3371,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "A / B / AB / O (Normal Phenotype)",
     "refRangeText": "A / B / AB / O (Normal Phenotype)",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rh",
@@ -2320,7 +3392,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Positive / Negative (Normal Phenotype)",
     "refRangeText": "Positive / Negative (Normal Phenotype)",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-weakd",
@@ -2335,7 +3413,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Positive / Negative (Phenotype)",
     "refRangeText": "Positive / Negative (Phenotype)",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rhpheno",
@@ -2350,7 +3434,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kell",
@@ -2364,8 +3454,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "EDTA Blood",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-extpheno",
@@ -2380,7 +3476,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-xm-maj",
@@ -2395,7 +3497,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-xm-min",
@@ -2410,7 +3518,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ab-scr",
@@ -2425,7 +3539,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ab-id",
@@ -2440,7 +3560,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-elution",
@@ -2455,7 +3581,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-adsorp",
@@ -2470,7 +3602,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-titer-ab",
@@ -2485,7 +3623,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hdn",
@@ -2500,7 +3644,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rhig",
@@ -2515,7 +3665,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hla-a",
@@ -2530,7 +3686,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hla-dr",
@@ -2545,7 +3707,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hla-xm",
@@ -2560,7 +3728,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pra",
@@ -2575,7 +3749,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dsa",
@@ -2590,7 +3770,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chim",
@@ -2605,7 +3791,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hpa",
@@ -2619,8 +3811,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "EDTA Blood",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-plt-ab",
@@ -2635,7 +3833,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-glu-f",
@@ -2648,9 +3852,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": "mg/dL"
+    "unit": "mg/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-glu-r",
@@ -2663,9 +3873,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": "mg/dL"
+    "unit": "mg/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-glu-2h",
@@ -2678,9 +3894,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": "mg/dL"
+    "unit": "mg/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ogtt",
@@ -2699,11 +3921,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 140",
-    "normalRange": "< 140",
+    "refRangeText": "Normal (2-hour post 75g glucose): < 140 | Impaired Glucose Tolerance (IGT): 140 - 199 | Diabetes threshold: >= 200",
+    "normalRange": "Normal (2-hour post 75g glucose): < 140 | Impaired Glucose Tolerance (IGT): 140 - 199 | Diabetes threshold: >= 200",
     "unit": "mg/dL",
     "sampleType": "Serum / Fluoride Plasma",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ogtt-1",
+        "label": "Normal (2-hour post 75g glucose)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 140,
+        "text": "< 140",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ogtt-2",
+        "label": "Impaired Glucose Tolerance (IGT)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 140,
+        "high": 199,
+        "text": "140 - 199",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ogtt-3",
+        "label": "Diabetes threshold",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 999,
+        "text": ">= 200",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-gct",
@@ -2716,9 +3979,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": "mg/dL"
+    "unit": "mg/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hba1c",
@@ -2788,7 +4057,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-glyalb",
@@ -2803,22 +4078,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-ins-f",
-    "code": "INS-F",
-    "name": "Fasting Insulin",
-    "arabicName": "الأنسولين الصائم",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ins-pp",
@@ -2833,22 +4099,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-cpep",
-    "code": "CPEP",
-    "name": "C-Peptide",
-    "arabicName": "الببتيد C",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-homa",
@@ -2861,9 +4118,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 3750,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "normalRange": "Normal: 0.5 - 1.9 | Early IR: 2.0 - 2.9 | Significant IR: >= 3.0",
+    "refRangeText": "Normal: 0.5 - 1.9 | Early IR: 2.0 - 2.9 | Significant IR: >= 3.0",
+    "refRangeLow": 0.5,
+    "refRangeHigh": 1.9,
+    "unit": "Index"
   },
   {
     "id": "t-proins",
@@ -2878,22 +4137,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-gad",
-    "code": "GAD",
-    "name": "Anti-GAD65 Antibodies",
-    "arabicName": "أضداد GAD65",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ia2",
@@ -2908,7 +4158,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-iaa",
@@ -2923,7 +4179,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-znt8",
@@ -2938,7 +4200,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bhb",
@@ -2953,7 +4221,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lact",
@@ -2968,7 +4242,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urea",
@@ -2987,11 +4267,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 120,
-    "refRangeText": "15 - 45",
-    "normalRange": "15 - 45",
+    "refRangeText": "Adults (Non-pregnant): 15 - 40 | Pregnant (Normal physiological drop): 10 - 20 | Children (1 - 14 years): 11 - 38",
+    "normalRange": "Adults (Non-pregnant): 15 - 40 | Pregnant (Normal physiological drop): 10 - 20 | Children (1 - 14 years): 11 - 38",
     "unit": "mg/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-urea-1",
+        "label": "Adults (Non-pregnant)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 40,
+        "text": "15 - 40",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-urea-2",
+        "label": "Pregnant (Normal physiological drop)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 20,
+        "text": "10 - 20",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-urea-3",
+        "label": "Children (1 - 14 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 14,
+        "ageUnit": "years",
+        "low": 11,
+        "high": 38,
+        "text": "11 - 38",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-bun",
@@ -3010,11 +4331,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "7 - 20",
-    "normalRange": "7 - 20",
+    "refRangeText": "Children (1 - 17 years): 7 - 20 | Men (Adults >= 18y): 8 - 24 | Women (Adults >= 18y): 6 - 21",
+    "normalRange": "Children (1 - 17 years): 7 - 20 | Men (Adults >= 18y): 8 - 24 | Women (Adults >= 18y): 6 - 21",
     "unit": "mg/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-bun-1",
+        "label": "Children (1 - 17 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 7,
+        "high": 20,
+        "text": "7 - 20",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-bun-2",
+        "label": "Men (Adults >= 18y)",
+        "sex": "M",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 8,
+        "high": 24,
+        "text": "8 - 24",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-bun-3",
+        "label": "Women (Adults >= 18y)",
+        "sex": "F",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 6,
+        "high": 21,
+        "text": "6 - 21",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-creat",
@@ -3025,20 +4387,74 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "price": 7000,
     "cost": 1200,
     "costEstimate": 1200,
-    "refRangeLow": 0.6,
-    "refRangeHigh": 1.2,
+    "refRangeLow": 0.55,
+    "refRangeHigh": 1.45,
     "normalMaleLow": 0.7,
     "normalMaleHigh": 1.3,
     "normalFemaleLow": 0.5,
     "normalFemaleHigh": 1.1,
     "criticalLow": null,
     "criticalHigh": 5,
-    "refRangeText": "M: 0.7 - 1.3 / F: 0.5 - 1.1 (Adult); child 0.3-0.7",
-    "normalRange": "M: 0.7 - 1.3 / F: 0.5 - 1.1 (Adult); child 0.3-0.7",
+    "refRangeText": "Infants (0 - 11 months): 0.17 - 0.42 | Children (1 - 12 years): 0.3 - 0.7 | Men (Adults >= 13y): 0.7 - 1.3 | Women (Adults >= 13y): 0.6 - 1.1",
+    "normalRange": "Infants (0 - 11 months): 0.17 - 0.42 | Children (1 - 12 years): 0.3 - 0.7 | Men (Adults >= 13y): 0.7 - 1.3 | Women (Adults >= 13y): 0.6 - 1.1",
     "unit": "mg/dL",
     "sampleType": "Serum",
     "active": true,
-    "referenceSource": "Mayo Clinic Laboratories Creatinine Serum (M 0.74-1.35/F 0.59-1.04 IDMS-traceable); KDIGO 2024 CKD guideline; 2021 CKD-EPI equation (Inker NEJM 2021)"
+    "referenceSource": "Mayo Clinic Laboratories Creatinine Serum (M 0.74-1.35/F 0.59-1.04 IDMS-traceable); KDIGO 2024 CKD guideline; 2021 CKD-EPI equation (Inker NEJM 2021)",
+    "referenceRanges": [
+      {
+        "id": "rr-t-creat-1",
+        "label": "Infants (0 - 11 months)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 0.17,
+        "high": 0.42,
+        "text": "0.17 - 0.42",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-creat-2",
+        "label": "Children (1 - 12 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 0.3,
+        "high": 0.7,
+        "text": "0.3 - 0.7",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-creat-3",
+        "label": "Men (Adults >= 13y)",
+        "sex": "M",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.7,
+        "high": 1.3,
+        "text": "0.7 - 1.3",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-creat-4",
+        "label": "Women (Adults >= 13y)",
+        "sex": "F",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.6,
+        "high": 1.1,
+        "text": "0.6 - 1.1",
+        "unit": "mg/dL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-egfr",
@@ -3057,11 +4473,91 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 15,
     "criticalHigh": null,
-    "refRangeText": "> 90 (Normal) / 60 - 89 (Mild) / < 60 (CKD)",
-    "normalRange": "> 90 (Normal) / 60 - 89 (Mild) / < 60 (CKD)",
+    "refRangeText": "G1: Normal / High Function: >= 90 | G2: Mildly Decreased: 60 - 89 | G3a: Mild-to-Moderate Drop: 45 - 59 | G3b: Moderate-to-Severe Drop: 30 - 44 | G4: Severely Decreased: 15 - 29 | G5: Kidney Failure: < 15",
+    "normalRange": "G1: Normal / High Function: >= 90 | G2: Mildly Decreased: 60 - 89 | G3a: Mild-to-Moderate Drop: 45 - 59 | G3b: Moderate-to-Severe Drop: 30 - 44 | G4: Severely Decreased: 15 - 29 | G5: Kidney Failure: < 15",
     "unit": "mL/min/1.73m2",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-egfr-1",
+        "label": "G1: Normal / High Function",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 90,
+        "high": 999,
+        "text": ">= 90",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-egfr-2",
+        "label": "G2: Mildly Decreased",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 60,
+        "high": 89,
+        "text": "60 - 89",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-egfr-3",
+        "label": "G3a: Mild-to-Moderate Drop",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 45,
+        "high": 59,
+        "text": "45 - 59",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-egfr-4",
+        "label": "G3b: Moderate-to-Severe Drop",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 44,
+        "text": "30 - 44",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-egfr-5",
+        "label": "G4: Severely Decreased",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 29,
+        "text": "15 - 29",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-egfr-6",
+        "label": "G5: Kidney Failure",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 15,
+        "text": "< 15",
+        "unit": "mL/min/1.73m²",
+        "sortOrder": 5
+      }
+    ]
   },
   {
     "id": "t-cysc",
@@ -3076,7 +4572,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ua",
@@ -3089,9 +4591,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-na",
@@ -3156,11 +4664,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "98 - 107",
-    "normalRange": "98 - 107",
+    "refRangeText": "Children (1 - 17 years): 102 - 112 | Adults (>= 18 years): 98 - 107",
+    "normalRange": "Children (1 - 17 years): 102 - 112 | Adults (>= 18 years): 98 - 107",
     "unit": "mmol/L",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cl-1",
+        "label": "Children (1 - 17 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 102,
+        "high": 112,
+        "text": "102 - 112",
+        "unit": "mmol/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-cl-2",
+        "label": "Adults (>= 18 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 98,
+        "high": 107,
+        "text": "98 - 107",
+        "unit": "mmol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hco3",
@@ -3173,9 +4709,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ca",
@@ -3188,11 +4730,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "8.5 - 10.5 mg/dL",
+    "normalRange": "8.5 - 10.5",
     "refRangeText": "8.5 - 10.5",
     "unit": "mg/dL",
     "refRangeLow": 8.5,
-    "refRangeHigh": 10.5
+    "refRangeHigh": 10.5,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ca-ion",
@@ -3229,9 +4775,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-phos",
@@ -3250,11 +4802,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "2.5 - 4.5",
-    "normalRange": "2.5 - 4.5",
+    "refRangeText": "Newborns & Infants (0 - 1y): 4.3 - 9.3 | Children (1 - 17 years): 3.5 - 5.5 | Adults (>= 18 years): 2.5 - 4.5",
+    "normalRange": "Newborns & Infants (0 - 1y): 4.3 - 9.3 | Children (1 - 17 years): 3.5 - 5.5 | Adults (>= 18 years): 2.5 - 4.5",
     "unit": "mg/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-phos-1",
+        "label": "Newborns & Infants (0 - 1y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 4.3,
+        "high": 9.3,
+        "text": "4.3 - 9.3",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-phos-2",
+        "label": "Children (1 - 17 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 3.5,
+        "high": 5.5,
+        "text": "3.5 - 5.5",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-phos-3",
+        "label": "Adults (>= 18 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2.5,
+        "high": 4.5,
+        "text": "2.5 - 4.5",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-mg",
@@ -3273,11 +4866,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "1.7 - 2.4",
-    "normalRange": "1.7 - 2.4",
+    "refRangeText": "Infants & Toddlers (0 - 2y): 1.6 - 2.7 | Children (3 - 11 years): 1.6 - 2.5 | Adults (>= 12 years): 1.7 - 2.3",
+    "normalRange": "Infants & Toddlers (0 - 2y): 1.6 - 2.7 | Children (3 - 11 years): 1.6 - 2.5 | Adults (>= 12 years): 1.7 - 2.3",
     "unit": "mg/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-mg-1",
+        "label": "Infants & Toddlers (0 - 2y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 2,
+        "ageUnit": "years",
+        "low": 1.6,
+        "high": 2.7,
+        "text": "1.6 - 2.7",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-mg-2",
+        "label": "Children (3 - 11 years)",
+        "sex": "any",
+        "ageMin": 3,
+        "ageMax": 11,
+        "ageUnit": "years",
+        "low": 1.6,
+        "high": 2.5,
+        "text": "1.6 - 2.5",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-mg-3",
+        "label": "Adults (>= 12 years)",
+        "sex": "any",
+        "ageMin": 12,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.7,
+        "high": 2.3,
+        "text": "1.7 - 2.3",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-angap",
@@ -3290,24 +4924,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
-    "refRangeText": null,
-    "unit": null
-  },
-  {
-    "id": "t-osm-s",
-    "code": "OSM-S",
-    "name": "Serum Osmolality",
-    "arabicName": "الأسمولية في المصل",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
     "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "refRangeText": null,
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-osmgap",
@@ -3322,7 +4947,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tp",
@@ -3381,9 +5012,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-agr",
@@ -3396,9 +5033,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-spep",
@@ -3420,7 +5063,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Albumin: 55-65%, Alpha-1: 2-4%, Alpha-2: 7-12%, Beta: 9-14%, Gamma: 11-21% (No M-Spike)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-spep-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Albumin: 55-65%, Alpha-1: 2-4%, Alpha-2: 7-12%, Beta: 9-14%, Gamma: 11-21% (No M-Spike)",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ife",
@@ -3435,7 +5095,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-flc",
@@ -3450,7 +5116,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bjp",
@@ -3465,7 +5137,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": "g/dL"
+    "unit": "g/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-upep",
@@ -3487,7 +5165,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No monoclonal bands detected",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-upep-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No monoclonal bands detected",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-b2m",
@@ -3537,21 +5232,6 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true
   },
   {
-    "id": "t-hscrp",
-    "code": "HSCRP",
-    "name": "High-Sensitivity CRP",
-    "arabicName": "CRP عالي الحساسية",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
-  },
-  {
     "id": "t-pct",
     "code": "PCT",
     "name": "Procalcitonin",
@@ -3564,7 +5244,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-il6",
@@ -3579,7 +5265,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-alt",
@@ -3592,11 +5284,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "7 - 45 U/L",
+    "normalRange": "Male: 10 - 45 | Female: 7 - 35",
     "refRangeText": "Male: 10 - 45 | Female: 7 - 35",
     "unit": "U/L",
     "refRangeLow": 7,
-    "refRangeHigh": 45
+    "refRangeHigh": 45,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ast",
@@ -3609,11 +5305,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "8 - 40 U/L",
+    "normalRange": "Male: 10 - 40 | Female: 8 - 35",
     "refRangeText": "Male: 10 - 40 | Female: 8 - 35",
     "unit": "U/L",
     "refRangeLow": 8,
-    "refRangeHigh": 40
+    "refRangeHigh": 40,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-alp",
@@ -3632,12 +5332,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 104,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "M: 40 - 129 / F: 35 - 104 (Adult)",
-    "normalRange": "M: 40 - 129 / F: 35 - 104 (Adult)",
+    "refRangeText": "Newborns (0 - 14 days): 83 - 248 | Infants & Children (15d - 16y): 50 - 460 | Men (>= 17 years): 40 - 129 | Women (>= 17 years): 35 - 104",
+    "normalRange": "Newborns (0 - 14 days): 83 - 248 | Infants & Children (15d - 16y): 50 - 460 | Men (>= 17 years): 40 - 129 | Women (>= 17 years): 35 - 104",
     "unit": "U/L",
     "sampleType": "Serum",
     "active": true,
-    "referenceSource": "Mayo Clinic Laboratories — Test ID ALP, Alkaline Phosphatase, Serum (adult: M 40-129 U/L, F 35-104 U/L); IFCC reference method"
+    "referenceSource": "Mayo Clinic Laboratories — Test ID ALP, Alkaline Phosphatase, Serum (adult: M 40-129 U/L, F 35-104 U/L); IFCC reference method",
+    "referenceRanges": [
+      {
+        "id": "rr-t-alp-1",
+        "label": "Newborns (0 - 14 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "days",
+        "low": 83,
+        "high": 248,
+        "text": "83 - 248",
+        "unit": "U/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-alp-2",
+        "label": "Infants & Children (15d - 16y)",
+        "sex": "any",
+        "ageMin": 15,
+        "ageMax": 6000,
+        "ageUnit": "days",
+        "low": 50,
+        "high": 460,
+        "text": "50 - 460",
+        "unit": "U/L",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-alp-3",
+        "label": "Men (>= 17 years)",
+        "sex": "M",
+        "ageMin": 17,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 40,
+        "high": 129,
+        "text": "40 - 129",
+        "unit": "U/L",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-alp-4",
+        "label": "Women (>= 17 years)",
+        "sex": "F",
+        "ageMin": 17,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 35,
+        "high": 104,
+        "text": "35 - 104",
+        "unit": "U/L",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-ggt",
@@ -3656,11 +5410,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 36,
     "criticalLow": null,
     "criticalHigh": 250,
-    "refRangeText": "9 - 48",
-    "normalRange": "9 - 48",
+    "refRangeText": "Men: 10 - 60 | Women: 5 - 38",
+    "normalRange": "Men: 10 - 60 | Women: 5 - 38",
     "unit": "U/L",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ggt-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 60,
+        "text": "10 - 60",
+        "unit": "U/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ggt-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 38,
+        "text": "5 - 38",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tbil",
@@ -3673,43 +5455,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
-  },
-  {
-    "id": "t-dbil",
-    "code": "DBIL",
-    "name": "Direct Bilirubin",
-    "arabicName": "البيليروبين المباشر",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 4000,
-    "cost": 1000,
-    "costEstimate": 1000,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "0.0 - 0.3 mg/dL",
-    "refRangeText": "0.0 - 0.3",
-    "unit": "mg/dL",
-    "refRangeLow": 0,
-    "refRangeHigh": 0.3
-  },
-  {
-    "id": "t-ibil",
-    "code": "IBIL",
-    "name": "Indirect Bilirubin",
-    "arabicName": "البيليروبين غير المباشر",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 5000,
-    "cost": 1250,
-    "costEstimate": 1250,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "0.2 - 0.8 mg/dL",
-    "refRangeText": "0.2 - 0.8",
-    "unit": "mg/dL",
-    "refRangeLow": 0.2,
-    "refRangeHigh": 0.8
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ldh",
@@ -3748,7 +5502,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-5nt",
@@ -3763,7 +5523,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amm",
@@ -3778,7 +5544,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-che",
@@ -3793,7 +5565,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amy",
@@ -3818,21 +5596,6 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Serum",
     "active": true,
     "loincCode": "1798-8"
-  },
-  {
-    "id": "t-amy-u",
-    "code": "AMY-U",
-    "name": "Urine Amylase",
-    "arabicName": "الأميليز في البول",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Urine",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
   },
   {
     "id": "t-lip",
@@ -3875,12 +5638,40 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 192,
     "criticalLow": null,
     "criticalHigh": 1000,
-    "refRangeText": "30 - 200",
-    "normalRange": "30 - 200",
+    "refRangeText": "Men: 39 - 308 | Women: 26 - 192",
+    "normalRange": "Men: 39 - 308 | Women: 26 - 192",
     "unit": "U/L",
     "sampleType": "Serum",
     "active": true,
-    "loincCode": "2157-6"
+    "loincCode": "2157-6",
+    "referenceRanges": [
+      {
+        "id": "rr-t-ck-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 39,
+        "high": 308,
+        "text": "39 - 308",
+        "unit": "U/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ck-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 26,
+        "high": 192,
+        "text": "26 - 192",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ckmb",
@@ -3893,9 +5684,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
-    "refRangeText": null,
-    "unit": null
+    "normalRange": "0 - 25",
+    "refRangeText": "0 - 25",
+    "unit": null,
+    "refRangeLow": 0,
+    "refRangeHigh": 25,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acp",
@@ -3910,7 +5707,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acp-p",
@@ -3925,7 +5728,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ada",
@@ -3940,7 +5749,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ace",
@@ -3955,7 +5770,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chol",
@@ -3974,12 +5795,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 300,
-    "refRangeText": "< 200 Desirable (< 5.2 mmol/L)",
-    "normalRange": "< 200 Desirable (< 5.2 mmol/L)",
+    "refRangeText": "Desirable: < 200 | Borderline High: 200 - 239 | High: >= 240",
+    "normalRange": "Desirable: < 200 | Borderline High: 200 - 239 | High: >= 240",
     "unit": "mg/dL",
     "sampleType": "Serum",
     "active": true,
-    "referenceSource": "ACC/AHA 2018 Cholesterol Guideline; ESC/EAS 2019"
+    "referenceSource": "ACC/AHA 2018 Cholesterol Guideline; ESC/EAS 2019",
+    "referenceRanges": [
+      {
+        "id": "rr-t-chol-1",
+        "label": "Desirable",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 200,
+        "text": "< 200",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-chol-2",
+        "label": "Borderline High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 239,
+        "text": "200 - 239",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-chol-3",
+        "label": "High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 240,
+        "high": 999,
+        "text": ">= 240",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-tg",
@@ -3998,12 +5860,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 500,
-    "refRangeText": "< 150 Normal (< 1.7 mmol/L); Friedewald invalid >= 400 (>= 4.5 mmol/L)",
-    "normalRange": "< 150 Normal (< 1.7 mmol/L); Friedewald invalid >= 400 (>= 4.5 mmol/L)",
+    "refRangeText": "Normal: < 150 | Borderline High: 150 - 199 | High: 200 - 499 | Very High: >= 500",
+    "normalRange": "Normal: < 150 | Borderline High: 150 - 199 | High: 200 - 499 | Very High: >= 500",
     "unit": "mg/dL",
     "sampleType": "Serum",
     "active": true,
-    "referenceSource": "ACC/AHA 2018; ESC/EAS 2019; Friedewald Clin Chem 1972 cutoff TG>=400 mg/dL"
+    "referenceSource": "ACC/AHA 2018; ESC/EAS 2019; Friedewald Clin Chem 1972 cutoff TG>=400 mg/dL",
+    "referenceRanges": [
+      {
+        "id": "rr-t-tg-1",
+        "label": "Normal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 150,
+        "text": "< 150",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-tg-2",
+        "label": "Borderline High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 150,
+        "high": 199,
+        "text": "150 - 199",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-tg-3",
+        "label": "High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 499,
+        "text": "200 - 499",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-tg-4",
+        "label": "Very High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 500,
+        "high": 9999,
+        "text": ">= 500",
+        "unit": "mg/dL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-hdl",
@@ -4074,12 +5990,79 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 190,
-    "refRangeText": "< 100 Optimal (< 2.6 mmol/L); calc invalid if TG >= 400",
-    "normalRange": "< 100 Optimal (< 2.6 mmol/L); calc invalid if TG >= 400",
+    "refRangeText": "Optimal: < 100 | Near Optimal: 100 - 129 | Borderline High: 130 - 159 | High: 160 - 189 | Very High: >= 190",
+    "normalRange": "Optimal: < 100 | Near Optimal: 100 - 129 | Borderline High: 130 - 159 | High: 160 - 189 | Very High: >= 190",
     "unit": "mg/dL",
     "sampleType": "Serum",
     "active": true,
-    "referenceSource": "ACC/AHA 2018 Cholesterol Guideline; ESC/EAS 2019; Friedewald Clin Chem 1972 (TG>=400 invalid); CLSI C56-A"
+    "referenceSource": "ACC/AHA 2018 Cholesterol Guideline; ESC/EAS 2019; Friedewald Clin Chem 1972 (TG>=400 invalid); CLSI C56-A",
+    "referenceRanges": [
+      {
+        "id": "rr-t-ldl-1",
+        "label": "Optimal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 100,
+        "text": "< 100",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ldl-2",
+        "label": "Near Optimal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 100,
+        "high": 129,
+        "text": "100 - 129",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ldl-3",
+        "label": "Borderline High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 130,
+        "high": 159,
+        "text": "130 - 159",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-ldl-4",
+        "label": "High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 160,
+        "high": 189,
+        "text": "160 - 189",
+        "unit": "mg/dL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-ldl-5",
+        "label": "Very High",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 190,
+        "high": 999,
+        "text": ">= 190",
+        "unit": "mg/dL",
+        "sortOrder": 4
+      }
+    ]
   },
   {
     "id": "t-vldl",
@@ -4107,21 +6090,6 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "isCalculated": true
   },
   {
-    "id": "t-nonhdl",
-    "code": "NONHDL",
-    "name": "Non-HDL Cholesterol",
-    "arabicName": "الكوليسترول غير HDL",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 5000,
-    "cost": 1250,
-    "costEstimate": 1250,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": null,
-    "refRangeText": null,
-    "unit": null
-  },
-  {
     "id": "t-cholratio",
     "code": "CHOLRATIO",
     "name": "Cholesterol/HDL Ratio",
@@ -4132,9 +6100,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-apoa1",
@@ -4149,7 +6123,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": "g/dL"
+    "unit": "g/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-apob",
@@ -4164,7 +6144,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": "g/dL"
+    "unit": "g/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lpa",
@@ -4174,7 +6160,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 35000,
     "costEstimate": 8000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 30,
     "refRangeText": "< 30.0 (mg/dL) / < 75.0 (nmol/L)",
     "unit": "mg/dL",
@@ -4188,7 +6174,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 30.0 (mg/dL) / < 75.0 (nmol/L)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-lpa-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 30,
+        "text": "< 30.0 (mg/dL) / < 75.0 (nmol/L)",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-lipelec",
@@ -4203,7 +6204,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": "g/dL"
+    "unit": "g/dL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-card-tni",
@@ -4216,9 +6223,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "sampleType": "Serum / Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-card-tnt",
@@ -4231,9 +6244,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "sampleType": "Serum / Plasma",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-myo",
@@ -4272,7 +6291,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ntprobnp",
@@ -4287,7 +6312,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gal3",
@@ -4302,7 +6333,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-st2",
@@ -4317,7 +6354,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crp-card",
@@ -4332,7 +6375,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-iron-p",
@@ -4345,9 +6394,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-copper",
@@ -4386,7 +6441,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cu-u24",
@@ -4401,7 +6462,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-zinc",
@@ -4420,11 +6487,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "70 - 120",
-    "normalRange": "70 - 120",
+    "refRangeText": "Children: 60 - 120 | Adults: 70 - 120 | Pregnant: 50 - 100",
+    "normalRange": "Children: 60 - 120 | Adults: 70 - 120 | Pregnant: 50 - 100",
     "unit": "ug/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-zinc-1",
+        "label": "Children",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "years",
+        "low": 60,
+        "high": 120,
+        "text": "60 - 120",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-zinc-2",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 120,
+        "text": "70 - 120",
+        "unit": "µg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-zinc-3",
+        "label": "Pregnant",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 100,
+        "text": "50 - 100",
+        "unit": "µg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-se",
@@ -4439,7 +6547,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mn",
@@ -4454,7 +6568,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cr",
@@ -4469,7 +6589,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ala",
@@ -4484,7 +6610,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pb",
@@ -4499,7 +6631,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hg",
@@ -4514,7 +6652,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-as",
@@ -4529,7 +6673,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cd",
@@ -4544,7 +6694,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ni",
@@ -4559,7 +6715,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-i-u",
@@ -4574,7 +6736,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitd",
@@ -4654,7 +6822,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitb12",
@@ -4673,11 +6847,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 100,
     "criticalHigh": null,
-    "refRangeText": "200 - 900",
-    "normalRange": "200 - 900",
+    "refRangeText": "Deficiency: < 200 | Borderline: 200 - 300 | Normal: 300 - 900",
+    "normalRange": "Deficiency: < 200 | Borderline: 200 - 300 | Normal: 300 - 900",
     "unit": "pg/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vitb12-1",
+        "label": "Deficiency",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 200,
+        "text": "< 200",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-vitb12-2",
+        "label": "Borderline",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 300,
+        "text": "200 - 300",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-vitb12-3",
+        "label": "Normal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 300,
+        "high": 900,
+        "text": "300 - 900",
+        "unit": "pg/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-fol",
@@ -4690,9 +6905,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fol-rbc",
@@ -4707,7 +6928,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vita",
@@ -4722,7 +6949,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vite",
@@ -4737,7 +6970,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitk",
@@ -4752,7 +6991,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitc",
@@ -4767,22 +7012,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-vitb1",
-    "code": "VITB1",
-    "name": "Vitamin B1 (Thiamine)",
-    "arabicName": "فيتامين B1",
-    "category": "الكيمياء السريرية والسكري",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Whole Blood",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitb2",
@@ -4797,7 +7033,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitb6",
@@ -4812,7 +7054,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vitb3",
@@ -4827,7 +7075,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-biotin",
@@ -4842,7 +7096,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mma",
@@ -4857,7 +7117,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-holotc",
@@ -4872,7 +7138,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-carn",
@@ -4887,7 +7159,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-omega3",
@@ -4902,7 +7180,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bloodgas",
@@ -4915,9 +7199,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Heparinized Arterial Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vbg",
@@ -4930,9 +7220,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Heparinized Venous Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ph",
@@ -4945,9 +7241,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Arterial / Venous Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pco2",
@@ -4960,9 +7262,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Arterial Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-po2",
@@ -4975,9 +7283,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Arterial Blood",
     "active": true,
-    "normalRange": null,
+    "normalRange": "—",
     "refRangeText": null,
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-co-hb",
@@ -4992,7 +7306,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-methb",
@@ -5007,7 +7327,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tsh",
@@ -5026,11 +7352,104 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 0.05,
     "criticalHigh": 15,
-    "refRangeText": "0.4 - 4.2",
-    "normalRange": "0.4 - 4.2",
+    "refRangeText": "Newborns (0 - 5 days): 0.7 - 15.2 | Infants (6 days - 2 months): 0.7 - 11 | Infants (3 - 11 months): 0.7 - 8.4 | Children (1 - 19 years): 0.5 - 4.8 | Adults (Non-pregnant): 0.3 - 4.2 | 1st Trimester Pregnancy: 0.1 - 2.5 | 2nd / 3rd Trimester: 0.2 - 3",
+    "normalRange": "Newborns (0 - 5 days): 0.7 - 15.2 | Infants (6 days - 2 months): 0.7 - 11 | Infants (3 - 11 months): 0.7 - 8.4 | Children (1 - 19 years): 0.5 - 4.8 | Adults (Non-pregnant): 0.3 - 4.2 | 1st Trimester Pregnancy: 0.1 - 2.5 | 2nd / 3rd Trimester: 0.2 - 3",
     "unit": "uIU/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tsh-1",
+        "label": "Newborns (0 - 5 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 5,
+        "ageUnit": "days",
+        "low": 0.7,
+        "high": 15.2,
+        "text": "0.7 - 15.2",
+        "unit": "µIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-tsh-2",
+        "label": "Infants (6 days - 2 months)",
+        "sex": "any",
+        "ageMin": 6,
+        "ageMax": 60,
+        "ageUnit": "days",
+        "low": 0.7,
+        "high": 11,
+        "text": "0.7 - 11",
+        "unit": "µIU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-tsh-3",
+        "label": "Infants (3 - 11 months)",
+        "sex": "any",
+        "ageMin": 3,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 0.7,
+        "high": 8.4,
+        "text": "0.7 - 8.4",
+        "unit": "µIU/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-tsh-4",
+        "label": "Children (1 - 19 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 19,
+        "ageUnit": "years",
+        "low": 0.5,
+        "high": 4.8,
+        "text": "0.5 - 4.8",
+        "unit": "µIU/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-tsh-5",
+        "label": "Adults (Non-pregnant)",
+        "sex": "any",
+        "ageMin": 20,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.3,
+        "high": 4.2,
+        "text": "0.3 - 4.2",
+        "unit": "µIU/mL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-tsh-6",
+        "label": "1st Trimester Pregnancy",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.1,
+        "high": 2.5,
+        "text": "0.1 - 2.5",
+        "unit": "µIU/mL",
+        "sortOrder": 5
+      },
+      {
+        "id": "rr-t-tsh-7",
+        "label": "2nd / 3rd Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.2,
+        "high": 3,
+        "text": "0.2 - 3",
+        "unit": "µIU/mL",
+        "sortOrder": 6
+      }
+    ]
   },
   {
     "id": "t-ft4",
@@ -5049,11 +7468,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "0.8 - 1.8",
-    "normalRange": "0.8 - 1.8",
+    "refRangeText": "Newborns (0 - 5 days): 0.9 - 2.5 | Infants & Children (6d - 19y): 0.9 - 1.8 | Adults: 0.8 - 1.8",
+    "normalRange": "Newborns (0 - 5 days): 0.9 - 2.5 | Infants & Children (6d - 19y): 0.9 - 1.8 | Adults: 0.8 - 1.8",
     "unit": "ng/dL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ft4-1",
+        "label": "Newborns (0 - 5 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 5,
+        "ageUnit": "days",
+        "low": 0.9,
+        "high": 2.5,
+        "text": "0.9 - 2.5",
+        "unit": "ng/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ft4-2",
+        "label": "Infants & Children (6d - 19y)",
+        "sex": "any",
+        "ageMin": 6,
+        "ageMax": 6940,
+        "ageUnit": "days",
+        "low": 0.9,
+        "high": 1.8,
+        "text": "0.9 - 1.8",
+        "unit": "ng/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ft4-3",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 20,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.8,
+        "high": 1.8,
+        "text": "0.8 - 1.8",
+        "unit": "ng/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-ft3",
@@ -5072,11 +7532,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "2.0 - 4.4",
-    "normalRange": "2.0 - 4.4",
+    "refRangeText": "Children (1 - 18 years): 2.4 - 4.8 | Adults: 2 - 4.4",
+    "normalRange": "Children (1 - 18 years): 2.4 - 4.8 | Adults: 2 - 4.4",
     "unit": "pg/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ft3-1",
+        "label": "Children (1 - 18 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 18,
+        "ageUnit": "years",
+        "low": 2.4,
+        "high": 4.8,
+        "text": "2.4 - 4.8",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ft3-2",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 19,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 4.4,
+        "text": "2 - 4.4",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tt4",
@@ -5089,11 +7577,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "5.0 - 12.0 µg/dL",
+    "normalRange": "5.0 - 12.0",
     "refRangeText": "5.0 - 12.0",
     "unit": "µg/dL",
     "refRangeLow": 5,
-    "refRangeHigh": 12
+    "refRangeHigh": 12,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tt3",
@@ -5106,11 +7598,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "80 - 200 ng/dL",
+    "normalRange": "80 - 200",
     "refRangeText": "80 - 200",
     "unit": "ng/dL",
     "refRangeLow": 80,
-    "refRangeHigh": 200
+    "refRangeHigh": 200,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rt3",
@@ -5134,7 +7630,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "9.0 - 35.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-rt3-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 9,
+        "high": 35,
+        "text": "9.0 - 35.0",
+        "unit": "ng/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tg-ab",
@@ -5149,7 +7660,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tpo",
@@ -5164,7 +7681,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trab",
@@ -5174,7 +7697,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الغدة الدرقية والهرمونات",
     "price": 40000,
     "costEstimate": 10000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 1.75,
     "refRangeText": "< 1.75 (Negative)",
     "unit": "IU/L",
@@ -5188,7 +7711,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 1.75 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-trab-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1.75,
+        "text": "< 1.75 (Negative)",
+        "unit": "IU/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tgl",
@@ -5203,7 +7741,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-calcitonin",
@@ -5246,12 +7790,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 10,
     "criticalHigh": 150,
-    "refRangeText": "15 - 65",
-    "normalRange": "15 - 65",
+    "refRangeText": "Newborns (< 1 month): 7 - 59 | Infants & Children (1m - 17y): 10 - 65 | Adults (>= 18 years): 15 - 65",
+    "normalRange": "Newborns (< 1 month): 7 - 59 | Infants & Children (1m - 17y): 10 - 65 | Adults (>= 18 years): 15 - 65",
     "unit": "pg/mL",
     "sampleType": "EDTA Plasma / Serum",
     "active": true,
-    "loincCode": "2731-8"
+    "loincCode": "2731-8",
+    "referenceRanges": [
+      {
+        "id": "rr-t-pth-1",
+        "label": "Newborns (< 1 month)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 30,
+        "ageUnit": "days",
+        "low": 7,
+        "high": 59,
+        "text": "7 - 59",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-pth-2",
+        "label": "Infants & Children (1m - 17y)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 204,
+        "ageUnit": "months",
+        "low": 10,
+        "high": 65,
+        "text": "10 - 65",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-pth-3",
+        "label": "Adults (>= 18 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 65,
+        "text": "15 - 65",
+        "unit": "pg/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-pthrp",
@@ -5266,7 +7851,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bcross",
@@ -5281,7 +7872,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-p1np",
@@ -5296,7 +7893,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-osteo",
@@ -5311,7 +7914,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-balp",
@@ -5326,7 +7935,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ntx",
@@ -5341,7 +7956,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fsh",
@@ -5360,11 +7981,78 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "1.5 - 12.4",
-    "normalRange": "1.5 - 12.4",
+    "refRangeText": "Follicular phase: 3 - 11 | Midcycle: 6 - 21 | Luteal phase: 1 - 9 | P. menopausal: 22 - 153 | Men: 1 - 11",
+    "normalRange": "Follicular phase: 3 - 11 | Midcycle: 6 - 21 | Luteal phase: 1 - 9 | P. menopausal: 22 - 153 | Men: 1 - 11",
     "unit": "mIU/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-fsh-1",
+        "label": "Follicular phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 11,
+        "text": "3 - 11",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-fsh-2",
+        "label": "Midcycle",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 6,
+        "high": 21,
+        "text": "6 - 21",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-fsh-3",
+        "label": "Luteal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 9,
+        "text": "1 - 9",
+        "unit": "mIU/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-fsh-4",
+        "label": "P. menopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 22,
+        "high": 153,
+        "text": "22 - 153",
+        "unit": "mIU/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-fsh-5",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 11,
+        "text": "1 - 11",
+        "unit": "mIU/mL",
+        "sortOrder": 4
+      }
+    ]
   },
   {
     "id": "t-lh",
@@ -5383,11 +8071,78 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "1.7 - 12.6",
-    "normalRange": "1.7 - 12.6",
+    "refRangeText": "Follicular phase: 1 - 12 | ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
+    "normalRange": "Follicular phase: 1 - 12 | ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
     "unit": "mIU/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-lh-1",
+        "label": "Follicular phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 12,
+        "text": "1 - 12",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-lh-2",
+        "label": "ovulatory phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 17,
+        "high": 77,
+        "text": "17 - 77",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-lh-3",
+        "label": "Luteal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.1,
+        "high": 15,
+        "text": "0.1 - 15",
+        "unit": "mIU/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-lh-4",
+        "label": "P. menopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 11,
+        "high": 40,
+        "text": "11 - 40",
+        "unit": "mIU/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-lh-5",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 8,
+        "text": "1 - 8",
+        "unit": "mIU/mL",
+        "sortOrder": 4
+      }
+    ]
   },
   {
     "id": "t-e2",
@@ -5406,16 +8161,83 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 350,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "30 - 120 (Follicular) / 130 - 370 (Mid-cycle)",
-    "normalRange": "30 - 120 (Follicular) / 130 - 370 (Mid-cycle)",
+    "refRangeText": "Men: 10 - 40 | Follicular phase: 30 - 120 | Ovulatory phase: 130 - 400 | Luteal phase: 70 - 250 | Postmenopausal: < 30.0",
+    "normalRange": "Men: 10 - 40 | Follicular phase: 30 - 120 | Ovulatory phase: 130 - 400 | Luteal phase: 70 - 250 | Postmenopausal: < 30.0",
     "unit": "pg/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-e2-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 40,
+        "text": "10 - 40",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-e2-2",
+        "label": "Follicular phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 120,
+        "text": "30 - 120",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-e2-3",
+        "label": "Ovulatory phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 130,
+        "high": 400,
+        "text": "130 - 400",
+        "unit": "pg/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-e2-4",
+        "label": "Luteal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 250,
+        "text": "70 - 250",
+        "unit": "pg/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-e2-5",
+        "label": "Postmenopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 30,
+        "text": "< 30.0",
+        "unit": "pg/mL",
+        "sortOrder": 4
+      }
+    ]
   },
   {
-    "id": "cmt8fowuf001jijmd4sy80buo",
+    "id": "t-prog",
     "code": "PROG",
-    "name": "Progesterone",
+    "name": "Progesterone (Day 21)",
     "arabicName": "البروجسترون",
     "category": "الغدة الدرقية والهرمونات",
     "price": 20000,
@@ -5429,11 +8251,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "5.0 - 20.0 (Luteal)",
-    "normalRange": "5.0 - 20.0 (Luteal)",
+    "refRangeText": "Day 21 Luteal peak: 5 - 20 | Postmenopausal: < 0.5 | Men: < 0.5",
+    "normalRange": "Day 21 Luteal peak: 5 - 20 | Postmenopausal: < 0.5 | Men: < 0.5",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-prog-1",
+        "label": "Day 21 Luteal peak",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 20,
+        "text": "5 - 20",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-prog-2",
+        "label": "Postmenopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.5,
+        "text": "< 0.5",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-prog-3",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.5,
+        "text": "< 0.5",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-prl",
@@ -5452,11 +8315,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 25,
     "criticalLow": null,
     "criticalHigh": 100,
-    "refRangeText": "4.0 - 25.0 (Female)",
-    "normalRange": "4.0 - 25.0 (Female)",
+    "refRangeText": "Menstrual cycle: 2 - 20 | Menopausal phase: 5 - 25 | Men: 2 - 18 | Pregnant: 10 - 200",
+    "normalRange": "Menstrual cycle: 2 - 20 | Menopausal phase: 5 - 25 | Men: 2 - 18 | Pregnant: 10 - 200",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-prl-1",
+        "label": "Menstrual cycle",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 20,
+        "text": "2 - 20",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-prl-2",
+        "label": "Menopausal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 25,
+        "text": "5 - 25",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-prl-3",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 18,
+        "text": "2 - 18",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-prl-4",
+        "label": "Pregnant",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 200,
+        "text": "10 - 200",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-macroprl",
@@ -5471,7 +8388,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-testo",
@@ -5490,26 +8413,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 0.8,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "2.8 - 8.0 (Male)",
-    "normalRange": "2.8 - 8.0 (Male)",
+    "refRangeText": "Men (Adult >= 19y): 2.4 - 9.5 | Women (Premenopausal): 0.08 - 0.6 | Women (Postmenopausal): 0.07 - 0.4 | Children (< 19y): < 0.20",
+    "normalRange": "Men (Adult >= 19y): 2.4 - 9.5 | Women (Premenopausal): 0.08 - 0.6 | Women (Postmenopausal): 0.07 - 0.4 | Children (< 19y): < 0.20",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
-  },
-  {
-    "id": "t-ftesto",
-    "code": "FTESTO",
-    "name": "Free Testosterone",
-    "arabicName": "التستوستيرون الحر",
-    "category": "الغدة الدرقية والهرمونات",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
+    "referenceRanges": [
+      {
+        "id": "rr-t-testo-1",
+        "label": "Men (Adult >= 19y)",
+        "sex": "M",
+        "ageMin": 19,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2.4,
+        "high": 9.5,
+        "text": "2.4 - 9.5",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-testo-2",
+        "label": "Women (Premenopausal)",
+        "sex": "F",
+        "ageMin": 19,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.08,
+        "high": 0.6,
+        "text": "0.08 - 0.6",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-testo-3",
+        "label": "Women (Postmenopausal)",
+        "sex": "F",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.07,
+        "high": 0.4,
+        "text": "0.07 - 0.4",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-testo-4",
+        "label": "Children (< 19y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 18,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.2,
+        "text": "< 0.20",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-biotesto",
@@ -5524,7 +8486,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-shbg",
@@ -5536,7 +8504,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 7000,
     "refRangeLow": 13,
     "refRangeHigh": 114,
-    "refRangeText": "Male: 13-71, Female: 18-114",
+    "refRangeText": "Males: 13.3 - 89.5 | Females (18 - 46 years): 18.2 - 135.5 | Females (>= 47 years): 16.8 - 125.2",
     "unit": "nmol/L",
     "sampleType": "Serum",
     "cost": 7000,
@@ -5546,9 +8514,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Male: 13-71, Female: 18-114",
+    "normalRange": "Males: 13.3 - 89.5 | Females (18 - 46 years): 18.2 - 135.5 | Females (>= 47 years): 16.8 - 125.2",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-shbg-1",
+        "label": "Males",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 13.3,
+        "high": 89.5,
+        "text": "13.3 - 89.5",
+        "unit": "nmol/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-shbg-2",
+        "label": "Females (18 - 46 years)",
+        "sex": "F",
+        "ageMin": 18,
+        "ageMax": 46,
+        "ageUnit": "years",
+        "low": 18.2,
+        "high": 135.5,
+        "text": "18.2 - 135.5",
+        "unit": "nmol/L",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-shbg-3",
+        "label": "Females (>= 47 years)",
+        "sex": "F",
+        "ageMin": 47,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 16.8,
+        "high": 125.2,
+        "text": "16.8 - 125.2",
+        "unit": "nmol/L",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-dheas",
@@ -5563,7 +8572,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dhea",
@@ -5578,22 +8593,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-andro",
-    "code": "ANDRO",
-    "name": "Androstenedione",
-    "arabicName": "الأندروستينديون",
-    "category": "الغدة الدرقية والهرمونات",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-17ohp",
@@ -5608,7 +8614,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dht",
@@ -5620,7 +8632,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 8000,
     "refRangeLow": 24,
     "refRangeHigh": 990,
-    "refRangeText": "Male: 250-990, Female: 24-368",
+    "refRangeText": "Males: 250 - 990 | Females: 24 - 368",
     "unit": "pg/mL",
     "sampleType": "Serum",
     "cost": 8000,
@@ -5630,9 +8642,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Male: 250-990, Female: 24-368",
+    "normalRange": "Males: 250 - 990 | Females: 24 - 368",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-dht-1",
+        "label": "Males",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 250,
+        "high": 990,
+        "text": "250 - 990",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-dht-2",
+        "label": "Females",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 24,
+        "high": 368,
+        "text": "24 - 368",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-amh",
@@ -5651,11 +8691,117 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "1.0 - 3.5",
-    "normalRange": "1.0 - 3.5",
+    "refRangeText": "Women (< 25y): 3 - 7 | Women (25 - 29y): 1.56 - 7.76 | Women (30 - 34y): 1.19 - 7 | Women (35 - 39y): 0.36 - 5.15 | Women (40 - 44y): 0.17 - 3.84 | Women (Menopausal): < 0.10 | Men (Adults): 0.7 - 19 | Boys (< 18y): 7 - 200",
+    "normalRange": "Women (< 25y): 3 - 7 | Women (25 - 29y): 1.56 - 7.76 | Women (30 - 34y): 1.19 - 7 | Women (35 - 39y): 0.36 - 5.15 | Women (40 - 44y): 0.17 - 3.84 | Women (Menopausal): < 0.10 | Men (Adults): 0.7 - 19 | Boys (< 18y): 7 - 200",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-amh-1",
+        "label": "Women (< 25y)",
+        "sex": "F",
+        "ageMin": 12,
+        "ageMax": 24,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 7,
+        "text": "3 - 7",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-amh-2",
+        "label": "Women (25 - 29y)",
+        "sex": "F",
+        "ageMin": 25,
+        "ageMax": 29,
+        "ageUnit": "years",
+        "low": 1.56,
+        "high": 7.76,
+        "text": "1.56 - 7.76",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-amh-3",
+        "label": "Women (30 - 34y)",
+        "sex": "F",
+        "ageMin": 30,
+        "ageMax": 34,
+        "ageUnit": "years",
+        "low": 1.19,
+        "high": 7,
+        "text": "1.19 - 7",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-amh-4",
+        "label": "Women (35 - 39y)",
+        "sex": "F",
+        "ageMin": 35,
+        "ageMax": 39,
+        "ageUnit": "years",
+        "low": 0.36,
+        "high": 5.15,
+        "text": "0.36 - 5.15",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-amh-5",
+        "label": "Women (40 - 44y)",
+        "sex": "F",
+        "ageMin": 40,
+        "ageMax": 44,
+        "ageUnit": "years",
+        "low": 0.17,
+        "high": 3.84,
+        "text": "0.17 - 3.84",
+        "unit": "ng/mL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-amh-6",
+        "label": "Women (Menopausal)",
+        "sex": "F",
+        "ageMin": 45,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.1,
+        "text": "< 0.10",
+        "unit": "ng/mL",
+        "sortOrder": 5
+      },
+      {
+        "id": "rr-t-amh-7",
+        "label": "Men (Adults)",
+        "sex": "M",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.7,
+        "high": 19,
+        "text": "0.7 - 19",
+        "unit": "ng/mL",
+        "sortOrder": 6
+      },
+      {
+        "id": "rr-t-amh-8",
+        "label": "Boys (< 18y)",
+        "sex": "M",
+        "ageMin": 0,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 7,
+        "high": 200,
+        "text": "7 - 200",
+        "unit": "ng/mL",
+        "sortOrder": 7
+      }
+    ]
   },
   {
     "id": "t-inhb",
@@ -5670,7 +8816,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bhcg",
@@ -5689,11 +8841,130 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 5.0 (Non-pregnant)",
-    "normalRange": "< 5.0 mIU/mL",
+    "refRangeText": "Non-pregnant females: < 5.0 | Males: < 2.0 | Pregnant (3 - 4 weeks): 5 - 426 | Pregnant (5 - 6 weeks): 18 - 56500 | Pregnant (7 - 8 weeks): 7650 - 229000 | Pregnant (9 - 12 weeks): 25700 - 288000 | Pregnant (13 - 16 weeks): 13300 - 254000 | Pregnant (17 - 24 weeks): 4060 - 165400 | Pregnant (25 - 40 weeks): 3640 - 117000",
+    "normalRange": "Non-pregnant females: < 5.0 | Males: < 2.0 | Pregnant (3 - 4 weeks): 5 - 426 | Pregnant (5 - 6 weeks): 18 - 56500 | Pregnant (7 - 8 weeks): 7650 - 229000 | Pregnant (9 - 12 weeks): 25700 - 288000 | Pregnant (13 - 16 weeks): 13300 - 254000 | Pregnant (17 - 24 weeks): 4060 - 165400 | Pregnant (25 - 40 weeks): 3640 - 117000",
     "unit": "mIU/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-bhcg-1",
+        "label": "Non-pregnant females",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 5,
+        "text": "< 5.0",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-bhcg-2",
+        "label": "Males",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 2,
+        "text": "< 2.0",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-bhcg-3",
+        "label": "Pregnant (3 - 4 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 426,
+        "text": "5 - 426",
+        "unit": "mIU/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-bhcg-4",
+        "label": "Pregnant (5 - 6 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 18,
+        "high": 56500,
+        "text": "18 - 56500",
+        "unit": "mIU/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-bhcg-5",
+        "label": "Pregnant (7 - 8 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 7650,
+        "high": 229000,
+        "text": "7650 - 229000",
+        "unit": "mIU/mL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-bhcg-6",
+        "label": "Pregnant (9 - 12 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 25700,
+        "high": 288000,
+        "text": "25700 - 288000",
+        "unit": "mIU/mL",
+        "sortOrder": 5
+      },
+      {
+        "id": "rr-t-bhcg-7",
+        "label": "Pregnant (13 - 16 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 13300,
+        "high": 254000,
+        "text": "13300 - 254000",
+        "unit": "mIU/mL",
+        "sortOrder": 6
+      },
+      {
+        "id": "rr-t-bhcg-8",
+        "label": "Pregnant (17 - 24 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4060,
+        "high": 165400,
+        "text": "4060 - 165400",
+        "unit": "mIU/mL",
+        "sortOrder": 7
+      },
+      {
+        "id": "rr-t-bhcg-9",
+        "label": "Pregnant (25 - 40 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3640,
+        "high": 117000,
+        "text": "3640 - 117000",
+        "unit": "mIU/mL",
+        "sortOrder": 8
+      }
+    ]
   },
   {
     "id": "t-hcg-u",
@@ -5708,7 +8979,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative: Non-pregnant | Positive: Pregnant",
     "refRangeText": "Negative: Non-pregnant | Positive: Pregnant",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcg-s",
@@ -5723,7 +9000,28 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative: Non-pregnant | Positive: Pregnant",
     "refRangeText": "Negative: Non-pregnant | Positive: Pregnant",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hcg-s-1",
+        "label": "للجميع",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative: Non-pregnant | Positive: Pregnant",
+        "unit": null,
+        "sortOrder": 0
+      }
+    ]
   },
   {
     "id": "t-hpl",
@@ -5738,7 +9036,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-estriol",
@@ -5753,7 +9057,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cort-am",
@@ -5772,12 +9082,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 3,
     "criticalHigh": 40,
-    "refRangeText": "6.0 - 23.0",
-    "normalRange": "6.0 - 23.0",
+    "refRangeText": "Morning (8 AM): 6 - 23 | Evening (4 PM): 3 - 15 | Newborns (0 - 1 month): 1.1 - 19 | Children (1 - 13 years): 2.2 - 13",
+    "normalRange": "Morning (8 AM): 6 - 23 | Evening (4 PM): 3 - 15 | Newborns (0 - 1 month): 1.1 - 19 | Children (1 - 13 years): 2.2 - 13",
     "unit": "ug/dL",
     "sampleType": "Serum",
     "active": true,
-    "loincCode": "2143-6"
+    "loincCode": "2143-6",
+    "referenceRanges": [
+      {
+        "id": "rr-t-cort-am-1",
+        "label": "Morning (8 AM)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 6,
+        "high": 23,
+        "text": "6 - 23",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-cort-am-2",
+        "label": "Evening (4 PM)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 15,
+        "text": "3 - 15",
+        "unit": "µg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-cort-am-3",
+        "label": "Newborns (0 - 1 month)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 30,
+        "ageUnit": "days",
+        "low": 1.1,
+        "high": 19,
+        "text": "1.1 - 19",
+        "unit": "µg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-cort-am-4",
+        "label": "Children (1 - 13 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 13,
+        "ageUnit": "years",
+        "low": 2.2,
+        "high": 13,
+        "text": "2.2 - 13",
+        "unit": "µg/dL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-cort-pm",
@@ -5796,12 +9160,27 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 30,
-    "refRangeText": "3.0 - 15.0",
-    "normalRange": "3.0 - 15.0",
+    "refRangeText": "Evening (4 PM): 3 - 15",
+    "normalRange": "Evening (4 PM): 3 - 15",
     "unit": "ug/dL",
     "sampleType": "Serum",
     "active": true,
-    "loincCode": "2142-8"
+    "loincCode": "2142-8",
+    "referenceRanges": [
+      {
+        "id": "rr-t-cort-pm-1",
+        "label": "Evening (4 PM)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 15,
+        "text": "3 - 15",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      }
+    ]
   },
   {
     "id": "t-cort-u",
@@ -5816,7 +9195,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cort-sal",
@@ -5831,7 +9216,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acth",
@@ -5850,12 +9241,40 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "7.2 - 63.3",
-    "normalRange": "7.2 - 63.3",
+    "refRangeText": "Morning (8 AM): 7.2 - 63.3 | Evening (4 PM): 3 - 30",
+    "normalRange": "Morning (8 AM): 7.2 - 63.3 | Evening (4 PM): 3 - 30",
     "unit": "pg/mL",
     "sampleType": "EDTA Plasma (on ice)",
     "active": true,
-    "loincCode": "2141-0"
+    "loincCode": "2141-0",
+    "referenceRanges": [
+      {
+        "id": "rr-t-acth-1",
+        "label": "Morning (8 AM)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 7.2,
+        "high": 63.3,
+        "text": "7.2 - 63.3",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-acth-2",
+        "label": "Evening (4 PM)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 30,
+        "text": "3 - 30",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-dexa1",
@@ -5870,7 +9289,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dexa-hd",
@@ -5885,7 +9310,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acth-stim",
@@ -5900,7 +9331,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-aldo",
@@ -5915,7 +9352,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-renin",
@@ -5930,7 +9373,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-arr",
@@ -5940,7 +9389,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الغدة الدرقية والهرمونات",
     "price": 15000,
     "costEstimate": 0,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Low probability of aldosteronism)",
     "unit": "Ratio",
@@ -5954,7 +9403,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Low probability of aldosteronism)",
     "active": true,
-    "isCalculated": true
+    "isCalculated": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-arr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Low probability of aldosteronism)",
+        "unit": "Ratio",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-catech-p",
@@ -5969,7 +9433,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-catech-u",
@@ -5984,7 +9454,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-meta-p",
@@ -5999,7 +9475,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-meta-u",
@@ -6014,7 +9496,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vma",
@@ -6029,7 +9517,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hva",
@@ -6044,7 +9538,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-5hiaa",
@@ -6059,7 +9559,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gh",
@@ -6086,21 +9592,6 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "2965-2"
   },
   {
-    "id": "t-igf1",
-    "code": "IGF1",
-    "name": "IGF-1 (Somatomedin C)",
-    "arabicName": "IGF-1",
-    "category": "الغدة الدرقية والهرمونات",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
-  },
-  {
     "id": "t-igfbp3",
     "code": "IGFBP3",
     "name": "IGFBP-3",
@@ -6113,7 +9604,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gh-sup",
@@ -6128,7 +9625,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gh-stim",
@@ -6143,7 +9646,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-adh",
@@ -6158,7 +9667,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-copeptin",
@@ -6173,7 +9688,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wdt",
@@ -6188,22 +9709,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
-  },
-  {
-    "id": "t-uosm",
-    "code": "UOSM",
-    "name": "Urine Osmolality",
-    "arabicName": "أسمولية البول",
-    "category": "الغدة الدرقية والهرمونات",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Urine",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gastrin",
@@ -6227,7 +9739,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "13 - 115",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-gastrin-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 13,
+        "high": 115,
+        "text": "13 - 115",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-secretin",
@@ -6242,7 +9769,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-glucagon",
@@ -6266,7 +9799,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50 - 150",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-glucagon-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 150,
+        "text": "50 - 150",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vip",
@@ -6281,7 +9829,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cga",
@@ -6291,7 +9845,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الغدة الدرقية والهرمونات",
     "price": 45000,
     "costEstimate": 11000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 100,
     "refRangeText": "< 100.0",
     "unit": "ng/mL",
@@ -6305,7 +9859,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 100.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cga-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 100,
+        "text": "< 100.0",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-melatonin",
@@ -6320,7 +9889,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leptin",
@@ -6332,7 +9907,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 8000,
     "refRangeLow": 1,
     "refRangeHigh": 20,
-    "refRangeText": "Male: 1.0-10.0, Female: 3.0-20.0",
+    "refRangeText": "Males: 1 - 10 | Females: 3 - 20",
     "unit": "ng/mL",
     "sampleType": "Serum",
     "cost": 8000,
@@ -6342,9 +9917,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Male: 1.0-10.0, Female: 3.0-20.0",
+    "normalRange": "Males: 1 - 10 | Females: 3 - 20",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-leptin-1",
+        "label": "Males",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 10,
+        "text": "1 - 10",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-leptin-2",
+        "label": "Females",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 20,
+        "text": "3 - 20",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-adiponectin",
@@ -6359,7 +9962,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-erythro",
@@ -6374,7 +9983,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-anal",
@@ -6389,7 +10004,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-vol",
@@ -6404,7 +10025,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-count",
@@ -6419,7 +10046,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-mot",
@@ -6434,7 +10067,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-morph",
@@ -6449,7 +10088,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-vit",
@@ -6464,7 +10109,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-fruc",
@@ -6479,7 +10130,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-asa",
@@ -6494,7 +10151,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-dfi",
@@ -6509,7 +10172,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-post",
@@ -6524,7 +10193,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-cult",
@@ -6539,7 +10214,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-ph",
@@ -6554,7 +10235,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sem-liq",
@@ -6569,7 +10256,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-eps",
@@ -6584,7 +10277,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cytog",
@@ -6599,7 +10298,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cftr",
@@ -6614,12 +10319,18 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
-    "id": "t-psa",
+    "id": "t-psa-scr",
     "code": "PSA",
-    "name": "PSA Total",
+    "name": "PSA Total (Screening)",
     "arabicName": "PSA الكلي",
     "category": "دلالات الأورام",
     "price": 15000,
@@ -6636,22 +10347,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
   {
     "id": "t-fpsa",
     "code": "FPSA",
-    "name": "Free PSA",
+    "name": "Free PSA (Prostate Specific Antigen Free)",
     "arabicName": "PSA الحر",
     "category": "دلالات الأورام",
     "price": 30000,
     "cost": 6500,
     "costEstimate": 6500,
     "refRangeLow": 0,
-    "refRangeHigh": 0.5,
+    "refRangeHigh": 0.9,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 0.5",
-    "normalRange": "< 0.5 ng/mL",
+    "refRangeText": "0.0 - 0.9 (Free/Total Ratio > 25% Favorable)",
+    "normalRange": "0.0 - 0.9 (Free/Total Ratio > 25% Favorable)",
     "unit": "ng/mL",
     "sampleType": "Serum",
     "active": true,
@@ -6670,7 +10381,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-phi",
@@ -6685,7 +10402,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pca3",
@@ -6700,7 +10423,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-afp",
@@ -6712,18 +10441,33 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "cost": 5000,
     "costEstimate": 5000,
     "refRangeLow": 0,
-    "refRangeHigh": 10,
+    "refRangeHigh": 7,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 10.0",
-    "normalRange": "< 10.0 ng/mL",
+    "refRangeText": "Non-pregnant adults: < 8.4",
+    "normalRange": "Non-pregnant adults: < 8.4",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-afp-1",
+        "label": "Non-pregnant adults",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 8.4,
+        "text": "< 8.4",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      }
+    ]
   },
   {
     "id": "t-cea",
@@ -6742,11 +10486,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 5.0 (Non-smokers < 3.0)",
-    "normalRange": "< 5.0 ng/mL",
+    "refRangeText": "Non-smokers: <= 3.0 | Smokers: < 5.0",
+    "normalRange": "Non-smokers: <= 3.0 | Smokers: < 5.0",
     "unit": "ng/mL",
     "sampleType": "Serum",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cea-1",
+        "label": "Non-smokers",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 3,
+        "text": "<= 3.0",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-cea-2",
+        "label": "Smokers",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 5,
+        "text": "< 5.0",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ca125",
@@ -6765,41 +10537,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 35.0",
-    "normalRange": "< 35.0 U/mL",
+    "refRangeText": "Premenopausal women: < 35.0 | Postmenopausal women: < 35.0",
+    "normalRange": "Premenopausal women: < 35.0 | Postmenopausal women: < 35.0",
     "unit": "U/mL",
     "sampleType": "Serum",
-    "active": true
-  },
-  {
-    "id": "t-ca153",
-    "code": "CA153",
-    "name": "CA 15-3",
-    "arabicName": "CA 15-3",
-    "category": "دلالات الأورام",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-ca199",
-    "code": "CA199",
-    "name": "CA 19-9",
-    "arabicName": "CA 19-9",
-    "category": "دلالات الأورام",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "referenceRanges": [
+      {
+        "id": "rr-t-ca125-1",
+        "label": "Premenopausal women",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": null,
+        "high": 35,
+        "text": "< 35.0",
+        "unit": "U/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ca125-2",
+        "label": "Postmenopausal women",
+        "sex": "F",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 35,
+        "text": "< 35.0",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ca724",
@@ -6814,7 +10584,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ca50",
@@ -6829,7 +10605,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ca242",
@@ -6839,7 +10621,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 35000,
     "costEstimate": 8500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0",
     "unit": "U/mL",
@@ -6853,7 +10635,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ca242-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-he4",
@@ -6863,9 +10660,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 45000,
     "costEstimate": 12000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 70,
-    "refRangeText": "Premenopausal: < 70, Postmenopausal: < 140",
+    "refRangeText": "Premenopausal women: < 70.0 | Postmenopausal women: < 140.0",
     "unit": "pmol/L",
     "sampleType": "Serum",
     "cost": 12000,
@@ -6875,9 +10672,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Premenopausal: < 70, Postmenopausal: < 140",
+    "normalRange": "Premenopausal women: < 70.0 | Postmenopausal women: < 140.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-he4-1",
+        "label": "Premenopausal women",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": null,
+        "high": 70,
+        "text": "< 70.0",
+        "unit": "pmol/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-he4-2",
+        "label": "Postmenopausal women",
+        "sex": "F",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 140,
+        "text": "< 140.0",
+        "unit": "pmol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-roma",
@@ -6892,7 +10717,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nse-s",
@@ -6907,7 +10738,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyfra",
@@ -6922,7 +10759,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-scc",
@@ -6936,8 +10779,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Serum",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-progrp",
@@ -6947,7 +10796,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 45000,
     "costEstimate": 11000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 65,
     "refRangeText": "< 65.0",
     "unit": "pg/mL",
@@ -6961,7 +10810,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 65.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-progrp-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 65,
+        "text": "< 65.0",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-s100",
@@ -6976,7 +10840,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tpa",
@@ -6990,8 +10860,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Serum",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bta",
@@ -7005,8 +10881,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Urine",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nmp22",
@@ -7021,7 +10903,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mm-tum",
@@ -7036,7 +10924,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-her2",
@@ -7051,7 +10945,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-er-pr",
@@ -7066,7 +10966,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ki67",
@@ -7081,7 +10987,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-digox",
@@ -7096,7 +11008,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lith",
@@ -7111,7 +11029,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vpa",
@@ -7126,7 +11050,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cbz",
@@ -7141,7 +11071,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pht",
@@ -7156,7 +11092,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-phb",
@@ -7171,7 +11113,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lev",
@@ -7186,7 +11134,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ltg",
@@ -7201,7 +11155,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-topir",
@@ -7216,7 +11176,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-theo",
@@ -7231,7 +11197,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-caff",
@@ -7246,7 +11218,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vanco",
@@ -7261,7 +11239,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-genta",
@@ -7276,7 +11260,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amik",
@@ -7291,7 +11281,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tobra",
@@ -7306,7 +11302,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyclo",
@@ -7321,7 +11323,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tacro",
@@ -7336,7 +11344,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sirol",
@@ -7351,7 +11365,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mpa",
@@ -7366,7 +11386,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mtx",
@@ -7381,7 +11407,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acetam",
@@ -7396,7 +11428,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-salic",
@@ -7411,7 +11449,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-etoh",
@@ -7426,7 +11470,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-metoh",
@@ -7441,7 +11491,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-carbox",
@@ -7456,7 +11512,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-orgp",
@@ -7471,7 +11533,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds",
@@ -7486,7 +11554,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-amp",
@@ -7501,7 +11575,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-met",
@@ -7516,7 +11596,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-coc",
@@ -7531,7 +11617,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-opi",
@@ -7546,7 +11638,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-thc",
@@ -7561,7 +11659,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-bzd",
@@ -7576,7 +11680,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-barb",
@@ -7591,7 +11701,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-tram",
@@ -7606,7 +11722,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-meth",
@@ -7621,7 +11743,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-pcp",
@@ -7636,7 +11764,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-tca",
@@ -7651,7 +11785,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-fent",
@@ -7666,7 +11806,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-capt",
@@ -7681,7 +11827,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uds-preg",
@@ -7696,7 +11848,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gcms",
@@ -7711,7 +11869,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lcms",
@@ -7726,7 +11890,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hair-drug",
@@ -7741,7 +11911,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-heavy-panel",
@@ -7756,7 +11932,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ana",
@@ -7794,7 +11976,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dsdna",
@@ -7813,12 +12001,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 25 (Negative) / 25 - 35 (Borderline) / > 35 (Positive)",
-    "normalRange": "< 25 (Negative) / 25 - 35 (Borderline) / > 35 (Positive)",
+    "refRangeText": "Negative: < 25.0 | Borderline: 25 - 35 | Positive: > 35.0",
+    "normalRange": "Negative: < 25.0 | Borderline: 25 - 35 | Positive: > 35.0",
     "unit": "IU/mL",
     "sampleType": "Serum",
     "active": true,
-    "loincCode": "5130-0"
+    "loincCode": "5130-0",
+    "referenceRanges": [
+      {
+        "id": "rr-t-dsdna-1",
+        "label": "Negative",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 25,
+        "text": "< 25.0",
+        "unit": "IU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-dsdna-2",
+        "label": "Borderline",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 25,
+        "high": 35,
+        "text": "25 - 35",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-dsdna-3",
+        "label": "Positive",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 35,
+        "high": 999,
+        "text": "> 35.0",
+        "unit": "IU/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-ssdna",
@@ -7833,7 +12062,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sm",
@@ -7848,7 +12083,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rnp",
@@ -7863,7 +12104,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ssa",
@@ -7878,7 +12125,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ssb",
@@ -7893,22 +12146,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
-  },
-  {
-    "id": "t-scl70",
-    "code": "SCL70",
-    "name": "Anti-Scl-70 (Topoisomerase I)",
-    "arabicName": "أضداد Scl-70",
-    "category": "المناعة والأمصال",
-    "price": 25000,
-    "cost": 6250,
-    "costEstimate": 6250,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-centr",
@@ -7923,7 +12167,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-jo1",
@@ -7938,7 +12188,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ribo-p",
@@ -7953,7 +12209,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-histone",
@@ -7968,7 +12230,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nucleo",
@@ -7983,7 +12251,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pmscl",
@@ -7998,7 +12272,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-myositis",
@@ -8013,7 +12293,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rf",
@@ -8055,12 +12341,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 20 (Negative) / 20 - 39 (Weak Pos) / >= 40 (Strong Pos)",
-    "normalRange": "< 20 (Negative) / 20 - 39 (Weak Pos) / >= 40 (Strong Pos)",
+    "refRangeText": "Negative: < 20.0 | Weak Positive: 20 - 39.9 | Strong Positive: >= 40.0",
+    "normalRange": "Negative: < 20.0 | Weak Positive: 20 - 39.9 | Strong Positive: >= 40.0",
     "unit": "U/mL",
     "sampleType": "Serum",
     "active": true,
-    "loincCode": "33935-8"
+    "loincCode": "33935-8",
+    "referenceRanges": [
+      {
+        "id": "rr-t-ccp-1",
+        "label": "Negative",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0",
+        "unit": "U/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ccp-2",
+        "label": "Weak Positive",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 20,
+        "high": 39.9,
+        "text": "20 - 39.9",
+        "unit": "U/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ccp-3",
+        "label": "Strong Positive",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 40,
+        "high": 999,
+        "text": ">= 40.0",
+        "unit": "U/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-asot",
@@ -8075,7 +12402,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-adnaseb",
@@ -8090,7 +12423,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crp-q",
@@ -8105,7 +12444,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": "mg/L"
   },
   {
     "id": "t-c3",
@@ -8168,7 +12507,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-c1inh",
@@ -8183,7 +12528,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-c1q",
@@ -8198,7 +12549,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igg",
@@ -8213,7 +12570,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-iga",
@@ -8228,7 +12591,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igm",
@@ -8243,7 +12612,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ige",
@@ -8258,7 +12633,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igd",
@@ -8273,7 +12654,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igg-sub",
@@ -8288,7 +12675,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sige",
@@ -8303,7 +12696,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-allergy-food",
@@ -8318,7 +12717,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-allergy-inh",
@@ -8333,7 +12738,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-allergy-drug",
@@ -8348,7 +12759,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-allergy-venom",
@@ -8363,7 +12780,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-allergy-full",
@@ -8378,7 +12801,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trypt",
@@ -8393,7 +12822,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ecp",
@@ -8408,7 +12843,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-anca-c",
@@ -8423,7 +12864,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-anca-p",
@@ -8438,7 +12885,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gbm",
@@ -8453,7 +12906,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ama",
@@ -8468,7 +12927,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asma",
@@ -8490,7 +12955,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (< 1:20 Titer)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-asma-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (< 1:20 Titer)",
+        "unit": "Titer",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-lkm1",
@@ -8505,7 +12987,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sla",
@@ -8520,7 +13008,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gp210",
@@ -8535,7 +13029,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pca",
@@ -8550,7 +13050,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ifa-ab",
@@ -8565,7 +13071,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ttg-a",
@@ -8580,7 +13092,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ttg-g",
@@ -8595,7 +13113,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ema-a",
@@ -8610,7 +13134,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dgp-a",
@@ -8625,7 +13155,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dgp-g",
@@ -8640,7 +13176,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-celiac-hla",
@@ -8655,7 +13197,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asca",
@@ -8670,7 +13218,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-calprot",
@@ -8685,7 +13239,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lactoferr",
@@ -8700,7 +13260,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-achr",
@@ -8715,7 +13281,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-musk",
@@ -8730,7 +13302,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vgcc",
@@ -8745,7 +13323,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nmo",
@@ -8760,7 +13344,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mog",
@@ -8775,7 +13365,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nmda",
@@ -8790,7 +13386,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-autoim-enc",
@@ -8805,7 +13407,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-paraneo",
@@ -8820,7 +13428,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ganglio",
@@ -8835,7 +13449,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ocb",
@@ -8850,7 +13470,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igg-idx",
@@ -8865,7 +13491,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amyloid",
@@ -8880,7 +13512,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hlab27",
@@ -8895,7 +13533,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hlab51",
@@ -8910,7 +13554,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hla-dr3",
@@ -8925,7 +13575,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hla-narco",
@@ -8940,7 +13596,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-aps-panel",
@@ -8955,7 +13617,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igg4",
@@ -8970,7 +13638,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ace-s",
@@ -8985,7 +13659,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-neop",
@@ -9000,7 +13680,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-beta-gluc",
@@ -9015,7 +13701,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-galacto",
@@ -9030,7 +13722,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crypag",
@@ -9045,7 +13743,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-il2r",
@@ -9060,7 +13764,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tnfa",
@@ -9075,7 +13785,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ifng",
@@ -9090,7 +13806,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-igra",
@@ -9105,7 +13827,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-t-spot",
@@ -9120,7 +13848,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mantoux",
@@ -9135,7 +13869,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lymph-trans",
@@ -9150,7 +13890,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbt",
@@ -9165,7 +13911,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbsag",
@@ -9201,9 +13953,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": ">= 10 mIU/mL: Immune (محصن) | < 10: Non-immune (غير محصن)",
+    "normalRange": ">= 10 mIU/mL: Immune | < 10: Non-immune",
     "refRangeText": ">= 10 mIU/mL: Immune | < 10: Non-immune",
-    "unit": "mIU/mL"
+    "unit": "mIU/mL",
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbcab-t",
@@ -9218,7 +13976,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbcab-m",
@@ -9233,7 +13997,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbeag",
@@ -9255,7 +14025,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hbeag-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hbeab",
@@ -9270,7 +14057,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbv-dna",
@@ -9285,7 +14078,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbv-geno",
@@ -9300,7 +14099,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbv-res",
@@ -9315,7 +14120,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcvab",
@@ -9330,7 +14141,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcvag",
@@ -9345,7 +14162,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcv-rna",
@@ -9360,7 +14183,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcv-rnaq",
@@ -9375,7 +14204,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcv-geno",
@@ -9390,7 +14225,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hdvab",
@@ -9405,7 +14246,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hdv-rna",
@@ -9420,7 +14267,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-havigm",
@@ -9435,7 +14288,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-havigg",
@@ -9450,7 +14309,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hevigm",
@@ -9465,7 +14330,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hevigg",
@@ -9480,7 +14351,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hev-rna",
@@ -9495,7 +14372,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hiv",
@@ -9533,7 +14416,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hiv-rna",
@@ -9548,7 +14437,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hiv-geno",
@@ -9563,7 +14458,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-htlv",
@@ -9578,7 +14479,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vdrl",
@@ -9616,7 +14523,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tpha",
@@ -9655,7 +14568,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tppa",
@@ -9670,7 +14589,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-syph-eia",
@@ -9685,7 +14610,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-syph-csf",
@@ -9700,7 +14631,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cmvigm",
@@ -9715,7 +14652,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cmvigg",
@@ -9728,9 +14671,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Positive: Prior Exposure (مناعة قديمة) | Negative: Non-immune",
+    "normalRange": "Positive: Prior Exposure | Negative: Non-immune",
     "refRangeText": "Positive: Prior Exposure | Negative: Non-immune",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cmv-avid",
@@ -9745,7 +14694,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cmv-dna",
@@ -9760,7 +14715,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cmv-pp65",
@@ -9775,7 +14736,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rubigm",
@@ -9790,7 +14757,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rubigg",
@@ -9803,9 +14776,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Positive: Immune (محصنة) | Negative: Non-immune",
+    "normalRange": "Positive: Immune | Negative: Non-immune",
     "refRangeText": "Positive: Immune | Negative: Non-immune",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rub-avid",
@@ -9820,7 +14799,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-toxigm",
@@ -9835,7 +14820,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-toxigg",
@@ -9848,9 +14839,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 2500,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Positive: Prior Exposure (مناعة قديمة) | Negative: Non-immune",
+    "normalRange": "Positive: Prior Exposure | Negative: Non-immune",
     "refRangeText": "Positive: Prior Exposure | Negative: Non-immune",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tox-avid",
@@ -9865,7 +14862,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tox-pcr",
@@ -9880,7 +14883,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-torch",
@@ -9895,7 +14904,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hsv1-igg",
@@ -9910,7 +14925,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hsv2-igg",
@@ -9925,7 +14946,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hsv-igm",
@@ -9940,7 +14967,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hsv-pcr",
@@ -9955,7 +14988,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vzv-igg",
@@ -9979,7 +15018,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "> 100 (Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vzv-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 100,
+        "high": 2000,
+        "text": "> 100 (Immune)",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vzv-igm",
@@ -9989,7 +15043,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الأمراض المعدية والفيروسات",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.9,
     "refRangeText": "< 0.9 (Negative)",
     "unit": "Index",
@@ -10003,7 +15057,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.9 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vzv-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.9,
+        "text": "< 0.9 (Negative)",
+        "unit": "Index",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vzv-pcr",
@@ -10018,7 +15087,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ebv-vcag",
@@ -10033,7 +15108,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ebv-vcam",
@@ -10048,7 +15129,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ebv-ebna",
@@ -10072,7 +15159,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "> 1.2 (Past Infection/Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ebv-ebna-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.2,
+        "high": 10,
+        "text": "> 1.2 (Past Infection/Immune)",
+        "unit": "Index",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ebv-ea",
@@ -10087,7 +15189,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ebv-dna",
@@ -10102,7 +15210,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mono",
@@ -10117,7 +15231,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hhv6",
@@ -10132,7 +15252,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hhv8",
@@ -10147,37 +15273,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
-  },
-  {
-    "id": "t-parvo-m",
-    "code": "PARVO-M",
-    "name": "Parvovirus B19 IgM",
-    "arabicName": "الفيروس الصغير B19 IgM",
-    "category": "الأمراض المعدية والفيروسات",
-    "price": 20000,
-    "cost": 5000,
-    "costEstimate": 5000,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
-  },
-  {
-    "id": "t-parvo-g",
-    "code": "PARVO-G",
-    "name": "Parvovirus B19 IgG",
-    "arabicName": "الفيروس الصغير B19 IgG",
-    "category": "الأمراض المعدية والفيروسات",
-    "price": 20000,
-    "cost": 5000,
-    "costEstimate": 5000,
-    "sampleType": "Serum",
-    "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-parvo-dna",
@@ -10192,7 +15294,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-meas-g",
@@ -10207,7 +15315,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-meas-m",
@@ -10222,7 +15336,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mumps-g",
@@ -10237,7 +15357,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mumps-m",
@@ -10252,7 +15378,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-polio",
@@ -10267,7 +15399,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rsv",
@@ -10282,7 +15420,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-infl-ag",
@@ -10297,7 +15441,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-infl-pcr",
@@ -10312,7 +15462,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-covid-pcr",
@@ -10327,7 +15483,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-covid-ag",
@@ -10342,7 +15504,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-covid-igg",
@@ -10357,7 +15525,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-covid-igm",
@@ -10372,7 +15546,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-resp-panel",
@@ -10387,7 +15567,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-adeno",
@@ -10402,7 +15588,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rota",
@@ -10417,7 +15609,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-noro",
@@ -10432,7 +15630,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hpv-dna",
@@ -10447,7 +15651,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hpv-geno",
@@ -10462,7 +15672,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bk",
@@ -10477,7 +15693,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-jc",
@@ -10492,7 +15714,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dengue-ns1",
@@ -10507,7 +15735,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dengue-igm",
@@ -10522,7 +15756,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cchf",
@@ -10537,7 +15777,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wnv",
@@ -10552,7 +15798,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-zika",
@@ -10567,7 +15819,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chik",
@@ -10582,7 +15840,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rabies",
@@ -10597,7 +15861,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-rose",
@@ -10612,7 +15882,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-wright",
@@ -10627,7 +15903,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-2me",
@@ -10640,9 +15922,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 5000,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null
+    "normalRange": "Negative (< 1:20)",
+    "refRangeText": "Negative (< 1:20)",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-coombs",
@@ -10657,7 +15945,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-igm",
@@ -10672,7 +15966,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bruc-pcr",
@@ -10687,7 +15987,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-widal",
@@ -10725,7 +16031,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tubex",
@@ -10740,7 +16052,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-weil",
@@ -10755,7 +16073,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-rickett",
@@ -10770,7 +16094,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-qfever",
@@ -10785,7 +16115,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lepto",
@@ -10800,7 +16136,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-borrel",
@@ -10815,7 +16157,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tular",
@@ -10830,7 +16178,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leish-rk39",
@@ -10845,7 +16199,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leish-ifat",
@@ -10860,7 +16220,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leish-pcr",
@@ -10875,7 +16241,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chagas",
@@ -10890,7 +16262,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-schist-ab",
@@ -10905,7 +16283,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-echino-ab",
@@ -10920,7 +16304,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cysti-ab",
@@ -10935,7 +16325,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-toxo-can",
@@ -10950,7 +16346,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-strongy",
@@ -10965,7 +16367,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-filar-ab",
@@ -10980,7 +16388,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trichin",
@@ -10995,7 +16409,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-entam-ab",
@@ -11010,7 +16430,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-giard-ag",
@@ -11025,7 +16451,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crypto-ag",
@@ -11040,7 +16472,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-ag",
@@ -11055,7 +16493,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-pcr",
@@ -11070,7 +16514,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-afb",
@@ -11085,7 +16535,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-cult",
@@ -11100,7 +16556,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-dst",
@@ -11115,7 +16577,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tb-lpa",
@@ -11130,7 +16598,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-leprosy",
@@ -11145,7 +16619,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-h-pylori-ag",
@@ -11160,7 +16640,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-h-pylori-ab",
@@ -11175,7 +16661,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-h-pylori-ubt",
@@ -11190,7 +16682,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-h-pylori-rut",
@@ -11205,7 +16703,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chlam-ag",
@@ -11220,7 +16724,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chlam-igg",
@@ -11230,7 +16740,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الأمراض المعدية والفيروسات",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 16,
     "refRangeText": "< 16.0 (Negative)",
     "unit": "U/mL",
@@ -11244,7 +16754,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 16.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-chlam-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 16,
+        "text": "< 16.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-chlam-pcr",
@@ -11259,7 +16784,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cpn",
@@ -11274,7 +16805,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-myco-pn",
@@ -11289,7 +16826,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-myco-gen",
@@ -11304,7 +16847,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ng-pcr",
@@ -11319,7 +16868,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sti-panel",
@@ -11334,7 +16889,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trich-vag",
@@ -11349,7 +16910,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bv",
@@ -11364,7 +16931,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-legion-ag",
@@ -11379,7 +16952,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pneumo-ag",
@@ -11394,7 +16973,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-strep-a",
@@ -11409,7 +16994,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pert",
@@ -11424,7 +17015,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-diph",
@@ -11439,7 +17036,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tetanus",
@@ -11454,7 +17057,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cdiff-tox",
@@ -11476,7 +17085,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Toxin A/B and GDH Not Detected)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cdiff-tox-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Toxin A/B and GDH Not Detected)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ucult",
@@ -11491,7 +17117,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bcult",
@@ -11506,7 +17138,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-scult",
@@ -11521,7 +17159,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sput-cult",
@@ -11536,7 +17180,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-throat",
@@ -11551,7 +17201,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nasal",
@@ -11566,7 +17222,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ear",
@@ -11581,7 +17243,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-eye",
@@ -11596,7 +17264,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wound",
@@ -11611,7 +17285,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-absc",
@@ -11626,7 +17306,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hvs",
@@ -11641,7 +17327,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cerv",
@@ -11656,7 +17348,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uth",
@@ -11671,7 +17369,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csfcult",
@@ -11686,7 +17390,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-gram",
@@ -11701,7 +17411,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-ink",
@@ -11716,7 +17432,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-panel",
@@ -11731,7 +17453,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleural-c",
@@ -11746,7 +17474,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ascitic-c",
@@ -11761,7 +17495,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-c",
@@ -11776,7 +17516,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bal-c",
@@ -11791,7 +17537,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cath-tip",
@@ -11806,7 +17558,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tissue-c",
@@ -11821,7 +17579,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bone-c",
@@ -11836,7 +17600,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-anaer",
@@ -11851,7 +17621,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fungal-c",
@@ -11866,7 +17642,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-koh",
@@ -11881,7 +17663,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-calcof",
@@ -11896,7 +17684,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gram",
@@ -11911,7 +17705,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wetmount",
@@ -11926,7 +17726,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-zn-stain",
@@ -11941,7 +17747,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-auram",
@@ -11956,7 +17768,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-modafb",
@@ -11971,7 +17789,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lpcb",
@@ -11986,7 +17810,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-abx-disk",
@@ -12001,7 +17831,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mic",
@@ -12016,7 +17852,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-esbl",
@@ -12031,7 +17873,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-carbap",
@@ -12046,7 +17894,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mrsa",
@@ -12061,7 +17915,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vre",
@@ -12076,7 +17936,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cre-scr",
@@ -12091,7 +17957,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-maldi",
@@ -12106,7 +17978,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fungal-ast",
@@ -12121,7 +17999,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sput-pcr",
@@ -12136,7 +18020,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sepsis-pcr",
@@ -12151,7 +18041,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gi-panel",
@@ -12166,7 +18062,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-shiga",
@@ -12181,7 +18083,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vchol",
@@ -12196,7 +18104,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-campy",
@@ -12210,8 +18124,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Stool",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sscult",
@@ -12226,7 +18146,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-re",
@@ -12241,7 +18167,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-op",
@@ -12256,7 +18188,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-occ",
@@ -12271,7 +18209,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-red",
@@ -12286,7 +18230,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-ph",
@@ -12301,7 +18251,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-fat",
@@ -12316,7 +18272,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-fe",
@@ -12331,7 +18293,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-a1at",
@@ -12346,7 +18314,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-wbc",
@@ -12361,7 +18335,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-sug",
@@ -12376,7 +18356,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-chym",
@@ -12391,7 +18377,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-bile",
@@ -12406,7 +18398,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-fit",
@@ -12421,7 +18419,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-dna",
@@ -12436,7 +18440,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pinw",
@@ -12451,7 +18461,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-giard-mic",
@@ -12466,7 +18482,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ameba",
@@ -12481,7 +18503,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crypto-st",
@@ -12496,7 +18524,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyclo-st",
@@ -12511,7 +18545,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-strongy-l",
@@ -12526,7 +18566,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-schist-ov",
@@ -12541,7 +18587,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hydatid",
@@ -12556,7 +18608,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-scab",
@@ -12571,7 +18629,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-demodex",
@@ -12586,7 +18650,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lice",
@@ -12601,7 +18671,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cutleish",
@@ -12616,7 +18692,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-candida",
@@ -12631,7 +18713,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dermat",
@@ -12646,7 +18734,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-malas",
@@ -12661,7 +18755,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sporoth",
@@ -12676,7 +18776,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asperg",
@@ -12690,8 +18796,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "BAL / Serum",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crypto-cult",
@@ -12706,7 +18818,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-histo",
@@ -12720,8 +18838,14 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "Urine / Serum",
     "active": true,
     "normalRange": "Negative",
-    "refRangeText": null,
-    "unit": null
+    "refRangeText": "Negative",
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pneumocystis",
@@ -12736,7 +18860,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-re",
@@ -12751,7 +18881,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-dip",
@@ -12766,7 +18902,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-mic",
@@ -12781,7 +18923,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-sg",
@@ -12796,7 +18944,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-ph",
@@ -12811,7 +18965,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-ket",
@@ -12826,7 +18986,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-bil",
@@ -12841,7 +19007,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-nit",
@@ -12856,7 +19028,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-glu",
@@ -12871,7 +19049,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-prot",
@@ -12886,7 +19070,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-preg",
@@ -12901,7 +19091,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative: Non-pregnant | Positive: Pregnant",
     "refRangeText": "Negative: Non-pregnant | Positive: Pregnant",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-upcr",
@@ -12972,7 +19168,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-malb",
@@ -13010,7 +19212,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucreat24",
@@ -13025,7 +19233,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uurea24",
@@ -13040,7 +19254,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uua24",
@@ -13055,7 +19275,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uca24",
@@ -13070,7 +19296,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uox24",
@@ -13085,7 +19317,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucit24",
@@ -13100,7 +19338,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-umg24",
@@ -13115,7 +19359,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uphos24",
@@ -13130,7 +19380,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-una24",
@@ -13145,7 +19401,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uk24",
@@ -13160,7 +19422,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucl24",
@@ -13175,7 +19443,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucyst24",
@@ -13190,7 +19464,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucyst-q",
@@ -13205,7 +19485,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ustone",
@@ -13220,7 +19506,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-umyo",
@@ -13235,7 +19527,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uhb",
@@ -13250,7 +19548,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-upbg",
@@ -13265,7 +19569,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uala",
@@ -13280,7 +19590,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uporph",
@@ -13295,7 +19611,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ureduc",
@@ -13310,7 +19632,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ubence",
@@ -13325,7 +19653,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ueos",
@@ -13340,7 +19674,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ufat",
@@ -13355,7 +19695,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uchyle",
@@ -13370,7 +19716,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucast",
@@ -13385,7 +19737,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucryst",
@@ -13400,7 +19758,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-udysm",
@@ -13415,7 +19779,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucytol",
@@ -13430,22 +19800,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-uamino",
-    "code": "UAMINO",
-    "name": "Urine Amino Acids",
-    "arabicName": "الأحماض الأمينية في البول",
-    "category": "البول وسوائل الجسم",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Urine",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uorg",
@@ -13460,7 +19821,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-umps",
@@ -13475,7 +19842,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uoligo",
@@ -13490,7 +19863,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ugag",
@@ -13505,7 +19884,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uhomo",
@@ -13520,7 +19905,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-utubu",
@@ -13535,7 +19926,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ub2m",
@@ -13550,7 +19947,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-unag",
@@ -13565,22 +19968,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
-  },
-  {
-    "id": "t-uamyl",
-    "code": "UAMYL",
-    "name": "Urine Amylase",
-    "arabicName": "أميليز البول",
-    "category": "البول وسوائل الجسم",
-    "price": 15000,
-    "cost": 3750,
-    "costEstimate": 3750,
-    "sampleType": "Urine",
-    "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uph24",
@@ -13595,7 +19989,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uconc",
@@ -13610,7 +20010,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uketo17",
@@ -13625,7 +20031,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uhydrox",
@@ -13640,7 +20052,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-uiodine",
@@ -13655,7 +20073,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-udrug",
@@ -13670,7 +20094,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ucult-q",
@@ -13685,7 +20115,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-gen",
@@ -13700,7 +20136,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-cell",
@@ -13715,7 +20157,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-prot",
@@ -13730,7 +20178,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-glu",
@@ -13745,7 +20199,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-lact",
@@ -13760,7 +20220,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-cl",
@@ -13775,7 +20241,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-ada",
@@ -13790,7 +20262,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-xanth",
@@ -13805,7 +20283,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-cyto",
@@ -13820,7 +20304,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-fc",
@@ -13835,7 +20325,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-pcr",
@@ -13850,7 +20346,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-bcell",
@@ -13865,7 +20367,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-gen",
@@ -13880,7 +20388,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-cell",
@@ -13895,7 +20409,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-prot",
@@ -13910,7 +20430,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-glu",
@@ -13925,7 +20451,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-ph",
@@ -13940,7 +20472,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-ada",
@@ -13955,7 +20493,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-chol",
@@ -13970,7 +20514,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-cyto",
@@ -13985,7 +20535,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pleur-amy",
@@ -14000,7 +20556,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-gen",
@@ -14015,7 +20577,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-cell",
@@ -14030,7 +20598,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-alb",
@@ -14045,7 +20619,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-prot",
@@ -14060,7 +20640,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-amy",
@@ -14075,7 +20661,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-cyto",
@@ -14090,7 +20682,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-tg",
@@ -14105,7 +20703,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asc-bil",
@@ -14120,7 +20724,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-peric-gen",
@@ -14135,7 +20745,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-gen",
@@ -14150,7 +20766,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-cell",
@@ -14165,7 +20787,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-cryst",
@@ -14180,7 +20808,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-muc",
@@ -14195,7 +20829,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-synov-glu",
@@ -14210,7 +20850,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amnio-flu",
@@ -14225,7 +20871,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amnio-kary",
@@ -14240,7 +20892,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amnio-afp",
@@ -14255,7 +20913,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-amnio-pcr",
@@ -14270,7 +20934,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fern",
@@ -14285,7 +20955,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lavage-cyt",
@@ -14300,7 +20976,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sput-cyto",
@@ -14315,7 +20997,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sput-eos",
@@ -14330,7 +21018,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sput-gram",
@@ -14345,7 +21039,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-saliva",
@@ -14360,7 +21060,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sweat-cl",
@@ -14375,7 +21081,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-breath-h2",
@@ -14390,7 +21102,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-breath-c13",
@@ -14405,7 +21123,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-stool-ph2",
@@ -14420,7 +21144,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gastric",
@@ -14435,7 +21165,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-duod",
@@ -14450,7 +21186,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bile-anal",
@@ -14465,7 +21207,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-karyo-pb",
@@ -14480,7 +21228,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-karyo-hr",
@@ -14495,7 +21249,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-karyo-fs",
@@ -14510,7 +21270,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fish",
@@ -14525,7 +21291,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fish-an",
@@ -14540,7 +21312,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fish-micro",
@@ -14555,7 +21333,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cma",
@@ -14570,7 +21354,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-subtel",
@@ -14585,7 +21375,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mlpa",
@@ -14600,7 +21396,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sma",
@@ -14615,7 +21417,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dmd",
@@ -14630,7 +21438,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fraxa",
@@ -14645,7 +21459,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-htt",
@@ -14660,7 +21480,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-md1",
@@ -14675,7 +21501,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-frda",
@@ -14690,7 +21522,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sca",
@@ -14705,7 +21543,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cftr-full",
@@ -14720,7 +21564,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbb-seq",
@@ -14735,7 +21585,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hba-del",
@@ -14750,7 +21606,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hbs-geno",
@@ -14765,7 +21627,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gjb2",
@@ -14780,7 +21648,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hearing-p",
@@ -14795,7 +21669,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-brca1",
@@ -14810,7 +21690,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-brca-mlpa",
@@ -14825,7 +21711,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hboc",
@@ -14840,7 +21732,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lynch",
@@ -14855,7 +21753,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-msi",
@@ -14870,7 +21774,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-apc",
@@ -14885,7 +21795,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mutyh",
@@ -14900,7 +21816,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cancer-p",
@@ -14915,7 +21837,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-egfr-m",
@@ -14930,7 +21858,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kras",
@@ -14945,7 +21879,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-alk",
@@ -14960,7 +21900,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ros1",
@@ -14975,7 +21921,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pdl1",
@@ -14990,7 +21942,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ngs-onc",
@@ -15005,7 +21963,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ngs-hem",
@@ -15020,7 +21984,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-liquid",
@@ -15035,7 +22005,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wes",
@@ -15050,7 +22026,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wgs",
@@ -15065,7 +22047,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-exome-trio",
@@ -15080,7 +22068,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-mito",
@@ -15095,7 +22089,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-upd",
@@ -15110,7 +22110,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-meth-pw",
@@ -15125,7 +22131,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-str-pat",
@@ -15140,7 +22152,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-str-mat",
@@ -15155,7 +22173,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-str-sib",
@@ -15170,7 +22194,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-str-for",
@@ -15185,7 +22215,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pgx",
@@ -15200,7 +22236,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyp2d6",
@@ -15215,7 +22257,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyp2c19",
@@ -15230,7 +22278,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cyp2c9",
@@ -15245,7 +22299,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tpmt",
@@ -15260,7 +22320,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dpyd",
@@ -15275,7 +22341,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ugt1a1",
@@ -15290,7 +22362,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hlab5701",
@@ -15305,7 +22383,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hlab1502",
@@ -15320,7 +22404,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hlab5801",
@@ -15335,7 +22425,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fmf",
@@ -15350,7 +22446,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-autoinfl",
@@ -15365,7 +22467,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pid",
@@ -15380,7 +22488,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hemochrom",
@@ -15395,7 +22509,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-wilson",
@@ -15410,7 +22530,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-a1at-geno",
@@ -15425,7 +22551,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-a1at",
@@ -15440,7 +22572,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fh",
@@ -15455,7 +22593,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-longqt",
@@ -15470,7 +22614,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cardiomyo",
@@ -15485,7 +22635,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-marfan",
@@ -15500,7 +22656,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ehlers",
@@ -15515,7 +22677,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-epilepsy-p",
@@ -15530,7 +22698,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-autism-p",
@@ -15545,7 +22719,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-neurodeg",
@@ -15560,7 +22740,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-apoe",
@@ -15575,7 +22761,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-retina-p",
@@ -15590,7 +22782,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kidney-p",
@@ -15605,7 +22803,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pkd",
@@ -15620,7 +22824,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-alport",
@@ -15635,7 +22845,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cah",
@@ -15650,7 +22866,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dsd",
@@ -15665,7 +22887,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-turner",
@@ -15680,7 +22908,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kline",
@@ -15695,7 +22929,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-carrier",
@@ -15710,7 +22950,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-premarital",
@@ -15725,7 +22971,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-prenatal-pan",
@@ -15740,7 +22992,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pgt-a",
@@ -15755,7 +23013,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-poc-gen",
@@ -15770,7 +23034,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nipt",
@@ -15785,7 +23055,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ff-dna",
@@ -15800,7 +23076,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ff-rhd",
@@ -15815,7 +23097,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fts",
@@ -15830,7 +23118,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pappa",
@@ -15845,7 +23139,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fbhcg",
@@ -15860,7 +23160,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-quad",
@@ -15875,7 +23181,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-triple",
@@ -15890,7 +23202,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-inha",
@@ -15905,7 +23223,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-plgf",
@@ -15920,7 +23244,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ffn",
@@ -15935,7 +23265,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gbs",
@@ -15950,7 +23286,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ogtt-preg",
@@ -15965,7 +23307,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-tsh-preg",
@@ -15980,7 +23328,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-icp",
@@ -15995,7 +23349,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hellp",
@@ -16010,7 +23370,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pree-prot",
@@ -16025,7 +23391,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-beta-fol",
@@ -16040,7 +23412,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-anti-d",
@@ -16055,7 +23433,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-neonatal",
@@ -16070,7 +23454,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs",
@@ -16085,7 +23475,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-tsh",
@@ -16100,7 +23496,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-pku",
@@ -16115,7 +23517,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-gal",
@@ -16130,7 +23538,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-cah",
@@ -16145,7 +23559,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-msms",
@@ -16160,7 +23580,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-cf",
@@ -16175,7 +23601,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-biot",
@@ -16190,7 +23622,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-scid",
@@ -16205,7 +23643,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nbs-hb",
@@ -16220,7 +23664,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cord-gas",
@@ -16235,7 +23685,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cord-bg",
@@ -16250,7 +23706,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-aa-p",
@@ -16265,7 +23727,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-aa-u",
@@ -16280,7 +23748,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-acyl",
@@ -16295,7 +23769,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-oa-u",
@@ -16310,7 +23790,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-vlcfa",
@@ -16325,7 +23811,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-phyt",
@@ -16340,7 +23832,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-plasmalog",
@@ -16355,7 +23853,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lyso",
@@ -16370,7 +23874,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gba",
@@ -16385,7 +23895,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hexa",
@@ -16400,7 +23916,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gala",
@@ -16415,7 +23937,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gaa",
@@ -16430,7 +23958,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-asm",
@@ -16445,7 +23979,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-idua",
@@ -16460,7 +24000,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ids",
@@ -16475,7 +24021,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-chito",
@@ -16490,7 +24042,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-oxysterol",
@@ -16505,7 +24063,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-galt",
@@ -16520,7 +24084,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gal1p",
@@ -16535,7 +24105,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-biotinid",
@@ -16550,7 +24126,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cdg",
@@ -16565,7 +24147,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crna",
@@ -16580,7 +24168,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-purine",
@@ -16595,7 +24189,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sulfocys",
@@ -16610,7 +24210,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nh3",
@@ -16625,7 +24231,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lact-pyr",
@@ -16640,7 +24252,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ketones-b",
@@ -16655,7 +24273,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-porph-f",
@@ -16670,7 +24294,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-porph-rbc",
@@ -16685,7 +24315,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-porph-p",
@@ -16700,7 +24336,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-homocyst",
@@ -16715,7 +24357,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pipecol",
@@ -16730,7 +24378,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-aa",
@@ -16745,7 +24399,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-gly",
@@ -16760,7 +24420,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-csf-5mthf",
@@ -16775,7 +24441,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-histo-path",
@@ -16790,7 +24462,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-frozen",
@@ -16805,7 +24483,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gross",
@@ -16820,7 +24504,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc",
@@ -16835,7 +24525,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc-breast",
@@ -16850,7 +24546,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc-lymph",
@@ -16865,7 +24567,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc-gist",
@@ -16880,7 +24588,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc-mmr",
@@ -16895,7 +24609,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ihc-prost",
@@ -16910,7 +24630,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-if-kidney",
@@ -16925,7 +24651,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-if-skin",
@@ -16940,7 +24672,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-em",
@@ -16955,7 +24693,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-special-stn",
@@ -16970,7 +24714,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-congo",
@@ -16985,7 +24735,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-zn-t",
@@ -17000,7 +24756,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gms",
@@ -17015,7 +24777,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fna",
@@ -17030,7 +24798,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fna-thy",
@@ -17045,7 +24819,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fna-breast",
@@ -17060,7 +24840,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fna-ln",
@@ -17075,7 +24861,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pap",
@@ -17090,7 +24882,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lbc",
@@ -17105,7 +24903,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-pap-hpv",
@@ -17120,7 +24924,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-endomet",
@@ -17135,7 +24945,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cerv-bx",
@@ -17150,7 +24966,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-dnc",
@@ -17165,7 +24987,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-placenta",
@@ -17180,7 +25008,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-poc-path",
@@ -17195,7 +25029,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-bm-path",
@@ -17210,7 +25050,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-retic-st",
@@ -17225,7 +25071,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-prost-bx",
@@ -17240,7 +25092,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-skin-bx",
@@ -17255,7 +25113,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-kid-bx",
@@ -17270,7 +25134,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-liver-bx",
@@ -17285,7 +25155,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gi-bx",
@@ -17300,7 +25176,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lung-bx",
@@ -17315,7 +25197,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-musc-bx",
@@ -17330,7 +25218,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nerve-bx",
@@ -17345,7 +25239,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-brain-bx",
@@ -17360,7 +25260,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-temp-bx",
@@ -17375,7 +25281,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-breast-bx",
@@ -17390,7 +25302,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-thy-path",
@@ -17405,7 +25323,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ln-path",
@@ -17420,7 +25344,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-sent-ln",
@@ -17435,7 +25365,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-margin",
@@ -17450,7 +25386,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-autopsy",
@@ -17465,7 +25407,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-toxicol-pm",
@@ -17480,7 +25428,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-clearance",
@@ -17495,7 +25449,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-inulin",
@@ -17510,7 +25470,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-psp",
@@ -17525,7 +25491,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fluid-depr",
@@ -17540,7 +25512,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-nh4cl",
@@ -17555,7 +25533,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-saltload",
@@ -17570,7 +25554,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-captopril",
@@ -17585,7 +25575,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gluc-stim",
@@ -17600,7 +25596,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-itt",
@@ -17615,7 +25617,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-crh",
@@ -17630,7 +25638,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-trh",
@@ -17645,7 +25659,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gnrh",
@@ -17660,7 +25680,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-hcg-stim",
@@ -17675,7 +25701,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-clomid",
@@ -17690,7 +25722,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-ca-inf",
@@ -17705,7 +25743,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fasting-72",
@@ -17720,7 +25764,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-d-xylose",
@@ -17735,7 +25785,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-lact-tol",
@@ -17750,7 +25806,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-schilling",
@@ -17765,7 +25827,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-panc-func",
@@ -17780,7 +25848,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-fecal-fat72",
@@ -17795,7 +25869,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-serotonin",
@@ -17819,7 +25899,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50 - 220",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-serotonin-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 220,
+        "text": "50 - 220",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hist-plasma",
@@ -17834,7 +25929,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-urine-hist",
@@ -17849,7 +25950,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-cystatin-u",
@@ -17864,7 +25971,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-gastrin-stim",
@@ -17879,7 +25992,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-latex-preg",
@@ -17892,8 +26011,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum / Urine",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": "—",
+    "normalRange": "Negative: Non-pregnant | Positive: Pregnant",
+    "refRangeText": "Negative: Non-pregnant | Positive: Pregnant",
     "unit": null
   },
   {
@@ -17909,7 +26028,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-b",
@@ -17924,7 +26049,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-c",
@@ -17939,7 +26070,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-ex",
@@ -17954,7 +26091,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-w",
@@ -17969,7 +26112,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-m",
@@ -17984,7 +26133,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-c2",
@@ -17999,7 +26154,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-d",
@@ -18014,7 +26175,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-t",
@@ -18029,7 +26196,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-l",
@@ -18044,7 +26217,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-k",
@@ -18059,7 +26238,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-e",
@@ -18074,7 +26259,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-lp",
@@ -18089,7 +26280,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-pan",
@@ -18104,7 +26301,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-an",
@@ -18119,7 +26322,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-ar",
@@ -18134,7 +26343,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hp",
@@ -18149,7 +26364,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-sti",
@@ -18164,7 +26385,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-fert-f",
@@ -18179,7 +26406,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-fert-m",
@@ -18194,7 +26427,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-pcos",
@@ -18209,7 +26448,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-meno",
@@ -18224,7 +26469,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-bone",
@@ -18239,7 +26490,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-torch",
@@ -18254,7 +26511,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-abort",
@@ -18269,7 +26532,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-th",
@@ -18284,7 +26553,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-ai",
@@ -18299,7 +26574,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-fev",
@@ -18314,7 +26595,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-anc",
@@ -18329,7 +26616,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-sport",
@@ -18344,7 +26637,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-food",
@@ -18359,7 +26658,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-alle",
@@ -18374,7 +26679,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-skin",
@@ -18389,7 +26700,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hair",
@@ -18404,7 +26721,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-acne",
@@ -18419,7 +26742,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-fatigue",
@@ -18434,7 +26763,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-onco-m",
@@ -18449,7 +26784,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-onco-f",
@@ -18464,7 +26805,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-onco-g",
@@ -18479,7 +26826,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Not detected",
     "refRangeText": "Not detected",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hepat",
@@ -18494,7 +26847,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-renal",
@@ -18509,7 +26868,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-gout",
@@ -18524,7 +26889,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-ped",
@@ -18539,7 +26910,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-preop",
@@ -18554,7 +26931,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-icu",
@@ -18569,7 +26952,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-sepsis",
@@ -18584,7 +26973,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-card-e",
@@ -18599,7 +26994,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-dvt",
@@ -18614,7 +27015,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-anemia-p",
@@ -18629,7 +27036,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hemo",
@@ -18644,7 +27057,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hiv-s",
@@ -18659,7 +27078,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-pre-d",
@@ -18674,7 +27099,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "Negative",
     "refRangeText": "Negative",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-malab",
@@ -18689,7 +27120,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-ibd",
@@ -18704,7 +27141,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-dement",
@@ -18719,7 +27162,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-psy",
@@ -18734,7 +27183,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-neuro",
@@ -18749,7 +27204,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-myop",
@@ -18764,7 +27225,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-adrenal",
@@ -18779,7 +27246,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-pit",
@@ -18794,7 +27267,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-hypert",
@@ -18809,7 +27288,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-checkup-elder",
@@ -18824,7 +27309,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "normalRange": "—",
     "refRangeText": "—",
-    "unit": null
+    "unit": null,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null
   },
   {
     "id": "t-17-ohp",
@@ -18843,12 +27334,79 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "0.2 - 2.0",
-    "normalRange": "0.2 - 2.0",
+    "refRangeText": "Men: < 2.2 | Follicular phase: < 0.8 | Luteal phase: < 2.85 | Postmenopausal: < 0.51 | Children: < 1.0",
+    "normalRange": "Men: < 2.2 | Follicular phase: < 0.8 | Luteal phase: < 2.85 | Postmenopausal: < 0.51 | Children: < 1.0",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "1667-5"
+    "loincCode": "1667-5",
+    "referenceRanges": [
+      {
+        "id": "rr-t-17-ohp-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 2.2,
+        "text": "< 2.2",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-17-ohp-2",
+        "label": "Follicular phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.8,
+        "text": "< 0.8",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-17-ohp-3",
+        "label": "Luteal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 2.85,
+        "text": "< 2.85",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-17-ohp-4",
+        "label": "Postmenopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.51,
+        "text": "< 0.51",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-17-ohp-5",
+        "label": "Children",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1,
+        "text": "< 1.0",
+        "unit": "ng/mL",
+        "sortOrder": 4
+      }
+    ]
   },
   {
     "id": "t-u-phos-24h",
@@ -18994,7 +27552,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "8099-4"
   },
   {
-    "id": "t-at3-2",
+    "id": "t-at3",
     "code": "AT-III",
     "name": "Antithrombin III Activity (AT-III)",
     "arabicName": "مضاد الثرومبين الثالث (AT-III)",
@@ -19065,7 +27623,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "5070-2"
   },
   {
-    "id": "t-cpep-2",
+    "id": "t-cpep",
     "code": "CPEPTIDE",
     "name": "C-Peptide Fasting",
     "arabicName": "فحص سي ببتيد لكفاءة البنكرياس",
@@ -19088,7 +27646,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true
   },
   {
-    "id": "t-ca153-2",
+    "id": "t-ca153",
     "code": "CA15-3",
     "name": "Cancer Antigen 15-3 (CA 15-3)",
     "arabicName": "دلالات أورام الثدي (CA 15-3)",
@@ -19105,13 +27663,13 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalLow": null,
     "criticalHigh": null,
     "refRangeText": "< 30.0",
-    "normalRange": "< 30.0 U/mL",
+    "normalRange": "< 30.0",
     "unit": "U/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true
   },
   {
-    "id": "t-ca199-2",
+    "id": "t-ca199",
     "code": "CA19-9",
     "name": "Cancer Antigen 19-9 (CA 19-9)",
     "arabicName": "دلالات أورام البنكرياس والمرارة (CA 19-9)",
@@ -19128,7 +27686,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalLow": null,
     "criticalHigh": null,
     "refRangeText": "< 37.0",
-    "normalRange": "< 37.0 U/mL",
+    "normalRange": "< 37.0",
     "unit": "U/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true
@@ -19222,12 +27780,92 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 430,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "80 - 450",
-    "normalRange": "80 - 450",
+    "refRangeText": "Males (18 - 30 years): 105 - 728 | Males (31 - 50 years): 70 - 495 | Males (> 50 years): 35 - 340 | Females (18 - 30 years): 83 - 377 | Females (31 - 50 years): 45 - 270 | Females (> 50 years): 15 - 180",
+    "normalRange": "Males (18 - 30 years): 105 - 728 | Males (31 - 50 years): 70 - 495 | Males (> 50 years): 35 - 340 | Females (18 - 30 years): 83 - 377 | Females (31 - 50 years): 45 - 270 | Females (> 50 years): 15 - 180",
     "unit": "ug/dL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "2198-0"
+    "loincCode": "2198-0",
+    "referenceRanges": [
+      {
+        "id": "rr-t-dhea-s-1",
+        "label": "Males (18 - 30 years)",
+        "sex": "M",
+        "ageMin": 18,
+        "ageMax": 30,
+        "ageUnit": "years",
+        "low": 105,
+        "high": 728,
+        "text": "105 - 728",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-dhea-s-2",
+        "label": "Males (31 - 50 years)",
+        "sex": "M",
+        "ageMin": 31,
+        "ageMax": 50,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 495,
+        "text": "70 - 495",
+        "unit": "µg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-dhea-s-3",
+        "label": "Males (> 50 years)",
+        "sex": "M",
+        "ageMin": 51,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 35,
+        "high": 340,
+        "text": "35 - 340",
+        "unit": "µg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-dhea-s-4",
+        "label": "Females (18 - 30 years)",
+        "sex": "F",
+        "ageMin": 18,
+        "ageMax": 30,
+        "ageUnit": "years",
+        "low": 83,
+        "high": 377,
+        "text": "83 - 377",
+        "unit": "µg/dL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-dhea-s-5",
+        "label": "Females (31 - 50 years)",
+        "sex": "F",
+        "ageMin": 31,
+        "ageMax": 50,
+        "ageUnit": "years",
+        "low": 45,
+        "high": 270,
+        "text": "45 - 270",
+        "unit": "µg/dL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-dhea-s-6",
+        "label": "Females (> 50 years)",
+        "sex": "F",
+        "ageMin": 51,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 180,
+        "text": "15 - 180",
+        "unit": "µg/dL",
+        "sortOrder": 5
+      }
+    ]
   },
   {
     "id": "t-dengue",
@@ -19270,11 +27908,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "0.0 - 0.3",
-    "normalRange": "0.0 - 0.3",
+    "refRangeText": "Newborns (0 - 14 days): <= 0.60 | Children & Adults: 0 - 0.3",
+    "normalRange": "Newborns (0 - 14 days): <= 0.60 | Children & Adults: 0 - 0.3",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-dirbil-1",
+        "label": "Newborns (0 - 14 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "days",
+        "low": null,
+        "high": 0.6,
+        "text": "<= 0.60",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-dirbil-2",
+        "label": "Children & Adults",
+        "sex": "any",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "days",
+        "low": 0,
+        "high": 0.3,
+        "text": "0 - 0.3",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-doa",
@@ -19341,11 +28007,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 45,
     "criticalHigh": 400,
-    "refRangeText": "70 - 100 (Normal)",
-    "normalRange": "70 - 100 (Normal)",
+    "refRangeText": "Normal Fasting: 70 - 99 | Pre-diabetes (Impaired Fasting Glucose): 100 - 125 | Diabetes threshold: >= 126 | Pregnant (Gestational Diabetes threshold): < 92",
+    "normalRange": "Normal Fasting: 70 - 99 | Pre-diabetes (Impaired Fasting Glucose): 100 - 125 | Diabetes threshold: >= 126 | Pregnant (Gestational Diabetes threshold): < 92",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-fbs-1",
+        "label": "Normal Fasting",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 99,
+        "text": "70 - 99",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-fbs-2",
+        "label": "Pre-diabetes (Impaired Fasting Glucose)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 100,
+        "high": 125,
+        "text": "100 - 125",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-fbs-3",
+        "label": "Diabetes threshold",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 126,
+        "high": 999,
+        "text": ">= 126",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-fbs-4",
+        "label": "Pregnant (Gestational Diabetes threshold)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 92,
+        "text": "< 92",
+        "unit": "mg/dL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-insulin",
@@ -19410,12 +28130,40 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 4.1,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "8.8 - 27.0 (Male) / 0.2 - 4.1 (Female)",
-    "normalRange": "8.8 - 27.0 (Male) / 0.2 - 4.1 (Female)",
+    "refRangeText": "Men: 8.8 - 27 | Women: 0.2 - 4.1",
+    "normalRange": "Men: 8.8 - 27 | Women: 0.2 - 4.1",
     "unit": "pg/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "2991-8"
+    "loincCode": "2991-8",
+    "referenceRanges": [
+      {
+        "id": "rr-t-free-testo-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 8.8,
+        "high": 27,
+        "text": "8.8 - 27",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-free-testo-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.2,
+        "high": 4.1,
+        "text": "0.2 - 4.1",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-gse",
@@ -19528,40 +28276,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalLow": null,
     "criticalHigh": null,
     "refRangeText": "Negative: < 0.9 | Equivocal: 0.9 - 1.1 | Positive: > 1.1",
-    "normalRange": "Negative: < 0.9",
+    "normalRange": "Negative: < 0.9 | Equivocal: 0.9 - 1.1 | Positive: > 1.1",
     "unit": "Index",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
     "loincCode": "5199-5",
     "referenceRanges": [
       {
-        "id": "hp-igg-1",
-        "sex": "any",
+        "id": "rr-t-hp-igg-1",
         "label": "Negative",
-        "max": 0.89,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": null,
         "high": 0.89,
-        "text": "< 0.9"
+        "text": "< 0.9",
+        "unit": "Index",
+        "sortOrder": 0
       },
       {
-        "id": "hp-igg-2",
-        "sex": "any",
+        "id": "rr-t-hp-igg-2",
         "label": "Equivocal",
-        "min": 0.9,
-        "max": 1.1,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 0.9,
         "high": 1.1,
-        "text": "0.9 - 1.1"
+        "text": "0.9 - 1.1",
+        "unit": "Index",
+        "sortOrder": 1
       },
       {
-        "id": "hp-igg-3",
-        "sex": "any",
+        "id": "rr-t-hp-igg-3",
         "label": "Positive",
-        "min": 1.11,
-        "max": 200,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 1.11,
         "high": 200,
-        "text": "> 1.1"
+        "text": "> 1.1",
+        "unit": "Index",
+        "sortOrder": 2
       }
     ]
   },
@@ -19583,40 +28341,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalLow": null,
     "criticalHigh": null,
     "refRangeText": "Negative: < 0.9 | Equivocal: 0.9 - 1.1 | Positive: > 1.1",
-    "normalRange": "Negative: < 0.9",
+    "normalRange": "Negative: < 0.9 | Equivocal: 0.9 - 1.1 | Positive: > 1.1",
     "unit": "Index",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
     "loincCode": "5200-1",
     "referenceRanges": [
       {
-        "id": "hp-igm-1",
-        "sex": "any",
+        "id": "rr-t-hp-igm-1",
         "label": "Negative",
-        "max": 0.89,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": null,
         "high": 0.89,
-        "text": "< 0.9"
+        "text": "< 0.9",
+        "unit": "Index",
+        "sortOrder": 0
       },
       {
-        "id": "hp-igm-2",
-        "sex": "any",
+        "id": "rr-t-hp-igm-2",
         "label": "Equivocal",
-        "min": 0.9,
-        "max": 1.1,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 0.9,
         "high": 1.1,
-        "text": "0.9 - 1.1"
+        "text": "0.9 - 1.1",
+        "unit": "Index",
+        "sortOrder": 1
       },
       {
-        "id": "hp-igm-3",
-        "sex": "any",
+        "id": "rr-t-hp-igm-3",
         "label": "Positive",
-        "min": 1.11,
-        "max": 200,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 1.11,
         "high": 200,
-        "text": "> 1.1"
+        "text": "> 1.1",
+        "unit": "Index",
+        "sortOrder": 2
       }
     ]
   },
@@ -19638,7 +28406,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalLow": null,
     "criticalHigh": null,
     "refRangeText": "Negative (< 4.0 DOB)",
-    "normalRange": "Negative",
+    "normalRange": "Negative (< 4.0 DOB)",
     "unit": "DOB",
     "sampleType": "هواء الزفير (Breath)",
     "active": true,
@@ -19716,7 +28484,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "26928-2"
   },
   {
-    "id": "t-hscrp-2",
+    "id": "t-hscrp",
     "code": "HS-CRP",
     "name": "High-Sensitivity C-Reactive Protein (hs-CRP)",
     "arabicName": "بروتين سي التفاعلي عالي الحساسية (hs-CRP)",
@@ -19772,7 +28540,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     ]
   },
   {
-    "id": "t-igf1-2",
+    "id": "t-igf1",
     "code": "IGF-1",
     "name": "Insulin-like Growth Factor 1 (IGF-1 / Somatomedin C)",
     "arabicName": "عامل النمو شبيه الأنسولين (IGF-1)",
@@ -19788,12 +28556,66 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "115 - 307",
-    "normalRange": "115 - 307",
+    "refRangeText": "Children (1 - 8 years): 50 - 280 | Adolescents (9 - 18 years): 180 - 585 | Adults (19 - 40 years): 115 - 307 | Adults (> 40 years): 75 - 220",
+    "normalRange": "Children (1 - 8 years): 50 - 280 | Adolescents (9 - 18 years): 180 - 585 | Adults (19 - 40 years): 115 - 307 | Adults (> 40 years): 75 - 220",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "2483-6"
+    "loincCode": "2483-6",
+    "referenceRanges": [
+      {
+        "id": "rr-igf-1-1",
+        "label": "Children (1 - 8 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 8,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 280,
+        "text": "50 - 280",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-igf-1-2",
+        "label": "Adolescents (9 - 18 years)",
+        "sex": "any",
+        "ageMin": 9,
+        "ageMax": 18,
+        "ageUnit": "years",
+        "low": 180,
+        "high": 585,
+        "text": "180 - 585",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-igf-1-3",
+        "label": "Adults (19 - 40 years)",
+        "sex": "any",
+        "ageMin": 19,
+        "ageMax": 40,
+        "ageUnit": "years",
+        "low": 115,
+        "high": 307,
+        "text": "115 - 307",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-igf-1-4",
+        "label": "Adults (> 40 years)",
+        "sex": "any",
+        "ageMin": 41,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 75,
+        "high": 220,
+        "text": "75 - 220",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-nt-probnp",
@@ -19812,12 +28634,40 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 900,
-    "refRangeText": "< 125 (Age < 75) / < 450 (Age >= 75)",
-    "normalRange": "< 125 (Age < 75) / < 450 (Age >= 75)",
+    "refRangeText": "Age < 75 years: < 125 | Age >= 75 years: < 450",
+    "normalRange": "Age < 75 years: < 125 | Age >= 75 years: < 450",
     "unit": "pg/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "33762-6"
+    "loincCode": "33762-6",
+    "referenceRanges": [
+      {
+        "id": "rr-t-nt-probnp-1",
+        "label": "Age < 75 years",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 74,
+        "ageUnit": "years",
+        "low": null,
+        "high": 125,
+        "text": "< 125",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-nt-probnp-2",
+        "label": "Age >= 75 years",
+        "sex": "any",
+        "ageMin": 75,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 450,
+        "text": "< 450",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ptt",
@@ -19859,12 +28709,118 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 25,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "0.1 - 1.0 (Follicular) / 2.0 - 25.0 (Luteal)",
-    "normalRange": "0.1 - 1.0 (Follicular) / 2.0 - 25.0 (Luteal)",
+    "refRangeText": "Men: < 0.5 | Follicular phase: 0.1 - 0.89 | Ovulatory phase: 0.5 - 12 | Luteal phase: 1.8 - 24 | Postmenopausal: < 0.20 | 1st Trimester: 11 - 44 | 2nd Trimester: 25 - 83 | 3rd Trimester: 58 - 214",
+    "normalRange": "Men: < 0.5 | Follicular phase: 0.1 - 0.89 | Ovulatory phase: 0.5 - 12 | Luteal phase: 1.8 - 24 | Postmenopausal: < 0.20 | 1st Trimester: 11 - 44 | 2nd Trimester: 25 - 83 | 3rd Trimester: 58 - 214",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "2839-9"
+    "loincCode": "2839-9",
+    "referenceRanges": [
+      {
+        "id": "rr-t-prg-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.5,
+        "text": "< 0.5",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-prg-2",
+        "label": "Follicular phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.1,
+        "high": 0.89,
+        "text": "0.1 - 0.89",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-prg-3",
+        "label": "Ovulatory phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.5,
+        "high": 12,
+        "text": "0.5 - 12",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-prg-4",
+        "label": "Luteal phase",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.8,
+        "high": 24,
+        "text": "1.8 - 24",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      },
+      {
+        "id": "rr-t-prg-5",
+        "label": "Postmenopausal",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.2,
+        "text": "< 0.20",
+        "unit": "ng/mL",
+        "sortOrder": 4
+      },
+      {
+        "id": "rr-t-prg-6",
+        "label": "1st Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 11,
+        "high": 44,
+        "text": "11 - 44",
+        "unit": "ng/mL",
+        "sortOrder": 5
+      },
+      {
+        "id": "rr-t-prg-7",
+        "label": "2nd Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 25,
+        "high": 83,
+        "text": "25 - 83",
+        "unit": "ng/mL",
+        "sortOrder": 6
+      },
+      {
+        "id": "rr-t-prg-8",
+        "label": "3rd Trimester",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 58,
+        "high": 214,
+        "text": "58 - 214",
+        "unit": "ng/mL",
+        "sortOrder": 7
+      }
+    ]
   },
   {
     "id": "t-prot-c",
@@ -19915,7 +28871,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "27821-8"
   },
   {
-    "id": "t-pt-2",
+    "id": "t-pt",
     "code": "PT-INR",
     "name": "Prothrombin Time (PT / INR)",
     "arabicName": "زمن البروثرومبين ومعدل التخثر الدولي",
@@ -19935,7 +28891,48 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalRange": "0.9 - 1.2",
     "unit": "Ratio",
     "sampleType": "بلازما (Sodium Citrate)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-pt-inr-1",
+        "label": "Normal (Non-anticoagulated)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.9,
+        "high": 1.2,
+        "text": "0.9 - 1.2",
+        "unit": "Ratio",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-pt-inr-2",
+        "label": "Therapeutic (DVT / PE / AFib Target)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 3,
+        "text": "2 - 3",
+        "unit": "Ratio",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-pt-inr-3",
+        "label": "Therapeutic (Mechanical Heart Valve)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2.5,
+        "high": 3.5,
+        "text": "2.5 - 3.5",
+        "unit": "Ratio",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-rbs",
@@ -19954,11 +28951,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 45,
     "criticalHigh": 450,
-    "refRangeText": "70 - 140",
-    "normalRange": "70 - 140",
+    "refRangeText": "Normal (Non-diabetic): 70 - 139 | Impaired / Suspicious: 140 - 199 | Diabetes threshold (with symptoms): >= 200",
+    "normalRange": "Normal (Non-diabetic): 70 - 139 | Impaired / Suspicious: 140 - 199 | Diabetes threshold (with symptoms): >= 200",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-rbs-1",
+        "label": "Normal (Non-diabetic)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 139,
+        "text": "70 - 139",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-rbs-2",
+        "label": "Impaired / Suspicious",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 140,
+        "high": 199,
+        "text": "140 - 199",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-rbs-3",
+        "label": "Diabetes threshold (with symptoms)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 999,
+        "text": ">= 200",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-rose",
@@ -20000,12 +29038,40 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "> 10.0 (Immune) / < 10.0 (Non-immune)",
-    "normalRange": "> 10.0 (Immune) / < 10.0 (Non-immune)",
+    "refRangeText": "Non-immune (Susceptible): < 10.0 | Immune (Vaccinated / Protected): >= 10.0",
+    "normalRange": "Non-immune (Susceptible): < 10.0 | Immune (Vaccinated / Protected): >= 10.0",
     "unit": "IU/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "25528-1"
+    "loincCode": "25528-1",
+    "referenceRanges": [
+      {
+        "id": "rr-t-rub-g-1",
+        "label": "Non-immune (Susceptible)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0",
+        "unit": "IU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-rub-g-2",
+        "label": "Immune (Vaccinated / Protected)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 999,
+        "text": ">= 10.0",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-rub-m",
@@ -20048,11 +29114,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 32,
     "criticalLow": null,
     "criticalHigh": 250,
-    "refRangeText": "5 - 40",
-    "normalRange": "5 - 40",
+    "refRangeText": "Men: 10 - 48 | Women: 8 - 35",
+    "normalRange": "Men: 10 - 48 | Women: 8 - 35",
     "unit": "U/L",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-got-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 48,
+        "text": "10 - 48",
+        "unit": "U/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-got-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 8,
+        "high": 35,
+        "text": "8 - 35",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-gpt",
@@ -20071,11 +29165,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 34,
     "criticalLow": null,
     "criticalHigh": 250,
-    "refRangeText": "5 - 45",
-    "normalRange": "5 - 45",
+    "refRangeText": "Men: 10 - 55 | Women: 7 - 35",
+    "normalRange": "Men: 10 - 55 | Women: 7 - 35",
     "unit": "U/L",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-gpt-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 55,
+        "text": "10 - 55",
+        "unit": "U/L",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-gpt-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 7,
+        "high": 35,
+        "text": "7 - 35",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-sfa",
@@ -20117,12 +29239,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 150,
     "criticalLow": 5,
     "criticalHigh": null,
-    "refRangeText": "M: 30 - 400 / F: 15 - 150 (Adult)",
-    "normalRange": "M: 30 - 400 / F: 15 - 150 (Adult)",
+    "refRangeText": "Men (Adults): 30 - 300 | Women (Adults): 15 - 150 | Newborns: 25 - 200",
+    "normalRange": "Men (Adults): 30 - 300 | Women (Adults): 15 - 150 | Newborns: 25 - 200",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "referenceSource": "WHO Guideline on use of ferritin for iron deficiency (2020); Roche Elecsys Ferritin method ranges (M 30-400/F 15-150); Mayo Clinic Laboratories"
+    "referenceSource": "WHO Guideline on use of ferritin for iron deficiency (2020); Roche Elecsys Ferritin method ranges (M 30-400/F 15-150); Mayo Clinic Laboratories",
+    "referenceRanges": [
+      {
+        "id": "rr-t-fer-1",
+        "label": "Men (Adults)",
+        "sex": "M",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 300,
+        "text": "30 - 300",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-fer-2",
+        "label": "Women (Adults)",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 150,
+        "text": "15 - 150",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-fer-3",
+        "label": "Newborns",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 60,
+        "ageUnit": "days",
+        "low": 25,
+        "high": 200,
+        "text": "25 - 200",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-folate",
@@ -20141,12 +29304,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 2,
     "criticalHigh": null,
-    "refRangeText": "3.0 - 20.0",
-    "normalRange": "3.0 - 20.0",
+    "refRangeText": "Deficiency: < 3.0 | Borderline: 3 - 4 | Normal: 4 - 20",
+    "normalRange": "Deficiency: < 3.0 | Borderline: 3 - 4 | Normal: 4 - 20",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "2284-8"
+    "loincCode": "2284-8",
+    "referenceRanges": [
+      {
+        "id": "rr-t-folate-1",
+        "label": "Deficiency",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 3,
+        "text": "< 3.0",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-folate-2",
+        "label": "Borderline",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 4,
+        "text": "3 - 4",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-folate-3",
+        "label": "Normal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4,
+        "high": 20,
+        "text": "4 - 20",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-iron",
@@ -20165,11 +29369,52 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 170,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "50 - 170",
-    "normalRange": "50 - 170",
+    "refRangeText": "Men: 65 - 175 | Women: 50 - 170 | Children: 50 - 120",
+    "normalRange": "Men: 65 - 175 | Women: 50 - 170 | Children: 50 - 120",
     "unit": "ug/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-iron-1",
+        "label": "Men",
+        "sex": "M",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 65,
+        "high": 175,
+        "text": "65 - 175",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-iron-2",
+        "label": "Women",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 170,
+        "text": "50 - 170",
+        "unit": "µg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-iron-3",
+        "label": "Children",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 120,
+        "text": "50 - 120",
+        "unit": "µg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-osm",
@@ -20212,12 +29457,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": 6,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "M: 3.5 - 7.2 / F: 2.6 - 6.0 (Adult)",
-    "normalRange": "M: 3.5 - 7.2 / F: 2.6 - 6.0 (Adult)",
+    "refRangeText": "Children (1 - 12 years): 2.1 - 5.4 | Men (>= 13 years): 3.7 - 8 | Women (>= 13 years): 2.7 - 6.1",
+    "normalRange": "Children (1 - 12 years): 2.1 - 5.4 | Men (>= 13 years): 3.7 - 8 | Women (>= 13 years): 2.7 - 6.1",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "referenceSource": "Mayo Clinic Laboratories Uric Acid Serum (M 3.4-7.0/F 2.4-6.0); ACR Gout Guideline 2020 (treat-to-target <6.0 mg/dL)"
+    "referenceSource": "Mayo Clinic Laboratories Uric Acid Serum (M 3.4-7.0/F 2.4-6.0); ACR Gout Guideline 2020 (treat-to-target <6.0 mg/dL)",
+    "referenceRanges": [
+      {
+        "id": "rr-t-uric-1",
+        "label": "Children (1 - 12 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 2.1,
+        "high": 5.4,
+        "text": "2.1 - 5.4",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-uric-2",
+        "label": "Men (>= 13 years)",
+        "sex": "M",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3.7,
+        "high": 8,
+        "text": "3.7 - 8",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-uric-3",
+        "label": "Women (>= 13 years)",
+        "sex": "F",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2.7,
+        "high": 6.1,
+        "text": "2.7 - 6.1",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-tsb",
@@ -20236,14 +29522,55 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": 15,
-    "refRangeText": "0.2 - 1.2",
-    "normalRange": "0.2 - 1.2",
+    "refRangeText": "Newborns (0 - 14 days): < 2.0 (Cord blood) | Children (15d - 17y): 0 - 1 | Adults (>= 18 years): 0.2 - 1.2",
+    "normalRange": "Newborns (0 - 14 days): < 2.0 (Cord blood) | Children (15d - 17y): 0 - 1 | Adults (>= 18 years): 0.2 - 1.2",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tsb-1",
+        "label": "Newborns (0 - 14 days)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 14,
+        "ageUnit": "days",
+        "low": null,
+        "high": 2,
+        "text": "< 2.0 (Cord blood)",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-tsb-2",
+        "label": "Children (15d - 17y)",
+        "sex": "any",
+        "ageMin": 15,
+        "ageMax": 6500,
+        "ageUnit": "days",
+        "low": 0,
+        "high": 1,
+        "text": "0 - 1",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-tsb-3",
+        "label": "Adults (>= 18 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.2,
+        "high": 1.2,
+        "text": "0.2 - 1.2",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
-    "id": "t-psa-2",
+    "id": "t-psa",
     "code": "PSA-TOT",
     "name": "Total PSA (Prostate Specific Antigen)",
     "arabicName": "دلالات البروستات الكلية (PSA)",
@@ -20253,17 +29580,71 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 5000,
     "refRangeLow": 0,
     "refRangeHigh": 4,
+    "criticalLow": null,
+    "criticalHigh": 10,
+    "refRangeText": "Men (40 - 49 years): <= 2.5 | Men (50 - 59 years): <= 3.5 | Men (60 - 69 years): <= 4.5 | Men (70 - 79 years): <= 6.5",
+    "normalRange": "Men (40 - 49 years): <= 2.5 | Men (50 - 59 years): <= 3.5 | Men (60 - 69 years): <= 4.5 | Men (70 - 79 years): <= 6.5",
+    "unit": "ng/mL",
+    "sampleType": "مصل الدم (Serum)",
+    "active": true,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
     "normalFemaleHigh": null,
-    "criticalLow": null,
-    "criticalHigh": 10,
-    "refRangeText": "< 4.0",
-    "normalRange": "< 4.0",
-    "unit": "ng/mL",
-    "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "referenceRanges": [
+      {
+        "id": "rr-t-psa-1",
+        "label": "Men (40 - 49 years)",
+        "sex": "M",
+        "ageMin": 40,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": null,
+        "high": 2.5,
+        "text": "<= 2.5",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-psa-2",
+        "label": "Men (50 - 59 years)",
+        "sex": "M",
+        "ageMin": 50,
+        "ageMax": 59,
+        "ageUnit": "years",
+        "low": null,
+        "high": 3.5,
+        "text": "<= 3.5",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-psa-3",
+        "label": "Men (60 - 69 years)",
+        "sex": "M",
+        "ageMin": 60,
+        "ageMax": 69,
+        "ageUnit": "years",
+        "low": null,
+        "high": 4.5,
+        "text": "<= 4.5",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-psa-4",
+        "label": "Men (70 - 79 years)",
+        "sex": "M",
+        "ageMin": 70,
+        "ageMax": 79,
+        "ageUnit": "years",
+        "low": null,
+        "high": 6.5,
+        "text": "<= 6.5",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-calc",
@@ -20282,11 +29663,65 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": 6.5,
     "criticalHigh": 13,
-    "refRangeText": "8.5 - 10.5",
-    "normalRange": "8.5 - 10.5",
+    "refRangeText": "Infants (< 1 year): 8.7 - 11 | Children (1 - 17 years): 9.3 - 10.6 | Adults (18 - 59 years): 8.6 - 10 | Elderly (>= 60 years): 8.8 - 10.2",
+    "normalRange": "Infants (< 1 year): 8.7 - 11 | Children (1 - 17 years): 9.3 - 10.6 | Adults (18 - 59 years): 8.6 - 10 | Elderly (>= 60 years): 8.8 - 10.2",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
-    "active": true
+    "active": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-calc-1",
+        "label": "Infants (< 1 year)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 8.7,
+        "high": 11,
+        "text": "8.7 - 11",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-calc-2",
+        "label": "Children (1 - 17 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 9.3,
+        "high": 10.6,
+        "text": "9.3 - 10.6",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-calc-3",
+        "label": "Adults (18 - 59 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": 59,
+        "ageUnit": "years",
+        "low": 8.6,
+        "high": 10,
+        "text": "8.6 - 10",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-calc-4",
+        "label": "Elderly (>= 60 years)",
+        "sex": "any",
+        "ageMin": 60,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 8.8,
+        "high": 10.2,
+        "text": "8.8 - 10.2",
+        "unit": "mg/dL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-toxo-g",
@@ -20305,12 +29740,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 7.2 (Negative) / >= 8.8 (Positive)",
-    "normalRange": "< 7.2 (Negative) / >= 8.8 (Positive)",
+    "refRangeText": "Negative (Non-immune): < 7.2 | Equivocal (Borderline): 7.2 - 8.7 | Positive (Past Infection / Immune): >= 8.8",
+    "normalRange": "Negative (Non-immune): < 7.2 | Equivocal (Borderline): 7.2 - 8.7 | Positive (Past Infection / Immune): >= 8.8",
     "unit": "IU/mL",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "22576-3"
+    "loincCode": "22576-3",
+    "referenceRanges": [
+      {
+        "id": "rr-t-toxo-g-1",
+        "label": "Negative (Non-immune)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 7.2,
+        "text": "< 7.2",
+        "unit": "IU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-toxo-g-2",
+        "label": "Equivocal (Borderline)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 7.2,
+        "high": 8.7,
+        "text": "7.2 - 8.7",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-toxo-g-3",
+        "label": "Positive (Past Infection / Immune)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 8.8,
+        "high": 999,
+        "text": ">= 8.8",
+        "unit": "IU/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-toxo-m",
@@ -20329,12 +29805,53 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "< 0.8 (Negative) / >= 1.0 (Positive)",
-    "normalRange": "< 0.8 (Negative) / >= 1.0 (Positive)",
+    "refRangeText": "Negative (No Acute Infection): < 0.80 | Equivocal: 0.8 - 0.99 | Positive (Possible Acute Infection): >= 1.00",
+    "normalRange": "Negative (No Acute Infection): < 0.80 | Equivocal: 0.8 - 0.99 | Positive (Possible Acute Infection): >= 1.00",
     "unit": "Index",
     "sampleType": "مصل الدم (Serum)",
     "active": true,
-    "loincCode": "25537-2"
+    "loincCode": "25537-2",
+    "referenceRanges": [
+      {
+        "id": "rr-t-toxo-m-1",
+        "label": "Negative (No Acute Infection)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.8,
+        "text": "< 0.80",
+        "unit": "Index",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-toxo-m-2",
+        "label": "Equivocal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.8,
+        "high": 0.99,
+        "text": "0.8 - 0.99",
+        "unit": "Index",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-toxo-m-3",
+        "label": "Positive (Possible Acute Infection)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1,
+        "high": 99,
+        "text": ">= 1.00",
+        "unit": "Index",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-trop",
@@ -20384,7 +29901,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "loincCode": "49007-8"
   },
   {
-    "id": "t-nonhdl-2",
+    "id": "t-nonhdl",
     "code": "NON-HDL",
     "name": "Non-HDL Cholesterol (calculated)",
     "arabicName": "الكوليسترول غير عالي الكثافة (محسوب)",
@@ -20406,7 +29923,48 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "محسوب",
     "active": true,
     "referenceSource": "ACC/AHA 2018 Cholesterol Guideline (Non-HDL goal = LDL goal + 30 mg/dL); ESC/EAS 2019",
-    "isCalculated": true
+    "isCalculated": true,
+    "referenceRanges": [
+      {
+        "id": "rr-non-hdl-1",
+        "label": "Optimal",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 130,
+        "text": "< 130",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-non-hdl-2",
+        "label": "Moderate Risk",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 130,
+        "high": 159,
+        "text": "130 - 159",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-non-hdl-3",
+        "label": "High Risk",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 160,
+        "high": 999,
+        "text": ">= 160",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-tc-hdl-ratio",
@@ -20459,7 +30017,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "isCalculated": true
   },
   {
-    "id": "cmt8fowwt0029ijmdb0ib3hd5",
+    "id": "t-psa-free",
     "code": "PSA-FREE",
     "name": "Free PSA",
     "arabicName": "دلالات البروستات الحرة (Free PSA)",
@@ -20482,7 +30040,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true
   },
   {
-    "id": "cmu8t1int0002ggs4qmmcozcv",
+    "id": "cmv3ykkqf0000tlzdlj2uzkep",
     "code": "HGB",
     "name": "Hemoglobin",
     "arabicName": "خضاب الدم (الهيموغلوبين)",
@@ -20550,7 +30108,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50 - 150",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-fact-viii-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 150,
+        "text": "50 - 150",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-fact-ix",
@@ -20574,7 +30147,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "60 - 140",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-fact-ix-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 60,
+        "high": 140,
+        "text": "60 - 140",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vwf-act",
@@ -20598,7 +30186,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50 - 150",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vwf-act-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 150,
+        "text": "50 - 150",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-drvvt-sc",
@@ -20608,7 +30211,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض الدم والتخثر",
     "price": 35000,
     "costEstimate": 8000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 1.2,
     "refRangeText": "< 1.20 (Negative)",
     "unit": "Ratio",
@@ -20622,7 +30225,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 1.20 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-drvvt-sc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1.2,
+        "text": "< 1.20 (Negative)",
+        "unit": "Ratio",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hb-hplc",
@@ -20644,7 +30262,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "HbA: 95-98%, HbA2: 1.5-3.5%, HbF: <1%",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hb-hplc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "HbA: 95-98%, HbA2: 1.5-3.5%, HbF: <1%",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-sickle-test",
@@ -20666,7 +30301,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (No sickling observed)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-sickle-test-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (No sickling observed)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-g6pd-quan",
@@ -20690,7 +30342,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "4.6 - 13.5",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-g6pd-quan-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4.6,
+        "high": 13.5,
+        "text": "4.6 - 13.5",
+        "unit": "U/g Hb",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-dat-coombs",
@@ -20712,7 +30379,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-dat-coombs-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-iat-coombs",
@@ -20734,7 +30418,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-iat-coombs-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-osm-frag",
@@ -20756,7 +30457,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Initial Hemolysis: 0.50% NaCl, Complete: 0.30% NaCl",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-osm-frag-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Initial Hemolysis: 0.50% NaCl, Complete: 0.30% NaCl",
+        "unit": "% NaCl",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-retic-count",
@@ -20768,7 +30486,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1800,
     "refRangeLow": 0.5,
     "refRangeHigh": 2,
-    "refRangeText": "0.5 - 2.0",
+    "refRangeText": "Newborns (0 - 1 month): 3 - 7 | Infants, Children & Adults: 0.5 - 2",
     "unit": "%",
     "sampleType": "دم كامل (EDTA)",
     "cost": 1800,
@@ -20778,9 +30496,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "0.5 - 2.0",
+    "normalRange": "Newborns (0 - 1 month): 3 - 7 | Infants, Children & Adults: 0.5 - 2",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-retic-count-1",
+        "label": "Newborns (0 - 1 month)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 30,
+        "ageUnit": "days",
+        "low": 3,
+        "high": 7,
+        "text": "3 - 7",
+        "unit": "%",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-retic-count-2",
+        "label": "Infants, Children & Adults",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": null,
+        "ageUnit": "months",
+        "low": 0.5,
+        "high": 2,
+        "text": "0.5 - 2",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-xa",
@@ -20804,7 +30550,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.5 - 1.2 (Therapeutic LMWH)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-xa-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.5,
+        "high": 1.2,
+        "text": "0.5 - 1.2 (Therapeutic LMWH)",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-androst",
@@ -20828,7 +30589,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.6 - 3.1",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-androst-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.6,
+        "high": 3.1,
+        "text": "0.6 - 3.1",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-aldo-s",
@@ -20852,7 +30628,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Upright: 4.0 - 31.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-aldo-s-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4,
+        "high": 31,
+        "text": "Upright: 4.0 - 31.0",
+        "unit": "ng/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-renin-dir",
@@ -20876,7 +30667,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Upright: 4.4 - 46.1",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-renin-dir-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4.4,
+        "high": 46.1,
+        "text": "Upright: 4.4 - 46.1",
+        "unit": "pg/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-igfbp-3",
@@ -20900,7 +30706,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "3.5 - 7.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-igfbp-3-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3.5,
+        "high": 7,
+        "text": "3.5 - 7.0",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tg-tumor",
@@ -20924,7 +30745,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "1.4 - 78.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tg-tumor-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.4,
+        "high": 78,
+        "text": "1.4 - 78.0",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-u-cort-24",
@@ -20948,7 +30784,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "10 - 100",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-u-cort-24-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 100,
+        "text": "10 - 100",
+        "unit": "ug/24h",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-preg-s",
@@ -20972,7 +30823,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "10 - 200",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-preg-s-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 200,
+        "text": "10 - 200",
+        "unit": "ng/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-roma-index",
@@ -20982,7 +30848,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 20000,
     "costEstimate": 0,
-    "refRangeText": "Premenopausal: < 11.4% (Low Risk), Post: < 29.9% (Low Risk)",
+    "refRangeText": "Premenopausal Low Risk: < 11.4% | Postmenopausal Low Risk: < 29.9%",
     "unit": "% Risk",
     "sampleType": "محسوب",
     "cost": 5000,
@@ -20992,9 +30858,39 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Premenopausal: < 11.4% (Low Risk), Post: < 29.9% (Low Risk)",
+    "normalRange": "Premenopausal Low Risk: < 11.4% | Postmenopausal Low Risk: < 29.9%",
     "active": true,
-    "isCalculated": true
+    "isCalculated": true,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-roma-index-1",
+        "label": "Premenopausal Low Risk",
+        "sex": "F",
+        "ageMin": 15,
+        "ageMax": 49,
+        "ageUnit": "years",
+        "low": null,
+        "high": 11.4,
+        "text": "< 11.4%",
+        "unit": "%",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-roma-index-2",
+        "label": "Postmenopausal Low Risk",
+        "sex": "F",
+        "ageMin": 50,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 29.9,
+        "text": "< 29.9%",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cyfra-21",
@@ -21004,7 +30900,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 40000,
     "costEstimate": 9500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 3.3,
     "refRangeText": "< 3.3",
     "unit": "ng/mL",
@@ -21018,7 +30914,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 3.3",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cyfra-21-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 3.3,
+        "text": "< 3.3",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-scc-ag",
@@ -21028,7 +30939,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 40000,
     "costEstimate": 9500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 1.5,
     "refRangeText": "< 1.5",
     "unit": "ng/mL",
@@ -21042,7 +30953,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 1.5",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-scc-ag-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1.5,
+        "text": "< 1.5",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ca72-4",
@@ -21052,7 +30978,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 35000,
     "costEstimate": 8500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 6.9,
     "refRangeText": "< 6.9",
     "unit": "U/mL",
@@ -21066,7 +30992,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 6.9",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ca72-4-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 6.9,
+        "text": "< 6.9",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-free-bhcg",
@@ -21076,9 +31017,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "دلالات الأورام",
     "price": 30000,
     "costEstimate": 6000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.1,
-    "refRangeText": "< 0.1 (Non-pregnant)",
+    "refRangeText": "Non-pregnant / Males: < 0.10 | First Trimester (10-13 weeks): 5 - 80",
     "unit": "mIU/mL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 6000,
@@ -21088,9 +31029,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 0.1 (Non-pregnant)",
+    "normalRange": "Non-pregnant / Males: < 0.10 | First Trimester (10-13 weeks): 5 - 80",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-free-bhcg-1",
+        "label": "Non-pregnant / Males",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.1,
+        "text": "< 0.10",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-free-bhcg-2",
+        "label": "First Trimester (10-13 weeks)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 80,
+        "text": "5 - 80",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pg-ratio",
@@ -21114,7 +31083,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "> 3.0 (Normal mucosa)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-pg-ratio-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3,
+        "high": 15,
+        "text": "> 3.0 (Normal mucosa)",
+        "unit": "Ratio",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ttg-iga",
@@ -21124,7 +31108,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10.0 (Negative)",
     "unit": "U/mL",
@@ -21138,7 +31122,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ttg-iga-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ttg-igg",
@@ -21148,7 +31147,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10.0 (Negative)",
     "unit": "U/mL",
@@ -21162,7 +31161,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ttg-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-dgp-iga",
@@ -21172,7 +31186,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21186,7 +31200,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-dgp-iga-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-dgp-igg",
@@ -21196,7 +31225,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21210,7 +31239,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-dgp-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ema-iga",
@@ -21232,7 +31276,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (< 1:5 Titer)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ema-iga-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (< 1:5 Titer)",
+        "unit": "Titer",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-acl-igg",
@@ -21242,7 +31303,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 15,
     "refRangeText": "< 15.0 (Negative)",
     "unit": "GPL-U/mL",
@@ -21256,7 +31317,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 15.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-acl-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 15,
+        "text": "< 15.0 (Negative)",
+        "unit": "GPL-U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-acl-igm",
@@ -21266,7 +31342,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 12,
     "refRangeText": "< 12.0 (Negative)",
     "unit": "MPL-U/mL",
@@ -21280,7 +31356,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 12.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-acl-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 12,
+        "text": "< 12.0 (Negative)",
+        "unit": "MPL-U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-b2gp1-g",
@@ -21290,7 +31381,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "SGU",
@@ -21304,7 +31395,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-b2gp1-g-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "SGU",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-b2gp1-m",
@@ -21314,7 +31420,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "SMU",
@@ -21328,7 +31434,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-b2gp1-m-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "SMU",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-c-anca",
@@ -21338,7 +31459,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 30000,
     "costEstimate": 7000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21352,7 +31473,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-c-anca-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-p-anca",
@@ -21362,7 +31498,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 30000,
     "costEstimate": 7000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21376,7 +31512,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-p-anca-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ige-total",
@@ -21386,9 +31537,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 20000,
     "costEstimate": 4000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 100,
-    "refRangeText": "< 100.0",
+    "refRangeText": "Infants (< 1 year): < 15 | Children (1 - 5 years): < 60 | Children & Adults (> 5 years): < 100",
     "unit": "IU/mL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 4000,
@@ -21398,9 +31549,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 100.0",
+    "normalRange": "Infants (< 1 year): < 15 | Children (1 - 5 years): < 60 | Children & Adults (> 5 years): < 100",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ige-total-1",
+        "label": "Infants (< 1 year)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": null,
+        "high": 15,
+        "text": "< 15",
+        "unit": "IU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-ige-total-2",
+        "label": "Children (1 - 5 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 5,
+        "ageUnit": "years",
+        "low": null,
+        "high": 60,
+        "text": "< 60",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-ige-total-3",
+        "label": "Children & Adults (> 5 years)",
+        "sex": "any",
+        "ageMin": 6,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 100,
+        "text": "< 100",
+        "unit": "IU/mL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-igg-quan",
@@ -21412,7 +31604,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "refRangeLow": 700,
     "refRangeHigh": 1600,
-    "refRangeText": "700 - 1600",
+    "refRangeText": "Infants (0 - 1 year): 200 - 1000 | Children (1 - 12 years): 500 - 1400 | Adults: 700 - 1600",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 4500,
@@ -21422,9 +31614,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "700 - 1600",
+    "normalRange": "Infants (0 - 1 year): 200 - 1000 | Children (1 - 12 years): 500 - 1400 | Adults: 700 - 1600",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-igg-quan-1",
+        "label": "Infants (0 - 1 year)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 200,
+        "high": 1000,
+        "text": "200 - 1000",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-igg-quan-2",
+        "label": "Children (1 - 12 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 500,
+        "high": 1400,
+        "text": "500 - 1400",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-igg-quan-3",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 700,
+        "high": 1600,
+        "text": "700 - 1600",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-iga-quan",
@@ -21436,7 +31669,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "refRangeLow": 70,
     "refRangeHigh": 400,
-    "refRangeText": "70 - 400",
+    "refRangeText": "Infants (0 - 1 year): 10 - 100 | Children (1 - 12 years): 30 - 250 | Adults: 70 - 400",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 4500,
@@ -21446,9 +31679,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "70 - 400",
+    "normalRange": "Infants (0 - 1 year): 10 - 100 | Children (1 - 12 years): 30 - 250 | Adults: 70 - 400",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-iga-quan-1",
+        "label": "Infants (0 - 1 year)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 10,
+        "high": 100,
+        "text": "10 - 100",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-iga-quan-2",
+        "label": "Children (1 - 12 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 250,
+        "text": "30 - 250",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-iga-quan-3",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 70,
+        "high": 400,
+        "text": "70 - 400",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-igm-quan",
@@ -21460,7 +31734,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4500,
     "refRangeLow": 40,
     "refRangeHigh": 230,
-    "refRangeText": "40 - 230",
+    "refRangeText": "Infants (0 - 1 year): 15 - 150 | Children (1 - 12 years): 30 - 180 | Adults: 40 - 230",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 4500,
@@ -21470,9 +31744,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "40 - 230",
+    "normalRange": "Infants (0 - 1 year): 15 - 150 | Children (1 - 12 years): 30 - 180 | Adults: 40 - 230",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-igm-quan-1",
+        "label": "Infants (0 - 1 year)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 11,
+        "ageUnit": "months",
+        "low": 15,
+        "high": 150,
+        "text": "15 - 150",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-igm-quan-2",
+        "label": "Children (1 - 12 years)",
+        "sex": "any",
+        "ageMin": 1,
+        "ageMax": 12,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 180,
+        "text": "30 - 180",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-igm-quan-3",
+        "label": "Adults",
+        "sex": "any",
+        "ageMin": 13,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 40,
+        "high": 230,
+        "text": "40 - 230",
+        "unit": "mg/dL",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-ana-profile",
@@ -21494,7 +31809,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative for all 17 specific autoantigens",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ana-profile-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative for all 17 specific autoantigens",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-ro",
@@ -21504,7 +31836,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21518,7 +31850,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-ro-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-la",
@@ -21528,7 +31875,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21542,7 +31889,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-la-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-sm",
@@ -21552,7 +31914,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21566,7 +31928,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-sm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-scl70",
@@ -21576,7 +31953,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21590,7 +31967,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-scl70-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-jo1",
@@ -21600,7 +31992,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21614,7 +32006,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-jo1-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-cent",
@@ -21624,7 +32031,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "U/mL",
@@ -21638,7 +32045,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-cent-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ama-m2",
@@ -21648,7 +32070,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "أمراض المناعة الذاتية والروماتيزم",
     "price": 30000,
     "costEstimate": 6000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 20,
     "refRangeText": "< 20.0 (Negative)",
     "unit": "RU/mL",
@@ -21662,7 +32084,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 20.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ama-m2-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 20,
+        "text": "< 20.0 (Negative)",
+        "unit": "RU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-lkm1",
@@ -21684,7 +32121,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (< 1:20 Titer)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-lkm1-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (< 1:20 Titer)",
+        "unit": "Titer",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hla-b27",
@@ -21706,7 +32160,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (HLA-B27 Not Detected)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hla-b27-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (HLA-B27 Not Detected)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-digoxin",
@@ -21730,7 +32201,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.8 - 2.0 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-digoxin-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.8,
+        "high": 2,
+        "text": "0.8 - 2.0 (Therapeutic range)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-phenytoin",
@@ -21754,7 +32240,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "10.0 - 20.0 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-phenytoin-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 20,
+        "text": "10.0 - 20.0 (Therapeutic range)",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-valproate",
@@ -21778,7 +32279,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "50.0 - 100.0 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-valproate-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 100,
+        "text": "50.0 - 100.0 (Therapeutic range)",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tegretol",
@@ -21802,7 +32318,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "4.0 - 12.0 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tegretol-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 4,
+        "high": 12,
+        "text": "4.0 - 12.0 (Therapeutic range)",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-lithium-s",
@@ -21826,7 +32357,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.6 - 1.2 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-lithium-s-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.6,
+        "high": 1.2,
+        "text": "0.6 - 1.2 (Therapeutic range)",
+        "unit": "mmol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-theophyl",
@@ -21850,7 +32396,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "10.0 - 20.0 (Therapeutic range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-theophyl-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 20,
+        "text": "10.0 - 20.0 (Therapeutic range)",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vanco-tr",
@@ -21874,7 +32435,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "10.0 - 20.0 (Target range)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vanco-tr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 20,
+        "text": "10.0 - 20.0 (Target range)",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-methotrex",
@@ -21896,7 +32472,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "24hr: < 5.0, 48hr: < 0.5",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-methotrex-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "24hr: < 5.0, 48hr: < 0.5",
+        "unit": "umol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-thc",
@@ -21918,7 +32511,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 50 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-thc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 50 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-opi",
@@ -21940,7 +32550,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 300 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-opi-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 300 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-amp",
@@ -21962,7 +32589,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 500 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-amp-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 500 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-met",
@@ -21984,7 +32628,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 500 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-met-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 500 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-coc",
@@ -22006,7 +32667,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 150 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-coc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 150 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-bzo",
@@ -22028,7 +32706,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 200 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-bzo-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 200 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-tox-tram",
@@ -22050,7 +32745,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Cut-off: 100 ng/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-tox-tram-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Cut-off: 100 ng/mL)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ethanol-b",
@@ -22060,7 +32772,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "السموم والمخدرات",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10 (Negative)",
     "unit": "mg/dL",
@@ -22074,7 +32786,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ethanol-b-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10 (Negative)",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-urine",
@@ -22096,7 +32823,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Significant Bacterial Growth (< 10,000 CFU/mL)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-urine-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Significant Bacterial Growth (< 10,000 CFU/mL)",
+        "unit": "CFU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-blood",
@@ -22118,7 +32862,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Growth after 5 Days of Incubation",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-blood-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Growth after 5 Days of Incubation",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-stool",
@@ -22140,7 +32901,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Salmonella, Shigella, or Campylobacter Isolated",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-stool-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Salmonella, Shigella, or Campylobacter Isolated",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-sputum",
@@ -22162,7 +32940,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal Upper Respiratory Flora",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-sputum-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal Upper Respiratory Flora",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-wound",
@@ -22184,7 +32979,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Pathogenic Bacterial Growth",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-wound-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Pathogenic Bacterial Growth",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-throat",
@@ -22206,7 +33018,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative for Streptococcus pyogenes (Group A)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-throat-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative for Streptococcus pyogenes (Group A)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-hvs",
@@ -22228,7 +33057,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal Vaginal Flora (Lactobacillus predominant)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-hvs-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal Vaginal Flora (Lactobacillus predominant)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-semen",
@@ -22250,7 +33096,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Pathogenic Bacterial Growth",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-semen-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Pathogenic Bacterial Growth",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-ear",
@@ -22272,7 +33135,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Bacterial Growth",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-ear-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Bacterial Growth",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-eye",
@@ -22294,7 +33174,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Bacterial Growth",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-eye-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Bacterial Growth",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-cult-fungi",
@@ -22316,7 +33213,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Fungal Growth after 4 Weeks",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-cult-fungi-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Fungal Growth after 4 Weeks",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-afb-smear",
@@ -22338,7 +33252,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative for Acid-Fast Bacilli (AFB)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-afb-smear-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative for Acid-Fast Bacilli (AFB)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-koh-prep",
@@ -22360,7 +33291,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Fungal Hyphae or Spores Seen",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-koh-prep-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Fungal Hyphae or Spores Seen",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-gram-stain",
@@ -22382,7 +33330,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal Flora / Pus cells reported",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-gram-stain-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal Flora / Pus cells reported",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-csf-analysis",
@@ -22404,7 +33369,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Clear, WBC: 0-5 /uL, Prot: 15-45 mg/dL, Glu: 40-70 mg/dL",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-csf-analysis-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Clear, WBC: 0-5 /uL, Prot: 15-45 mg/dL, Glu: 40-70 mg/dL",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pleural-fluid",
@@ -22414,7 +33396,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "Microbiology",
     "price": 25000,
     "costEstimate": 6000,
-    "refRangeText": "See Fluid Report",
+    "refRangeText": "Transudate vs Exudate (Light Criteria)",
     "unit": "",
     "sampleType": "سائل بلوري",
     "cost": 6000,
@@ -22424,9 +33406,26 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "See Fluid Report",
+    "normalRange": "Transudate vs Exudate (Light Criteria)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-pleural-fluid-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Transudate vs Exudate (Light Criteria)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-synovial-fluid",
@@ -22436,7 +33435,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "Microbiology",
     "price": 25000,
     "costEstimate": 6000,
-    "refRangeText": "See Fluid Report",
+    "refRangeText": "Clear, Viscous, No Urate or CPPD Crystals",
     "unit": "",
     "sampleType": "سائل مفاصل",
     "cost": 6000,
@@ -22446,9 +33445,26 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "See Fluid Report",
+    "normalRange": "Clear, Viscous, No Urate or CPPD Crystals",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-synovial-fluid-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Clear, Viscous, No Urate or CPPD Crystals",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-peritoneal-fl",
@@ -22470,7 +33486,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "SAAG >= 1.1 g/dL (Portal Hypertension) or < 1.1 g/dL",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-peritoneal-fl-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "SAAG >= 1.1 g/dL (Portal Hypertension) or < 1.1 g/dL",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-pct-quant",
@@ -22480,9 +33513,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 35000,
     "costEstimate": 8500,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.1,
-    "refRangeText": "< 0.10 (Normal), > 2.0 (Severe Sepsis)",
+    "refRangeText": "Normal / Healthy: < 0.10 | Local Infection possible: 0.1 - 0.5 | Systemic Infection (Sepsis likely): 0.5 - 2 | Severe Sepsis / Septic Shock risk: > 2.00",
     "unit": "ng/mL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 8500,
@@ -22492,9 +33525,63 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 0.10 (Normal), > 2.0 (Severe Sepsis)",
+    "normalRange": "Normal / Healthy: < 0.10 | Local Infection possible: 0.1 - 0.5 | Systemic Infection (Sepsis likely): 0.5 - 2 | Severe Sepsis / Septic Shock risk: > 2.00",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-pct-quant-1",
+        "label": "Normal / Healthy",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.1,
+        "text": "< 0.10",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-pct-quant-2",
+        "label": "Local Infection possible",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.1,
+        "high": 0.5,
+        "text": "0.1 - 0.5",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-pct-quant-3",
+        "label": "Systemic Infection (Sepsis likely)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.5,
+        "high": 2,
+        "text": "0.5 - 2",
+        "unit": "ng/mL",
+        "sortOrder": 2
+      },
+      {
+        "id": "rr-t-pct-quant-4",
+        "label": "Severe Sepsis / Septic Shock risk",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 999,
+        "text": "> 2.00",
+        "unit": "ng/mL",
+        "sortOrder": 3
+      }
+    ]
   },
   {
     "id": "t-lactate-pl",
@@ -22518,7 +33605,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.5 - 2.2",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-lactate-pl-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.5,
+        "high": 2.2,
+        "text": "0.5 - 2.2",
+        "unit": "mmol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-che-pseudo",
@@ -22542,7 +33644,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "5320 - 12920",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-che-pseudo-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5320,
+        "high": 12920,
+        "text": "5320 - 12920",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-rbc-folate",
@@ -22566,7 +33683,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "160 - 640",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-rbc-folate-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 160,
+        "high": 640,
+        "text": "160 - 640",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vit-a-ret",
@@ -22590,7 +33722,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "30 - 80",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vit-a-ret-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 80,
+        "text": "30 - 80",
+        "unit": "ug/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vit-e-toc",
@@ -22614,7 +33761,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "5.5 - 17.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vit-e-toc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5.5,
+        "high": 17,
+        "text": "5.5 - 17.0",
+        "unit": "mg/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vit-c-asc",
@@ -22638,7 +33800,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "0.4 - 2.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vit-c-asc-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 0.4,
+        "high": 2,
+        "text": "0.4 - 2.0",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vit-b1-thi",
@@ -22662,7 +33839,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "25 - 75",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vit-b1-thi-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 25,
+        "high": 75,
+        "text": "25 - 75",
+        "unit": "ug/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vit-b6-pyr",
@@ -22686,7 +33878,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "5 - 30",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vit-b6-pyr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 30,
+        "text": "5 - 30",
+        "unit": "ug/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-lead-blood",
@@ -22696,9 +33903,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "المعادن والفيتامينات",
     "price": 30000,
     "costEstimate": 6000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
-    "refRangeText": "Adult: < 10, Child: < 3.5",
+    "refRangeText": "Children (< 3.5 CDC Reference): < 3.5 | Adults (Occupational safe limit): < 10.0",
     "unit": "ug/dL",
     "sampleType": "دم كامل (Heparin)",
     "cost": 6000,
@@ -22708,9 +33915,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Adult: < 10, Child: < 3.5",
+    "normalRange": "Children (< 3.5 CDC Reference): < 3.5 | Adults (Occupational safe limit): < 10.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-lead-blood-1",
+        "label": "Children (< 3.5 CDC Reference)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": null,
+        "high": 3.5,
+        "text": "< 3.5",
+        "unit": "µg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-lead-blood-2",
+        "label": "Adults (Occupational safe limit)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0",
+        "unit": "µg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ceruloplas",
@@ -22734,7 +33969,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "20 - 60",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ceruloplas-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 20,
+        "high": 60,
+        "text": "20 - 60",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-calpro-stool",
@@ -22744,9 +33994,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الفحص المجهري العام",
     "price": 35000,
     "costEstimate": 8000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 50,
-    "refRangeText": "< 50 (Normal), > 200 (Active IBD)",
+    "refRangeText": "Normal / Non-inflammatory: < 50.0 | Borderline / Mild inflammation: 50 - 200 | Active IBD / Significant inflammation: > 200.0",
     "unit": "ug/g",
     "sampleType": "عينة خروج",
     "cost": 8000,
@@ -22756,9 +34006,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 50 (Normal), > 200 (Active IBD)",
+    "normalRange": "Normal / Non-inflammatory: < 50.0 | Borderline / Mild inflammation: 50 - 200 | Active IBD / Significant inflammation: > 200.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-calpro-stool-1",
+        "label": "Normal / Non-inflammatory",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 50,
+        "text": "< 50.0",
+        "unit": "µg/g",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-calpro-stool-2",
+        "label": "Borderline / Mild inflammation",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 50,
+        "high": 200,
+        "text": "50 - 200",
+        "unit": "µg/g",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-calpro-stool-3",
+        "label": "Active IBD / Significant inflammation",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 200,
+        "high": 9999,
+        "text": "> 200.0",
+        "unit": "µg/g",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-stool-rs",
@@ -22780,7 +34071,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.25% (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-stool-rs-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "< 0.25% (Negative)",
+        "unit": "%",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-osm-urine",
@@ -22804,7 +34112,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "300 - 900",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-osm-urine-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 300,
+        "high": 900,
+        "text": "300 - 900",
+        "unit": "mOsm/kg",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-amy-urine",
@@ -22828,7 +34151,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "30 - 400",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-amy-urine-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 30,
+        "high": 400,
+        "text": "30 - 400",
+        "unit": "U/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-hbs",
@@ -22840,7 +34178,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 4000,
     "refRangeLow": 10,
     "refRangeHigh": 1000,
-    "refRangeText": "> 10.0 (Protected/Immune)",
+    "refRangeText": "Non-protective (< 10 mIU/mL): < 10.0 | Vaccine Protected / Immune: >= 10.0",
     "unit": "mIU/mL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 4000,
@@ -22850,9 +34188,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "> 10.0 (Protected/Immune)",
+    "normalRange": "Non-protective (< 10 mIU/mL): < 10.0 | Vaccine Protected / Immune: >= 10.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-hbs-1",
+        "label": "Non-protective (< 10 mIU/mL)",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-anti-hbs-2",
+        "label": "Vaccine Protected / Immune",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 10,
+        "high": 1000,
+        "text": ">= 10.0",
+        "unit": "mIU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-hbe",
@@ -22874,7 +34240,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Positive (Convalescence)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-hbe-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Positive (Convalescence)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-hbc-tot",
@@ -22896,7 +34279,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-hbc-tot-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-anti-hbc-igm",
@@ -22918,7 +34318,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-anti-hbc-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hav-igm",
@@ -22940,7 +34357,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hav-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hav-igg",
@@ -22962,7 +34396,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Positive (Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hav-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Positive (Immune)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-hev-igm",
@@ -22984,7 +34435,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-hev-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ebv-vca-m",
@@ -22994,7 +34462,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "المناعة والأمصال",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.8,
     "refRangeText": "< 0.8 (Negative)",
     "unit": "Index",
@@ -23008,7 +34476,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.8 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ebv-vca-m-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.8,
+        "text": "< 0.8 (Negative)",
+        "unit": "Index",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-meas-igg",
@@ -23030,7 +34513,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Positive (Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-meas-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Positive (Immune)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-mump-igg",
@@ -23052,7 +34552,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Positive (Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-mump-igg-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Positive (Immune)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-chlam-igm",
@@ -23062,7 +34579,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "المناعة والأمصال",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.9,
     "refRangeText": "< 0.9 (Negative)",
     "unit": "Index",
@@ -23076,7 +34593,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.9 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-chlam-igm-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.9,
+        "text": "< 0.9 (Negative)",
+        "unit": "Index",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-myco-pn-g",
@@ -23086,7 +34618,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "المناعة والأمصال",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10.0 (Negative)",
     "unit": "U/mL",
@@ -23100,7 +34632,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-myco-pn-g-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-myco-pn-m",
@@ -23110,7 +34657,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "المناعة والأمصال",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.9,
     "refRangeText": "< 0.9 (Negative)",
     "unit": "Index",
@@ -23124,7 +34671,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.9 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-myco-pn-m-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.9,
+        "text": "< 0.9 (Negative)",
+        "unit": "Index",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-parvo-b19-g",
@@ -23146,7 +34708,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Positive (Immune)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-parvo-b19-g-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Positive (Immune)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-parvo-b19-m",
@@ -23168,7 +34747,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (Non-reactive)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-parvo-b19-m-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (Non-reactive)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-nb-tsh",
@@ -23178,7 +34774,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "فحوصات حديثي الولادة والوراثة",
     "price": 20000,
     "costEstimate": 4000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10.0",
     "unit": "uIU/mL",
@@ -23192,7 +34788,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nb-tsh-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0",
+        "unit": "uIU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-nb-pku",
@@ -23202,7 +34813,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "فحوصات حديثي الولادة والوراثة",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 2,
     "refRangeText": "< 2.0",
     "unit": "mg/dL",
@@ -23216,7 +34827,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 2.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nb-pku-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 2,
+        "text": "< 2.0",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-nb-g6pd",
@@ -23238,7 +34864,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal Enzyme Activity",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nb-g6pd-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal Enzyme Activity",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-nb-17ohp",
@@ -23248,7 +34891,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "فحوصات حديثي الولادة والوراثة",
     "price": 30000,
     "costEstimate": 6000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 10,
     "refRangeText": "< 10.0 (Birth weight adjusted)",
     "unit": "ng/mL",
@@ -23262,7 +34905,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 10.0 (Birth weight adjusted)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nb-17ohp-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 10,
+        "text": "< 10.0 (Birth weight adjusted)",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-nb-galact",
@@ -23272,7 +34930,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "فحوصات حديثي الولادة والوراثة",
     "price": 25000,
     "costEstimate": 5000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 7,
     "refRangeText": "< 7.0",
     "unit": "mg/dL",
@@ -23286,7 +34944,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 7.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-nb-galact-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 7,
+        "text": "< 7.0",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-f5-leiden-pcr",
@@ -23308,7 +34981,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal (Wild Type G/G)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-f5-leiden-pcr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal (Wild Type G/G)",
+        "unit": "Genotype",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-proth-pcr",
@@ -23330,7 +35020,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal (Wild Type G/G)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-proth-pcr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal (Wild Type G/G)",
+        "unit": "Genotype",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-mthfr-677",
@@ -23352,7 +35059,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal (Wild Type C/C)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-mthfr-677-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal (Wild Type C/C)",
+        "unit": "Genotype",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-mthfr-1298",
@@ -23374,7 +35098,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normal (Wild Type A/A)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-mthfr-1298-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normal (Wild Type A/A)",
+        "unit": "Genotype",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-jak2-pcr",
@@ -23396,7 +35137,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Undetected / Negative (< 1% Allele Burden)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-jak2-pcr-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Undetected / Negative (< 1% Allele Burden)",
+        "unit": "% Burden",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-karyotype",
@@ -23418,7 +35176,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "46,XY (Normal Male) / 46,XX (Normal Female)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-karyotype-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "46,XY (Normal Male) / 46,XX (Normal Female)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-y-microdel",
@@ -23440,7 +35215,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "No Deletions Detected in AZFa, AZFb, AZFc regions",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-y-microdel-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "No Deletions Detected in AZFa, AZFb, AZFc regions",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ammonia-bld",
@@ -23464,7 +35256,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "15 - 45",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ammonia-bld-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 15,
+        "high": 45,
+        "text": "15 - 45",
+        "unit": "umol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-gad65-ab",
@@ -23474,7 +35281,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 40000,
     "costEstimate": 10000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 5,
     "refRangeText": "< 5.0 (Negative)",
     "unit": "IU/mL",
@@ -23488,7 +35295,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 5.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-gad65-ab-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 5,
+        "text": "< 5.0 (Negative)",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-ia2-ab",
@@ -23498,7 +35320,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 40000,
     "costEstimate": 10000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 7.5,
     "refRangeText": "< 7.5 (Negative)",
     "unit": "IU/mL",
@@ -23512,7 +35334,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 7.5 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-ia2-ab-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 7.5,
+        "text": "< 7.5 (Negative)",
+        "unit": "IU/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-znt8-ab",
@@ -23522,7 +35359,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 45000,
     "costEstimate": 11000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 15,
     "refRangeText": "< 15.0 (Negative)",
     "unit": "U/mL",
@@ -23536,7 +35373,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 15.0 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-znt8-ab-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 15,
+        "text": "< 15.0 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-insulin-ab",
@@ -23546,7 +35398,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "الكيمياء السريرية والسكري",
     "price": 35000,
     "costEstimate": 8000,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 0.4,
     "refRangeText": "< 0.4 (Negative)",
     "unit": "U/mL",
@@ -23560,7 +35412,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "< 0.4 (Negative)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-insulin-ab-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.4,
+        "text": "< 0.4 (Negative)",
+        "unit": "U/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-adiponect",
@@ -23584,7 +35451,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "5.0 - 30.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-adiponect-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": 30,
+        "text": "5.0 - 30.0",
+        "unit": "ug/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-fib-4",
@@ -23594,9 +35476,9 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "category": "وظائف الكبد والمرارة",
     "price": 15000,
     "costEstimate": 0,
-    "refRangeLow": 0,
+    "refRangeLow": null,
     "refRangeHigh": 1.45,
-    "refRangeText": "< 1.45 (Low risk of advanced fibrosis), > 3.25 (High risk)",
+    "refRangeText": "Low risk of advanced fibrosis: < 1.45 | Indeterminate / Intermediate: 1.45 - 3.25 | High risk of advanced fibrosis: > 3.25",
     "unit": "Score",
     "sampleType": "محسوب",
     "cost": 3750,
@@ -23606,9 +35488,50 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 1.45 (Low risk of advanced fibrosis), > 3.25 (High risk)",
+    "normalRange": "Low risk of advanced fibrosis: < 1.45 | Indeterminate / Intermediate: 1.45 - 3.25 | High risk of advanced fibrosis: > 3.25",
     "active": true,
-    "isCalculated": true
+    "isCalculated": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-fib-4-1",
+        "label": "Low risk of advanced fibrosis",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1.45,
+        "text": "< 1.45",
+        "unit": "Score",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-fib-4-2",
+        "label": "Indeterminate / Intermediate",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.45,
+        "high": 3.25,
+        "text": "1.45 - 3.25",
+        "unit": "Score",
+        "sortOrder": 1
+      },
+      {
+        "id": "rr-t-fib-4-3",
+        "label": "High risk of advanced fibrosis",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 3.25,
+        "high": 99,
+        "text": "> 3.25",
+        "unit": "Score",
+        "sortOrder": 2
+      }
+    ]
   },
   {
     "id": "t-apo-a1",
@@ -23620,7 +35543,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 5000,
     "refRangeLow": 110,
     "refRangeHigh": 205,
-    "refRangeText": "Male: 110-180, Female: 115-205",
+    "refRangeText": "Males: 110 - 180 | Females: 115 - 205",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 5000,
@@ -23630,9 +35553,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Male: 110-180, Female: 115-205",
+    "normalRange": "Males: 110 - 180 | Females: 115 - 205",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-apo-a1-1",
+        "label": "Males",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 110,
+        "high": 180,
+        "text": "110 - 180",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-apo-a1-2",
+        "label": "Females",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 115,
+        "high": 205,
+        "text": "115 - 205",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-apo-b",
@@ -23644,7 +35595,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 5000,
     "refRangeLow": 55,
     "refRangeHigh": 130,
-    "refRangeText": "< 90 (Optimal for high risk), 55-130",
+    "refRangeText": "Optimal for High Risk: < 90 | Standard Normal Range: 55 - 130",
     "unit": "mg/dL",
     "sampleType": "مصل الدم (Serum)",
     "cost": 5000,
@@ -23654,9 +35605,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "< 90 (Optimal for high risk), 55-130",
+    "normalRange": "Optimal for High Risk: < 90 | Standard Normal Range: 55 - 130",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-apo-b-1",
+        "label": "Optimal for High Risk",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 90,
+        "text": "< 90",
+        "unit": "mg/dL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-apo-b-2",
+        "label": "Standard Normal Range",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 55,
+        "high": 130,
+        "text": "55 - 130",
+        "unit": "mg/dL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-apo-ratio",
@@ -23668,7 +35647,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 0,
     "refRangeLow": 0.3,
     "refRangeHigh": 0.9,
-    "refRangeText": "Male: < 0.9, Female: < 0.8 (Low Risk)",
+    "refRangeText": "Males (Low Risk): < 0.90 | Females (Low Risk): < 0.80",
     "unit": "Ratio",
     "sampleType": "محسوب",
     "cost": 3750,
@@ -23678,9 +35657,37 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "normalRange": "Male: < 0.9, Female: < 0.8 (Low Risk)",
+    "normalRange": "Males (Low Risk): < 0.90 | Females (Low Risk): < 0.80",
     "active": true,
-    "isCalculated": true
+    "isCalculated": true,
+    "referenceRanges": [
+      {
+        "id": "rr-t-apo-ratio-1",
+        "label": "Males (Low Risk)",
+        "sex": "M",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.9,
+        "text": "< 0.90",
+        "unit": "Ratio",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-apo-ratio-2",
+        "label": "Females (Low Risk)",
+        "sex": "F",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.8,
+        "text": "< 0.80",
+        "unit": "Ratio",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-5-hiaa-24h",
@@ -23704,7 +35711,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "2.0 - 9.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-5-hiaa-24h-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 2,
+        "high": 9,
+        "text": "2.0 - 9.0",
+        "unit": "mg/24h",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-vma-24h",
@@ -23728,7 +35750,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "1.6 - 7.0",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "referenceRanges": [
+      {
+        "id": "rr-t-vma-24h-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 1.6,
+        "high": 7,
+        "text": "1.6 - 7.0",
+        "unit": "mg/24h",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-metaneph",
@@ -23750,7 +35787,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Normetanephrine: < 0.90, Metanephrine: < 0.50 nmol/L",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-metaneph-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Normetanephrine: < 0.90, Metanephrine: < 0.50 nmol/L",
+        "unit": "nmol/L",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-bence-jones",
@@ -23772,7 +35826,24 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "criticalHigh": null,
     "normalRange": "Negative (No light chain paraprotein precipitation)",
     "active": true,
-    "isCalculated": false
+    "isCalculated": false,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "referenceRanges": [
+      {
+        "id": "rr-t-bence-jones-1",
+        "label": "المعدل الطبيعي العام",
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": null,
+        "high": null,
+        "text": "Negative (No light chain paraprotein precipitation)",
+        "unit": null,
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-blood-film",
@@ -23943,34 +36014,43 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "isCalculated": true,
     "referenceRanges": [
       {
-        "id": "homair-1",
-        "sex": "any",
+        "id": "rr-t-homa-ir-1",
         "label": "Normal",
-        "min": 0.5,
-        "max": 1.9,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 0.5,
         "high": 1.9,
-        "text": "0.5 - 1.9"
+        "text": "0.5 - 1.9",
+        "unit": null,
+        "sortOrder": 0
       },
       {
-        "id": "homair-2",
-        "sex": "any",
+        "id": "rr-t-homa-ir-2",
         "label": "Early Insulin Resistance",
-        "min": 2,
-        "max": 2.9,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 2,
         "high": 2.9,
-        "text": "2.0 - 2.9"
+        "text": "2.0 - 2.9",
+        "unit": null,
+        "sortOrder": 0
       },
       {
-        "id": "homair-3",
-        "sex": "any",
+        "id": "rr-t-homa-ir-3",
         "label": "Significant Insulin Resistance",
-        "min": 3,
-        "max": 50,
+        "sex": "any",
+        "ageMin": null,
+        "ageMax": null,
+        "ageUnit": "years",
         "low": 3,
         "high": 50,
-        "text": "3.0 - 50.0"
+        "text": "3.0 - 50.0",
+        "unit": null,
+        "sortOrder": 0
       }
     ]
   },
@@ -24043,6 +36123,102 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalRange": "HbA: 95-98% | HbA2: 1.5-3.5% | HbF: <2%",
     "unit": "%",
     "sampleType": "دم كامل (EDTA)",
+    "active": true,
+    "isCalculated": false
+  },
+  {
+    "id": "t-preg-qual",
+    "code": "PREG-QUAL",
+    "name": "Pregnancy Test (Qualitative)",
+    "arabicName": "فحص الحمل النوعي (كاسيت / سريع)",
+    "category": "فحوص الحمل والولادة",
+    "price": 5000,
+    "cost": 1000,
+    "costEstimate": 1000,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "criticalLow": null,
+    "criticalHigh": null,
+    "refRangeText": "Negative: Non-pregnant | Positive: Pregnant",
+    "normalRange": "Negative: Non-pregnant | Positive: Pregnant",
+    "unit": null,
+    "sampleType": "مصل الدم أو الإدرار (Serum / Urine)",
+    "active": true,
+    "isCalculated": false
+  },
+  {
+    "id": "t-crp-latex",
+    "code": "CRP-LATEX",
+    "name": "C-Reactive Protein (CRP Latex)",
+    "arabicName": "فحص الالتهاب النوعي (CRP لاتكس)",
+    "category": "المناعة والأمصال",
+    "price": 8000,
+    "cost": 1500,
+    "costEstimate": 1500,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "criticalLow": null,
+    "criticalHigh": null,
+    "refRangeText": "Negative",
+    "normalRange": "Negative",
+    "unit": null,
+    "sampleType": "مصل الدم (Serum)",
+    "active": true,
+    "isCalculated": false
+  },
+  {
+    "id": "t-rf-latex",
+    "code": "RF-LATEX",
+    "name": "Rheumatoid Factor (RF Latex)",
+    "arabicName": "عامل الروماتويد النوعي (RF لاتكس)",
+    "category": "المناعة والأمصال",
+    "price": 8000,
+    "cost": 1500,
+    "costEstimate": 1500,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "criticalLow": null,
+    "criticalHigh": null,
+    "refRangeText": "Negative",
+    "normalRange": "Negative",
+    "unit": null,
+    "sampleType": "مصل الدم (Serum)",
+    "active": true,
+    "isCalculated": false
+  },
+  {
+    "id": "t-aso-latex",
+    "code": "ASO-LATEX",
+    "name": "Anti-Streptolysin O (ASO Latex)",
+    "arabicName": "أضداد المكورات العقدية النوعي (ASO لاتكس)",
+    "category": "المناعة والأمصال",
+    "price": 8000,
+    "cost": 1500,
+    "costEstimate": 1500,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "criticalLow": null,
+    "criticalHigh": null,
+    "refRangeText": "Negative",
+    "normalRange": "Negative",
+    "unit": null,
+    "sampleType": "مصل الدم (Serum)",
     "active": true,
     "isCalculated": false
   }

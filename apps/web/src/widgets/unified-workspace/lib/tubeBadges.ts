@@ -1,4 +1,5 @@
 import { UnifiedCartItem, UnifiedTubeBadge } from '../model/types';
+import { formatTestDisplayName } from '../../../lib/formatters';
 
 /**
  * Derives required specimen collection tubes and containers from the selected cart items.
@@ -31,11 +32,12 @@ export function deriveTubeBadges(tests: UnifiedCartItem[]): UnifiedTubeBadge[] {
 
   for (const test of tests) {
     const rawCode = (test.code || test.id || '').toUpperCase().trim();
-    const name = test.name || rawCode;
+    const rawName = test.name || rawCode;
+    const name = formatTestDisplayName(test.name, rawCode) || rawCode;
     const sampleType = (test.sampleType || '').toLowerCase();
     const tubeType = (test.tubeType || '').toLowerCase();
     const category = (test.category || '').toLowerCase();
-    const combinedText = `${rawCode} ${name} ${sampleType} ${tubeType} ${category}`.toLowerCase();
+    const combinedText = `${rawCode} ${rawName} ${sampleType} ${tubeType} ${category}`.toLowerCase();
     const displayCode = test.code || name;
 
     // 1. Citrate (Blue #0284c7)

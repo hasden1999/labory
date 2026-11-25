@@ -1,9 +1,18 @@
 import { NextResponse } from 'next/server';
-import { getStore, updatePanelInStore, deletePanelInStore } from '../../../../../lib/serverStore';
+import {
+  deletePanelSql,
+  isSqlitePrimaryEnabled,
+  listPanelsSql,
+  updatePanelSql,
+} from '../../../../../lib/repos';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
-  const store = getStore();
-  const panel = (store.panels || []).find((p: any) => p.id === params.id);
+  const panels = await listPanelsSql();
+  const panel = (panels || []).find((p: any) => p.id === params.id);
   if (!panel) {
     return NextResponse.json({ message: 'الباقة غير موجودة' }, { status: 404 });
   }
@@ -13,9 +22,12 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   try {
     const data = await req.json();
-    const updated = updatePanelInStore(params.id, data);
+    const updated = await withAuditActor(req, () => updatePanelSql(params.id, data));
     if (!updated) {
       return NextResponse.json({ message: 'الباقة غير موجودة' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'UPDATE', updated.id);
     }
     return NextResponse.json(updated);
   } catch (err: any) {
@@ -30,9 +42,12 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
   try {
-    const success = deletePanelInStore(params.id);
+    const success = await withAuditActor(req, () => deletePanelSql(params.id));
     if (!success) {
       return NextResponse.json({ message: 'الباقة غير موجودة' }, { status: 404 });
+    }
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'DELETE', params.id);
     }
     return NextResponse.json({ success: true, message: 'تم حذف الباقة بنجاح' });
   } catch (err: any) {

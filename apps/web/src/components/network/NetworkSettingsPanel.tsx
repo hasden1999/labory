@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useConfirmDialog } from '../common/ConfirmModal';
 
 interface NetworkSettingsPanelProps {
   labProfile: any;
@@ -36,6 +37,7 @@ export default function NetworkSettingsPanel({
   updateLabProfile,
 }: NetworkSettingsPanelProps) {
   const toast = useToast();
+  const { confirm, confirmModal } = useConfirmDialog();
   const [subTab, setSubTab] = useState<'STATUS' | 'PAIR' | 'DEVICES' | 'DIAG'>('STATUS');
   const [loading, setLoading] = useState(false);
   const [serverInfo, setServerInfo] = useState<any>(null);
@@ -170,7 +172,14 @@ export default function NetworkSettingsPanel({
   };
 
   const handleRevokeDevice = async (deviceId: string, name: string) => {
-    if (!confirm(`هل أنت متأكد من حذف وإلغاء اقتران الجهاز "${name}"؟ سيفقد حق الوصول فوراً.`)) {
+    const confirmed = await confirm({
+      title: 'إلغاء اقتران الجهاز',
+      message: `هل أنت متأكد من حذف وإلغاء اقتران الجهاز "${name}"؟ سيفقد حق الوصول فوراً.`,
+      confirmText: 'نعم، إلغاء الاقتران',
+      cancelText: 'إلغاء',
+      variant: 'danger',
+    });
+    if (!confirmed) {
       return;
     }
     try {
@@ -1111,6 +1120,8 @@ export default function NetworkSettingsPanel({
           </div>
         </div>
       )}
+
+      {confirmModal}
     </div>
   );
 }

@@ -1,32 +1,32 @@
 {
-  "timestamp": "2026-11-09T07:27:05.158Z",
+  "timestamp": "2026-11-22T18:29:58.617Z",
   "engine": {
     "path": "apps/desktop/engine",
     "exists": true,
-    "sizeBytes": 197112095,
-    "sizeFormatted": "187.98 MB",
-    "fileCount": 6497
+    "sizeBytes": 213768084,
+    "sizeFormatted": "203.87 MB",
+    "fileCount": 7546
   },
   "standaloneNodeModules": {
     "path": "apps/desktop/engine/standalone/node_modules",
     "exists": true,
-    "sizeBytes": 88904910,
-    "sizeFormatted": "84.79 MB",
-    "fileCount": 5988
+    "sizeBytes": 100485838,
+    "sizeFormatted": "95.83 MB",
+    "fileCount": 7003
   },
   "latestSetupExe": {
-    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.1.8.exe",
-    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.1.8.exe",
-    "sizeBytes": 113161095,
-    "sizeFormatted": "107.92 MB",
-    "modifiedTime": "2026-11-09T07:26:47.746Z"
+    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.4.5.exe",
+    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.4.5.exe",
+    "sizeBytes": 116818521,
+    "sizeFormatted": "111.41 MB",
+    "modifiedTime": "2026-11-22T18:29:35.537Z"
   },
   "topNodeModulesFolders": [
     {
       "name": ".prisma",
       "path": "apps/desktop/engine/standalone/node_modules/.prisma",
-      "sizeBytes": 21449868,
-      "sizeFormatted": "20.46 MB",
+      "sizeBytes": 21708060,
+      "sizeFormatted": "20.70 MB",
       "fileCount": 13
     },
     {

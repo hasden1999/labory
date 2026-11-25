@@ -30,6 +30,33 @@ export async function runBackupSnapshot(): Promise<string> {
   try {
     await prisma.$executeRawUnsafe(`VACUUM INTO '${sanitizedDestPath}'`);
     console.log(`Database backup snapshot created: ${backupFileName}`);
+
+    // Prune old backups to prevent unbounded disk growth (keep latest 14 snapshots)
+    try {
+      const allFiles = await fs.promises.readdir(BACKUP_DIR);
+      const dbSnapshots = (
+        await Promise.all(
+          allFiles
+            .filter((f) => f.startsWith('lab_backup_') && f.endsWith('.db'))
+            .map(async (f) => {
+              const fullPath = path.join(BACKUP_DIR, f);
+              const stats = await fs.promises.stat(fullPath);
+              return { path: fullPath, mtime: stats.mtime.getTime() };
+            })
+        )
+      ).sort((a, b) => b.mtime - a.mtime);
+
+      if (dbSnapshots.length > 14) {
+        for (const old of dbSnapshots.slice(14)) {
+          try {
+            await fs.promises.unlink(old.path);
+          } catch {}
+        }
+      }
+    } catch (pruneErr) {
+      console.warn('Backup pruning notice:', pruneErr);
+    }
+
     return backupFileName;
   } catch (error) {
     console.error('Backup failed:', error);

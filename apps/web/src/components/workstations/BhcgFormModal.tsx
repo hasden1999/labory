@@ -1291,11 +1291,6 @@ export default function BhcgFormModal({
                 </tbody>
               </table>
             </div>
-
-            <div style={{ marginTop: '8px', fontSize: '10px', color: '#64748b', fontStyle: 'italic' }}>
-              * LMP = Last Menstrual Period. Serial quantitative determinations 48-72 hours apart are recommended.
-              {notes ? ` Note: ${notes}` : ''}
-            </div>
           </div>
         </div>
 

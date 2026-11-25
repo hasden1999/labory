@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server';
-import { getStore, createPanelInStore } from '../../../../lib/serverStore';
+import {
+  createPanelSql,
+  isSqlitePrimaryEnabled,
+  listPanelsSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const store = getStore();
-  return NextResponse.json(store.panels || []);
+  const panels = await listPanelsSql();
+  return NextResponse.json(panels || []);
 }
 
 export async function POST(req: Request) {
@@ -13,7 +21,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ message: 'اسم الباقة والسعر وقائمة الفحوصات مطلوبة' }, { status: 400 });
     }
 
-    const panel = createPanelInStore(data);
+    const panel = await withAuditActor(req, () => createPanelSql(data));
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SETTING', 'CREATE', panel.id);
+    }
     return NextResponse.json(panel, { status: 201 });
   } catch (err: any) {
     console.error('Error creating panel:', err);

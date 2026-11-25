@@ -8,6 +8,7 @@ import {
   Printer,
   Users,
   Download,
+  Menu,
 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useToast } from '../../../components/Toast';
@@ -71,6 +72,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
   return (
     <header
       dir="rtl"
+      className="reception-header"
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -85,12 +87,34 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
     >
       {/* 1. Left Actions Group (4 Distinct Colored Pill Buttons matching user screenshot) */}
       <div
+        className="reception-header-actions"
         style={{
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
         }}
       >
+        <button
+          type="button"
+          className="mobile-only-flex"
+          onClick={() => window.dispatchEvent(new CustomEvent('labryo:toggle-mobile-nav'))}
+          aria-label="فتح قائمة التنقل"
+          style={{
+            display: 'none',
+            minWidth: '40px',
+            minHeight: '40px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-color)',
+            backgroundColor: 'var(--bg-card)',
+            color: 'var(--text-main)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Menu size={19} />
+        </button>
         {/* Button 1: ارسال تقارير (Emerald / Teal) */}
         <button
           type="button"
@@ -196,8 +220,9 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         </button>
       </div>
 
-      {/* 2. Right Title & Status Info (Matching user screenshot) */}
+      {/* 2. Right Title & Status Info (Desktop only - mobile uses compact tab switcher) */}
       <div
+        className="desktop-only-flex"
         style={{
           display: 'flex',
           alignItems: 'center',

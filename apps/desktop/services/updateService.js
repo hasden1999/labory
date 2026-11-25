@@ -46,12 +46,17 @@ class UpdateService {
     this.mainWindow = null;
     this.listeners = new Set();
     this.beforeInstallHandler = null;
+    this.webPortProvider = null;
     this.updateHistory = null;
     this.isLoopLocked = false;
   }
 
   setBeforeInstallHandler(fn) {
     this.beforeInstallHandler = fn;
+  }
+
+  setWebPortProvider(fn) {
+    this.webPortProvider = fn;
   }
 
   getState() {
@@ -411,7 +416,123 @@ class UpdateService {
     }
   }
 
-  // Atomic and comprehensive backup: lab.db, lab.db-wal, lab.db-shm, lab_store.json
+  waitForDatabaseQuiescence(baseDir, timeoutMs = 2500) {
+    const lockPath = path.join(baseDir, 'lab.db.lock');
+    if (!fs.existsSync(lockPath)) {
+      return Promise.resolve(true);
+    }
+
+    const startedAt = Date.now();
+    let fallbackShutdownSent = false;
+
+    const triggerLoopbackShutdownFallback = () => {
+      if (fallbackShutdownSent) return;
+      fallbackShutdownSent = true;
+      try {
+        const httpMod = require('http');
+        const ports = new Set();
+        try {
+          const providedPort = typeof this.webPortProvider === 'function' ? Number(this.webPortProvider()) : 0;
+          if (Number.isInteger(providedPort) && providedPort > 0) ports.add(providedPort);
+        } catch {}
+        const envPort = Number(process.env.PORT || process.env.WEB_PORT || 0);
+        if (Number.isFinite(envPort) && envPort > 0) ports.add(envPort);
+        try {
+          const url = this.mainWindow?.webContents?.getURL?.();
+          if (url) {
+            const parsed = new URL(url);
+            if ((parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && parsed.port) {
+              ports.add(Number(parsed.port));
+            }
+          }
+        } catch {}
+        if (ports.size === 0) ports.add(8080);
+
+        for (const port of ports) {
+          const req = httpMod.request(
+            {
+              hostname: '127.0.0.1',
+              port,
+              path: '/api/internal/shutdown',
+              method: 'POST',
+              headers: {
+                'x-labryo-exit': '1',
+                Connection: 'close',
+              },
+              timeout: 600,
+            },
+            (res) => res.resume()
+          );
+          req.on('error', () => {});
+          req.on('timeout', () => req.destroy());
+          req.end();
+        }
+      } catch {}
+    };
+
+    const isLockPidAlive = () => {
+      try {
+        if (!fs.existsSync(lockPath)) return false;
+        const raw = fs.readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        const pid = Number(parsed?.pid);
+        if (!Number.isInteger(pid) || pid <= 0) return false;
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        if (err && err.code === 'EPERM') return true;
+        return false;
+      }
+    };
+
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (!fs.existsSync(lockPath)) {
+          resolve(true);
+          return;
+        }
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= 300 && !fallbackShutdownSent) {
+          triggerLoopbackShutdownFallback();
+        }
+        if (!isLockPidAlive() && elapsed >= 250) {
+          resolve(false);
+          return;
+        }
+        if (elapsed >= timeoutMs) {
+          resolve(false);
+          return;
+        }
+        setTimeout(poll, 50);
+      };
+      poll();
+    });
+  }
+
+  pruneOldPreUpdateBackups(backupsDir, keepGroups = 5) {
+    try {
+      const entries = fs.readdirSync(backupsDir);
+      const groups = new Map();
+      const pattern = /^pre_update_(\d{4}-\d{2}-\d{2}T[\d-]+Z)_(.+)$/;
+      for (const name of entries) {
+        const match = pattern.exec(name);
+        if (!match) continue;
+        const stamp = match[1];
+        if (!groups.has(stamp)) groups.set(stamp, []);
+        groups.get(stamp).push(name);
+      }
+      const sortedStamps = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
+      for (const oldStamp of sortedStamps.slice(keepGroups)) {
+        for (const fileName of groups.get(oldStamp) || []) {
+          try {
+            fs.unlinkSync(path.join(backupsDir, fileName));
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  // Atomic and comprehensive backup after backend quiescence: lab.db, lab.db-wal, lab.db-shm, lab_store.json
   createPreUpdateBackup() {
     try {
       this.log('Creating full pre-update database backup (SQLite WAL/SHM + JSON)...');
@@ -424,12 +545,18 @@ class UpdateService {
 
       let copiedFiles = 0;
 
+      const copyAtomic = (srcPath, destPath) => {
+        const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
+        fs.copyFileSync(srcPath, tmpPath);
+        fs.renameSync(tmpPath, destPath);
+      };
+
       // 1. Backup SQLite lab.db and all WAL/SHM journal files
       const sqliteFiles = ['lab.db', 'lab.db-wal', 'lab.db-shm', 'lab.db-journal'];
       for (const f of sqliteFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          fs.copyFileSync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          copyAtomic(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
           copiedFiles++;
         }
       }
@@ -439,11 +566,12 @@ class UpdateService {
       for (const f of jsonFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          fs.copyFileSync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          copyAtomic(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
           copiedFiles++;
         }
       }
 
+      this.pruneOldPreUpdateBackups(backupsDir, 5);
       this.log(`Pre-update backup completed safely in: ${backupsDir} (${copiedFiles} files secured).`);
       return true;
     } catch (e) {
@@ -467,7 +595,34 @@ class UpdateService {
       this.saveSettings();
     }
 
-    // 2. Take full database backup before applying update
+    const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
+
+    // 2. Gracefully stop backend process FIRST so SQLite checkpoints WAL (TRUNCATE) and frees lab.db.lock
+    if (typeof this.beforeInstallHandler === 'function') {
+      try {
+        this.log('Calling beforeInstallHandler to gracefully terminate backend server before backup...');
+        await Promise.resolve(this.beforeInstallHandler());
+      } catch (e) {
+        this.log('Warning in beforeInstallHandler: ' + e.message, 'WARN');
+      }
+    }
+
+    // Wait for graceful shutdown & WAL flush (lab.db.lock release) before touching SQLite files
+    const quiesced = await this.waitForDatabaseQuiescence(baseDir, 2500);
+    if (!quiesced) {
+      this.log('Database lock remained after graceful shutdown window; stopping residual backend handles before backup.', 'WARN');
+    }
+
+    // 3. Forcefully stop any locked engine node processes or services on Windows before copying files
+    if (process.platform === 'win32') {
+      try {
+        execSync('powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \'*\\resources\\engine\\*\' -or $_.Path -like \'*Labryo*\' } | Stop-Process -Force -ErrorAction SilentlyContinue"', { windowsHide: true, stdio: 'ignore' });
+        execSync('net stop "LabryoLIMS"', { windowsHide: true, stdio: 'ignore' });
+        execSync('net stop "LabryoService"', { windowsHide: true, stdio: 'ignore' });
+      } catch (e) {}
+    }
+
+    // 4. Take atomic pre-update database backup ONLY AFTER backend shutdown & WAL flush
     const backupOk = this.createPreUpdateBackup();
     if (!backupOk) {
       this.log('Aborting quitAndInstall: Pre-update backup failed!', 'ERROR');
@@ -476,25 +631,6 @@ class UpdateService {
         error: 'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث. تم إلغاء العملية لحماية بيانات المختبر.',
       });
       return { success: false, error: 'Backup failed' };
-    }
-
-    // 3. Gracefully stop backend process and free locked handles
-    if (typeof this.beforeInstallHandler === 'function') {
-      try {
-        this.log('Calling beforeInstallHandler to terminate backend server...');
-        this.beforeInstallHandler();
-      } catch (e) {
-        this.log('Warning in beforeInstallHandler: ' + e.message, 'WARN');
-      }
-    }
-
-    // 4. Forcefully stop any locked engine node processes or services on Windows
-    if (process.platform === 'win32') {
-      try {
-        execSync('powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \"*@lab-managerdesktop*\" } | Stop-Process -Force -ErrorAction SilentlyContinue"', { windowsHide: true, stdio: 'ignore' });
-        execSync('net stop "LabryoLIMS"', { windowsHide: true, stdio: 'ignore' });
-        execSync('net stop "LabryoService"', { windowsHide: true, stdio: 'ignore' });
-      } catch (e) {}
     }
 
     // 5. Allow 800ms for windows and process handles to completely close before launching installer

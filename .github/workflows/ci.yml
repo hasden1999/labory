@@ -1,0 +1,66 @@
+name: CI Quality & Security Gates
+
+on:
+  push:
+    branches:
+      - main
+      - legacy-32bit
+  pull_request:
+    branches:
+      - main
+      - legacy-32bit
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Boundaries, Tests & Build
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Monorepo Dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client (Server)
+        run: npx prisma generate --schema=apps/server/prisma/schema.prisma
+
+      - name: Generate Prisma Client (Web)
+        run: npx prisma generate --schema=apps/web/prisma/schema.prisma
+
+      - name: Typecheck (Server & Web)
+        run: npm run typecheck
+
+      - name: Lint Architectural Boundaries
+        run: npm run lint:boundaries
+
+      - name: Run Domain Unit Tests
+        run: npm run test:domain
+
+      - name: Run Unit Tests
+        run: npm run test:unit
+
+      - name: Run Security Regression Tests
+        run: npm run test:security
+
+      # Note: `npm run test:golden` is intentionally skipped in CI because
+      # `tests/golden/run_golden.ts` hardcodes `cwd: 'D:/lab'`.
+      # Note: `npm run test:acceptance` is intentionally skipped in CI because
+      # criterion #9 checks `apps/desktop/engine/standalone/node_modules/@keyv/serialize`,
+      # which is only assembled during desktop packaging.
+
+      - name: Build Production Bundle
+        run: npm run build
