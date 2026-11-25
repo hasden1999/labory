@@ -49,7 +49,7 @@ if (fs.existsSync(envFile)) {
 }
 
 // 2. فحص ونسخ قاعدة بيانات الفحوصات الطبية lab.db
-const dbFile = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
+const dbFile = path.join(rootDir, 'apps', 'web', 'prisma', 'lab.db');
 if (fs.existsSync(dbFile)) {
   log('2/3 جاري نسخ قاعدة بيانات الفحوصات والمرضى السريرية (lab.db)...');
   const targetDb = path.join(backupDir, `lab_clinical_${timestamp}.db`);

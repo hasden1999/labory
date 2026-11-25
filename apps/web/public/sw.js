@@ -1,5 +1,5 @@
-// Clean self-updating Service Worker
-self.addEventListener('install', (event) => {
+// Clean self-updating Service Worker (no fetch-intercept overhead)
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -9,9 +9,4 @@ self.addEventListener('activate', (event) => {
       return Promise.all(keys.map((k) => caches.delete(k)));
     }).then(() => self.clients.claim())
   );
-});
-
-self.addEventListener('fetch', (event) => {
-  // Pass through to network
-  event.respondWith(fetch(event.request).catch(() => fetch(event.request)));
 });

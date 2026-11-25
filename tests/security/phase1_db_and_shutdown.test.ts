@@ -2,7 +2,7 @@
  * Independent Phase 1 Verification Suite (DB Single-Writer Lock, PRAGMAs, Retry & Internal Shutdown Guard)
  *
  * Runs strictly isolated against temporary SQLite files in `os.tmpdir()`.
- * Never modifies production `apps/server/prisma/lab.db` or `apps/web/data/`.
+ * Never modifies production `apps/web/prisma/lab.db` or `apps/web/data/`.
  *
  * Run with: npx tsx tests/security/phase1_db_and_shutdown.test.ts
  */

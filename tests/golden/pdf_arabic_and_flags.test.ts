@@ -1,7 +1,8 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getStore, updateTestInStore } from '../../apps/web/src/lib/serverStore';
+import { getSettingsSql, listCatalogTestsSql } from '../../apps/web/src/lib/repos';
+import { shutdownDbCleanly } from '../../apps/web/src/lib/prisma';
 import { GET as getPrintReport } from '../../apps/web/src/app/api/samples/[id]/print/route';
 
 async function runPdfArabicAndFlagsGoldenTest() {
@@ -12,7 +13,18 @@ async function runPdfArabicAndFlagsGoldenTest() {
     fs.mkdirSync(artifactsDir, { recursive: true });
   }
 
-  const store = getStore();
+  const [dbSettings, dbCatalogTests] = await Promise.all([
+    getSettingsSql(),
+    listCatalogTestsSql(),
+  ]);
+  const store: any = {
+    samples: [],
+    tests: dbCatalogTests.map((t: any) => ({ ...t })),
+    settings: dbSettings,
+  };
+  const g = globalThis as any;
+  const prevLabStore = g.__labStore;
+  g.__labStore = store;
 
   // Create isolated Golden Sample with Chemistry, Lipid, CBC, and Urine
   const testSampleId = 'golden-test-sample-item1-item5';
@@ -298,6 +310,9 @@ async function runPdfArabicAndFlagsGoldenTest() {
       store.tests[origCreatIndex] = origCreatBackup;
     }
     store.samples = store.samples.filter((s: any) => s.id !== testSampleId);
+    if (prevLabStore === undefined) delete g.__labStore;
+    else g.__labStore = prevLabStore;
+    await shutdownDbCleanly().catch(() => {});
   }
 
   // 5. Render authentic PDF via Puppeteer

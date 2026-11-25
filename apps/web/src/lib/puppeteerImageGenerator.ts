@@ -1,7 +1,12 @@
 import { getSharedBrowser } from './puppeteerLauncher';
-import { isSqlitePrimaryEnabled, lookupSampleByIdOrNumber } from './repos';
+import { lookupSampleByIdOrNumber } from './repos';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
-import { resolveSafePuppeteerBaseUrl } from './puppeteerPdfGenerator';
+import {
+  postLoopbackJson,
+  resolveElectronRenderConfig,
+  resolveSafePuppeteerBaseUrl,
+  type ElectronRenderConfig,
+} from './puppeteerPdfGenerator';
 
 export interface ReportImageResult {
   buffer: Buffer;
@@ -19,6 +24,73 @@ export interface GenerateReportImagesOptions {
   hidePrevious?: boolean;
 }
 
+export async function renderImagesViaElectron(
+  html: string,
+  options: {
+    baseUrl?: string;
+    format?: 'png' | 'jpeg';
+    pageIndex?: number;
+    quality?: number;
+    width?: number;
+    timeoutMs?: number;
+    config?: ElectronRenderConfig | null;
+  } = {}
+): Promise<ReportImageResult[]> {
+  const cfg = options.config ?? resolveElectronRenderConfig();
+  if (!cfg) {
+    throw new Error('Electron image renderer is not configured');
+  }
+  const format = (options.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+  const res = await postLoopbackJson(
+    `${cfg.url}/render-image`,
+    cfg.token,
+    {
+      html,
+      baseUrl: options.baseUrl,
+      format,
+      quality: options.quality ?? 92,
+      pageIndex: options.pageIndex,
+      width: options.width ?? 840,
+      timeoutMs: options.timeoutMs || 25000,
+    },
+    (options.timeoutMs || 25000) + 2000
+  );
+
+  if (res.statusCode !== 200) {
+    const errText = res.body.toString('utf8').slice(0, 300);
+    throw new Error(`Electron image renderer failed (${res.statusCode}): ${errText}`);
+  }
+
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(res.body.toString('utf8'));
+  } catch {
+    throw new Error('Electron image renderer returned invalid JSON');
+  }
+
+  const rawPages = Array.isArray(parsed?.pages) ? parsed.pages : [];
+  if (rawPages.length === 0) {
+    throw new Error('Electron image renderer returned zero pages');
+  }
+
+  return rawPages.map((p: any, idx: number) => {
+    const base64 = String(p.base64 || '').replace(/^data:image\/\w+;base64,/, '');
+    const buffer = Buffer.from(base64, 'base64');
+    const pageMime = typeof p.mime === 'string' && p.mime ? p.mime : mime;
+    const dataUrl =
+      typeof p.dataUrl === 'string' && p.dataUrl.startsWith('data:image/')
+        ? p.dataUrl
+        : `data:${pageMime};base64,${buffer.toString('base64')}`;
+    return {
+      buffer,
+      dataUrl,
+      pageIndex: typeof p.pageIndex === 'number' ? p.pageIndex : idx,
+      totalPages: typeof p.totalPages === 'number' ? p.totalPages : rawPages.length,
+    };
+  });
+}
+
 /**
  * Generates independent, high-resolution (2x Retina) medical report images for each page/card.
  * If a sample contains multiple cards (e.g. Chemistry/Sugar + Urine/GUE), each card is
@@ -29,17 +101,7 @@ export async function generateReportImages(
   reqUrl?: string,
   options?: GenerateReportImagesOptions
 ): Promise<ReportImageResult[]> {
-  let sample: any = null;
-  if (isSqlitePrimaryEnabled()) {
-    sample = await lookupSampleByIdOrNumber(sampleId);
-  } else {
-    const { getStore } = await import('./serverStore');
-    const store = getStore();
-    sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId) || null;
-    if (!sample) {
-      sample = await lookupSampleByIdOrNumber(sampleId);
-    }
-  }
+  const sample = await lookupSampleByIdOrNumber(sampleId);
   if (!sample) {
     throw new Error(`العينة غير موجودة: ${sampleId}`);
   }
@@ -83,6 +145,31 @@ export async function generateReportImages(
 
   if (!html.includes('<base ')) {
     html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
+  }
+
+  // Fast path: when running inside Electron desktop, delegate directly to pooled hidden BrowserWindow
+  // over authenticated loopback micro-server (zero 2nd Chromium launch, <300-600ms warm).
+  const electronCfg = resolveElectronRenderConfig();
+  if (electronCfg) {
+    try {
+      return await renderImagesViaElectron(html, {
+        baseUrl: safeBaseUrl,
+        format: (options?.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png',
+        pageIndex: options?.pageIndex,
+        quality: 92,
+        width: 840,
+        timeoutMs: 25000,
+        config: electronCfg,
+      });
+    } catch (electronErr: any) {
+      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+        throw electronErr;
+      }
+      console.warn(
+        '[ImageGenerator] Electron pooled renderer unavailable, falling back to Puppeteer:',
+        electronErr?.message || electronErr
+      );
+    }
   }
 
   const browser = await getSharedBrowser();

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors';
 
@@ -16,6 +16,7 @@ export interface LabProfile {
   whatsappNumber: string;
   whatsappAutoSendEnabled?: boolean;
   autoUpdateEnabled?: boolean;
+  authMode?: 'SINGLE_USER' | 'MULTI_USER';
   currency: string;
   address: string;
   phone: string;
@@ -140,6 +141,7 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
   whatsappNumber: '',
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
+  authMode: 'SINGLE_USER',
   currency: 'د.ع',
   address: '',
   phone: '',
@@ -253,6 +255,37 @@ function stripLargeImagesForLocalStorage(profile: LabProfile): LabProfile {
   return copy;
 }
 
+function areValuesDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!areValuesDeepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a === 'object' && typeof b === 'object') {
+    const objA = a as Record<string, unknown>;
+    const objB = b as Record<string, unknown>;
+    const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+    const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+    if (keysA.length !== keysB.length) return false;
+    for (let i = 0; i < keysA.length; i++) {
+      const key = keysA[i];
+      if (!areValuesDeepEqual(objA[key], objB[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function normalizeAuthMode(val: unknown, fallback: 'SINGLE_USER' | 'MULTI_USER' = 'SINGLE_USER'): 'SINGLE_USER' | 'MULTI_USER' {
+  if (val === 'MULTI_USER') return 'MULTI_USER';
+  if (val === 'SINGLE_USER') return 'SINGLE_USER';
+  return fallback;
+}
+
 function saveProfileToLocalStorageSafe(profile: LabProfile) {
   if (typeof window === 'undefined') return;
   try {
@@ -276,6 +309,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
   const [labProfile, setLabProfile] = useState<LabProfile>(DEFAULT_LAB_PROFILE);
   const [showSetupModal, setShowSetupModal] = useState(false);
   const [isServerSynced, setIsServerSynced] = useState(false);
+  const latestProfileRef = useRef<LabProfile>(DEFAULT_LAB_PROFILE);
 
   useEffect(() => {
     const isClientDevice =
@@ -297,12 +331,15 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
           setupCompleted ||
           (parsed.labName && parsed.labName.trim().length > 0)
         );
-        setLabProfile({
+        const hydrated: LabProfile = {
           ...DEFAULT_LAB_PROFILE,
           ...parsed,
+          authMode: normalizeAuthMode(parsed.authMode, 'SINGLE_USER'),
           labLicense: sanitizePlaceholderLicense(parsed.labLicense),
           isConfigured: localConfigured,
-        });
+        };
+        latestProfileRef.current = hydrated;
+        setLabProfile(hydrated);
       } else if (setupCompleted || isClientDevice) {
         localConfigured = true;
       }
@@ -326,30 +363,37 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
 
             if (isConfig && typeof window !== 'undefined') {
               try {
-                localStorage.setItem('lab_setup_completed', 'true');
-              } catch (e) {}
+                if (localStorage.getItem('lab_setup_completed') !== 'true') {
+                  localStorage.setItem('lab_setup_completed', 'true');
+                }
+              } catch {}
             }
 
-            setLabProfile((prev) => {
-              const merged: LabProfile = {
-                ...prev,
-                ...remote,
-                labLicense: sanitizePlaceholderLicense(remote.labLicense ?? prev.labLicense),
-                enableWatermark:
-                  remote.enableWatermark !== undefined
-                    ? Boolean(remote.enableWatermark)
-                    : remote.watermarkEnabled !== undefined
-                      ? Boolean(remote.watermarkEnabled)
-                      : prev.enableWatermark,
-                isConfigured: isConfig,
-                tableColumns:
-                  remote.tableColumns && Array.isArray(remote.tableColumns) && remote.tableColumns.length > 0
-                    ? remote.tableColumns
-                    : prev.tableColumns || DEFAULT_TABLE_COLUMNS,
-              };
+            const prev = latestProfileRef.current;
+            const merged: LabProfile = {
+              ...prev,
+              ...remote,
+              authMode: normalizeAuthMode(remote.authMode, prev.authMode || 'SINGLE_USER'),
+              labLicense: sanitizePlaceholderLicense(remote.labLicense ?? prev.labLicense),
+              enableWatermark:
+                remote.enableWatermark !== undefined
+                  ? Boolean(remote.enableWatermark)
+                  : remote.watermarkEnabled !== undefined
+                    ? Boolean(remote.watermarkEnabled)
+                    : prev.enableWatermark,
+              isConfigured: isConfig,
+              tableColumns:
+                remote.tableColumns && Array.isArray(remote.tableColumns) && remote.tableColumns.length > 0
+                  ? remote.tableColumns
+                  : prev.tableColumns || DEFAULT_TABLE_COLUMNS,
+            };
+
+            // Skip redundant React state updates and synchronous localStorage writes when unchanged
+            if (!areValuesDeepEqual(prev, merged)) {
+              latestProfileRef.current = merged;
+              setLabProfile(merged);
               saveProfileToLocalStorageSafe(merged);
-              return merged;
-            });
+            }
 
             // Auto open Onboarding Setup Wizard ONLY on main server PC if not yet configured
             if (!isConfig && !isClientDevice) {
@@ -382,28 +426,25 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const updateLabProfile = async (newFields: Partial<LabProfile>, syncRemote = true) => {
-    let updated: LabProfile = {
-      ...labProfile,
+  const updateLabProfile = useCallback(async (newFields: Partial<LabProfile>, syncRemote = true) => {
+    const prev = latestProfileRef.current;
+    const updated: LabProfile = {
+      ...prev,
       ...newFields,
+      authMode: normalizeAuthMode(newFields.authMode ?? prev.authMode, 'SINGLE_USER'),
       isConfigured: true,
     };
 
-    setLabProfile((prev) => {
-      updated = {
-        ...prev,
-        ...newFields,
-        isConfigured: true,
-      };
+    latestProfileRef.current = updated;
+    setLabProfile(updated);
 
-      // Save slim copy to localStorage (stripping >64KB Base64 blobs so quota never overflows)
-      saveProfileToLocalStorageSafe(updated);
-      try {
+    // Save slim copy to localStorage (stripping >64KB Base64 blobs so quota never overflows)
+    saveProfileToLocalStorageSafe(updated);
+    try {
+      if (localStorage.getItem('lab_setup_completed') !== 'true') {
         localStorage.setItem('lab_setup_completed', 'true');
-      } catch {}
-
-      return updated;
-    });
+      }
+    } catch {}
 
     // Sync to backend API
     if (syncRemote) {
@@ -416,29 +457,27 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
         console.warn('Failed to sync settings to server:', err);
       }
     }
-  };
+  }, []);
 
-  const dismissSetupWizard = async () => {
+  const dismissSetupWizard = useCallback(async () => {
     setShowSetupModal(false);
     try {
+      const updated: LabProfile = { ...latestProfileRef.current, isConfigured: true };
+      latestProfileRef.current = updated;
+      setLabProfile(updated);
       if (typeof window !== 'undefined') {
         localStorage.setItem('lab_setup_completed', 'true');
-        const saved = localStorage.getItem('lab_profile_settings');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          localStorage.setItem('lab_profile_settings', JSON.stringify({ ...parsed, isConfigured: true }));
-        }
+        saveProfileToLocalStorageSafe(updated);
       }
-      setLabProfile((prev) => ({ ...prev, isConfigured: true }));
       await apiRequest('/settings', 'POST', {
         isConfigured: true,
       });
     } catch (e) {
       console.warn('Failed to dismiss setup wizard cleanly:', e);
     }
-  };
+  }, []);
 
-  const openSetupWizard = () => setShowSetupModal(true);
+  const openSetupWizard = useCallback(() => setShowSetupModal(true), []);
 
   const value = useMemo(() => ({
     labProfile,
@@ -448,7 +487,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
     setShowSetupModal,
     openSetupWizard,
     dismissSetupWizard,
-  }), [labProfile, isServerSynced, showSetupModal]);
+  }), [labProfile, isServerSynced, updateLabProfile, showSetupModal, openSetupWizard, dismissSetupWizard]);
 
   return (
     <LabContext.Provider value={value}>

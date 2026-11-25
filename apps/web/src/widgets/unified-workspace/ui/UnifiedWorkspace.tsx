@@ -82,8 +82,9 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
     [workspace.results, targetSpecialTestId]
   );
 
-  // Construct synthetic sample context for modals that expect a Sample object
+  // Construct synthetic sample context ONLY when a clinical workstation modal is actually open
   const syntheticSample = useMemo(() => {
+    if (!activeSpecialModal) return null;
     return {
       id: workspace.patient.id || 'new-intake',
       sampleNumber: 'INTAKE',
@@ -107,7 +108,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
         },
       })),
     };
-  }, [workspace.patient, workspace.results]);
+  }, [activeSpecialModal, workspace.patient, workspace.results]);
 
   return (
     <div
@@ -255,7 +256,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
       )}
 
       {/* 4.2 STOOL (GSE) MODAL */}
-      {activeSpecialModal === 'GSE' && (
+      {activeSpecialModal === 'GSE' && syntheticSample && (
         <GseModal
           isOpen={activeSpecialModal === 'GSE'}
           onClose={handleCloseSpecialModal}
@@ -277,7 +278,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
       )}
 
       {/* 4.3 CBC ANALYSIS MODAL */}
-      {activeSpecialModal === 'CBC' && (
+      {activeSpecialModal === 'CBC' && syntheticSample && (
         <CbcModal
           isOpen={activeSpecialModal === 'CBC'}
           onClose={handleCloseSpecialModal}
@@ -322,7 +323,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
       )}
 
       {/* 4.5 CHEMISTRY WORKSTATION MODAL */}
-      {activeSpecialModal === 'CHEMISTRY' && (
+      {activeSpecialModal === 'CHEMISTRY' && syntheticSample && (
         <ChemistryModal
           isOpen={activeSpecialModal === 'CHEMISTRY'}
           onClose={handleCloseSpecialModal}
@@ -344,7 +345,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
       )}
 
       {/* 4.6 MICROBIOLOGY WORKSTATION MODAL */}
-      {activeSpecialModal === 'MICROBIOLOGY' && (
+      {activeSpecialModal === 'MICROBIOLOGY' && syntheticSample && (
         <MicrobiologyModal
           isOpen={activeSpecialModal === 'MICROBIOLOGY'}
           onClose={handleCloseSpecialModal}

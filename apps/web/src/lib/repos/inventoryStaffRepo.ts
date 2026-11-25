@@ -1,11 +1,17 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { withSqliteRetry } from '../sqliteLock';
+import { ensureDbReady, toIsoString } from './dbMode';
+import { setKvValueSql } from './settingsLicenseRepo';
 import {
-  ensureDbReady,
-  isSqlitePrimaryEnabled,
-  toIsoString,
-} from './dbMode';
+  hashPassword,
+  isHashedPassword,
+  isRoleDowngrade,
+  isValidPinFormat,
+  normalizeStaffRole,
+  revokeAllSessionsForUserSql,
+  STAFF_PIN_KV_PREFIX,
+} from '../authSession';
 
 export interface InventoryAlertsSummary {
   summary: {
@@ -64,17 +70,25 @@ function formatInventoryItem(row: any): any {
   };
 }
 
-function formatStaffRow(row: any): any {
-  return {
+/**
+ * Formats a Staff database row for API responses using a strict allowlist.
+ * NEVER exposes `passwordHash` or PIN hashes.
+ */
+function formatStaffRow(row: any, hasPin?: boolean): any {
+  const safe: Record<string, any> = {
     id: String(row.id),
     name: String(row.name || ''),
-    username: row.username ?? '',
-    email: row.email ?? row.username ?? '',
-    role: String(row.role || 'TECHNICIAN'),
+    username: String(row.username ?? ''),
+    email: row.email ?? null,
+    role: normalizeStaffRole(row.role),
     phone: row.phone ?? null,
     active: row.active !== false,
     createdAt: toIsoString(row.createdAt) || new Date().toISOString(),
   };
+  if (hasPin !== undefined) {
+    safe.hasPin = hasPin;
+  }
+  return safe;
 }
 
 function parseOptionalDate(v: unknown): Date | null {
@@ -83,24 +97,43 @@ function parseOptionalDate(v: unknown): Date | null {
   return Number.isFinite(ms) ? new Date(ms) : null;
 }
 
-async function refreshGlobalInventoryStaffCache(): Promise<void> {
-  const g = globalThis as any;
-  if (!g.__labStore || typeof g.__labStore !== 'object' || !isSqlitePrimaryEnabled()) return;
+async function deleteStaffPinKv(client: Awaited<ReturnType<typeof ensureDbReady>>, staffId: string): Promise<void> {
   try {
-    const [items, staff] = await Promise.all([listInventoryItemsSql(), listStaffSql()]);
-    g.__labStore.inventoryItems = items;
-    g.__labStore.staff = staff;
+    await withSqliteRetry(
+      () =>
+        client.$executeRawUnsafe(
+          'DELETE FROM "SystemKV" WHERE "key" = ?;',
+          `${STAFF_PIN_KV_PREFIX}${staffId}`
+        ),
+      'staff-pin-kv-delete'
+    );
   } catch {
-    // Best-effort cache sync only
+    // Ignore if SystemKV entry does not exist
   }
 }
 
-export async function listInventoryItemsSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getInventoryItems();
+async function listStaffIdsWithPins(client: Awaited<ReturnType<typeof ensureDbReady>>): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    const rows: Array<{ key: string }> = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe(
+          'SELECT "key" FROM "SystemKV" WHERE "key" LIKE ?;',
+          `${STAFF_PIN_KV_PREFIX}%`
+        ),
+      'staff-pin-kv-list'
+    );
+    for (const row of rows || []) {
+      const id = String(row.key || '').slice(STAFF_PIN_KV_PREFIX.length);
+      if (id) ids.add(id);
+    }
+  } catch {
+    // Best-effort lookup only
   }
+  return ids;
+}
 
+export async function listInventoryItemsSql(): Promise<any[]> {
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
@@ -120,29 +153,6 @@ export async function listInventoryItemsSql(): Promise<any[]> {
 }
 
 export async function getInventoryAlertsSql(): Promise<InventoryAlertsSummary> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const legacy = mod.getInventoryAlerts();
-    const expiredCount = Number(legacy.expiredCount ?? legacy.expired?.length ?? 0);
-    const expiringSoonCount = Number(
-      legacy.expiringSoonCount ?? legacy.expiringCount ?? legacy.expiring?.length ?? 0
-    );
-    const lowStockCount = Number(legacy.lowStockCount ?? legacy.lowStock?.length ?? 0);
-    return {
-      summary: {
-        lowStockCount,
-        expiredCount,
-        expiringSoonCount,
-        openVialExpiredCount: 0,
-        totalAlertsCount: lowStockCount + expiredCount + expiringSoonCount,
-      },
-      lowStock: legacy.lowStock || [],
-      expired: legacy.expired || [],
-      expiringSoon: legacy.expiring || [],
-      openVialExpired: [],
-    };
-  }
-
   const items = await listInventoryItemsSql();
   const now = Date.now();
   const lowStock: any[] = [];
@@ -200,11 +210,6 @@ export async function getInventoryAlertsSql(): Promise<InventoryAlertsSummary> {
 }
 
 export async function addInventoryItemSql(data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addInventoryItem(data);
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم المادة أو الكاشف مطلوب');
 
@@ -261,16 +266,10 @@ export async function addInventoryItemSql(data: Record<string, any>): Promise<an
     'inventory-create'
   );
 
-  await refreshGlobalInventoryStaffCache();
   return formatInventoryItem(created);
 }
 
 export async function openInventoryVialSql(id: string): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.openInventoryVial(id);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -294,16 +293,10 @@ export async function openInventoryVialSql(id: string): Promise<any> {
     'inventory-open-vial'
   );
 
-  await refreshGlobalInventoryStaffCache();
   return formatInventoryItem(updated);
 }
 
 export async function updateInventoryItemSql(id: string, data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateInventoryItem(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     () =>
@@ -374,18 +367,12 @@ export async function updateInventoryItemSql(id: string, data: Record<string, an
     'inventory-update'
   );
 
-  await refreshGlobalInventoryStaffCache();
   return formatInventoryItem(updated);
 }
 
 export async function deleteInventoryItemSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteInventoryItem(id);
-  }
-
   const client = await ensureDbReady();
-  const removed = await withSqliteRetry(
+  return withSqliteRetry(
     async () => {
       const existing = await client.inventoryItem.findUnique({ where: { id }, select: { id: true } });
       if (!existing) return false;
@@ -394,9 +381,6 @@ export async function deleteInventoryItemSql(id: string): Promise<boolean> {
     },
     'inventory-delete'
   );
-
-  if (removed) await refreshGlobalInventoryStaffCache();
-  return removed;
 }
 
 /**
@@ -475,38 +459,68 @@ export async function deductReagentsInTx(
 }
 
 export async function listStaffSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getStaffList();
-  }
-
   const client = await ensureDbReady();
-  const rows = await withSqliteRetry(
-    () => client.staff.findMany({ orderBy: { createdAt: 'asc' } }),
-    'staff-list'
-  );
-  return rows.map(formatStaffRow);
+  const [rows, pinIds] = await Promise.all([
+    withSqliteRetry(
+      () =>
+        client.staff.findMany({
+          select: {
+            id: true,
+            name: true,
+            username: true,
+            email: true,
+            role: true,
+            phone: true,
+            active: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+      'staff-list'
+    ),
+    listStaffIdsWithPins(client),
+  ]);
+  return rows.map((row) => formatStaffRow(row, pinIds.has(row.id)));
 }
 
 export async function addStaffMemberSql(data: {
   name: string;
   username?: string;
   email?: string;
+  password?: string;
+  pin?: string;
   passwordHash?: string;
   role?: string;
   phone?: string;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addStaffMember(data);
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الموظف مطلوب');
+
+  let hashedPin: string | null = null;
+  if (data.pin !== undefined && String(data.pin).trim().length > 0) {
+    const cleanPin = String(data.pin).trim();
+    if (!isValidPinFormat(cleanPin)) {
+      throw new Error('رمز الدخول السريع (PIN) يجب أن يتكون من 4 إلى 6 أرقام');
+    }
+    hashedPin = hashPassword(cleanPin);
+  }
+
+  let storedPasswordHash = '';
+  if (typeof data.password === 'string' && data.password.length > 0) {
+    storedPasswordHash = hashPassword(data.password);
+  } else if (typeof data.passwordHash === 'string' && data.passwordHash.trim().length > 0) {
+    // Never persist raw plaintext passed via legacy passwordHash field
+    storedPasswordHash = isHashedPassword(data.passwordHash)
+      ? data.passwordHash.trim()
+      : hashPassword(data.passwordHash);
+  } else if (hashedPin) {
+    storedPasswordHash = hashedPin;
+  }
 
   const client = await ensureDbReady();
   const usernameBase = (data.username || data.email || name.replace(/\s+/g, '_')).trim();
   const username = usernameBase || `staff_${crypto.randomBytes(4).toString('hex')}`;
+  const normalizedRole = normalizeStaffRole(data.role || 'TECHNICIAN');
 
   const created = await withSqliteRetry(
     async () => {
@@ -521,34 +535,100 @@ export async function addStaffMemberSql(data: {
           name,
           username: finalUsername,
           email: data.email ?? null,
-          passwordHash: data.passwordHash || '',
-          role: String(data.role || 'TECHNICIAN'),
+          passwordHash: storedPasswordHash,
+          role: normalizedRole,
           phone: data.phone ?? null,
           active: true,
+        },
+        select: {
+          id: true,
+          name: true,
+          username: true,
+          email: true,
+          role: true,
+          phone: true,
+          active: true,
+          createdAt: true,
         },
       });
     },
     'staff-create'
   );
 
-  await refreshGlobalInventoryStaffCache();
-  return formatStaffRow(created);
+  if (hashedPin) {
+    await setKvValueSql(`${STAFF_PIN_KV_PREFIX}${created.id}`, hashedPin, client);
+  }
+
+  return formatStaffRow(created, Boolean(hashedPin));
 }
 
 export async function updateStaffMemberSql(
   id: string,
-  data: Partial<{ name: string; username: string; email: string; role: string; phone: string; active: boolean; passwordHash: string }>
+  data: Partial<{
+    name: string;
+    username: string;
+    email: string | null;
+    role: string;
+    phone: string | null;
+    active: boolean;
+    password: string;
+    pin: string | null;
+    passwordHash: string;
+  }>
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateStaffMember(id, data as any);
+  const client = await ensureDbReady();
+
+  let pinUpdateMode: 'UNCHANGED' | 'SET' | 'CLEAR' = 'UNCHANGED';
+  let hashedPin: string | null = null;
+  if (data.pin !== undefined) {
+    if (data.pin === null || String(data.pin).trim() === '') {
+      pinUpdateMode = 'CLEAR';
+    } else {
+      const cleanPin = String(data.pin).trim();
+      if (!isValidPinFormat(cleanPin)) {
+        throw new Error('رمز الدخول السريع (PIN) يجب أن يتكون من 4 إلى 6 أرقام');
+      }
+      hashedPin = hashPassword(cleanPin);
+      pinUpdateMode = 'SET';
+    }
   }
 
-  const client = await ensureDbReady();
+  let shouldRevokeSessions = false;
+
   const updated = await withSqliteRetry(
     async () => {
       const existing = await client.staff.findUnique({ where: { id } });
       if (!existing) return null;
+
+      let nextPasswordHash = existing.passwordHash;
+      let credentialChanged = false;
+
+      if (typeof data.password === 'string' && data.password.length > 0) {
+        nextPasswordHash = hashPassword(data.password);
+        credentialChanged = true;
+      } else if (typeof data.passwordHash === 'string') {
+        const trimmedHash = data.passwordHash.trim();
+        nextPasswordHash =
+          trimmedHash.length === 0
+            ? ''
+            : isHashedPassword(trimmedHash)
+            ? trimmedHash
+            : hashPassword(trimmedHash);
+        credentialChanged = true;
+      } else if (pinUpdateMode === 'SET' && hashedPin && !existing.passwordHash) {
+        nextPasswordHash = hashedPin;
+      }
+
+      const nextRole =
+        data.role !== undefined ? normalizeStaffRole(data.role) : normalizeStaffRole(existing.role);
+      const nextActive = data.active !== undefined ? Boolean(data.active) : existing.active;
+
+      const deactivated = nextActive === false && existing.active !== false;
+      const roleDowngraded = data.role !== undefined && isRoleDowngrade(existing.role, nextRole);
+      const roleChanged = data.role !== undefined && nextRole !== normalizeStaffRole(existing.role);
+
+      shouldRevokeSessions =
+        credentialChanged || pinUpdateMode !== 'UNCHANGED' || deactivated || roleDowngraded || roleChanged;
 
       return client.staff.update({
         where: { id },
@@ -556,10 +636,20 @@ export async function updateStaffMemberSql(
           name: data.name !== undefined ? String(data.name).trim() : existing.name,
           username: data.username !== undefined ? String(data.username).trim() : existing.username,
           email: data.email !== undefined ? (data.email ?? null) : existing.email,
-          role: data.role !== undefined ? String(data.role) : existing.role,
+          role: nextRole,
           phone: data.phone !== undefined ? (data.phone ?? null) : existing.phone,
-          active: data.active !== undefined ? Boolean(data.active) : existing.active,
-          passwordHash: data.passwordHash !== undefined ? data.passwordHash : existing.passwordHash,
+          active: nextActive,
+          passwordHash: nextPasswordHash,
+        },
+        select: {
+          id: true,
+          name: true,
+          username: true,
+          email: true,
+          role: true,
+          phone: true,
+          active: true,
+          createdAt: true,
         },
       });
     },
@@ -567,27 +657,32 @@ export async function updateStaffMemberSql(
   );
 
   if (!updated) return null;
-  await refreshGlobalInventoryStaffCache();
-  return formatStaffRow(updated);
+
+  if (pinUpdateMode === 'SET' && hashedPin) {
+    await setKvValueSql(`${STAFF_PIN_KV_PREFIX}${id}`, hashedPin, client);
+  } else if (pinUpdateMode === 'CLEAR') {
+    await deleteStaffPinKv(client, id);
+  }
+
+  if (shouldRevokeSessions) {
+    await revokeAllSessionsForUserSql(id);
+  }
+
+  const pinIds = await listStaffIdsWithPins(client);
+  return formatStaffRow(updated, pinIds.has(id));
 }
 
 export async function deleteStaffMemberSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteStaffMember(id);
-  }
-
   const client = await ensureDbReady();
-  const removed = await withSqliteRetry(
-    async () => {
-      const existing = await client.staff.findUnique({ where: { id }, select: { id: true } });
-      if (!existing) return false;
-      await client.staff.delete({ where: { id } });
-      return true;
-    },
-    'staff-delete'
+  const existing = await withSqliteRetry(
+    () => client.staff.findUnique({ where: { id }, select: { id: true } }),
+    'staff-delete-lookup'
   );
+  if (!existing) return false;
 
-  if (removed) await refreshGlobalInventoryStaffCache();
-  return removed;
+  await revokeAllSessionsForUserSql(id);
+  await deleteStaffPinKv(client, id);
+
+  await withSqliteRetry(() => client.staff.delete({ where: { id } }), 'staff-delete');
+  return true;
 }

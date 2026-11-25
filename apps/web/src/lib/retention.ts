@@ -6,11 +6,13 @@ export const RETENTION_POLICIES = {
   DEVICE_RAW_LOG_DAYS: 30,
   SESSION_DAYS: 7,
   OUTBOX_JOB_DAYS: 14,
+  OUTBOX_DEAD_LETTER_DAYS: 30,
   DEFAULT_BATCH_SIZE: 1000,
   DEFAULT_INTERVAL_MS: 24 * 60 * 60 * 1000,
 } as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MIN_EPOCH_MS = 100_000_000_000;
 
 export interface RetentionPruningOptions {
   client?: PrismaClient;
@@ -18,6 +20,7 @@ export interface RetentionPruningOptions {
   deviceRawLogDays?: number;
   sessionDays?: number;
   outboxJobDays?: number;
+  outboxDeadLetterDays?: number;
   batchSize?: number;
 }
 
@@ -69,24 +72,6 @@ function getRetentionState(): RetentionRuntimeState {
   return globalForRetention.__labryoRetentionState;
 }
 
-function sqlEpochMs(columnSql: string): string {
-  return `(
-    CASE
-      WHEN ${columnSql} IS NULL THEN NULL
-      WHEN typeof(${columnSql}) = 'integer' THEN
-        CASE WHEN ${columnSql} > 0 AND ${columnSql} < 100000000000 THEN ${columnSql} * 1000 ELSE ${columnSql} END
-      WHEN typeof(${columnSql}) = 'real' THEN
-        CAST(CASE WHEN ${columnSql} > 0 AND ${columnSql} < 100000000000 THEN ${columnSql} * 1000 ELSE ${columnSql} END AS INTEGER)
-      WHEN typeof(${columnSql}) = 'text' AND TRIM(${columnSql}) != '' AND TRIM(${columnSql}) NOT GLOB '*[^0-9]*' THEN
-        CASE WHEN CAST(TRIM(${columnSql}) AS INTEGER) < 100000000000
-          THEN CAST(TRIM(${columnSql}) AS INTEGER) * 1000
-          ELSE CAST(TRIM(${columnSql}) AS INTEGER)
-        END
-      ELSE CAST(strftime('%s', ${columnSql}) AS INTEGER) * 1000
-    END
-  )`;
-}
-
 async function getExistingTableSet(client: PrismaClient): Promise<Set<string>> {
   const rows = await withSqliteRetry(
     () =>
@@ -132,10 +117,11 @@ async function deleteInBatches(
 }
 
 /**
- * Executes bounded, batch-wise SQLite retention pruning:
- * - DeviceRawLog: status IN ('APPLIED', 'DUPLICATE') older than 30 days
+ * Executes bounded, batch-wise SQLite retention pruning using index-friendly
+ * integer epoch-ms and ISO-8601 string range predicates (avoiding full-table `sqlEpochMs` scans):
+ * - DeviceRawLog: status IN ('APPLIED', 'DUPLICATE', 'ERROR', 'UNMATCHED_SAMPLE') older than 30 days
  * - Session: expired or revoked for more than 7 days
- * - OutboxJob: status = 'SENT' older than 14 days
+ * - OutboxJob: status = 'SENT' older than 14 days, and status = 'DEAD_LETTER' strictly older than 30 days
  */
 export async function runRetentionPruning(
   options: RetentionPruningOptions = {}
@@ -164,6 +150,10 @@ export async function runRetentionPruning(
     1,
     Math.trunc(options.outboxJobDays ?? RETENTION_POLICIES.OUTBOX_JOB_DAYS)
   );
+  const outboxDeadLetterDays = Math.max(
+    1,
+    Math.trunc(options.outboxDeadLetterDays ?? RETENTION_POLICIES.OUTBOX_DEAD_LETTER_DAYS)
+  );
   const batchSize = Math.max(
     50,
     Math.min(5000, Math.trunc(options.batchSize ?? RETENTION_POLICIES.DEFAULT_BATCH_SIZE))
@@ -172,6 +162,12 @@ export async function runRetentionPruning(
   const deviceRawLogCutoffMs = nowMs - deviceRawLogDays * DAY_MS;
   const sessionCutoffMs = nowMs - sessionDays * DAY_MS;
   const outboxJobCutoffMs = nowMs - outboxJobDays * DAY_MS;
+  const outboxDeadLetterCutoffMs = nowMs - outboxDeadLetterDays * DAY_MS;
+
+  const deviceRawLogCutoffIso = new Date(deviceRawLogCutoffMs).toISOString();
+  const sessionCutoffIso = new Date(sessionCutoffMs).toISOString();
+  const outboxJobCutoffIso = new Date(outboxJobCutoffMs).toISOString();
+  const outboxDeadLetterCutoffIso = new Date(outboxDeadLetterCutoffMs).toISOString();
 
   const emptyReport = (reason?: string): RetentionPruningReport => ({
     skipped: Boolean(reason),
@@ -180,9 +176,9 @@ export async function runRetentionPruning(
     durationMs: 0,
     deleted: { deviceRawLog: 0, session: 0, outboxJob: 0, total: 0 },
     cutoffs: {
-      deviceRawLogBeforeIso: new Date(deviceRawLogCutoffMs).toISOString(),
-      sessionBeforeIso: new Date(sessionCutoffMs).toISOString(),
-      outboxJobBeforeIso: new Date(outboxJobCutoffMs).toISOString(),
+      deviceRawLogBeforeIso: deviceRawLogCutoffIso,
+      sessionBeforeIso: sessionCutoffIso,
+      outboxJobBeforeIso: outboxJobCutoffIso,
     },
   });
 
@@ -196,45 +192,106 @@ export async function runRetentionPruning(
     const client = options.client ?? (await ensureDbReady());
     const tables = await getExistingTableSet(client);
 
+    // Indexed integer epoch-ms + indexed ISO-8601 string passes (never wrapping indexed columns in sqlEpochMs)
     let deviceRawLogDeleted = 0;
     if (tables.has('DeviceRawLog')) {
-      deviceRawLogDeleted = await deleteInBatches(
+      const drlStatuses = `'APPLIED', 'DUPLICATE', 'ERROR', 'UNMATCHED_SAMPLE'`;
+      deviceRawLogDeleted += await deleteInBatches(
         client,
+        'DeviceRawLog-ms',
         'DeviceRawLog',
+        `"status" IN (${drlStatuses}) AND "createdAt" >= ? AND "createdAt" < ?`,
+        [MIN_EPOCH_MS, deviceRawLogCutoffMs],
+        batchSize
+      );
+      deviceRawLogDeleted += await deleteInBatches(
+        client,
+        'DeviceRawLog-iso',
         'DeviceRawLog',
-        `UPPER(TRIM("status")) IN ('APPLIED', 'DUPLICATE')
-         AND ${sqlEpochMs('"createdAt"')} IS NOT NULL
-         AND ${sqlEpochMs('"createdAt"')} < ?`,
-        [deviceRawLogCutoffMs],
+        `"status" IN (${drlStatuses}) AND "createdAt" >= '1970-01-01' AND "createdAt" < ?`,
+        [deviceRawLogCutoffIso],
         batchSize
       );
     }
 
     let sessionDeleted = 0;
     if (tables.has('Session')) {
-      sessionDeleted = await deleteInBatches(
+      sessionDeleted += await deleteInBatches(
         client,
+        'Session-exp-ms',
         'Session',
+        `"expiresAt" >= ? AND "expiresAt" < ?`,
+        [MIN_EPOCH_MS, sessionCutoffMs],
+        batchSize
+      );
+      sessionDeleted += await deleteInBatches(
+        client,
+        'Session-exp-iso',
         'Session',
-        `(
-           ("revokedAt" IS NOT NULL AND ${sqlEpochMs('"revokedAt"')} < ?)
-           OR (${sqlEpochMs('"expiresAt"')} IS NOT NULL AND ${sqlEpochMs('"expiresAt"')} < ?)
+        `"expiresAt" >= '1970-01-01' AND "expiresAt" < ?`,
+        [sessionCutoffIso],
+        batchSize
+      );
+      sessionDeleted += await deleteInBatches(
+        client,
+        'Session-revoked',
+        'Session',
+        `"revokedAt" IS NOT NULL AND (
+           ("revokedAt" >= ? AND "revokedAt" < ?)
+           OR ("revokedAt" >= '1970-01-01' AND "revokedAt" < ?)
          )`,
-        [sessionCutoffMs, sessionCutoffMs],
+        [MIN_EPOCH_MS, sessionCutoffMs, sessionCutoffIso],
         batchSize
       );
     }
 
     let outboxJobDeleted = 0;
     if (tables.has('OutboxJob')) {
-      outboxJobDeleted = await deleteInBatches(
+      // Prune completed SENT jobs older than 14 days
+      outboxJobDeleted += await deleteInBatches(
         client,
+        'OutboxJob-sent-ms',
         'OutboxJob',
+        `"status" = 'SENT' AND (
+           ("updatedAt" >= ? AND "updatedAt" < ?)
+           OR ("updatedAt" IS NULL AND "createdAt" >= ? AND "createdAt" < ?)
+         )`,
+        [MIN_EPOCH_MS, outboxJobCutoffMs, MIN_EPOCH_MS, outboxJobCutoffMs],
+        batchSize
+      );
+      outboxJobDeleted += await deleteInBatches(
+        client,
+        'OutboxJob-sent-iso',
         'OutboxJob',
-        `UPPER(TRIM("status")) = 'SENT'
-         AND ${sqlEpochMs('COALESCE("updatedAt", "createdAt")')} IS NOT NULL
-         AND ${sqlEpochMs('COALESCE("updatedAt", "createdAt")')} < ?`,
-        [outboxJobCutoffMs],
+        `"status" = 'SENT' AND (
+           ("updatedAt" >= '1970-01-01' AND "updatedAt" < ?)
+           OR ("updatedAt" IS NULL AND "createdAt" >= '1970-01-01' AND "createdAt" < ?)
+         )`,
+        [outboxJobCutoffIso, outboxJobCutoffIso],
+        batchSize
+      );
+
+      // Prune aged DEAD_LETTER jobs strictly older than 30 days (< cutoffMs)
+      outboxJobDeleted += await deleteInBatches(
+        client,
+        'OutboxJob-deadletter-ms',
+        'OutboxJob',
+        `"status" = 'DEAD_LETTER' AND (
+           ("updatedAt" >= ? AND "updatedAt" < ?)
+           OR ("updatedAt" IS NULL AND "createdAt" >= ? AND "createdAt" < ?)
+         )`,
+        [MIN_EPOCH_MS, outboxDeadLetterCutoffMs, MIN_EPOCH_MS, outboxDeadLetterCutoffMs],
+        batchSize
+      );
+      outboxJobDeleted += await deleteInBatches(
+        client,
+        'OutboxJob-deadletter-iso',
+        'OutboxJob',
+        `"status" = 'DEAD_LETTER' AND (
+           ("updatedAt" >= '1970-01-01' AND "updatedAt" < ?)
+           OR ("updatedAt" IS NULL AND "createdAt" >= '1970-01-01' AND "createdAt" < ?)
+         )`,
+        [outboxDeadLetterCutoffIso, outboxDeadLetterCutoffIso],
         batchSize
       );
     }
@@ -250,9 +307,9 @@ export async function runRetentionPruning(
         total,
       },
       cutoffs: {
-        deviceRawLogBeforeIso: new Date(deviceRawLogCutoffMs).toISOString(),
-        sessionBeforeIso: new Date(sessionCutoffMs).toISOString(),
-        outboxJobBeforeIso: new Date(outboxJobCutoffMs).toISOString(),
+        deviceRawLogBeforeIso: deviceRawLogCutoffIso,
+        sessionBeforeIso: sessionCutoffIso,
+        outboxJobBeforeIso: outboxJobCutoffIso,
       },
     };
 

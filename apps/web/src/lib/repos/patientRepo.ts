@@ -13,11 +13,12 @@ import {
   clampLimit,
   clampPage,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
+  isPatientFtsAvailable,
   toIsoString,
 } from './dbMode';
 import {
   buildFtsMatchStringFromTokens,
+  escapeFts5TrigramQuery,
   escapeSqlLike,
   nextLexPrefix,
 } from './normalization';
@@ -254,10 +255,6 @@ function matchesSearchTokens(candidate: any, normQ: string, rawQ: string, digits
 
 export async function findPatientSql(id: string): Promise<any | null> {
   if (!id) return null;
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.findPatient(id) || null;
-  }
 
   const client = await ensureDbReady();
   const row = await withSqliteRetry(
@@ -275,15 +272,6 @@ export async function findPatientSql(id: string): Promise<any | null> {
 
 export async function getPatientDetailSql(id: string): Promise<any | null> {
   if (!id) return null;
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const p = mod.findPatient(id);
-    if (!p) return null;
-    const samples = (mod.getStore().samples || [])
-      .filter((s: any) => s.patientId === id)
-      .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return { ...p, samples: samples.slice(0, 50) };
-  }
 
   const client = await ensureDbReady();
   const row = await withSqliteRetry(
@@ -395,9 +383,9 @@ export async function getPatientDetailSql(id: string): Promise<any | null> {
 /**
  * High-speed autocomplete patient search:
  * - < 2 chars -> []
- * - 2 chars -> indexed normalizedName lexical range + LIKE + digits/ID fallback (avoids FTS5 trigram 3-char limit)
- * - >= 3 chars -> patient_fts trigram index + normalizedPhone / ID fallback
- * Returns up to 7 hydrated patients with batched priorVisits & debt summary.
+ * - 2 chars -> indexed normalizedName/normalizedPhone prefix range first, bounded recent fallback only if needed
+ * - >= 3 chars -> indexed prefix + clean patient_fts trigram index (never combined with OR LIKE)
+ * Hydrates ONLY the deduplicated top `limit` matching patients (never over-hydrating 3x).
  */
 export async function searchPatientsSql(
   query: string,
@@ -407,16 +395,11 @@ export async function searchPatientsSql(
   if (rawQ.length < 2) return [];
 
   const limit = clampLimit(options.limit, 7, 25);
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.searchPatients(rawQ).slice(0, limit);
-  }
-
   const normQ = normalizeArabic(rawQ);
   const digitsQ = normalizePhone(rawQ) || '';
   const tokens = normQ.split(/\s+/).filter(Boolean);
   const client = await ensureDbReady();
+  const hasFts = await isPatientFtsAvailable(client);
 
   const candidateIds: string[] = [];
   const seenIds = new Set<string>();
@@ -434,10 +417,10 @@ export async function searchPatientsSql(
         client.$queryRawUnsafe<Array<{ id: string }>>(
           `SELECT "id" FROM "Patient"
            WHERE "isDeleted" = 0
-             AND "id" LIKE ? ESCAPE '\\'
-           ORDER BY "createdAt" DESC
+             AND "id" >= ? AND "id" < ?
            LIMIT 10;`,
-          `${escapeSqlLike(rawQ)}%`
+          rawQ,
+          nextLexPrefix(rawQ)
         ),
       'patient-search-id-prefix'
     );
@@ -445,39 +428,109 @@ export async function searchPatientsSql(
   }
 
   if (digitsQ.length >= 2) {
-    const phoneRows = await withSqliteRetry(
+    // Indexed prefix range scan on Patient_isDeleted_normalizedPhone_idx (zero full-table LIKE scan)
+    const phonePrefixRows = await withSqliteRetry(
       () =>
         client.$queryRawUnsafe<Array<{ id: string }>>(
           `SELECT "id" FROM "Patient"
            WHERE "isDeleted" = 0
-             AND "normalizedPhone" LIKE ? ESCAPE '\\'
-           ORDER BY "createdAt" DESC
+             AND "normalizedPhone" >= ? AND "normalizedPhone" < ?
            LIMIT 20;`,
-          `%${escapeSqlLike(digitsQ)}%`
+          digitsQ,
+          nextLexPrefix(digitsQ)
         ),
-      'patient-search-phone'
+      'patient-search-phone-prefix'
     );
-    for (const r of phoneRows || []) addId(r.id);
+    for (const r of phonePrefixRows || []) addId(r.id);
+
+    // Iraqi numbers are commonly typed without leading 0 (e.g. 770... -> 0770...)
+    if (!digitsQ.startsWith('0') && candidateIds.length < limit) {
+      const zeroPrefix = `0${digitsQ}`;
+      const zeroPhoneRows = await withSqliteRetry(
+        () =>
+          client.$queryRawUnsafe<Array<{ id: string }>>(
+            `SELECT "id" FROM "Patient"
+             WHERE "isDeleted" = 0
+               AND "normalizedPhone" >= ? AND "normalizedPhone" < ?
+             LIMIT 20;`,
+            zeroPrefix,
+            nextLexPrefix(zeroPrefix)
+          ),
+        'patient-search-phone-zero-prefix'
+      );
+      for (const r of zeroPhoneRows || []) addId(r.id);
+    }
+
+    // For >=3 digit substrings (e.g. last 4 digits of a phone), use clean FTS5 trigram index
+    if (digitsQ.length >= 3 && candidateIds.length < limit && hasFts) {
+      try {
+        const ftsPhoneRows = await withSqliteRetry(
+          () =>
+            client.$queryRawUnsafe<Array<{ id: string }>>(
+              `SELECT p."id"
+               FROM "patient_fts" f
+               JOIN "Patient" p ON p.rowid = f.rowid
+               WHERE "patient_fts" MATCH ?
+                 AND p."isDeleted" = 0
+               LIMIT 30;`,
+              escapeFts5TrigramQuery(digitsQ)
+            ),
+          'patient-search-phone-fts5'
+        );
+        for (const r of ftsPhoneRows || []) addId(r.id);
+      } catch {
+        // Ignore FTS error and rely on bounded fallback below if needed
+      }
+    }
+
+    // Bounded recent-window fallback ONLY when indexed prefix & FTS found zero hits
+    if (candidateIds.length === 0) {
+      const likeDigits = `%${escapeSqlLike(digitsQ)}%`;
+      const boundedPhoneRows = await withSqliteRetry(
+        () =>
+          client.$queryRawUnsafe<Array<{ id: string }>>(
+            `SELECT "id" FROM (
+               SELECT "id", "normalizedPhone", "phone"
+               FROM "Patient"
+               WHERE "isDeleted" = 0
+               ORDER BY "createdAt" DESC
+               LIMIT 3000
+             )
+             WHERE "normalizedPhone" LIKE ? ESCAPE '\\' OR "phone" LIKE ? ESCAPE '\\'
+             LIMIT 20;`,
+            likeDigits,
+            likeDigits
+          ),
+        'patient-search-phone-bounded-fallback'
+      );
+      for (const r of boundedPhoneRows || []) addId(r.id);
+    }
   }
 
-  if (normQ.length >= 1) {
+  const isPureDigitsQuery =
+    digitsQ.length >= 2 && digitsQ.length >= rawQ.replace(/[\s\-+()]/g, '').length;
+
+  if (!isPureDigitsQuery && normQ.length >= 1) {
+    // Fast O(log N) prefix range on Patient_isDeleted_normalizedName_idx
     const upperBound = nextLexPrefix(normQ);
+    const prefixLimit = Math.max(limit * 3, 24);
     const prefixRows = await withSqliteRetry(
       () =>
         client.$queryRawUnsafe<Array<{ id: string }>>(
           `SELECT "id" FROM "Patient"
            WHERE "isDeleted" = 0
              AND "normalizedName" >= ? AND "normalizedName" < ?
-           LIMIT 40;`,
+           LIMIT ?;`,
           normQ,
-          upperBound
+          upperBound,
+          prefixLimit
         ),
       'patient-search-norm-prefix'
     );
     for (const r of prefixRows || []) addId(r.id);
   }
 
-  if (normQ.length >= 3) {
+  if (!isPureDigitsQuery && normQ.length >= 3 && hasFts && candidateIds.length < Math.max(limit * 2, 16)) {
     const ftsQuery = buildFtsMatchStringFromTokens(tokens);
     if (ftsQuery) {
       try {
@@ -489,33 +542,45 @@ export async function searchPatientsSql(
                JOIN "Patient" p ON p.rowid = f.rowid
                WHERE "patient_fts" MATCH ?
                  AND p."isDeleted" = 0
-               LIMIT 50;`,
+               LIMIT 40;`,
               ftsQuery
             ),
           'patient-search-fts5'
         );
         for (const r of ftsRows || []) addId(r.id);
       } catch {
-        // Fallback safely to LIKE if patient_fts is unavailable in an isolated test schema.
+        // Fallback safely below if patient_fts is unavailable
       }
     }
   }
 
-  if (candidateIds.length < limit) {
+  // Bounded fallback ONLY when needed:
+  // - 2-char Arabic queries with < limit prefix hits (checks newest 3000 active patients via index, <3ms even at 200K!)
+  // - >=3-char queries only when FTS5 is unavailable or returned 0 candidates
+  const needsBoundedTextFallback =
+    !isPureDigitsQuery &&
+    ((normQ.length < 3 && candidateIds.length < limit) ||
+      (normQ.length >= 3 && (!hasFts || candidateIds.length === 0)));
+
+  if (needsBoundedTextFallback) {
     const likeNorm = `%${escapeSqlLike(normQ || rawQ)}%`;
     const likeRaw = `%${escapeSqlLike(rawQ)}%`;
     const likeRows = await withSqliteRetry(
       () =>
         client.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT "id" FROM "Patient"
-           WHERE "isDeleted" = 0
-             AND ("normalizedName" LIKE ? ESCAPE '\\' OR "name" LIKE ? ESCAPE '\\')
-           ORDER BY "createdAt" DESC
-           LIMIT 30;`,
+          `SELECT "id" FROM (
+             SELECT "id", "normalizedName", "name"
+             FROM "Patient"
+             WHERE "isDeleted" = 0
+             ORDER BY "createdAt" DESC
+             LIMIT 3000
+           )
+           WHERE "normalizedName" LIKE ? ESCAPE '\\' OR "name" LIKE ? ESCAPE '\\'
+           LIMIT 25;`,
           likeNorm,
           likeRaw
         ),
-      'patient-search-like-fallback'
+      'patient-search-like-bounded-fallback'
     );
     for (const r of likeRows || []) addId(r.id);
   }
@@ -525,7 +590,7 @@ export async function searchPatientsSql(
   const fetched = await withSqliteRetry(
     () =>
       client.patient.findMany({
-        where: { id: { in: candidateIds.slice(0, 60) }, isDeleted: false },
+        where: { id: { in: candidateIds.slice(0, 40) }, isDeleted: false },
         include: { referringDoctor: true },
       }),
     'patient-search-fetch-rows'
@@ -541,47 +606,65 @@ export async function searchPatientsSql(
     return b.createdAt.getTime() - a.createdAt.getTime();
   });
 
-  const topRows = filtered.slice(0, Math.max(limit * 3, 21));
-  const hydrated = await hydratePatientsBatch(client, topRows);
-
-  // Deduplicate legacy duplicate Patient rows in autocomplete suggestions so the same patient never appears twice
+  // Deduplicate legacy duplicate Patient rows BEFORE hydrating so we hydrate ONLY `limit` matching patients
+  // (e.g. 7 patients instead of 21 patients x 5 samples = 105 samples).
   const normalizeGenderBucket = (g: unknown): string => {
     const s = String(g || '').trim().toLowerCase();
     if (s === 'female' || s === 'f' || s === 'أنثى' || s === 'انثى') return 'F';
     if (s === 'male' || s === 'm' || s === 'ذكر') return 'M';
     return '';
   };
+
+  const isSamePatientIdentity = (a: any, b: any): boolean => {
+    const aName = normalizeArabic(a.name || '');
+    const bName = normalizeArabic(b.name || '');
+    if (!aName || aName !== bName) return false;
+    const aPhone = normalizePhone(a.phone) || '';
+    const bPhone = normalizePhone(b.phone) || '';
+    if (aPhone && bPhone) return aPhone === bPhone;
+    const aGender = normalizeGenderBucket(a.gender);
+    const bGender = normalizeGenderBucket(b.gender);
+    if (aGender && bGender && aGender !== bGender) return false;
+    const aAge = a.age != null ? Number(a.age) : null;
+    const bAge = b.age != null ? Number(b.age) : null;
+    if (aAge !== null && bAge !== null && Math.abs(aAge - bAge) > 2) return false;
+    return true;
+  };
+
+  const identityGroups: any[][] = [];
+  for (const row of filtered) {
+    const groupIdx = identityGroups.findIndex((grp) => isSamePatientIdentity(grp[0], row));
+    if (groupIdx === -1) {
+      if (identityGroups.length >= limit) continue;
+      identityGroups.push([row]);
+    } else if (identityGroups[groupIdx].length < 2) {
+      identityGroups[groupIdx].push(row);
+    }
+  }
+
+  const rowsToHydrate = identityGroups.flat();
+  if (rowsToHydrate.length === 0) return [];
+
+  const hydrated = await hydratePatientsBatch(client, rowsToHydrate);
+  const hydratedById = new Map<string, any>(hydrated.map((h) => [String(h.id), h]));
+
   const deduped: any[] = [];
-  for (const cand of hydrated) {
-    const cName = normalizeArabic(cand.name || '');
-    const cPhone = normalizePhone(cand.phone) || '';
-    const cGender = normalizeGenderBucket(cand.gender);
-    const cAge = cand.age != null ? Number(cand.age) : null;
-
-    const existingIdx = deduped.findIndex((ex) => {
-      const eName = normalizeArabic(ex.name || '');
-      if (!cName || eName !== cName) return false;
-      const ePhone = normalizePhone(ex.phone) || '';
-      if (cPhone && ePhone) return cPhone === ePhone;
-      const eGender = normalizeGenderBucket(ex.gender);
-      if (cGender && eGender && cGender !== eGender) return false;
-      const eAge = ex.age != null ? Number(ex.age) : null;
-      if (cAge !== null && eAge !== null && Math.abs(cAge - eAge) > 2) return false;
-      return true;
-    });
-
-    if (existingIdx === -1) {
-      deduped.push(cand);
-    } else {
-      const prev = deduped[existingIdx];
-      const mergedVisits = Number(prev.visitCount || 0) + Number(cand.visitCount || 0);
-      const mergedDebt = Number(prev.outstandingDebt || 0) + Number(cand.outstandingDebt || 0);
-      const preferred = Number(cand.visitCount || 0) > Number(prev.visitCount || 0) ? cand : prev;
-      const other = preferred === cand ? prev : cand;
+  for (const grp of identityGroups) {
+    const members = grp
+      .map((r) => hydratedById.get(String(r.id)))
+      .filter(Boolean);
+    if (members.length === 0) continue;
+    let merged = members[0];
+    for (let i = 1; i < members.length; i++) {
+      const cand = members[i];
+      const mergedVisits = Number(merged.visitCount || 0) + Number(cand.visitCount || 0);
+      const mergedDebt = Number(merged.outstandingDebt || 0) + Number(cand.outstandingDebt || 0);
+      const preferred = Number(cand.visitCount || 0) > Number(merged.visitCount || 0) ? cand : merged;
+      const other = preferred === cand ? merged : cand;
       const combinedPrior = [...(preferred.priorVisits || []), ...(other.priorVisits || [])]
         .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
         .slice(0, 5);
-      deduped[existingIdx] = {
+      merged = {
         ...preferred,
         phone: preferred.phone || other.phone || null,
         age: preferred.age ?? other.age ?? null,
@@ -590,6 +673,7 @@ export async function searchPatientsSql(
         priorVisits: combinedPrior,
       };
     }
+    deduped.push(merged);
   }
 
   return deduped.slice(0, limit);
@@ -609,109 +693,168 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const q = (filter.search || '').trim();
-    const normQ = normalizeArabic(q);
-    const digitsQ = normalizePhone(q) || '';
-
-    let all = [...(store.patients || [])];
-    if (q) {
-      all = all.filter((p) => matchesSearchTokens(p, normQ, q, digitsQ));
-    }
-    if (filter.referringDoctorId) {
-      all = all.filter((p) => p.referringDoctorId === filter.referringDoctorId);
-    }
-
-    all.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    const total = all.length;
-    const sliced = all.slice(offset, offset + limit);
-    return {
-      patients: sliced,
-      total,
-      page,
-      limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-    };
-  }
-
   const client = await ensureDbReady();
-  const clauses: string[] = ['COALESCE(p."isDeleted", 0) = 0'];
-  const params: any[] = [];
+  const baseClauses: string[] = ['p."isDeleted" = 0'];
+  const baseParams: any[] = [];
 
   if (filter.referringDoctorId) {
-    clauses.push('p."referringDoctorId" = ?');
-    params.push(String(filter.referringDoctorId));
+    baseClauses.push('p."referringDoctorId" = ?');
+    baseParams.push(String(filter.referringDoctorId));
   }
 
   if (filter.onlyWithDebt) {
-    clauses.push(
-      'EXISTS (SELECT 1 FROM "Sample" s WHERE s."patientId" = p."id" AND COALESCE(s."isDeleted", 0) = 0 AND COALESCE(s."remainingAmount", 0) > 0)'
+    baseClauses.push(
+      'EXISTS (SELECT 1 FROM "Sample" s WHERE s."patientId" = p."id" AND s."isDeleted" = 0 AND s."remainingAmount" > 0)'
     );
   }
 
+  const runPagedWhere = async (whereSql: string, params: any[]) => {
+    const [countRows, idRows] = await withSqliteRetry(
+      () =>
+        Promise.all([
+          client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+            `SELECT COUNT(*) AS total FROM "Patient" p WHERE ${whereSql};`,
+            ...params
+          ),
+          client.$queryRawUnsafe<Array<{ id: string }>>(
+            `SELECT p."id" FROM "Patient" p
+             WHERE ${whereSql}
+             ORDER BY p."createdAt" DESC, p."id" DESC
+             LIMIT ? OFFSET ?;`,
+            ...params,
+            limit,
+            offset
+          ),
+        ]),
+      'patient-paged-query'
+    );
+    return {
+      total: Number(countRows?.[0]?.total || 0),
+      pageIds: (idRows || []).map((r) => String(r.id)),
+    };
+  };
+
   const rawQ = String(filter.search || '').trim();
-  if (rawQ) {
+  let total = 0;
+  let pageIds: string[] = [];
+
+  if (!rawQ) {
+    const res = await runPagedWhere(baseClauses.join(' AND '), baseParams);
+    total = res.total;
+    pageIds = res.pageIds;
+  } else {
     const normQ = normalizeArabic(rawQ);
     const digitsQ = normalizePhone(rawQ) || '';
     const tokens = normQ.split(/\s+/).filter(Boolean);
     const ftsQuery = normQ.length >= 3 ? buildFtsMatchStringFromTokens(tokens) : null;
+    const hasFts = await isPatientFtsAvailable(client);
+    const isPureDigits =
+      digitsQ.length >= 2 && digitsQ.length >= rawQ.replace(/[\s\-+()]/g, '').length;
 
-    if (ftsQuery && digitsQ.length === 0 && !rawQ.toLowerCase().startsWith('pat-')) {
-      try {
-        // Verify FTS table exists cleanly before building FTS join clause
-        await client.$queryRawUnsafe('SELECT 1 FROM "patient_fts" LIMIT 1;');
-        clauses.push(
-          `(p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?) OR p."normalizedName" LIKE ? ESCAPE '\\' OR p."name" LIKE ? ESCAPE '\\')`
+    if (rawQ.toLowerCase().startsWith('pat-')) {
+      const clauses = [...baseClauses, 'p."id" >= ? AND p."id" < ?'];
+      const res = await runPagedWhere(clauses.join(' AND '), [
+        ...baseParams,
+        rawQ,
+        nextLexPrefix(rawQ),
+      ]);
+      total = res.total;
+      pageIds = res.pageIds;
+    } else if (isPureDigits) {
+      // Indexed prefix range on normalizedPhone first (uses Patient_isDeleted_normalizedPhone_idx)
+      const phoneClauses = [...baseClauses];
+      const phoneParams = [...baseParams];
+      if (!digitsQ.startsWith('0')) {
+        const z = `0${digitsQ}`;
+        phoneClauses.push(
+          '((p."normalizedPhone" >= ? AND p."normalizedPhone" < ?) OR (p."normalizedPhone" >= ? AND p."normalizedPhone" < ?))'
         );
-        params.push(ftsQuery, `%${escapeSqlLike(normQ)}%`, `%${escapeSqlLike(rawQ)}%`);
-      } catch {
-        clauses.push('(p."normalizedName" LIKE ? ESCAPE \'\\\' OR p."name" LIKE ? ESCAPE \'\\\')');
-        params.push(`%${escapeSqlLike(normQ || rawQ)}%`, `%${escapeSqlLike(rawQ)}%`);
+        phoneParams.push(digitsQ, nextLexPrefix(digitsQ), z, nextLexPrefix(z));
+      } else {
+        phoneClauses.push('(p."normalizedPhone" >= ? AND p."normalizedPhone" < ?)');
+        phoneParams.push(digitsQ, nextLexPrefix(digitsQ));
       }
-    } else {
-      const orParts: string[] = [
-        'p."normalizedName" LIKE ? ESCAPE \'\\\'',
-        'p."name" LIKE ? ESCAPE \'\\\'',
-        'p."id" LIKE ? ESCAPE \'\\\'',
+      let res = await runPagedWhere(phoneClauses.join(' AND '), phoneParams);
+
+      // If prefix had 0 hits and >=3 digits, use pure FTS5 trigram match on phone (no OR LIKE)
+      if (res.total === 0 && digitsQ.length >= 3 && hasFts) {
+        const ftsClauses = [
+          ...baseClauses,
+          'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)',
+        ];
+        res = await runPagedWhere(ftsClauses.join(' AND '), [
+          ...baseParams,
+          escapeFts5TrigramQuery(digitsQ),
+        ]);
+      }
+      total = res.total;
+      pageIds = res.pageIds;
+    } else if (ftsQuery && hasFts) {
+      // Pure FTS5 query (NEVER combined with OR LIKE, which would defeat SQLite's FTS5 plan!)
+      const ftsClauses = [
+        ...baseClauses,
+        'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)',
       ];
-      params.push(
+      const ftsParams = [...baseParams, ftsQuery];
+      // If multi-word query includes extra 1-2 char tokens, filter them with AND (not OR)
+      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
+      for (const st of shortTokens) {
+        ftsClauses.push('p."normalizedName" LIKE ? ESCAPE \'\\\'');
+        ftsParams.push(`%${escapeSqlLike(st)}%`);
+      }
+      const res = await runPagedWhere(ftsClauses.join(' AND '), ftsParams);
+      total = res.total;
+      pageIds = res.pageIds;
+    } else if (normQ.length >= 1 && normQ.length < 3) {
+      // 1-2 char Arabic/text query: indexed normalizedName prefix range first
+      const prefixClauses = [
+        ...baseClauses,
+        'p."normalizedName" >= ? AND p."normalizedName" < ?',
+      ];
+      let res = await runPagedWhere(prefixClauses.join(' AND '), [
+        ...baseParams,
+        normQ,
+        nextLexPrefix(normQ),
+      ]);
+      // Only if prefix yields zero matches, fall back to bounded recent scan
+      if (res.total === 0) {
+        const boundedClauses = [
+          ...baseClauses,
+          `p."id" IN (
+             SELECT "id" FROM (
+               SELECT "id", "normalizedName", "name"
+               FROM "Patient"
+               WHERE "isDeleted" = 0
+               ORDER BY "createdAt" DESC
+               LIMIT 3000
+             )
+             WHERE "normalizedName" LIKE ? ESCAPE '\\' OR "name" LIKE ? ESCAPE '\\'
+           )`,
+        ];
+        res = await runPagedWhere(boundedClauses.join(' AND '), [
+          ...baseParams,
+          `%${escapeSqlLike(normQ)}%`,
+          `%${escapeSqlLike(rawQ)}%`,
+        ]);
+      }
+      total = res.total;
+      pageIds = res.pageIds;
+    } else {
+      // Fallback only when patient_fts is missing on an isolated test schema
+      const likeClauses = [
+        ...baseClauses,
+        '(p."normalizedName" LIKE ? ESCAPE \'\\\' OR p."name" LIKE ? ESCAPE \'\\\')',
+      ];
+      const res = await runPagedWhere(likeClauses.join(' AND '), [
+        ...baseParams,
         `%${escapeSqlLike(normQ || rawQ)}%`,
         `%${escapeSqlLike(rawQ)}%`,
-        `${escapeSqlLike(rawQ)}%`
-      );
-      if (digitsQ.length >= 2) {
-        orParts.push('p."normalizedPhone" LIKE ? ESCAPE \'\\\'');
-        params.push(`%${escapeSqlLike(digitsQ)}%`);
-      }
-      clauses.push(`(${orParts.join(' OR ')})`);
+      ]);
+      total = res.total;
+      pageIds = res.pageIds;
     }
   }
 
-  const whereSql = clauses.join(' AND ');
-  const [countRows, idRows] = await withSqliteRetry(
-    () =>
-      Promise.all([
-        client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
-          `SELECT COUNT(*) AS total FROM "Patient" p WHERE ${whereSql};`,
-          ...params
-        ),
-        client.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT p."id" FROM "Patient" p
-           WHERE ${whereSql}
-           ORDER BY p."createdAt" DESC, p."id" DESC
-           LIMIT ? OFFSET ?;`,
-          ...params,
-          limit,
-          offset
-        ),
-      ]),
-    'patient-paged-query'
-  );
-
-  const total = Number(countRows?.[0]?.total || 0);
-  const pageIds = (idRows || []).map((r) => String(r.id));
   if (pageIds.length === 0) {
     return {
       patients: [],
@@ -743,11 +886,6 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
 }
 
 export async function createPatientSql(data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addPatient({ ...data, name: String(data.name || '').trim() });
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم المريض مطلوب');
 
@@ -816,11 +954,6 @@ export async function createPatientSql(data: Record<string, any>): Promise<any> 
 }
 
 export async function updatePatientSql(id: string, data: Record<string, any>): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updatePatient(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -880,11 +1013,6 @@ export async function updatePatientSql(id: string, data: Record<string, any>): P
 }
 
 export async function deletePatientSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deletePatient(id);
-  }
-
   const client = await ensureDbReady();
   const affectedDays = new Set<string>();
   let deletedName = '';

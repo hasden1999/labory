@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-SCHEMA_PATH="${ROOT_DIR}/apps/server/prisma/schema.prisma"
+SCHEMA_PATH="${ROOT_DIR}/apps/web/prisma/schema.prisma"
 LOG_FILE="${ROOT_DIR}/backups/backup.log"
 
 log() {

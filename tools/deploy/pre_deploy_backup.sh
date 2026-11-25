@@ -34,7 +34,7 @@ if [[ -f "${ENV_FILE}" ]]; then
 fi
 
 # 2. نسخ وفحص سلامة قاعدة البيانات الطبية
-DB_FILE="${ROOT_DIR}/apps/server/prisma/lab.db"
+DB_FILE="${ROOT_DIR}/apps/web/prisma/lab.db"
 if [[ -f "${DB_FILE}" ]]; then
     log "2/3 جاري نسخ قاعدة بيانات الفحوصات والمرضى السريرية (lab.db)..."
     TARGET_DB="${BACKUP_DIR}/lab_clinical_${TIMESTAMP}.db"

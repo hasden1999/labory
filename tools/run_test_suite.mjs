@@ -31,18 +31,17 @@ const SUITES = {
     dir: 'tests/unit',
     exclude: {
       // Pre-existing test/code mismatch to be fixed in Phase 1/2:
-      // copies local apps/server/prisma/lab.db (absent in fresh CI checkouts) and asserts
+      // copies local apps/web/prisma/lab.db (absent in fresh CI checkouts) and asserts
       // !html.includes('مختبر الشفاء التخصصي') in PREPRINTED mode (line 102), which fails when
       // persisted DB settings have enableWatermark enabled because <div class="watermark-inner">
       // renders labName even while the digital header is hidden.
       'previewHeaderSelection.test.ts':
         'Pre-existing bug: copies local lab.db and fails line 102 when DB watermark renders labName in PREPRINTED mode (Phase 1/2 fix).',
     },
-    // Tests that touch Prisma SQLite repos / serverStore directly without provisioning their own temp DB.
+    // Tests that touch Prisma SQLite repos directly without provisioning their own temp DB.
     // Provisioning a fresh schema-pushed SQLite DB copy in os.tmpdir() prevents mutating production
-    // apps/server/prisma/lab.db and guarantees deterministic execution in clean CI checkouts.
+    // apps/web/prisma/lab.db and guarantees deterministic execution in clean CI checkouts.
     needsTempSqliteDb: new Set([
-      'computeNextSampleNumber.test.ts',
       'reportDesignerFixes.test.ts',
       'session8WorkflowImprovements.test.ts',
     ]),
@@ -51,7 +50,7 @@ const SUITES = {
     label: 'Security Regression Tests',
     dir: 'tests/security',
     exclude: {},
-    // backup_security_hardened.test.ts imports serverStore.ts; isolate against a fresh schema DB in os.tmpdir().
+    // backup_security_hardened.test.ts touches backup/SQLite repos; isolate against a fresh schema DB in os.tmpdir().
     needsTempSqliteDb: new Set(['backup_security_hardened.test.ts']),
   },
   acceptance: {
@@ -99,7 +98,7 @@ function resolveTsxCli() {
 
 function provisionTemplateSqliteDb(tmpRoot) {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
-  const schemaPath = path.join(ROOT, 'apps', 'server', 'prisma', 'schema.prisma');
+  const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
   const dbPath = path.join(tmpRoot, 'template.db');
   const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
 

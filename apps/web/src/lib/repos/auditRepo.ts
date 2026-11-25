@@ -1,11 +1,10 @@
-import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import { getAuditActor } from '../auditContext';
 import { withSqliteRetry } from '../sqliteLock';
 import {
   clampLimit,
   clampPage,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
   toIsoString,
 } from './dbMode';
 
@@ -96,7 +95,41 @@ function buildAuditDateRange(startDate?: string, endDate?: string): { gte?: Date
 }
 
 /**
- * Persists an audit trail entry in SQLite (or in-memory store in legacy/LAN client mode).
+ * Persists an audit trail entry inside an existing Prisma transaction so callers
+ * (e.g. `createSampleSql`) only pay a single SQLite `synchronous=FULL` fsync.
+ * Best-effort wrapper: logs a warning instead of aborting the clinical transaction.
+ */
+export async function recordAuditLogInTx(
+  tx: Prisma.TransactionClient,
+  input: AuditLogInput
+): Promise<AuditLogItem | null> {
+  const actor = getAuditActor();
+  const userId = input.userId !== undefined ? input.userId : (actor?.userId ?? 'single_operator');
+  const userName = input.userName !== undefined ? input.userName : (actor?.userName ?? 'مدير المختبر');
+  const ipAddress = input.ipAddress !== undefined ? input.ipAddress : (actor?.ipAddress ?? '127.0.0.1');
+  const details = serializeAuditDetails(input.details);
+
+  try {
+    const created = await tx.auditLog.create({
+      data: {
+        action: String(input.action),
+        entity: String(input.entity),
+        entityId: String(input.entityId),
+        details,
+        userId: userId ?? null,
+        userName: userName ?? null,
+        ipAddress: ipAddress ?? null,
+      },
+    });
+    return formatAuditRow(created);
+  } catch (err: any) {
+    console.warn('[auditRepo] Failed to record audit log in tx:', err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Persists an audit trail entry in SQLite.
  * Best-effort wrapper: logs a warning instead of crashing the main clinical mutation if audit insert fails.
  */
 export async function recordAuditLogSql(input: AuditLogInput): Promise<AuditLogItem | null> {
@@ -105,27 +138,6 @@ export async function recordAuditLogSql(input: AuditLogInput): Promise<AuditLogI
   const userName = input.userName !== undefined ? input.userName : (actor?.userName ?? 'مدير المختبر');
   const ipAddress = input.ipAddress !== undefined ? input.ipAddress : (actor?.ipAddress ?? '127.0.0.1');
   const details = serializeAuditDetails(input.details);
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore() as any;
-    const entry: AuditLogItem = {
-      id: `audit-${crypto.randomUUID()}`,
-      action: String(input.action),
-      entity: String(input.entity),
-      entityId: String(input.entityId),
-      details,
-      userId: userId ?? null,
-      userName: userName ?? null,
-      ipAddress: ipAddress ?? null,
-      createdAt: new Date().toISOString(),
-    };
-    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
-    store.auditLogs.unshift(entry);
-    if (store.auditLogs.length > 1000) store.auditLogs = store.auditLogs.slice(0, 1000);
-    mod.scheduleSaveStore();
-    return entry;
-  }
 
   try {
     const client = await ensureDbReady();
@@ -157,42 +169,6 @@ export async function recordAuditLogSql(input: AuditLogInput): Promise<AuditLogI
 export async function listAuditLogsSql(filter: ListAuditLogsFilter = {}): Promise<AuditLogListResult> {
   const page = clampPage(filter.page, 1);
   const limit = clampLimit(filter.limit, 50, 200);
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore() as any;
-    const allLogs: any[] = Array.isArray(store.auditLogs) ? store.auditLogs : [];
-    const search = filter.search?.trim().toLowerCase() || '';
-    const dateRange = buildAuditDateRange(filter.startDate, filter.endDate);
-
-    const filtered = allLogs.filter((row) => {
-      if (filter.entity && filter.entity !== 'ALL' && row.entity !== filter.entity) return false;
-      if (filter.action && filter.action !== 'ALL' && row.action !== filter.action) return false;
-      if (filter.userId && row.userId !== filter.userId) return false;
-      if (filter.entityId && row.entityId !== filter.entityId) return false;
-      if (dateRange) {
-        const ms = Date.parse(String(row.createdAt || ''));
-        if (dateRange.gte && ms < dateRange.gte.getTime()) return false;
-        if (dateRange.lte && ms > dateRange.lte.getTime()) return false;
-      }
-      if (search) {
-        const hay = `${row.action || ''} ${row.entity || ''} ${row.entityId || ''} ${row.details || ''} ${row.userName || ''}`.toLowerCase();
-        if (!hay.includes(search)) return false;
-      }
-      return true;
-    });
-
-    const total = filtered.length;
-    const totalPages = Math.max(1, Math.ceil(total / limit));
-    const offset = (page - 1) * limit;
-    return {
-      logs: filtered.slice(offset, offset + limit).map(formatAuditRow),
-      total,
-      page,
-      limit,
-      totalPages,
-    };
-  }
 
   const client = await ensureDbReady();
   const where: Record<string, any> = {};

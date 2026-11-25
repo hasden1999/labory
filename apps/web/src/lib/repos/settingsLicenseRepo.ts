@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
-import type { LabSettings, LicenseStore } from '../serverStore';
+import type { LabSettings, LicenseStore } from '../labStoreTypes';
 import {
   type LabSupervisor,
   normalizeSupervisorsList,
@@ -225,8 +225,7 @@ export async function setKvValueSql(key: string, value: unknown, clientOverride?
  */
 export async function getSettingsSql(): Promise<LabSettings> {
   if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getSettings();
+    return { ...DEFAULT_SETTINGS_SNAPSHOT };
   }
 
   const client = await ensureDbReady();
@@ -247,11 +246,6 @@ export async function getSettingsSql(): Promise<LabSettings> {
  * Atomically merges and persists laboratory settings into SQLite Settings typed columns + extendedJson.
  */
 export async function updateSettingsSql(patch: Partial<LabSettings> & Record<string, any>): Promise<LabSettings> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateSettings(patch);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     () =>
@@ -477,8 +471,7 @@ export async function readLicenseFromKvWithClient(
  */
 export async function getLicenseStoreSql(): Promise<LicenseStore | null> {
   if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getStore().license ?? null;
+    return null;
   }
 
   const client = await ensureDbReady();
@@ -498,17 +491,6 @@ export async function updateLicenseStoreSql(
   patchOrFull: Partial<LicenseStore>,
   options?: { replace?: boolean }
 ): Promise<LicenseStore> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const next = options?.replace
-      ? ({ isActivated: false, hardwareId: '', ...patchOrFull } as LicenseStore)
-      : ({ isActivated: false, hardwareId: '', ...(store.license || {}), ...patchOrFull } as LicenseStore);
-    store.license = next;
-    mod.flushStoreSync();
-    return next;
-  }
-
   const client = await ensureDbReady();
   const saved = await withSqliteRetry(
     () =>
@@ -591,22 +573,7 @@ export async function updateLicenseStoreSql(
  */
 export async function getMaxHistoricalActivityTimeMsSql(): Promise<number> {
   if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore() as any;
-    let maxTime = 0;
-    for (const s of store.samples || []) {
-      const t = new Date(s.createdAt).getTime();
-      if (t > maxTime) maxTime = t;
-    }
-    for (const p of store.patients || []) {
-      const t = new Date(p.createdAt).getTime();
-      if (t > maxTime) maxTime = t;
-    }
-    for (const a of store.auditLogs || []) {
-      const t = new Date(a.createdAt).getTime();
-      if (t > maxTime) maxTime = t;
-    }
-    return maxTime;
+    return 0;
   }
 
   const client = await ensureDbReady();
@@ -668,20 +635,7 @@ export async function findActiveSqlLicenses(): Promise<SqlLicenseRecord[]> {
 export async function findPriorTrialByHwid(
   hardwareId: string
 ): Promise<{ hardwareId: string; firstRunDate?: string; trialExpiresAt?: string; isActivated?: boolean } | null> {
-  if (!hardwareId) return null;
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const lic = mod.getStore().license;
-    if (lic && lic.hardwareId === hardwareId) {
-      return {
-        hardwareId: lic.hardwareId,
-        firstRunDate: lic.firstRunDate,
-        trialExpiresAt: lic.trialExpiresAt,
-        isActivated: lic.isActivated,
-      };
-    }
-    return null;
-  }
+  if (!hardwareId || !isSqlitePrimaryEnabled()) return null;
 
   const lic = await getLicenseStoreSql();
   if (lic && lic.hardwareId === hardwareId) {
@@ -717,12 +671,6 @@ export async function findPriorTrialByHwid(
  */
 export async function getFirstInstallationTimestampSql(): Promise<number | null> {
   if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const lic = mod.getStore().license;
-    if (lic?.firstRunDate) {
-      const ms = Date.parse(lic.firstRunDate);
-      if (Number.isFinite(ms)) return ms;
-    }
     return null;
   }
 

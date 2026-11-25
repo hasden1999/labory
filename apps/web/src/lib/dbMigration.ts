@@ -3,9 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { withSqliteRetry } from './sqliteLock';
-import { StoreJournal, applyJournalEntries } from './storeJournal';
 
-export const SCALE_SCHEMA_VERSION = 146;
+export const SCALE_SCHEMA_VERSION = 147;
 export const DEFAULT_MIGRATION_BATCH_SIZE = 1000;
 
 export const SYSTEM_KV_KEYS = {
@@ -193,16 +192,85 @@ function loadReplayedLegacyStore(dataDir: string): Record<string, any> | null {
 
   try {
     if (fs.existsSync(journalFile)) {
-      const entries = new StoreJournal(journalFile).readAll();
-      if (entries.length > 0) {
-        applyJournalEntries(store, entries);
-      }
+      replayLegacyJournalFile(store, journalFile);
     }
   } catch (err: any) {
     console.warn('[dbMigration] Journal replay notice:', err?.message);
   }
 
   return store;
+}
+
+/**
+ * Read-only legacy NDJSON journal replayer for one-time upgrades from pre-SQLite installations.
+ */
+function replayLegacyJournalFile(store: Record<string, any>, journalFile: string): void {
+  let content = '';
+  try {
+    content = fs.readFileSync(journalFile, 'utf-8');
+  } catch {
+    return;
+  }
+  const indexCache = new Map<string, Map<string, number>>();
+  const getIndex = (collection: string, list: any[]): Map<string, number> => {
+    let index = indexCache.get(collection);
+    if (!index) {
+      index = new Map<string, number>();
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item && item.id !== undefined && item.id !== null) {
+          index.set(String(item.id), i);
+        }
+      }
+      indexCache.set(collection, index);
+    }
+    return index;
+  };
+
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let entry: any;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || entry.v !== 1 || typeof entry.c !== 'string') continue;
+
+    if (entry.op === 'replace') {
+      store[entry.c] = entry.d;
+      indexCache.delete(entry.c);
+      continue;
+    }
+
+    const current = store[entry.c];
+    if (entry.op === 'delete') {
+      if (Array.isArray(current)) {
+        const idx = getIndex(entry.c, current).get(String(entry.id));
+        if (idx !== undefined) {
+          current.splice(idx, 1);
+          indexCache.delete(entry.c);
+        }
+      }
+      continue;
+    }
+
+    if (entry.op === 'upsert') {
+      if (Array.isArray(current)) {
+        const index = getIndex(entry.c, current);
+        const pos = index.get(String(entry.id));
+        if (pos !== undefined) {
+          current[pos] = entry.d;
+        } else {
+          current.push(entry.d);
+          index.set(String(entry.id), current.length - 1);
+        }
+      } else {
+        store[entry.c] = entry.d;
+      }
+    }
+  }
 }
 
 const TABLE_ADDITIVE_COLUMNS: Array<{
@@ -311,6 +379,9 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_id_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_sampleNumber_idx" ON "Sample"("isDeleted", "sampleNumber" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_remainingAmount_idx" ON "Sample"("isDeleted", "remainingAmount");',
+  'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');',
+  'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
+  'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");',
   'CREATE INDEX IF NOT EXISTS "FinancialTransaction_type_createdAt_amount_paymentMethod_idx" ON "FinancialTransaction"("type", "createdAt", "amount", "paymentMethod");',
   'CREATE INDEX IF NOT EXISTS "IncomingResult_deviceId_status_receivedAt_idx" ON "IncomingResult"("deviceId", "status", "receivedAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "DeviceRawLog_deviceId_dedupHash_createdAt_idx" ON "DeviceRawLog"("deviceId", "dedupHash", "createdAt");',
@@ -399,6 +470,8 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
   await client.$executeRawUnsafe(
     `CREATE VIRTUAL TABLE IF NOT EXISTS "patient_fts" USING fts5("name", "normalizedName", "phone", content='Patient', content_rowid='rowid', tokenize='trigram');`
   );
+  // Invalidate any negative FTS5 availability cache now that patient_fts is guaranteed present.
+  (globalThis as any).__labryoPatientFtsCache?.clear?.();
 }
 
 async function ensurePatientFtsTriggers(client: PrismaClient): Promise<void> {

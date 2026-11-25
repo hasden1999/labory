@@ -11,6 +11,8 @@ export interface DoctorItem {
 }
 
 const CATALOG_SYNC_VERSION = '2026-11-16-v241-modern-reference-ranges';
+const CATALOG_VERSION_STORAGE_KEY = 'labryo_catalog_version';
+const CACHE_TTL_MS = 10 * 60 * 1000;
 
 let cachedTests: TestItem[] = [];
 let cachedPanels: PanelItem[] = [];
@@ -19,17 +21,223 @@ let cachedFrequencies: Record<string, number> = {};
 let lastFetchTime = 0;
 let inFlightRefresh: Promise<{ tests: TestItem[]; panels: PanelItem[]; doctors: DoctorItem[] }> | null = null;
 let fallbackSeedPromise: Promise<void> | null = null;
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const CATALOG_VERSION_STORAGE_KEY = 'labryo_catalog_version';
+let hasHydratedFromStorage = false;
+
+let lastSavedVersion = '';
+let lastSavedTestsSig = '';
+let lastSavedPanelsSig = '';
+let lastSavedDoctorsSig = '';
+let lastSavedFreqsSig = '';
 
 const subscribers = new Set<() => void>();
 
 function notifySubscribers() {
   subscribers.forEach((cb) => {
-    try { cb(); } catch {}
+    try {
+      cb();
+    } catch {}
   });
 }
 
+// Fast FNV-1a 32-bit string hash helper (avoids allocating ~1 MB JSON strings just to check equality)
+function fnv1aUpdate(hash: number, str: string): number {
+  let h = hash;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function computeTestsSignature(tests: TestItem[]): string {
+  if (!Array.isArray(tests) || tests.length === 0) return '0:0';
+  let h = 2166136261;
+  for (let i = 0; i < tests.length; i++) {
+    const t: any = tests[i];
+    if (!t) continue;
+    h = fnv1aUpdate(h, String(t.id ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.code ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.name ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.arabicName ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.category ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.price ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.unit ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.refRangeText ?? t.referenceRange ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.refRangeLow ?? ''));
+    h = fnv1aUpdate(h, ':');
+    h = fnv1aUpdate(h, String(t.refRangeHigh ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.criticalLow ?? ''));
+    h = fnv1aUpdate(h, ':');
+    h = fnv1aUpdate(h, String(t.criticalHigh ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.active ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.updatedAt ?? ''));
+    if (Array.isArray(t.referenceRanges) && t.referenceRanges.length > 0) {
+      h = fnv1aUpdate(h, '#');
+      h = fnv1aUpdate(h, String(t.referenceRanges.length));
+      for (let j = 0; j < t.referenceRanges.length; j++) {
+        const r = t.referenceRanges[j];
+        if (!r) continue;
+        h = fnv1aUpdate(h, `${r.sex ?? ''}:${r.ageMin ?? ''}-${r.ageMax ?? ''}:${r.low ?? ''}-${r.high ?? ''}:${r.text ?? ''};`);
+      }
+    }
+    h = fnv1aUpdate(h, '\n');
+  }
+  return `${tests.length}:${h.toString(16)}`;
+}
+
+function computePanelsSignature(panels: PanelItem[]): string {
+  if (!Array.isArray(panels) || panels.length === 0) return '0:0';
+  let h = 2166136261;
+  for (let i = 0; i < panels.length; i++) {
+    const p: any = panels[i];
+    if (!p) continue;
+    const itemCount = Array.isArray(p.items) ? p.items.length : Array.isArray(p.testIds) ? p.testIds.length : 0;
+    h = fnv1aUpdate(h, `${p.id ?? ''}|${p.name ?? ''}|${p.price ?? ''}|${itemCount}|${p.updatedAt ?? ''}\n`);
+  }
+  return `${panels.length}:${h.toString(16)}`;
+}
+
+function computeDoctorsSignature(doctors: DoctorItem[]): string {
+  if (!Array.isArray(doctors) || doctors.length === 0) return '0:0';
+  let h = 2166136261;
+  for (let i = 0; i < doctors.length; i++) {
+    const d: any = doctors[i];
+    if (!d) continue;
+    h = fnv1aUpdate(
+      h,
+      `${d.id ?? ''}|${d.name ?? ''}|${d.phone ?? ''}|${d.clinic ?? ''}|${d.specialty ?? ''}|${d.commissionPercent ?? d.commissionRate ?? ''}\n`
+    );
+  }
+  return `${doctors.length}:${h.toString(16)}`;
+}
+
+function computeFrequenciesSignature(freqs: Record<string, number>): string {
+  if (!freqs || typeof freqs !== 'object') return '0:0';
+  const keys = Object.keys(freqs).sort();
+  if (keys.length === 0) return '0:0';
+  let h = 2166136261;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    h = fnv1aUpdate(h, `${k}=${freqs[k]};`);
+  }
+  return `${keys.length}:${h.toString(16)}`;
+}
+
+function ensureHydratedFromStorage() {
+  if (hasHydratedFromStorage || typeof window === 'undefined') return;
+  hasHydratedFromStorage = true;
+  try {
+    const cachedVersion = localStorage.getItem(CATALOG_VERSION_STORAGE_KEY);
+    if (cachedVersion !== CATALOG_SYNC_VERSION) {
+      localStorage.removeItem('labryo_cached_tests');
+      localStorage.removeItem('labryo_cached_panels');
+      localStorage.removeItem('labryo_cached_doctors');
+      localStorage.removeItem('labryo_cached_frequencies');
+      lastSavedVersion = '';
+      lastSavedTestsSig = '';
+      lastSavedPanelsSig = '';
+      lastSavedDoctorsSig = '';
+      lastSavedFreqsSig = '';
+      return;
+    }
+
+    lastSavedVersion = cachedVersion;
+    const rawTests = localStorage.getItem('labryo_cached_tests');
+    const rawPanels = localStorage.getItem('labryo_cached_panels');
+    const rawDoctors = localStorage.getItem('labryo_cached_doctors');
+    const rawFrequencies = localStorage.getItem('labryo_cached_frequencies');
+
+    if (rawTests) {
+      const parsed = JSON.parse(rawTests);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        cachedTests = parsed;
+        lastSavedTestsSig = computeTestsSignature(cachedTests);
+      }
+    }
+    if (rawPanels) {
+      const parsed = JSON.parse(rawPanels);
+      if (Array.isArray(parsed)) {
+        cachedPanels = parsed;
+        lastSavedPanelsSig = computePanelsSignature(cachedPanels);
+      }
+    }
+    if (rawDoctors) {
+      const parsed = JSON.parse(rawDoctors);
+      if (Array.isArray(parsed)) {
+        cachedDoctors = parsed;
+        lastSavedDoctorsSig = computeDoctorsSignature(cachedDoctors);
+      }
+    }
+    if (rawFrequencies) {
+      const parsed = JSON.parse(rawFrequencies);
+      if (parsed && typeof parsed === 'object') {
+        cachedFrequencies = parsed;
+        lastSavedFreqsSig = computeFrequenciesSignature(cachedFrequencies);
+      }
+    }
+  } catch {}
+}
+
+function persistChangedToLocalStorage(opts: {
+  tests?: boolean;
+  panels?: boolean;
+  doctors?: boolean;
+  frequencies?: boolean;
+}) {
+  if (typeof window === 'undefined') return;
+  try {
+    let wroteAny = false;
+    if (opts.tests) {
+      const sig = computeTestsSignature(cachedTests);
+      if (sig !== lastSavedTestsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+        localStorage.setItem('labryo_cached_tests', JSON.stringify(cachedTests));
+        lastSavedTestsSig = sig;
+        wroteAny = true;
+      }
+    }
+    if (opts.panels) {
+      const sig = computePanelsSignature(cachedPanels);
+      if (sig !== lastSavedPanelsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+        localStorage.setItem('labryo_cached_panels', JSON.stringify(cachedPanels));
+        lastSavedPanelsSig = sig;
+        wroteAny = true;
+      }
+    }
+    if (opts.doctors) {
+      const sig = computeDoctorsSignature(cachedDoctors);
+      if (sig !== lastSavedDoctorsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+        localStorage.setItem('labryo_cached_doctors', JSON.stringify(cachedDoctors));
+        lastSavedDoctorsSig = sig;
+        wroteAny = true;
+      }
+    }
+    if (opts.frequencies) {
+      const sig = computeFrequenciesSignature(cachedFrequencies);
+      if (sig !== lastSavedFreqsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+        localStorage.setItem('labryo_cached_frequencies', JSON.stringify(cachedFrequencies));
+        lastSavedFreqsSig = sig;
+        wroteAny = true;
+      }
+    }
+    if (wroteAny && lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      localStorage.setItem(CATALOG_VERSION_STORAGE_KEY, CATALOG_SYNC_VERSION);
+      lastSavedVersion = CATALOG_SYNC_VERSION;
+    }
+  } catch {}
+}
+
+// Lazily loads the 673 KB fallback catalog chunk ONLY if /api/tests fails or returns empty
 function ensureFallbackCatalogSeeded(): Promise<void> {
   if (cachedTests.length > 0) return Promise.resolve();
   if (fallbackSeedPromise) return fallbackSeedPromise;
@@ -59,47 +267,23 @@ function ensureFallbackCatalogSeeded(): Promise<void> {
   return fallbackSeedPromise;
 }
 
-if (typeof window !== 'undefined') {
-  try {
-    const cachedVersion = localStorage.getItem(CATALOG_VERSION_STORAGE_KEY);
-    if (cachedVersion !== CATALOG_SYNC_VERSION) {
-      localStorage.removeItem('labryo_cached_tests');
-      localStorage.removeItem('labryo_cached_panels');
-      localStorage.removeItem('labryo_cached_doctors');
-      localStorage.removeItem('labryo_cached_frequencies');
-    } else {
-      const rawTests = localStorage.getItem('labryo_cached_tests');
-      const rawPanels = localStorage.getItem('labryo_cached_panels');
-      const rawDoctors = localStorage.getItem('labryo_cached_doctors');
-      const rawFrequencies = localStorage.getItem('labryo_cached_frequencies');
-      if (rawTests) {
-        const parsed = JSON.parse(rawTests);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          cachedTests = parsed;
-        }
-      }
-      if (rawPanels) cachedPanels = JSON.parse(rawPanels);
-      if (rawDoctors) cachedDoctors = JSON.parse(rawDoctors);
-      if (rawFrequencies) cachedFrequencies = JSON.parse(rawFrequencies);
-    }
-    if (cachedTests.length === 0) {
-      void ensureFallbackCatalogSeeded();
-    }
-  } catch {}
-
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event) => {
     try {
       let changed = false;
       if (event.key === 'labryo_cached_tests' && event.newValue) {
         cachedTests = JSON.parse(event.newValue);
+        lastSavedTestsSig = computeTestsSignature(cachedTests);
         changed = true;
       }
       if (event.key === 'labryo_cached_panels' && event.newValue) {
         cachedPanels = JSON.parse(event.newValue);
+        lastSavedPanelsSig = computePanelsSignature(cachedPanels);
         changed = true;
       }
       if (event.key === 'labryo_cached_doctors' && event.newValue) {
         cachedDoctors = JSON.parse(event.newValue);
+        lastSavedDoctorsSig = computeDoctorsSignature(cachedDoctors);
         changed = true;
       }
       if (changed) {
@@ -111,26 +295,43 @@ if (typeof window !== 'undefined') {
 
   window.addEventListener('focus', () => {
     if (catalogCache.isStale()) {
-      catalogCache.refresh();
+      void catalogCache.refresh();
     }
   });
 }
 
 export const catalogCache = {
-  getTests(): TestItem[] { return cachedTests; },
-  getPanels(): PanelItem[] { return cachedPanels; },
-  getDoctors(): DoctorItem[] { return cachedDoctors; },
-  getFrequencies(): Record<string, number> { return cachedFrequencies; },
-  isStale(): boolean { return Date.now() - lastFetchTime > CACHE_TTL_MS; },
+  getTests(): TestItem[] {
+    ensureHydratedFromStorage();
+    return cachedTests;
+  },
+  getPanels(): PanelItem[] {
+    ensureHydratedFromStorage();
+    return cachedPanels;
+  },
+  getDoctors(): DoctorItem[] {
+    ensureHydratedFromStorage();
+    return cachedDoctors;
+  },
+  getFrequencies(): Record<string, number> {
+    ensureHydratedFromStorage();
+    return cachedFrequencies;
+  },
+  isStale(): boolean {
+    return Date.now() - lastFetchTime > CACHE_TTL_MS;
+  },
   subscribe(callback: () => void): () => void {
     subscribers.add(callback);
-    return () => { subscribers.delete(callback); };
+    return () => {
+      subscribers.delete(callback);
+    };
   },
   invalidate(): Promise<{ tests: TestItem[]; panels: PanelItem[]; doctors: DoctorItem[] }> {
     lastFetchTime = 0;
     return this.refresh(true);
   },
   async refresh(force = false): Promise<{ tests: TestItem[]; panels: PanelItem[]; doctors: DoctorItem[] }> {
+    ensureHydratedFromStorage();
     if (!force && !catalogCache.isStale() && cachedTests.length > 0) {
       return { tests: cachedTests, panels: cachedPanels, doctors: cachedDoctors };
     }
@@ -138,29 +339,86 @@ export const catalogCache = {
       return inFlightRefresh;
     }
     inFlightRefresh = (async () => {
-      try {
-        const [testsRes, doctorsRes] = await Promise.all([apiRequest('/tests'), apiRequest('/doctors')]);
-        if (testsRes?.tests && Array.isArray(testsRes.tests) && testsRes.tests.length > 0) cachedTests = testsRes.tests;
-        if (testsRes?.panels && Array.isArray(testsRes.panels) && testsRes.panels.length > 0) cachedPanels = testsRes.panels;
-        if (doctorsRes && Array.isArray(doctorsRes) && doctorsRes.length > 0) cachedDoctors = doctorsRes;
-        if (testsRes?.frequencies && typeof testsRes.frequencies === 'object') cachedFrequencies = testsRes.frequencies;
-        lastFetchTime = Date.now();
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem(CATALOG_VERSION_STORAGE_KEY, CATALOG_SYNC_VERSION);
-            localStorage.setItem('labryo_cached_tests', JSON.stringify(cachedTests));
-            localStorage.setItem('labryo_cached_panels', JSON.stringify(cachedPanels));
-            localStorage.setItem('labryo_cached_doctors', JSON.stringify(cachedDoctors));
-            localStorage.setItem('labryo_cached_frequencies', JSON.stringify(cachedFrequencies));
-          } catch {}
+      const reqOpts = force ? { forceRevalidate: true } : undefined;
+      let testsChanged = false;
+      let panelsChanged = false;
+      let doctorsChanged = false;
+      let freqsChanged = false;
+      let testsFetchFailed = false;
+
+      const [testsOutcome, doctorsOutcome] = await Promise.allSettled([
+        apiRequest('/tests', 'GET', undefined, reqOpts),
+        apiRequest('/doctors?lite=1', 'GET', undefined, reqOpts),
+      ]);
+
+      if (testsOutcome.status === 'fulfilled') {
+        const testsRes = testsOutcome.value;
+        if (testsRes?.tests && Array.isArray(testsRes.tests) && testsRes.tests.length > 0) {
+          const nextSig = computeTestsSignature(testsRes.tests);
+          if (nextSig !== lastSavedTestsSig || cachedTests.length === 0) {
+            cachedTests = testsRes.tests;
+            testsChanged = true;
+          }
         }
-        notifySubscribers();
-      } catch (err) {
-        console.warn('[CatalogCache] Background refresh failed, using cached catalog:', err);
+        if (testsRes?.panels && Array.isArray(testsRes.panels)) {
+          const nextSig = computePanelsSignature(testsRes.panels);
+          if (nextSig !== lastSavedPanelsSig || (testsRes.panels.length > 0 && cachedPanels.length === 0)) {
+            cachedPanels = testsRes.panels;
+            panelsChanged = true;
+          }
+        }
+        if (testsRes?.frequencies && typeof testsRes.frequencies === 'object') {
+          const nextSig = computeFrequenciesSignature(testsRes.frequencies);
+          if (nextSig !== lastSavedFreqsSig) {
+            cachedFrequencies = testsRes.frequencies;
+            freqsChanged = true;
+          }
+        }
+      } else {
+        testsFetchFailed = true;
+        console.warn('[CatalogCache] Background /tests refresh failed:', testsOutcome.reason);
       }
+
+      if (doctorsOutcome.status === 'fulfilled') {
+        const rawDoctors = doctorsOutcome.value;
+        const doctorsList = Array.isArray(rawDoctors)
+          ? rawDoctors
+          : Array.isArray(rawDoctors?.doctors)
+            ? rawDoctors.doctors
+            : null;
+        if (doctorsList) {
+          const nextSig = computeDoctorsSignature(doctorsList);
+          if (nextSig !== lastSavedDoctorsSig || (doctorsList.length > 0 && cachedDoctors.length === 0)) {
+            cachedDoctors = doctorsList;
+            doctorsChanged = true;
+          }
+        }
+      } else {
+        console.warn('[CatalogCache] Background /doctors?lite=1 refresh failed:', doctorsOutcome.reason);
+      }
+
+      if (!testsFetchFailed) {
+        lastFetchTime = Date.now();
+        persistChangedToLocalStorage({
+          tests: testsChanged,
+          panels: panelsChanged,
+          doctors: doctorsChanged,
+          frequencies: freqsChanged,
+        });
+        if (testsChanged || panelsChanged || doctorsChanged || freqsChanged) {
+          notifySubscribers();
+        }
+      } else if (doctorsChanged) {
+        persistChangedToLocalStorage({ doctors: true });
+        notifySubscribers();
+      }
+
+      // Only dynamically import the 673 KB static fallback chunk if /api/tests failed (or returned empty)
+      // and we still have zero tests in cache.
       if (cachedTests.length === 0) {
         await ensureFallbackCatalogSeeded();
       }
+
       return { tests: cachedTests, panels: cachedPanels, doctors: cachedDoctors };
     })().finally(() => {
       inFlightRefresh = null;
@@ -168,27 +426,48 @@ export const catalogCache = {
     return inFlightRefresh;
   },
   update(tests?: TestItem[], panels?: PanelItem[], doctors?: DoctorItem[]) {
-    if (tests && Array.isArray(tests)) cachedTests = tests;
-    if (panels && Array.isArray(panels)) cachedPanels = panels;
-    if (doctors && Array.isArray(doctors)) cachedDoctors = doctors;
-    lastFetchTime = Date.now();
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(CATALOG_VERSION_STORAGE_KEY, CATALOG_SYNC_VERSION);
-        if (tests) localStorage.setItem('labryo_cached_tests', JSON.stringify(tests));
-        if (panels) localStorage.setItem('labryo_cached_panels', JSON.stringify(panels));
-        if (doctors) localStorage.setItem('labryo_cached_doctors', JSON.stringify(doctors));
-      } catch {}
+    ensureHydratedFromStorage();
+    let changed = false;
+    if (tests && Array.isArray(tests)) {
+      cachedTests = tests;
+      changed = true;
     }
+    if (panels && Array.isArray(panels)) {
+      cachedPanels = panels;
+      changed = true;
+    }
+    if (doctors && Array.isArray(doctors)) {
+      cachedDoctors = doctors;
+      changed = true;
+    }
+    if (!changed) return;
+    lastFetchTime = Date.now();
+    persistChangedToLocalStorage({
+      tests: Boolean(tests),
+      panels: Boolean(panels),
+      doctors: Boolean(doctors),
+    });
     notifySubscribers();
   },
   clear() {
+    cachedTests = [];
+    cachedPanels = [];
+    cachedDoctors = [];
+    cachedFrequencies = {};
     lastFetchTime = 0;
+    hasHydratedFromStorage = false;
+    lastSavedVersion = '';
+    lastSavedTestsSig = '';
+    lastSavedPanelsSig = '';
+    lastSavedDoctorsSig = '';
+    lastSavedFreqsSig = '';
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem(CATALOG_VERSION_STORAGE_KEY);
         localStorage.removeItem('labryo_cached_tests');
         localStorage.removeItem('labryo_cached_panels');
+        localStorage.removeItem('labryo_cached_doctors');
+        localStorage.removeItem('labryo_cached_frequencies');
       } catch {}
     }
   },

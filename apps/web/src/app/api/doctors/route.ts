@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   createDoctorSql,
+  getDoctorsLiteSql,
   getDoctorsWithStatsSql,
   isSqlitePrimaryEnabled,
 } from '../../../lib/repos';
@@ -9,7 +10,13 @@ import { broadcastEvent } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
+  const url = request?.url ? new URL(request.url) : null;
+  const lite = url?.searchParams.get('lite');
+  if (lite === '1' || lite === 'true') {
+    const doctors = await getDoctorsLiteSql();
+    return NextResponse.json(doctors);
+  }
   const doctorsWithStats = await getDoctorsWithStatsSql();
   return NextResponse.json(doctorsWithStats);
 }

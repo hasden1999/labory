@@ -1,0 +1,368 @@
+import { normalizeArabic } from './dbMigration';
+import type { LabSupervisor } from './supervisors';
+export { getLocalIpAddress } from './networkDeviceManager';
+
+export interface LabSettings {
+  labName: string;
+  labSubtitle?: string;
+  address?: string;
+  phone?: string;
+  reportTemplate: string;
+  headerHeightScale?: number;
+  headerPaddingY?: number;
+  headerMode?: 'DIGITAL' | 'PREPRINTED' | string;
+  customLetterheadUrl?: string;
+  useLetterheadBackground?: boolean;
+  letterheadMode?: 'PREPRINTED' | 'DIGITAL_BACKGROUND';
+  topMarginMm: number;
+  bottomMarginMm: number;
+  leftMarginMm: number;
+  rightMarginMm: number;
+  primaryColor?: string;
+  doctorLicense?: string;
+  doctorName?: string;
+  doctorTitle?: string;
+  supervisors?: LabSupervisor[];
+  labLicense?: string;
+  whatsappNumber?: string;
+  whatsappAutoSendEnabled?: boolean;
+  autoUpdateEnabled?: boolean;
+  currency?: string;
+  reportHeader?: string;
+  reportFooter?: string;
+  accreditationBadge?: string;
+  enableQrCode: boolean;
+  qrCodePosition?: 'HEADER' | 'FOOTER';
+  qrCodeMode?: 'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL';
+  showBarcode?: boolean;
+  barcodePosition?: 'HEADER' | 'PATIENT_BOX' | 'FOOTER';
+  defaultDiscountPercent?: number;
+  isConfigured?: boolean;
+  serverBaseUrl?: string;
+  authMode?: 'SINGLE_USER' | 'MULTI_USER';
+  cbcLayoutTemplate?: string;
+  cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
+  cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
+  showPanicFlags?: boolean;
+  showClinicalComments?: boolean;
+  showReferenceRanges?: boolean;
+  showPreviousResults?: boolean;
+  paperSize?: 'A4' | 'A5';
+  installedVersion?: string;
+  showLabName?: boolean;
+  labNameFontSize?: number;
+  labNameColor?: string;
+  labNameAlignment?: 'RIGHT' | 'CENTER' | 'LEFT';
+  labNameStyle?: 'DEFAULT' | 'BOLD' | 'MODERN_BADGE' | 'ELEGANT_BORDER';
+  showLabSubtitle?: boolean;
+  showContactInfo?: boolean;
+  showDoctorInfo?: boolean;
+  showPatientBox?: boolean;
+  showReportBorder?: boolean;
+  showFooter?: boolean;
+  showFooterSignature?: boolean;
+  enableWatermark?: boolean;
+  watermarkType?: 'TEXT' | 'IMAGE';
+  watermarkText?: string;
+  watermarkImage?: string;
+  watermarkOpacity?: number;
+  watermarkAngle?: number;
+  watermarkSize?: number;
+  watermarkColor?: string;
+  fontFamily?: 'Tajawal' | 'Cairo' | 'IBM Plex Sans Arabic' | 'Almarai' | 'System';
+  fontSize?: 'SMALL' | 'MEDIUM' | 'LARGE';
+  formBgColor?: string;
+  headerBgColor?: string;
+  headerTextColor?: string;
+  textColor?: string;
+  borderColor?: string;
+  reportTitleFontSize?: number;
+  testNameFontSize?: number;
+  resultValueFontSize?: number;
+  unitFontSize?: number;
+  refRangeFontSize?: number;
+  specialFormFontSize?: number;
+  print_special_form_font_size?: number;
+  patientNameFontSize?: number;
+  patientInfoFontSize?: number;
+  watermarkEnabled?: boolean;
+  testNameFontWeight?: 'normal' | 'bold';
+  resultValueFontWeight?: 'normal' | 'bold';
+  tableColumns?: {
+    id: 'testName' | 'result' | 'unit' | 'refRange' | 'notes' | 'method';
+    label: string;
+    visible: boolean;
+    align: 'left' | 'center' | 'right';
+  }[];
+  groupByCategory?: boolean;
+  groupingStyle?: 'category' | 'specialty';
+  logoWidthMm?: number | null;
+  logoAlign?: 'left' | 'center' | 'right' | null;
+  logoOffsetXMm?: number | null;
+  logoOffsetYMm?: number | null;
+  logoUrl?: string | null;
+  logoPath?: string | null;
+  printRangeScope?: string;
+  tableRowBorders?: boolean;
+  tableZebraStriping?: boolean;
+  tableRowSpacing?: 'COMPACT' | 'COMFORTABLE' | 'RELAXED';
+  labEmblem?: 'microscope' | 'tubes' | 'dna' | 'badge' | 'blood' | 'none';
+  emblemPlacement?: 'header_corner' | 'with_logo' | 'watermark' | 'both';
+  secondaryColor?: string;
+  showRangeBar?: boolean;
+  patientLayout?: 'grid' | 'cards' | 'compact';
+  headerStyle?: string;
+}
+
+export interface LicenseStore {
+  isActivated: boolean;
+  hardwareId: string;
+  licenseKey?: string;
+  tier?: 'TWO_DAYS' | 'WEEKLY' | 'TRIAL' | 'MONTHLY' | 'YEARLY' | 'LIFETIME' | string;
+  expiryDate?: string;
+  activatedAt?: string;
+  labName?: string;
+  firstRunDate?: string;
+  trialExpiresAt?: string;
+  lastClockCheck?: string;
+  maxMonotonicTime?: string;
+  tamperSeal?: string;
+  isTampered?: boolean;
+  isClockTampered?: boolean;
+  trialFinished?: boolean;
+}
+
+export interface TestItem {
+  id: string;
+  code?: string;
+  name: string;
+  arabicName?: string;
+  category: string;
+  price: number;
+  costEstimate?: number;
+  unit?: string | null;
+  refRangeLow?: number | null;
+  refRangeHigh?: number | null;
+  normalMaleLow?: number | null;
+  normalMaleHigh?: number | null;
+  normalFemaleLow?: number | null;
+  normalFemaleHigh?: number | null;
+  criticalLow?: number | null;
+  criticalHigh?: number | null;
+  refRangeText?: string | null;
+  sampleType?: string | null;
+  tubeType?: string | null;
+  active?: boolean;
+  specialtyId?: string | null;
+  groupId?: string | null;
+  sortOrder?: number | null;
+  referenceRanges?: any[];
+}
+
+export interface PatientRecord {
+  id: string;
+  name: string;
+  phone?: string;
+  age?: number | null;
+  ageMonths?: number | null;
+  ageDays?: number | null;
+  gender: 'MALE' | 'FEMALE';
+  birthDate?: string | null;
+  birthDateEstimated?: boolean | null;
+  referringDoctorId?: string | null;
+  referringDoctorName?: string | null;
+  companyName?: string | null;
+  address?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface DoctorRecord {
+  id: string;
+  name: string;
+  phone?: string;
+  specialty?: string;
+  commissionPercent?: number;
+  clinicAddress?: string;
+  notes?: string;
+  isActive?: boolean;
+  createdAt?: string;
+}
+
+export interface SampleTestRecord {
+  id: string;
+  sampleId: string;
+  testId: string;
+  test: any;
+  resultValue?: string | null;
+  isAbnormal?: boolean;
+  interpretation?: string | null;
+  status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED';
+  notes?: string;
+  completedAt?: string;
+  previousValue?: string | null;
+  previousDate?: string | null;
+  previousSampleNumber?: number | null;
+  [key: string]: any;
+}
+
+export interface CriticalCallLog {
+  id: string;
+  sampleId: string;
+  testName: string;
+  resultValue: string;
+  physicianName: string;
+  physicianPhone?: string;
+  callerName: string;
+  calledAt: string;
+  readBackConfirmed: boolean;
+  actionTaken?: string;
+  notes?: string;
+}
+
+export interface SampleRecord {
+  id: string;
+  sampleNumber: number;
+  patientId: string;
+  patient: PatientRecord;
+  doctorId?: string | null;
+  doctor?: DoctorRecord | null;
+  referringDoctorName?: string | null;
+  companyName?: string | null;
+  doctorCommission?: number;
+  status: 'RECEIVED' | 'IN_PROGRESS' | 'READY' | 'DELIVERED' | 'REJECTED' | 'COMPLETED';
+  isUrgent: boolean;
+  priceTotal: number;
+  discount: number;
+  discountPercent: number;
+  paidAmount: number;
+  remainingAmount: number;
+  paymentStatus?: 'PAID' | 'PARTIAL' | 'PENDING' | string;
+  paymentMethod: 'CASH' | 'DEBT' | 'CARD';
+  notes?: string;
+  rejectionReason?: string | null;
+  rejectionNotes?: string | null;
+  rejectedAt?: string | null;
+  rejectedBy?: string | null;
+  criticalCallLogs?: CriticalCallLog[];
+  reagentAlerts?: { itemId: string; name: string; remainingQuantity: number; minStockLevel: number; unit: string }[];
+  createdAt: string;
+  updatedAt?: string;
+  tests: SampleTestRecord[];
+}
+
+/**
+ * Pure iterative sample number calculation (avoids Math.max(...spread) call-stack limits on 150K+ arrays).
+ */
+export function computeNextSampleNumber(samples?: { sampleNumber?: number }[]): number {
+  if (!samples || samples.length === 0) return 1001;
+  let max = 1000;
+  for (let i = 0; i < samples.length; i++) {
+    const num = samples[i]?.sampleNumber;
+    if (typeof num === 'number' && Number.isFinite(num) && num > max) {
+      max = num;
+    }
+  }
+  return max + 1;
+}
+
+/**
+ * Pure O(N) patient-indexed Delta Check enrichment over an in-memory array of samples.
+ */
+export function enrichSamplesWithDeltaCheck(
+  samples: SampleRecord[],
+  targetSampleId?: string,
+  history?: SampleRecord[]
+): SampleRecord[] {
+  if (!Array.isArray(samples) || samples.length === 0) return samples;
+  const historySamples = Array.isArray(history) && history.length > 0 ? history : samples;
+
+  const getPatientKey = (s: SampleRecord): string => {
+    const pId = s.patientId || s.patient?.id;
+    if (pId) return `id:${pId}`;
+    const pName = s.patient?.name ? normalizeArabic(s.patient.name) : '';
+    return pName ? `name:${pName}` : '';
+  };
+
+  const sampleTimeMap = new Map<string, number>();
+  for (const s of historySamples) {
+    sampleTimeMap.set(s.id, s.createdAt ? new Date(s.createdAt).getTime() : 0);
+  }
+
+  let targetKeyFilter: string | null = null;
+  if (targetSampleId) {
+    const targetSample = samples.find((s) => s.id === targetSampleId);
+    if (!targetSample) return samples;
+    targetKeyFilter = getPatientKey(targetSample);
+    if (!targetKeyFilter) return samples;
+  }
+
+  const patientMap = new Map<string, SampleRecord[]>();
+  for (const s of historySamples) {
+    const key = getPatientKey(s);
+    if (!key || (targetKeyFilter && key !== targetKeyFilter)) continue;
+    let list = patientMap.get(key);
+    if (!list) {
+      list = [];
+      patientMap.set(key, list);
+    }
+    list.push(s);
+  }
+
+  for (const sample of samples) {
+    if (targetSampleId && sample.id !== targetSampleId) continue;
+    if (!Array.isArray(sample.tests)) continue;
+    const key = getPatientKey(sample);
+    const patientHistory = key ? patientMap.get(key) : undefined;
+    if (!patientHistory || patientHistory.length <= 1) continue;
+
+    const sampleCreatedMs = sampleTimeMap.get(sample.id) || Date.now();
+    for (const currTest of sample.tests) {
+      const explicitIncludePrev = (currTest as any).includePrevious;
+      if (currTest.previousValue != null && String(currTest.previousValue).trim() !== '') {
+        if (explicitIncludePrev !== undefined) (currTest as any).includePrevious = Boolean(explicitIncludePrev);
+        continue;
+      }
+      let latestPrevVal: string | null = null;
+      let latestPrevDate: string | null = null;
+      let latestPrevNum: number | null = null;
+      let latestMs = -1;
+
+      const stCode = (currTest.test?.code || currTest.code || '').toUpperCase().trim();
+      const stName = (currTest.test?.name || currTest.name || '').toLowerCase().trim();
+
+      for (const other of patientHistory) {
+        if (other.id === sample.id) continue;
+        const otherMs = sampleTimeMap.get(other.id) || 0;
+        if (otherMs >= sampleCreatedMs || otherMs <= latestMs) continue;
+
+        const matchTest = (other.tests || []).find((ot) => {
+          const otCode = (ot.test?.code || ot.code || '').toUpperCase().trim();
+          const otName = (ot.test?.name || ot.name || '').toLowerCase().trim();
+          const idMatch =
+            (currTest.testId && (ot.testId === currTest.testId || ot.test?.id === currTest.testId)) ||
+            (currTest.test?.id && (ot.testId === currTest.test.id || ot.test?.id === currTest.test.id));
+          return (
+            (idMatch || (stCode && otCode && stCode === otCode) || (stName && otName && stName === otName)) &&
+            ot.resultValue != null &&
+            String(ot.resultValue).trim() !== ''
+          );
+        });
+        if (matchTest) {
+          latestMs = otherMs;
+          latestPrevVal = String(matchTest.resultValue);
+          latestPrevDate = other.createdAt;
+          latestPrevNum = other.sampleNumber;
+        }
+      }
+      if (latestPrevVal !== null) {
+        currTest.previousValue = latestPrevVal;
+        currTest.previousDate = latestPrevDate;
+        currTest.previousSampleNumber = latestPrevNum;
+      }
+      if (explicitIncludePrev !== undefined) (currTest as any).includePrevious = Boolean(explicitIncludePrev);
+    }
+  }
+  return samples;
+}

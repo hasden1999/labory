@@ -19,9 +19,20 @@ import {
 import { buildArabicWhatsAppClinicalMessage, WaTestLine } from '../../../../lib/orderHelpers';
 import { classifyResultRange } from '@lab-manager/domain';
 import { formatEnglishDate } from '../../../../lib/formatters';
+import { requireRole } from '../../../../lib/authSession';
 
 export async function POST(request: Request) {
   try {
+    const authGuard = await requireRole(request, [
+      'OWNER',
+      'PATHOLOGIST',
+      'TECHNICIAN',
+      'RECEPTION',
+    ]);
+    if (!authGuard.ok) {
+      return authGuard.response;
+    }
+
     const body = await request.json();
     const { sampleId, phone: customPhone } = body;
     const requestedFormat: 'image' | 'pdf' = String(body.format || 'image').toLowerCase() === 'pdf' ? 'pdf' : 'image';
@@ -210,15 +221,33 @@ export async function POST(request: Request) {
     // Active Server Dispatch via Built-in WhatsApp Web Engine (Baileys)
     if (body.autoSend === true || body.directSend === true) {
       const autoSendEnabled = (settings as any).whatsappAutoSendEnabled === true;
-      if (body.autoSend === true && !body.forceSend && !autoSendEnabled) {
-        return NextResponse.json(
-          {
-            success: false,
-            delivered: false,
-            message: 'الإرسال التلقائي عبر واتساب معطل من الإعدادات. يرجى تفعيله من الإعدادات أولاً.',
-          },
-          { status: 403 }
-        );
+      const isTrustedManualOperator =
+        authGuard.via === 'SESSION' || authGuard.via === 'LOOPBACK_SINGLE_USER';
+
+      // Prevent external / unauthenticated or non-session callers from bypassing whatsappAutoSendEnabled
+      // via forceSend or directSend flags.
+      if (!autoSendEnabled) {
+        if (!isTrustedManualOperator) {
+          return NextResponse.json(
+            {
+              success: false,
+              delivered: false,
+              message:
+                'الإرسال المباشر أو الإجباري عبر واتساب غير مسموح عند تعطيل الإرسال التلقائي من الإعدادات إلا لمستخدم مسجل أو من الجهاز الرئيسي.',
+            },
+            { status: 403 }
+          );
+        }
+        if (body.autoSend === true && !body.forceSend) {
+          return NextResponse.json(
+            {
+              success: false,
+              delivered: false,
+              message: 'الإرسال التلقائي عبر واتساب معطل من الإعدادات. يرجى تفعيله من الإعدادات أولاً.',
+            },
+            { status: 403 }
+          );
+        }
       }
 
       if (!cleanPhone) {

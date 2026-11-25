@@ -4,7 +4,6 @@ import { ensureSqliteCatalogSynced } from '../sqliteSync';
 import {
   clampLimit,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
   toIsoString,
 } from './dbMode';
 import { normalizeTestNameKey } from './normalization';
@@ -223,7 +222,7 @@ export function invalidateCatalogRepoCache(): void {
 async function refreshGlobalCatalogCache(): Promise<void> {
   invalidateCatalogRepoCache();
   const g = globalThis as any;
-  if (!g.__labStore || typeof g.__labStore !== 'object' || !isSqlitePrimaryEnabled()) return;
+  if (!g.__labStore || typeof g.__labStore !== 'object') return;
   try {
     const [tests, panels, specialties, testGroups] = await Promise.all([
       listCatalogTestsSql(),
@@ -241,25 +240,6 @@ async function refreshGlobalCatalogCache(): Promise<void> {
 }
 
 export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    let tests = [...(mod.getStore().tests || [])];
-    if (filters.activeOnly) tests = tests.filter((t: any) => t.active !== false);
-    if (filters.category && filters.category !== 'ALL') tests = tests.filter((t: any) => t.category === filters.category);
-    if (filters.specialtyId) tests = tests.filter((t: any) => t.specialtyId === filters.specialtyId);
-    if (filters.groupId) tests = tests.filter((t: any) => t.groupId === filters.groupId);
-    if (filters.search?.trim()) {
-      const q = filters.search.trim().toLowerCase();
-      tests = tests.filter(
-        (t: any) =>
-          (t.name || '').toLowerCase().includes(q) ||
-          (t.code || '').toLowerCase().includes(q) ||
-          (t.arabicName || '').toLowerCase().includes(q)
-      );
-    }
-    return filters.limit ? tests.slice(0, clampLimit(filters.limit, 1000, 5000)) : tests;
-  }
-
   const mem = getCatalogMemCache();
   const now = Date.now();
   let allTests: any[];
@@ -306,15 +286,6 @@ export async function getCatalogTestByIdOrCodeSql(idOrCode: string): Promise<any
   const key = String(idOrCode || '').trim();
   if (!key) return null;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return (
-      (mod.getStore().tests || []).find(
-        (t: any) => t.id === key || (t.code && String(t.code).toLowerCase() === key.toLowerCase())
-      ) || null
-    );
-  }
-
   const client = await ensureDbReady();
   await ensureSqliteCatalogSynced(client);
   const [row, editedCategoryIds] = await Promise.all([
@@ -337,11 +308,6 @@ export async function getCatalogTestByIdOrCodeSql(idOrCode: string): Promise<any
 }
 
 export async function createTestSql(data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.createTestInStore(data);
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الفحص مطلوب');
 
@@ -420,11 +386,6 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
 }
 
 export async function updateTestSql(id: string, data: Record<string, any>): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateTestInStore(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     () =>
@@ -515,11 +476,6 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
 }
 
 export async function deleteTestSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteTestInStore(id);
-  }
-
   const client = await ensureDbReady();
   const removed = await withSqliteRetry(
     async () => {
@@ -536,11 +492,6 @@ export async function deleteTestSql(id: string): Promise<boolean> {
 }
 
 export async function listPanelsSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getStore().panels || [];
-  }
-
   const mem = getCatalogMemCache();
   if (mem.panels && Date.now() < mem.panels.expiresAt) {
     return mem.panels.data;
@@ -570,11 +521,6 @@ export async function createPanelSql(data: {
   price?: number;
   testIds?: string[];
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.createPanelInStore(data);
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الباقة مطلوب');
 
@@ -620,11 +566,6 @@ export async function updatePanelSql(
   id: string,
   data: Partial<{ name: string; description?: string | null; price: number; testIds: string[] }>
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updatePanelInStore(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     () =>
@@ -669,11 +610,6 @@ export async function updatePanelSql(
 }
 
 export async function deletePanelSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deletePanelInStore(id);
-  }
-
   const client = await ensureDbReady();
   const removed = await withSqliteRetry(
     async () => {
@@ -690,11 +626,6 @@ export async function deletePanelSql(id: string): Promise<boolean> {
 }
 
 export async function listSpecialtiesSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getSpecialties();
-  }
-
   const mem = getCatalogMemCache();
   if (mem.specialties && Date.now() < mem.specialties.expiresAt) {
     return mem.specialties.data;
@@ -720,11 +651,6 @@ export async function createSpecialtySql(data: {
   sortOrder?: number;
   isActive?: boolean;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addSpecialty(data);
-  }
-
   const client = await ensureDbReady();
   const count = await withSqliteRetry(() => client.specialty.count(), 'catalog-specialty-count');
   const created = await withSqliteRetry(
@@ -749,14 +675,6 @@ export async function updateSpecialtySql(
   id: string,
   data: Partial<{ nameEn: string; nameAr?: string | null; sortOrder?: number; isActive?: boolean }>
 ): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateSpecialty(id, {
-      ...data,
-      nameAr: data.nameAr ?? undefined,
-    });
-  }
-
   const client = await ensureDbReady();
   const existing = await withSqliteRetry(() => client.specialty.findUnique({ where: { id } }), 'catalog-specialty-find');
   if (!existing) throw new Error('الاختصاص غير موجود');
@@ -780,11 +698,6 @@ export async function updateSpecialtySql(
 }
 
 export async function deleteSpecialtySql(id: string): Promise<{ success: boolean }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteSpecialty(id);
-  }
-
   const client = await ensureDbReady();
   await withSqliteRetry(
     () =>
@@ -805,11 +718,6 @@ export async function deleteSpecialtySql(id: string): Promise<{ success: boolean
 }
 
 export async function listTestGroupsSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getTestGroups();
-  }
-
   const mem = getCatalogMemCache();
   if (mem.testGroups && Date.now() < mem.testGroups.expiresAt) {
     return mem.testGroups.data;
@@ -832,11 +740,6 @@ export async function createTestGroupSql(data: {
   sortOrder?: number;
   isActive?: boolean;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addTestGroup(data);
-  }
-
   const client = await ensureDbReady();
   const count = await withSqliteRetry(
     () => client.testGroup.count({ where: { specialtyId: data.specialtyId } }),
@@ -865,11 +768,6 @@ export async function updateTestGroupSql(
   id: string,
   data: Partial<{ nameEn: string; nameAr?: string | null; sortOrder?: number; isActive?: boolean }>
 ): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateTestGroup(id, { ...data, nameAr: data.nameAr ?? undefined });
-  }
-
   const client = await ensureDbReady();
   const existing = await withSqliteRetry(() => client.testGroup.findUnique({ where: { id } }), 'catalog-group-find');
   if (!existing) throw new Error('المجموعة غير موجودة');
@@ -893,11 +791,6 @@ export async function updateTestGroupSql(
 }
 
 export async function deleteTestGroupSql(id: string): Promise<{ success: boolean }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteTestGroup(id);
-  }
-
   const client = await ensureDbReady();
   await withSqliteRetry(
     () =>
@@ -923,11 +816,6 @@ export async function updateTestSpecialtySql(
   groupId: string | null,
   sortOrder?: number | null
 ): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateTestSpecialty(testId, { specialtyId, groupId, sortOrder });
-  }
-
   const client = await ensureDbReady();
   const existing = await withSqliteRetry(() => client.testCatalog.findUnique({ where: { id: testId } }), 'catalog-test-spec-find');
   if (!existing) throw new Error('الفحص غير موجود');
@@ -956,35 +844,6 @@ export async function updateTestSpecialtySql(
 export async function getTestUsageCountsSql(): Promise<
   Record<string, { sampleCount: number; panelCount: number; deviceCount: number; total: number }>
 > {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const out: Record<string, { sampleCount: number; panelCount: number; deviceCount: number; total: number }> = {};
-    const ensure = (id: string) => {
-      if (!out[id]) out[id] = { sampleCount: 0, panelCount: 0, deviceCount: 0, total: 0 };
-      return out[id];
-    };
-    for (const s of store.samples || []) {
-      for (const st of s.tests || []) {
-        if (st.testId) ensure(st.testId).sampleCount += 1;
-      }
-    }
-    for (const p of store.panels || []) {
-      for (const tid of p.testIds || []) {
-        ensure(tid).panelCount += 1;
-      }
-    }
-    for (const d of store.devices || []) {
-      for (const m of d.mappings || []) {
-        if (m.testCatalogId) ensure(m.testCatalogId).deviceCount += 1;
-      }
-    }
-    for (const v of Object.values(out)) {
-      v.total = v.sampleCount + v.panelCount + v.deviceCount;
-    }
-    return out;
-  }
-
   const client = await ensureDbReady();
   const [sampleRows, panelRows, deviceRows] = await withSqliteRetry(
     () =>
@@ -1021,17 +880,6 @@ export async function convertAllTestPricesSql(
   targetCurrency: string,
   customMultiplier?: number
 ): Promise<{ updatedTests: number; updatedPanels: number; currency: string; multiplier: number }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const res = mod.convertAllTestPrices(targetCurrency, customMultiplier);
-    return {
-      updatedTests: Number(res.updatedTestsCount || 0),
-      updatedPanels: Number(res.updatedPanelsCount || 0),
-      currency: res.toCurrency,
-      multiplier: res.multiplier,
-    };
-  }
-
   const normalizedTarget = targetCurrency === '$' || targetCurrency.toUpperCase() === 'USD' ? '$' : 'د.ع';
   const multiplier =
     typeof customMultiplier === 'number' && Number.isFinite(customMultiplier) && customMultiplier > 0
@@ -1084,15 +932,6 @@ export async function convertAllTestPricesSql(
 }
 
 export async function resetAllTestPricesToDefaultSql(): Promise<{ updatedTests: number; updatedPanels: number }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const res = mod.resetAllTestPricesToDefault();
-    return {
-      updatedTests: Number(res.testsCount || 0),
-      updatedPanels: Number(res.panelsCount || 0),
-    };
-  }
-
   const catalogMod = await import('../catalogData');
   const defaultTests = new Map<string, number>();
   for (const t of catalogMod.INITIAL_TESTS_CATALOG || []) {
@@ -1209,10 +1048,6 @@ export async function scanAndMergeDuplicateTestsSql(options?: {
           keeperId: g.keeper.id,
           duplicateIds: g.duplicates.map((d) => d.id),
         }));
-
-  if (!isSqlitePrimaryEnabled()) {
-    return { groups: detectedGroups, mergedCount: 0, reassignedSamples: 0 };
-  }
 
   let mergedCount = 0;
   let reassignedSamples = 0;

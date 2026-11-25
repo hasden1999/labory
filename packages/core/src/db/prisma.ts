@@ -13,12 +13,14 @@ export function resolveDatabaseUrl(): string {
     }
   }
 
+  const webPrismaDir = path.resolve(__dirname, '..', '..', '..', '..', 'apps', 'web', 'prisma');
   const candidates = [
     process.env.LABRYO_DATA_DIR ? path.resolve(process.env.LABRYO_DATA_DIR) : null,
-    'D:\\lab\\apps\\server\\prisma',
-    path.resolve(process.cwd(), 'apps', 'server', 'prisma'),
-    path.resolve(process.cwd(), '..', 'server', 'prisma'),
+    path.resolve(process.cwd(), 'apps', 'web', 'prisma'),
     path.resolve(process.cwd(), 'prisma'),
+    path.resolve(process.cwd(), 'apps', 'web', 'data'),
+    path.resolve(process.cwd(), 'data'),
+    webPrismaDir,
   ].filter(Boolean) as string[];
 
   let dbFile = '';
@@ -36,7 +38,7 @@ export function resolveDatabaseUrl(): string {
   }
 
   if (!dbFile) {
-    dbFile = 'D:/lab/apps/server/prisma/lab.db';
+    dbFile = path.join(webPrismaDir, 'lab.db');
   }
 
   const normalized = dbFile.replace(/\\/g, '/');

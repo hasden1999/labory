@@ -5,7 +5,7 @@ import { INITIAL_TESTS_CATALOG } from '../../packages/data/src/catalog/catalogDa
 import { parseCbc, serializeCbc, EMPTY_CBC_DATA, DEFAULT_CBC_DATA } from '../../apps/web/src/components/workstations/CbcModal';
 import { isLocalLoopbackRequest } from '../../apps/web/src/lib/backupSecurity';
 import { getOrCreateBackupSecret, createBackupSessionToken } from '../../apps/web/src/lib/backupAuth';
-import { enrichSamplesWithDeltaCheck } from '../../apps/web/src/lib/serverStore';
+import { enrichSamplesWithDeltaCheck } from '../../apps/web/src/lib/labStoreTypes';
 
 async function runAcceptanceSuite() {
   console.log('====================================================');

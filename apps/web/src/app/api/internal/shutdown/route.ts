@@ -137,7 +137,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Pr
 function closeActiveGlobalSockets(): void {
   const g = globalThis as any;
 
-  // 1. Embedded analyzer TCP fallback clients & timer (from serverStore)
+  // 1. Embedded analyzer TCP fallback clients & timer (if active)
   if (g.__webTcpClientTimer) {
     try {
       clearInterval(g.__webTcpClientTimer);
@@ -200,34 +200,12 @@ async function performGracefulShutdown(): Promise<ShutdownSummary> {
 
   const g = globalThis as any;
 
-  // 1. Flush pending serverStore saves if the in-memory store was initialized
-  if (g.__labStore) {
-    await withTimeout(
-      (async () => {
-        try {
-          const storeMod = await import('@/lib/serverStore');
-          if (typeof storeMod.markExternalBridgeActive === 'function') {
-            storeMod.markExternalBridgeActive();
-          }
-          if (typeof storeMod.flushStoreSync === 'function') {
-            storeMod.flushStoreSync();
-            summary.flushedStore = true;
-          }
-        } catch (err) {
-          console.warn('[Internal Shutdown] serverStore flush warning:', err);
-        }
-      })(),
-      250,
-      undefined
-    );
-  }
-
-  // 2. Close active sockets & shared headless browser within budget
+  // 1. Close active sockets & shared headless browser within budget
   closeActiveGlobalSockets();
   await withTimeout(closeSharedBrowser(), 150, undefined);
   summary.socketsClosed = true;
 
-  // 3. Checkpoint SQLite WAL (TRUNCATE) and disconnect / release writer lock cleanly if initialized
+  // 2. Checkpoint SQLite WAL (TRUNCATE) and disconnect / release writer lock cleanly if initialized
   if (g.prisma || g.walInitialized || g.__labryoSqliteLockState) {
     await withTimeout(
       (async () => {

@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # سكربت النسخ الاحتياطي السريري والتحقق من السلامة (PowerShell - Windows)
 # Pre-Deployment Clinical Safeguards
 # ==============================================================================
@@ -49,7 +49,7 @@ if (Test-Path $EnvFile) {
 }
 
 # 3. نسخ وفحص سلامة قاعدة البيانات الطبية
-$DbFile = Join-Path $RootDir "apps\server\prisma\lab.db"
+$DbFile = Join-Path $RootDir "apps\web\prisma\lab.db"
 if (Test-Path $DbFile) {
     Write-Log "2/3 جاري نسخ قاعدة بيانات الفحوصات والمرضى السريرية lab.db..."
     $TargetDb = Join-Path $BackupDir "lab_clinical_$Timestamp.db"

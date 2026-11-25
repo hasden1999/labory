@@ -42,7 +42,7 @@ if [[ -f "${LATEST_BACKUP_POINTER}" ]]; then
         log "⚠️ استعادة قاعدة البيانات السريرية كاملة..."
         DB_BACKUP=$(find "${LATEST_BACKUP_DIR}" -name "*.db" | head -n 1)
         if [[ -n "${DB_BACKUP}" && -f "${DB_BACKUP}" ]]; then
-            cp "${DB_BACKUP}" "${ROOT_DIR}/apps/server/prisma/lab.db"
+            cp "${DB_BACKUP}" "${ROOT_DIR}/apps/web/prisma/lab.db"
             log "تمت استعادة قاعدة بيانات الفحوصات الطبية بنجاح."
         fi
     fi
@@ -50,7 +50,7 @@ fi
 
 # 3. إعادة توليد Prisma
 cd "${ROOT_DIR}"
-npx prisma generate --schema="${ROOT_DIR}/apps/server/prisma/schema.prisma"
+npx prisma generate --schema="${ROOT_DIR}/apps/web/prisma/schema.prisma"
 
 log "✅ اكتملت إجراءات التراجع بنجاح."
 exit 0

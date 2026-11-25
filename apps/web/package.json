@@ -6,6 +6,7 @@
     "dev": "next dev -H 0.0.0.0 -p 8080",
     "staging": "next dev -H 0.0.0.0 -p 3000",
     "build": "prisma generate && next build",
+    "build:next": "next build",
     "start": "next start -H 0.0.0.0 -p 8080"
   },
   "dependencies": {

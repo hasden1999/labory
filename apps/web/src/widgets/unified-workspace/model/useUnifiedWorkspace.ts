@@ -306,6 +306,24 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return catalogCache.getFrequencies() || {};
   });
 
+  const freqPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingFreqMapRef = useRef<Record<string, number> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (freqPersistTimerRef.current) {
+        clearTimeout(freqPersistTimerRef.current);
+        freqPersistTimerRef.current = null;
+      }
+      if (pendingFreqMapRef.current && typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('labryo_test_frequencies', JSON.stringify(pendingFreqMapRef.current));
+        } catch {}
+        pendingFreqMapRef.current = null;
+      }
+    };
+  }, []);
+
   const recordTestUsage = useCallback((testId: string, testCode?: string) => {
     if (!testId && !testCode) return;
     setFrequencyMap((prev) => {
@@ -316,11 +334,19 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         next[cUpper] = (next[cUpper] || 0) + 1;
       }
       if (typeof window !== 'undefined') {
-        setTimeout(() => {
+        pendingFreqMapRef.current = next;
+        if (freqPersistTimerRef.current) {
+          clearTimeout(freqPersistTimerRef.current);
+        }
+        freqPersistTimerRef.current = setTimeout(() => {
+          freqPersistTimerRef.current = null;
+          const snapshot = pendingFreqMapRef.current;
+          pendingFreqMapRef.current = null;
+          if (!snapshot) return;
           try {
-            localStorage.setItem('labryo_test_frequencies', JSON.stringify(next));
+            localStorage.setItem('labryo_test_frequencies', JSON.stringify(snapshot));
           } catch {}
-        }, 0);
+        }, 500);
       }
       return next;
     });
@@ -415,6 +441,38 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('MOST_USED');
 
+  // O(1) memoized lookup maps over catalogTests & selectedTests (replaces linear .find() scans per keystroke)
+  const { catalogById, catalogByCode } = useMemo(() => {
+    const byId = new Map<string, any>();
+    const byCode = new Map<string, any>();
+    for (let i = 0; i < catalogTests.length; i++) {
+      const t = catalogTests[i];
+      if (!t) continue;
+      const idKey = String(t.id);
+      const prevById = byId.get(idKey);
+      if (!prevById || (prevById.active === false && t.active !== false)) {
+        byId.set(idKey, t);
+      }
+      const codeKey = (t.code || '').toUpperCase().trim();
+      if (codeKey) {
+        const prevByCode = byCode.get(codeKey);
+        if (!prevByCode || (prevByCode.active === false && t.active !== false)) {
+          byCode.set(codeKey, t);
+        }
+      }
+    }
+    return { catalogById: byId, catalogByCode: byCode };
+  }, [catalogTests]);
+
+  const selectedById = useMemo(() => {
+    const byId = new Map<string, UnifiedCartItem>();
+    for (let i = 0; i < selectedTests.length; i++) {
+      const t = selectedTests[i];
+      if (t) byId.set(String(t.id), t);
+    }
+    return byId;
+  }, [selectedTests]);
+
   // Duplicate prevention & Cart modification
   const addTestToCart = useCallback((test: any): boolean => {
     if (!test || !test.id) return false;
@@ -503,9 +561,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       const itemsToAppend: UnifiedCartItem[] = [];
 
       if (!hasFbsInCart) {
+        const fbsById = catalogById.get('t-fbs');
+        const fbsByCode = catalogByCode.get('FBS');
         const fbsCatalog =
-          catalogTests.find((ct) => ct.id === 't-fbs' && ct.active !== false) ||
-          catalogTests.find((ct) => (ct.code || '').toUpperCase().trim() === 'FBS' && ct.active !== false) ||
+          (fbsById && fbsById.active !== false ? fbsById : undefined) ||
+          (fbsByCode && fbsByCode.active !== false ? fbsByCode : undefined) ||
           catalogTests.find((ct) => ct.active !== false && isFastingGlucoseTest(ct));
         if (fbsCatalog) {
           itemsToAppend.push(
@@ -520,9 +580,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       }
 
       if (!hasInsulinInCart) {
+        const insById = catalogById.get('t-insulin');
+        const insByCode = catalogByCode.get('INSULIN');
         const insulinCatalog =
-          catalogTests.find((ct) => ct.id === 't-insulin' && ct.active !== false) ||
-          catalogTests.find((ct) => (ct.code || '').toUpperCase().trim() === 'INSULIN' && ct.active !== false) ||
+          (insById && insById.active !== false ? insById : undefined) ||
+          (insByCode && insByCode.active !== false ? insByCode : undefined) ||
           catalogTests.find((ct) => ct.active !== false && isFastingInsulinTest(ct));
         if (insulinCatalog) {
           itemsToAppend.push(
@@ -566,7 +628,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     recordTestUsage(testId, test.code);
 
     return true;
-  }, [selectedTests, catalogTests, patient.priorVisits, recordTestUsage]);
+  }, [selectedTests, catalogTests, catalogById, catalogByCode, patient.priorVisits, recordTestUsage]);
 
   const removeTestFromCart = useCallback((testId: string) => {
     setSelectedTests((prev) => {
@@ -684,7 +746,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return orderCatalogByImportance(list, frequencyMap, 50, selectedCategory);
   }, [catalogTests, selectedCategory, searchQuery, frequencyMap, mostUsedTests]);
 
-  // Apply Quick Bundles
+  // Apply Quick Bundles (O(1) code map lookups instead of linear catalog scans)
   const applyBundle = useCallback((bundleKey: string) => {
     const codes = BUNDLE_MAP[bundleKey];
     if (!codes || !Array.isArray(codes)) return;
@@ -694,14 +756,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
     codes.forEach((code) => {
       const cleanCode = code.toUpperCase().trim();
-      const target = catalogTests.find((t) => {
-        const tCode = (t.code || '').toUpperCase().trim();
-        if (tCode === cleanCode) return true;
-        if (cleanCode === 'ALT' && tCode === 'GPT') return true;
-        if (cleanCode === 'AST' && tCode === 'GOT') return true;
-        if (cleanCode === 'UA' && tCode === 'URIC') return true;
-        return false;
-      });
+      const target =
+        catalogByCode.get(cleanCode) ||
+        (cleanCode === 'ALT' ? catalogByCode.get('GPT') : undefined) ||
+        (cleanCode === 'AST' ? catalogByCode.get('GOT') : undefined) ||
+        (cleanCode === 'UA' ? catalogByCode.get('URIC') : undefined);
       if (target && !seenIds.has(String(target.id))) {
         seenIds.add(String(target.id));
         matchedTests.push(target);
@@ -747,9 +806,9 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
     });
-  }, [catalogTests, recordTestUsage]);
+  }, [catalogByCode, recordTestUsage]);
 
-  // Apply Diagnostic Panel / Custom Package with exact custom panel price
+  // Apply Diagnostic Panel / Custom Package with exact custom panel price (O(K) Map lookups)
   const applyPanel = useCallback((panel: any): number => {
     if (!panel) return 0;
     const testIds = new Set<string>(Array.isArray(panel.testIds) ? panel.testIds.map(String) : []);
@@ -769,13 +828,17 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     const matchedTests: any[] = [];
     const seenIds = new Set<string>();
 
-    catalogTests.forEach((t) => {
-      const tId = String(t.id);
-      const tCode = (t.code || '').toUpperCase().trim();
-      const idMatch = testIds.has(tId);
-      const codeMatch = Boolean(tCode && testCodes.has(tCode));
-      if ((idMatch || codeMatch) && !seenIds.has(tId)) {
-        seenIds.add(tId);
+    testIds.forEach((tId) => {
+      const t = catalogById.get(tId);
+      if (t && !seenIds.has(String(t.id))) {
+        seenIds.add(String(t.id));
+        matchedTests.push(t);
+      }
+    });
+    testCodes.forEach((tCode) => {
+      const t = catalogByCode.get(tCode);
+      if (t && !seenIds.has(String(t.id))) {
+        seenIds.add(String(t.id));
         matchedTests.push(t);
       }
     });
@@ -866,7 +929,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     });
 
     return addedCount;
-  }, [catalogTests, recordTestUsage]);
+  }, [catalogById, catalogByCode, recordTestUsage]);
 
   // -------------------------------------------------------------
   // 4. Results State, Lipid Engine & eGFR Auto-Calculations
@@ -984,7 +1047,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       const current = prev[testId];
       if (!current) return prev;
 
-      const catalogTest = catalogTests.find((t) => t.id === testId) || selectedTests.find((t) => t.id === testId);
+      const catalogTest = catalogById.get(testId) || selectedById.get(testId);
       const isCalc = Boolean(catalogTest?.isCalculated || current.isCalculated || isHomaIrTest(catalogTest || current));
       const resolvedOverride =
         typeof isOverride === 'boolean'
@@ -1009,7 +1072,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         [testId]: nextItem,
       };
     });
-  }, [catalogTests, selectedTests, resolveCalculatedStatusAndArrow]);
+  }, [catalogById, selectedById, resolveCalculatedStatusAndArrow]);
 
   const toggleDirectOverride = useCallback((testId: string) => {
     setResults((prev) => {
@@ -1077,7 +1140,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       const current = next[targetId];
       if (!current || current.isDirectOverride) return false;
 
-      const testMeta = catalogTests.find((t) => t.id === targetId) || selectedTests.find((t) => t.id === targetId);
+      const testMeta = catalogById.get(targetId) || selectedById.get(targetId);
       const { status, arrow } = resolveCalculatedStatusAndArrow(newVal, testMeta, current);
       if (
         current.value === newVal &&
@@ -1150,7 +1213,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return changed ? next : prev;
     });
-  }, [results, directLdlOverride, patient.ageYears, patient.gender, catalogTests, selectedTests, resolveCalculatedStatusAndArrow]);
+  }, [results, directLdlOverride, patient.ageYears, patient.gender, catalogById, selectedById, resolveCalculatedStatusAndArrow]);
 
   // -------------------------------------------------------------
   // 5. Invoice & Pricing State (Discount Removed)
@@ -1258,7 +1321,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return deriveTubeBadges(selectedTests);
   }, [selectedTests]);
 
-  return {
+  return useMemo(() => ({
     // Patient
     patient,
     setPatient,
@@ -1313,5 +1376,44 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     userRole,
     isSaving,
     setIsSaving,
-  };
+  }), [
+    patient,
+    updatePatientField,
+    setAgeYears,
+    setAgeMonths,
+    setAgeDays,
+    setBirthDate,
+    selectExistingPatient,
+    resetPatient,
+    catalogTests,
+    selectedTests,
+    addTestToCart,
+    removeTestFromCart,
+    clearCart,
+    searchQuery,
+    selectedCategory,
+    filteredCatalog,
+    categoryCounts,
+    frequencyMap,
+    recordTestUsage,
+    applyBundle,
+    customPanels,
+    applyPanel,
+    refreshPanels,
+    updateCatalogTestPrice,
+    results,
+    updateResultValue,
+    toggleDirectOverride,
+    directLdlOverride,
+    invoice,
+    setDiscountPercent,
+    setDiscountAmount,
+    setPaidAmount,
+    setPaymentMethod,
+    tubeBadges,
+    doctors,
+    addDoctorDirectly,
+    userRole,
+    isSaving,
+  ]);
 }

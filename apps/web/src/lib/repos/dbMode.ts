@@ -13,7 +13,7 @@ export function isLegacyOrLanMode(): boolean {
 }
 
 export function isSqlitePrimaryEnabled(): boolean {
-  return !isBuildPhase() && !isLegacyOrLanMode();
+  return !isBuildPhase();
 }
 
 export async function ensureDbReady() {
@@ -21,6 +21,50 @@ export async function ensureDbReady() {
     await initDbWAL();
   }
   return prisma;
+}
+
+const globalForFtsCache = globalThis as unknown as {
+  __labryoPatientFtsCache?: Map<string, boolean>;
+  prismaDbPath?: string;
+};
+
+function getPatientFtsCacheMap(): Map<string, boolean> {
+  if (!globalForFtsCache.__labryoPatientFtsCache) {
+    globalForFtsCache.__labryoPatientFtsCache = new Map<string, boolean>();
+  }
+  return globalForFtsCache.__labryoPatientFtsCache;
+}
+
+function resolveFtsCacheKey(): string {
+  return process.env.DATABASE_URL || globalForFtsCache.prismaDbPath || 'default';
+}
+
+/**
+ * Checks whether the `patient_fts` FTS5 virtual table is available, cached in memory per DB path
+ * to avoid running `SELECT 1 FROM patient_fts LIMIT 1` on every patient or sample search.
+ */
+export async function isPatientFtsAvailable(client: {
+  $queryRawUnsafe: <T = unknown>(query: string, ...values: any[]) => Promise<T>;
+}): Promise<boolean> {
+  const cache = getPatientFtsCacheMap();
+  const key = resolveFtsCacheKey();
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+
+  try {
+    await client.$queryRawUnsafe('SELECT 1 FROM "patient_fts" LIMIT 1;');
+    cache.set(key, true);
+    return true;
+  } catch {
+    cache.set(key, false);
+    return false;
+  }
+}
+
+export function resetPatientFtsCache(dbKey?: string): void {
+  const cache = getPatientFtsCacheMap();
+  if (dbKey) cache.delete(dbKey);
+  else cache.clear();
 }
 
 export function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {

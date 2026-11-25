@@ -15,11 +15,12 @@ async function runAllGoldenTests() {
     'tests/golden/smoke_inventory.test.ts'
   ];
 
+  const repoRoot = path.resolve(__dirname, '../..');
   let passed = 0;
   for (const t of tests) {
     console.log(`\n▶️ Running: ${t}...`);
     try {
-      execSync(`npx tsx ${t}`, { cwd: 'D:/lab', stdio: 'inherit' });
+      execSync(`npx tsx ${t}`, { cwd: repoRoot, stdio: 'inherit' });
       passed++;
       console.log(`✅ ${t} PASSED`);
     } catch (err: any) {

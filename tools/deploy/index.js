@@ -38,9 +38,9 @@ function run(cmd, desc) {
     run('node tools/deploy/backup.js', 'النسخ الاحتياطي السريري');
 
     step('2/5', 'مزامنة وترقية مخطط قاعدة البيانات السريرية (Prisma Migration)...');
-    run('npx prisma validate --schema=apps/server/prisma/schema.prisma', 'فحص المخطط');
-    run('npx prisma db push --schema=apps/server/prisma/schema.prisma --accept-data-loss=false', 'ترحيل الجداول');
-    run('npx prisma generate --schema=apps/server/prisma/schema.prisma', 'توليد Prisma Client');
+    run('npx prisma validate --schema=apps/web/prisma/schema.prisma', 'فحص المخطط');
+    run('npx prisma db push --schema=apps/web/prisma/schema.prisma --accept-data-loss=false', 'ترحيل الجداول');
+    run('npx prisma generate --schema=apps/web/prisma/schema.prisma', 'توليد Prisma Client');
 
     if (!process.argv.includes('--skip-build')) {
       step('3/5', 'بناء وتجميع واجهة الويب ومحرك التحاليل السريرية (npm run build:web)...');

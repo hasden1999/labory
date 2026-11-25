@@ -23,7 +23,7 @@ function readSource(relPath: string): string {
 
 function provisionFreshPrismaDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
-  const schemaPath = path.join(ROOT, 'apps', 'server', 'prisma', 'schema.prisma');
+  const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
   const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
 
   const res = spawnSync(

@@ -8,7 +8,7 @@
  * - Desktop `UpdateService.quitAndInstall()` Quiescence-Before-Backup Ordering
  *
  * Strictly isolated against temporary directories inside `os.tmpdir()`.
- * Never reads or modifies production `apps/server/prisma/lab.db` or `apps/web/data/`.
+ * Never reads or modifies production `apps/web/prisma/lab.db` or `apps/web/data/`.
  *
  * Run with: npx tsx tests/security/phase4_backup_and_retention.test.ts
  */
@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js');
-  const schemaPath = path.join(ROOT, 'apps', 'server', 'prisma', 'schema.prisma');
+  const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
   const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
   execFileSync(
     process.execPath,
@@ -183,7 +183,6 @@ async function runTests() {
     stopRetentionScheduler,
     getRetentionStatus,
   } = await import('../../apps/web/src/lib/retention');
-  const serverStoreMod = await import('../../apps/web/src/lib/serverStore');
 
   // Re-clear secrets in case dotenv loaded repo .env during module import
   delete process.env.BACKUP_ADMIN_SECRET;
@@ -467,10 +466,7 @@ async function runTests() {
     );
     assert.strictEqual(tamperAadRes.status, 400, 'Tampered header AAD must fail verification');
 
-    // Blank-wipe protection for JSON restore when getStore().samples is empty (Strangler mode)
-    const memStore = serverStoreMod.getStore();
-    memStore.patients = [];
-    memStore.samples = [];
+    // Blank-wipe protection for JSON restore directly against SQLite counts
     const emptyJsonRestoreRes = await restorePost(
       new Request('http://127.0.0.1:3000/api/backup/restore', {
         method: 'POST',

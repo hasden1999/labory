@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # سكربت ترقية قاعدة البيانات والمخطط السريري (PowerShell - Windows)
 # Zero-Downtime Database Migration
 # ==============================================================================
@@ -19,7 +19,7 @@ function Write-Log {
 
 Write-Log "بدء فحص وتحديث مخطط قاعدة البيانات السريرية (Prisma Schema)..."
 
-$SchemaPath = Join-Path $RootDir "apps\server\prisma\schema.prisma"
+$SchemaPath = Join-Path $RootDir "apps\web\prisma\schema.prisma"
 if (!(Test-Path $SchemaPath)) {
     throw "ملف schema.prisma غير موجود في: $SchemaPath"
 }

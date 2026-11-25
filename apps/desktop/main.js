@@ -398,6 +398,109 @@ function getTargetBaseUrl() {
 
 let _updateServiceInstance = null;
 let _updateServiceInitialized = false;
+let _electronPdfRenderer = null;
+let _electronRenderEnv = null;
+let backendStdoutReady = false;
+let backendStdoutReadyResolvers = [];
+
+const NEXT_READY_STDOUT_RE = /(?:Ready in|Listening on|started server on)/i;
+
+function isNextServerReadyStdout(text) {
+  return typeof text === 'string' && NEXT_READY_STDOUT_RE.test(text);
+}
+
+function resetBackendStdoutReadiness() {
+  backendStdoutReady = false;
+  backendStdoutReadyResolvers = [];
+}
+
+function notifyBackendStdoutReady() {
+  if (backendStdoutReady) return;
+  backendStdoutReady = true;
+  const waiters = backendStdoutReadyResolvers.splice(0, backendStdoutReadyResolvers.length);
+  for (const resolve of waiters) {
+    try {
+      resolve('stdout');
+    } catch {}
+  }
+}
+
+function waitForNextReadinessSignal(timeoutMs = 120) {
+  if (backendStdoutReady) return Promise.resolve('stdout');
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (source) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const idx = backendStdoutReadyResolvers.indexOf(onReady);
+      if (idx !== -1) backendStdoutReadyResolvers.splice(idx, 1);
+      resolve(source);
+    };
+    const onReady = () => done('stdout');
+    backendStdoutReadyResolvers.push(onReady);
+    const timer = setTimeout(() => done('timeout'), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+}
+
+function getBackendPid() {
+  if (
+    backendProcess &&
+    Number.isInteger(backendProcess.pid) &&
+    backendProcess.pid > 0 &&
+    backendProcess.exitCode === null &&
+    backendProcess.signalCode === null
+  ) {
+    return backendProcess.pid;
+  }
+  return null;
+}
+
+function shouldUseElectronRunAsNode() {
+  const isLegacyElectron = Boolean(
+    process.versions && process.versions.electron && process.versions.electron.startsWith('22.')
+  );
+  if (is32BitArch || isLegacyElectron) return false;
+  if (process.env.LABRYO_FORCE_BUNDLED_NODE === '1') return false;
+  return Boolean(process.execPath && !/node(\.exe)?$/i.test(path.basename(process.execPath)));
+}
+
+function getElectronPdfRenderer() {
+  if (!_electronPdfRenderer) {
+    const { ElectronPdfRenderer } = require('./services/electronPdfRenderer');
+    _electronPdfRenderer = new ElectronPdfRenderer({
+      BrowserWindow,
+      logger: console,
+    });
+  }
+  return _electronPdfRenderer;
+}
+
+async function ensureElectronPdfRendererStarted() {
+  try {
+    const renderer = getElectronPdfRenderer();
+    const info = await renderer.start();
+    if (info && info.url && info.token) {
+      _electronRenderEnv = { url: info.url, token: info.token };
+    }
+    return _electronRenderEnv;
+  } catch (err) {
+    console.warn('[Desktop] Pooled Electron PDF renderer micro-server notice:', err?.message || err);
+    return null;
+  }
+}
+
+function destroyElectronPdfRenderer() {
+  if (_electronPdfRenderer) {
+    const inst = _electronPdfRenderer;
+    _electronPdfRenderer = null;
+    _electronRenderEnv = null;
+    try {
+      Promise.resolve(inst.destroy()).catch(() => {});
+    } catch {}
+  }
+}
 
 function getUpdateService() {
   if (!_updateServiceInstance) {
@@ -416,6 +519,9 @@ function initializeUpdateService(targetWindow = mainWindow) {
   }
   _updateServiceInitialized = true;
   updateService.setWebPortProvider(() => WEB_PORT);
+  if (typeof updateService.setBackendPidProvider === 'function') {
+    updateService.setBackendPidProvider(() => getBackendPid());
+  }
   updateService.setBeforeInstallHandler(() => {
     isUpdateInstallQuit = true;
     isQuitting = true;
@@ -699,6 +805,14 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     } catch (e) {}
 
     const deviceSealSecret = ensureDeviceSealSecret(userDataDir);
+    const useElectronNode = shouldUseElectronRunAsNode();
+    const renderEnv =
+      _electronRenderEnv && _electronRenderEnv.url && _electronRenderEnv.token
+        ? {
+            LABRYO_ELECTRON_RENDER_URL: _electronRenderEnv.url,
+            LABRYO_ELECTRON_RENDER_TOKEN: _electronRenderEnv.token,
+          }
+        : {};
 
     const extraEnv = {
       LABRYO_DATA_DIR: userDataDir,
@@ -707,9 +821,10 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
       HOSTNAME: '0.0.0.0',
       PORT: String(portToUse),
       NODE_ENV: 'production',
-      NODE_COMPILE_CACHE: compileCacheDir,
       LABRYO_APP_VERSION: app.getVersion(),
       NODE_SKIP_PLATFORM_CHECK: '1',
+      ...renderEnv,
+      ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : { NODE_COMPILE_CACHE: compileCacheDir }),
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
     };
 
@@ -717,12 +832,14 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     if (process.arch === 'ia32' || (process.versions.electron && process.versions.electron.startsWith('22.'))) {
       extraEnv.NODE_OPTIONS = '--max-old-space-size=768';
       delete extraEnv.NODE_COMPILE_CACHE;
+      delete extraEnv.ELECTRON_RUN_AS_NODE;
     }
 
     return {
-      cmd: fs.existsSync(nodeBin) ? nodeBin : 'node',
+      cmd: useElectronNode ? process.execPath : fs.existsSync(nodeBin) ? nodeBin : 'node',
       args: [serverScript],
       cwd: workingDir,
+      shell: false,
       extraEnv,
     };
   }
@@ -1264,6 +1381,9 @@ async function ensureServerStarted(options = {}) {
     }
 
     console.log('[Desktop] Starting background web server on port', WEB_PORT);
+    // Start lightweight loopback HTTP micro-server (<1ms, hidden window stays lazy until preWarm/first PDF)
+    await ensureElectronPdfRendererStarted();
+
     const projectRoot = findProjectRoot();
     const startConfig = getStartCommand(projectRoot, WEB_PORT);
     console.log('[Desktop] Spawning server:', startConfig.cmd, startConfig.args.join(' '));
@@ -1273,6 +1393,12 @@ async function ensureServerStarted(options = {}) {
       NODE_ENV: 'production',
       PORT: String(WEB_PORT),
       NODE_SKIP_PLATFORM_CHECK: '1',
+      ...(_electronRenderEnv && _electronRenderEnv.url && _electronRenderEnv.token
+        ? {
+            LABRYO_ELECTRON_RENDER_URL: _electronRenderEnv.url,
+            LABRYO_ELECTRON_RENDER_TOKEN: _electronRenderEnv.token,
+          }
+        : {}),
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
       ...(startConfig.extraEnv || {}),
     };
@@ -1311,19 +1437,29 @@ async function ensureServerStarted(options = {}) {
       engineLogStream = null;
     }
 
+    resetBackendStdoutReadiness();
     backendProcess = spawn(startConfig.cmd, startConfig.args, {
       cwd: startConfig.cwd,
-      shell: startConfig.cmd.endsWith('.cmd') || startConfig.cmd.endsWith('.bat'),
+      shell:
+        typeof startConfig.shell === 'boolean'
+          ? startConfig.shell
+          : startConfig.cmd.endsWith('.cmd') || startConfig.cmd.endsWith('.bat'),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: false,
       env,
     });
 
-    if (backendProcess.stdout && engineLogStream) {
+    if (backendProcess.stdout) {
       backendProcess.stdout.on('data', (chunk) => {
         try {
-          engineLogStream.write(chunk);
+          const text = chunk.toString('utf8');
+          if (!backendStdoutReady && isNextServerReadyStdout(text)) {
+            notifyBackendStdoutReady();
+          }
+          if (engineLogStream) {
+            engineLogStream.write(chunk);
+          }
         } catch (e) {}
       });
     }
@@ -2446,8 +2582,19 @@ async function startAndLoadApp(serverStartPromise = null) {
   const maxAttempts = 1000; // 120-second patient startup budget for older HDDs & antivirus scans
   const startPollTime = Date.now();
   let statusStage = 0;
+  let stdoutReadyHandled = false;
 
   while (attempts < maxAttempts) {
+    if (backendStdoutReady && !stdoutReadyHandled) {
+      stdoutReadyHandled = true;
+      tracer.mark(`Server Stdout Ready Signal Received (${Date.now() - startPollTime}ms)`);
+      ready = await checkHttpHealth(WEB_PORT, 2500);
+      if (ready) {
+        tracer.mark(`Server Ready Verified via Stdout Signal (${Date.now() - startPollTime}ms) (T3)`);
+        break;
+      }
+    }
+
     ready = await isServerReady(WEB_PORT);
     if (ready) {
       tracer.mark(`Server Ready Detected on attempt #${attempts} (${Date.now() - startPollTime}ms) (T3)`);
@@ -2457,6 +2604,7 @@ async function startAndLoadApp(serverStartPromise = null) {
     // Immediate self-healing: if backend process crashed or exited prematurely, respawn right away
     if (attempts > 15 && attempts % 25 === 0 && (!backendProcess || backendProcess.exitCode !== null)) {
       console.warn(`[Desktop] Backend process exited prematurely on attempt #${attempts}, self-healing respawn...`);
+      stdoutReadyHandled = false;
       await ensureServerStarted({
         forceFallbackPort: attempts >= 50,
         disableCompileCache: true,
@@ -2484,7 +2632,12 @@ async function startAndLoadApp(serverStartPromise = null) {
       statusStage = 6;
     }
 
-    await new Promise((r) => setTimeout(r, pollIntervalMs));
+    // Wake immediately when Next.js prints "Ready in" / "Listening on" on stdout; otherwise fall back to pollIntervalMs
+    if (!stdoutReadyHandled) {
+      await waitForNextReadinessSignal(pollIntervalMs);
+    } else {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
     attempts++;
   }
 
@@ -2544,6 +2697,15 @@ async function startAndLoadApp(serverStartPromise = null) {
           });
         } catch (e) {}
       }, 2500);
+
+      // Pre-warm pooled hidden PDF/Image Electron window in background after main UI is active
+      setTimeout(() => {
+        try {
+          if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
+            _electronPdfRenderer.preWarm().catch(() => {});
+          }
+        } catch (e) {}
+      }, 2800);
 
       // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
       if (deviceBridgeService) {
@@ -2656,17 +2818,34 @@ function getWindowIcon() {
   return undefined;
 }
 
-// Windows silent auto-launch configuration
+// Windows silent auto-launch configuration (skips Registry write on boot when setting already matches)
 function configureAutoLaunch(enable = true) {
   try {
+    const desired = Boolean(enable);
+    if (typeof app.getLoginItemSettings === 'function') {
+      let current = null;
+      try {
+        current = app.getLoginItemSettings({
+          path: process.execPath,
+          args: ['--hidden'],
+        });
+      } catch {
+        current = app.getLoginItemSettings();
+      }
+      if (current && Boolean(current.openAtLogin) === desired) {
+        return false;
+      }
+    }
     app.setLoginItemSettings({
-      openAtLogin: enable,
+      openAtLogin: desired,
       openAsHidden: true,
       path: process.execPath,
       args: ['--hidden'],
     });
+    return true;
   } catch (err) {
     console.error('[Desktop] Failed to configure auto-launch:', err);
+    return false;
   }
 }
 
@@ -2857,9 +3036,34 @@ async function executeSilentPrint(rawUrl, printOptions) {
   const resolvedPageSize = resolvePrintPageSize(cleanUrl.toString(), opts.paperSize);
   const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
 
+  const electronPrintOpts = {
+    silent,
+    printBackground: true,
+    deviceName: opts.deviceName || '',
+    margins: { marginType: 'none' },
+  };
+  if (resolvedPageSize) {
+    electronPrintOpts.pageSize = resolvedPageSize;
+  }
+
+  // Reuse pooled hidden BrowserWindow for fast silent printing (avoids spawning/destroying a Chromium renderer per print)
+  if (silent) {
+    try {
+      const renderer = getElectronPdfRenderer();
+      return await renderer.printUrl(cleanUrl.toString(), electronPrintOpts, {
+        allowOrigin: isLanClientMode ? lanServerOrigin : null,
+      });
+    } catch (err) {
+      return { success: false, error: err?.message || 'Print failed' };
+    } finally {
+      restoreMainWindowFocus();
+    }
+  }
+
+  // Interactive print dialog (silent === false) uses an ephemeral window so user dialog wait never blocks background renders
   const printWin = new BrowserWindow({
     show: false,
-    webPreferences: { nodeIntegration: false, contextIsolation: true },
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
 
   let closed = false;
@@ -2881,15 +3085,6 @@ async function executeSilentPrint(rawUrl, printOptions) {
     }
 
     return await new Promise((resolve) => {
-      const electronPrintOpts = {
-        silent,
-        printBackground: true,
-        deviceName: opts.deviceName || '',
-        margins: { marginType: 'none' },
-      };
-      if (resolvedPageSize) {
-        electronPrintOpts.pageSize = resolvedPageSize;
-      }
       printWin.webContents.print(electronPrintOpts, (success, failureReason) => {
         closeSafely();
         resolve({ success: Boolean(success), failureReason: failureReason || '' });
@@ -2938,7 +3133,7 @@ function createMainWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
       spellcheck: false,
     },
   });
@@ -3354,68 +3549,24 @@ ipcMain.handle('report:generate-image', async (_event, { sampleId, section }) =>
     return { success: false, error: 'Missing sampleId' };
   }
   const safeSampleId = encodeURIComponent(rawSampleId);
-  const hiddenWin = new BrowserWindow({
-    show: false,
-    width: 840,
-    height: 1122,
-    backgroundColor: '#ffffff',
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
-  });
   try {
     const qs = section ? `section=${encodeURIComponent(String(section))}&mode=single&force=true` : 'mode=single&force=true';
     const reportUrl = `${getTargetBaseUrl()}/api/samples/${safeSampleId}/print?${qs}`;
-    await hiddenWin.loadURL(reportUrl);
-    await hiddenWin.webContents.executeJavaScript('document.fonts.ready').catch(() => {});
-
-    const cardCount = await hiddenWin.webContents
-      .executeJavaScript('document.querySelectorAll(".report-card").length')
-      .catch(() => 0);
-
-    const dataUrls = [];
-
-    if (cardCount > 0) {
-      for (let i = 0; i < cardCount; i++) {
-        const cardH = await hiddenWin.webContents
-          .executeJavaScript(`
-            (function() {
-              var cards = document.querySelectorAll('.report-card');
-              for (var k = 0; k < cards.length; k++) {
-                cards[k].style.display = (k === ${i}) ? 'flex' : 'none';
-                cards[k].style.margin = '0 auto';
-              }
-              window.scrollTo(0, 0);
-              var target = cards[${i}];
-              return target ? Math.ceil(target.getBoundingClientRect().height) : 1122;
-            })()
-          `)
-          .catch(() => 1122);
-
-        const targetH = Math.max(Math.min(cardH, 1600), 900);
-        hiddenWin.setContentSize(840, targetH);
-        await new Promise((r) => setTimeout(r, 50));
-        const img = await hiddenWin.webContents.capturePage({ x: 0, y: 0, width: 840, height: targetH });
-        const jpegBuf = img.toJPEG(92);
-        dataUrls.push(`data:image/jpeg;base64,${jpegBuf.toString('base64')}`);
-      }
-    } else {
-      const scrollH = await hiddenWin.webContents
-        .executeJavaScript('Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, 1100)')
-        .catch(() => 1100);
-      const targetH = Math.max(Math.min(scrollH + 20, 1600), 900);
-      hiddenWin.setContentSize(840, targetH);
-      const image = await hiddenWin.webContents.capturePage();
-      const jpegBuf = image.toJPEG(92);
-      dataUrls.push(`data:image/jpeg;base64,${jpegBuf.toString('base64')}`);
-    }
-
+    const renderer = getElectronPdfRenderer();
+    const pages = await renderer.renderImages({
+      url: reportUrl,
+      format: 'jpeg',
+      quality: 92,
+      width: 840,
+      height: 1122,
+      allowOrigin: isLanClientMode ? lanServerOrigin : null,
+    });
+    const dataUrls = pages.map((p) => p.dataUrl).filter(Boolean);
     return { success: true, dataUrl: dataUrls[0] || '', dataUrls };
   } catch (err) {
     console.error('[Desktop] Failed generating report image natively:', err);
     return { success: false, error: err?.message || String(err) };
   } finally {
-    try {
-      if (!hiddenWin.isDestroyed()) hiddenWin.close();
-    } catch {}
     restoreMainWindowFocus();
   }
 });
@@ -3843,6 +3994,7 @@ app.on('second-instance', () => {
 
 app.on('before-quit', (event) => {
   purgeLabryoTempReports();
+  destroyElectronPdfRenderer();
   if (watchdogInterval) {
     clearInterval(watchdogInterval);
     watchdogInterval = null;
@@ -3875,6 +4027,7 @@ app.on('before-quit', (event) => {
 
 app.on('will-quit', () => {
   purgeLabryoTempReports();
+  destroyElectronPdfRenderer();
   stopLanDiscoveryResponder();
   if (watchdogInterval) {
     clearInterval(watchdogInterval);
@@ -3914,5 +4067,15 @@ if (typeof module !== 'undefined' && module.exports) {
     parseAllowedExternalUrl,
     purgeLabryoTempReports,
     getStartCommand,
+    getBackendPid,
+    configureAutoLaunch,
+    isNextServerReadyStdout,
+    shouldUseElectronRunAsNode,
+    getElectronPdfRenderer,
+    ensureElectronPdfRendererStarted,
+    destroyElectronPdfRenderer,
+    waitForNextReadinessSignal,
+    notifyBackendStdoutReady,
+    resetBackendStdoutReadiness,
   };
 }

@@ -2,7 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { DEVICE_PRESETS } from '../../apps/web/src/lib/devicePresets';
 import { parseHl7V2 as parseWebHl7 } from '../../apps/web/src/lib/deviceEngine';
-import { parseHl7V2 as parseServerHl7 } from '../../apps/server/src/utils/parsers/hl7Parser';
 
 const deviceBridgeService = require('../../apps/desktop/services/deviceBridgeService');
 
@@ -36,20 +35,18 @@ describe('Dymind DH33 / DH36 Native Integration', () => {
     assert.strictEqual(preset.defaultMappings.length, 21);
   });
 
-  it('parses Dymind HL7 sample ID from PID-3 and numeric IS OBX segments in web and server parsers', () => {
-    for (const parseFn of [parseWebHl7, parseServerHl7]) {
-      const parsed = parseFn(SAMPLE_DYMIND_HL7);
-      assert.strictEqual(parsed.sampleNumber, 4052);
-      assert.strictEqual(parsed.sampleBarcode, '4052');
-      assert.strictEqual(parsed.items.length, 8);
+  it('parses Dymind HL7 sample ID from PID-3 and numeric IS OBX segments in unified web parser', () => {
+    const parsed = parseWebHl7(SAMPLE_DYMIND_HL7);
+    assert.strictEqual(parsed.sampleNumber, 4052);
+    assert.strictEqual(parsed.sampleBarcode, '4052');
+    assert.strictEqual(parsed.items.length, 8);
 
-      const codes = parsed.items.map((i) => i.testCode);
-      assert.ok(codes.includes('WBC'), 'WBC from IS segment must be parsed');
-      assert.ok(codes.includes('LYM%'), 'Lymph% from IS segment must be normalized to LYM%');
-      assert.ok(codes.includes('HGB'), 'HGB from IS segment must be parsed');
-      assert.ok(!codes.includes('TAKE MODE'), 'Take Mode metadata IS segment must still be skipped');
-      assert.ok(!codes.includes('TEST MODE'), 'Test Mode metadata IS segment must still be skipped');
-    }
+    const codes = parsed.items.map((i) => i.testCode);
+    assert.ok(codes.includes('WBC'), 'WBC from IS segment must be parsed');
+    assert.ok(codes.includes('LYM%'), 'Lymph% from IS segment must be normalized to LYM%');
+    assert.ok(codes.includes('HGB'), 'HGB from IS segment must be parsed');
+    assert.ok(!codes.includes('TAKE MODE'), 'Take Mode metadata IS segment must still be skipped');
+    assert.ok(!codes.includes('TEST MODE'), 'Test Mode metadata IS segment must still be skipped');
   });
 
   it('resolves inbound Dymind device by IP or MSH header and builds proper ACK^R01', async () => {

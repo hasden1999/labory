@@ -55,12 +55,10 @@ function resolveDatabaseUrl(): string {
 
   const candidates = [
     process.env.LABRYO_DATA_DIR ? path.resolve(process.env.LABRYO_DATA_DIR) : null,
-    path.resolve(process.cwd(), '..', 'server', 'prisma'),
-    path.resolve(process.cwd(), 'apps', 'server', 'prisma'),
     path.resolve(process.cwd(), 'prisma'),
+    path.resolve(process.cwd(), 'apps', 'web', 'prisma'),
     path.resolve(process.cwd(), 'data'),
     path.resolve(process.cwd(), 'apps', 'web', 'data'),
-    path.resolve(process.cwd(), 'prisma'),
   ].filter(Boolean) as string[];
 
   let dbFile = '';
@@ -93,7 +91,9 @@ function resolveDatabaseUrl(): string {
       ? '/tmp'
       : (process.env.LABRYO_DATA_DIR
           ? path.resolve(process.env.LABRYO_DATA_DIR)
-          : path.resolve(process.cwd(), 'apps', 'server', 'prisma'));
+          : fs.existsSync(path.resolve(process.cwd(), 'prisma'))
+            ? path.resolve(process.cwd(), 'prisma')
+            : path.resolve(process.cwd(), 'apps', 'web', 'prisma'));
     if (!fs.existsSync(defaultDir)) {
       try { fs.mkdirSync(defaultDir, { recursive: true }); } catch {}
     }
@@ -203,6 +203,15 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_doctorId_idx" ON "Sample"("isDeleted", "doctorId");'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
       );
     }
     if (tables.has('SampleTest')) {
@@ -351,24 +360,26 @@ export async function initDbWAL(): Promise<void> {
     }
     console.log('⚡ [Prisma SQLite] WAL mode & high-performance Pragmas initialized successfully.');
 
-    // Session registry and performance indexes must exist regardless of the stored user_version.
-    await ensureSessionTable(client);
-    await ensurePerformanceIndexes(client);
-
-    // Safe additive self-healing schema migration for existing SQLite databases (runs ONLY when app/schema version changes)
+    // Fast cold-boot path: check PRAGMA user_version FIRST before executing 15+ DDL statements.
+    // Whenever user_version < SCALE_SCHEMA_VERSION, ensureSessionTable, ensurePerformanceIndexes,
+    // additive column checks, and runScaleSchemaMigrations all run once and bump user_version.
     const CURRENT_SCHEMA_VERSION = SCALE_SCHEMA_VERSION;
     const t0Mig = isBench ? process.hrtime.bigint() : BigInt(0);
     try {
       const vRes: any = await client.$queryRawUnsafe('PRAGMA user_version;');
       const currentV = Array.isArray(vRes) && vRes[0] ? Number(vRes[0].user_version) : 0;
-    if (currentV >= CURRENT_SCHEMA_VERSION) {
-      globalForPrisma.walInitialized = true;
-      if (isBench) {
-        const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
-        console.log(`⏱️ [BENCHMARK] migrations (مكتملة مسبقاً، تخطي فوري): ${ms.toFixed(2)}ms`);
+      if (currentV >= CURRENT_SCHEMA_VERSION) {
+        globalForPrisma.walInitialized = true;
+        if (isBench) {
+          const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
+          console.log(`⏱️ [BENCHMARK] migrations (مكتملة مسبقاً، تخطي فوري): ${ms.toFixed(2)}ms`);
+        }
+        return;
       }
-      return;
-    }
+
+      // Session registry and performance indexes run whenever user_version < SCALE_SCHEMA_VERSION.
+      await ensureSessionTable(client);
+      await ensurePerformanceIndexes(client);
 
     const existingTblRows: any[] = await client.$queryRawUnsafe(
       "SELECT name FROM sqlite_master WHERE type='table';"

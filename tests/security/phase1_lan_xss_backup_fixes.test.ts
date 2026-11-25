@@ -17,7 +17,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js');
-  const schemaPath = path.join(ROOT, 'apps', 'server', 'prisma', 'schema.prisma');
+  const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
   const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
   execFileSync(
     process.execPath,
@@ -573,12 +573,12 @@ async function runTests() {
     );
     const imgGenSrc = fs.readFileSync(path.join(ROOT, 'apps/web/src/lib/puppeteerImageGenerator.ts'), 'utf8');
     assert.ok(
-      !imgGenSrc.includes("import { getStore } from './serverStore'"),
-      'puppeteerImageGenerator.ts must not statically import getStore from serverStore'
+      !imgGenSrc.includes('serverStore'),
+      'puppeteerImageGenerator.ts must not reference retired serverStore'
     );
     assert.ok(
-      imgGenSrc.includes('isSqlitePrimaryEnabled()'),
-      'puppeteerImageGenerator.ts must branch on isSqlitePrimaryEnabled()'
+      imgGenSrc.includes('lookupSampleByIdOrNumber('),
+      'puppeteerImageGenerator.ts must look up samples directly via SQLite repo'
     );
     console.log('   ✅ Puppeteer baseUrl validation & SQLite-primary bypass verified');
 

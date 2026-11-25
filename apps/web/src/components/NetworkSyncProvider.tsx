@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { WifiOff, RefreshCw } from 'lucide-react';
 
@@ -32,8 +32,8 @@ function isLocalhostRuntime(): boolean {
 export default function NetworkSyncProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [status, setStatus] = useState<'CONNECTED' | 'CONNECTING' | 'OFFLINE'>('CONNECTED');
-  const [lastEventId, setLastEventId] = useState<number>(0);
 
+  // Stored in a ref instead of React state so high-frequency SSE bursts never re-render the app tree
   const lastEventIdRef = useRef<number>(0);
   const backoffRef = useRef<number>(1000);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -204,7 +204,6 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
           const parsed = JSON.parse(e.data);
           if (typeof parsed.eventId === 'number' && parsed.eventId > lastEventIdRef.current) {
             lastEventIdRef.current = parsed.eventId;
-            setLastEventId(parsed.eventId);
           }
           // Dispatch global window event so any screen/hook can react to specific updates
           window.dispatchEvent(new CustomEvent('labryo:event', { detail: parsed }));
@@ -360,8 +359,20 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
     pathname === '/ready' ||
     pathname === '/health';
 
+  const contextValue = useMemo<NetworkSyncContextType>(
+    () => ({
+      status,
+      isOnline,
+      get lastEventId() {
+        return lastEventIdRef.current;
+      },
+      reconnect: connectSSE,
+    }),
+    [status, isOnline, connectSSE]
+  );
+
   return (
-    <NetworkSyncContext.Provider value={{ status, isOnline, lastEventId, reconnect: connectSSE }}>
+    <NetworkSyncContext.Provider value={contextValue}>
       {/* Non-blocking Reconnect Alert Banner (never freezes buttons with global pointer-events: none) */}
       {status === 'OFFLINE' && !hideOfflineBanner && (
         <div

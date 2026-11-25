@@ -2,7 +2,19 @@ const { autoUpdater } = require('electron-updater');
 const { app, ipcMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFile } = require('child_process');
+
+function execFileAsync(file, args, options = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFile(file, args, { windowsHide: true, timeout: 2500, ...options }, (err, stdout, stderr) => {
+        resolve({ ok: !err, err, stdout: stdout || '', stderr: stderr || '' });
+      });
+    } catch (err) {
+      resolve({ ok: false, err, stdout: '', stderr: '' });
+    }
+  });
+}
 
 function compareSemver(v1, v2) {
   if (!v1 || !v2) return 0;
@@ -48,6 +60,7 @@ class UpdateService {
     this.beforeInstallHandler = null;
     this.backupFailureRecoveryHandler = null;
     this.webPortProvider = null;
+    this.backendPidProvider = null;
     this.updateHistory = null;
     this.isLoopLocked = false;
   }
@@ -89,6 +102,23 @@ class UpdateService {
 
   setWebPortProvider(fn) {
     this.webPortProvider = fn;
+  }
+
+  setBackendPidProvider(fn) {
+    this.backendPidProvider = fn;
+  }
+
+  getTrackedBackendPid() {
+    try {
+      if (typeof this.backendPidProvider !== 'function') return null;
+      const pid = Number(this.backendPidProvider());
+      if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+        return null;
+      }
+      return pid;
+    } catch {
+      return null;
+    }
   }
 
   getState() {
@@ -585,41 +615,47 @@ class UpdateService {
     } catch {}
   }
 
-  // Atomic and comprehensive backup after backend quiescence: lab.db, lab.db-wal, lab.db-shm, lab_store.json
-  createPreUpdateBackup() {
+  // Atomic and non-blocking async backup after backend quiescence: lab.db, lab.db-wal, lab.db-shm, lab_store.json
+  // Uses fs.promises.copyFile so multi-hundred-MB SQLite databases never freeze the Electron main process UI.
+  async createPreUpdateBackup() {
     try {
-      this.log('Creating full pre-update database backup (SQLite WAL/SHM + JSON)...');
+      this.log('Creating full async pre-update database backup (SQLite WAL/SHM + JSON)...');
       const dateStr = new Date().toISOString().replace(/[:.]/g, '-');
       const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
       const backupsDir = path.join(baseDir, 'backups');
-      if (!fs.existsSync(backupsDir)) {
-        fs.mkdirSync(backupsDir, { recursive: true });
-      }
+      await fs.promises.mkdir(backupsDir, { recursive: true });
 
       let copiedFiles = 0;
 
-      const copyAtomic = (srcPath, destPath) => {
+      const copyAtomicAsync = async (srcPath, destPath) => {
         const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
-        fs.copyFileSync(srcPath, tmpPath);
-        fs.renameSync(tmpPath, destPath);
+        try {
+          await fs.promises.copyFile(srcPath, tmpPath);
+          await fs.promises.rename(tmpPath, destPath);
+        } catch (err) {
+          try {
+            await fs.promises.unlink(tmpPath);
+          } catch {}
+          throw err;
+        }
       };
 
-      // 1. Backup SQLite lab.db and all WAL/SHM journal files
+      // 1. Backup SQLite lab.db and all WAL/SHM journal files asynchronously
       const sqliteFiles = ['lab.db', 'lab.db-wal', 'lab.db-shm', 'lab.db-journal'];
       for (const f of sqliteFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          copyAtomic(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
           copiedFiles++;
         }
       }
 
-      // 2. Backup lab_store.json and lab_store.json.bak
+      // 2. Backup lab_store.json and lab_store.json.bak asynchronously
       const jsonFiles = ['lab_store.json', 'lab_store.json.bak'];
       for (const f of jsonFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          copyAtomic(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
           copiedFiles++;
         }
       }
@@ -692,9 +728,10 @@ class UpdateService {
       this.log('Database lock remained after graceful shutdown window; proceeding cautiously with pre-update backup.', 'WARN');
     }
 
-    // 3. Take atomic pre-update database backup BEFORE forcefully killing engine processes / Windows services!
+    // 3. Take atomic non-blocking pre-update database backup BEFORE forcefully killing tracked backend PID / Windows services!
     const backupOk = this.createPreUpdateBackup();
-    if (!backupOk) {
+    const backupCompleted = await Promise.resolve(backupOk);
+    if (!backupCompleted) {
       this.log('Aborting quitAndInstall: Pre-update backup failed! Skipping forceful process kill and restoring backend.', 'ERROR');
       this.updateHistory = previousHistory;
       this.saveSettings();
@@ -712,12 +749,21 @@ class UpdateService {
       return { success: false, error: 'Backup failed' };
     }
 
-    // 4. ONLY AFTER backup succeeds: forcefully stop any residual locked engine node processes or services before NSIS launches
+    // 4. ONLY AFTER backup succeeds: stop ONLY the exact tracked backend PID (safe under ELECTRON_RUN_AS_NODE=1; never kills parent Electron or unrelated node processes)
     if (process.platform === 'win32') {
       try {
-        execSync('powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \'*\\resources\\engine\\*\' -or $_.Path -like \'*Labryo*\' } | Stop-Process -Force -ErrorAction SilentlyContinue"', { windowsHide: true, stdio: 'ignore' });
-        execSync('net stop "LabryoLIMS"', { windowsHide: true, stdio: 'ignore' });
-        execSync('net stop "LabryoService"', { windowsHide: true, stdio: 'ignore' });
+        const trackedBackendPid = this.getTrackedBackendPid();
+        if (trackedBackendPid && trackedBackendPid !== process.pid) {
+          this.log(`Force-stopping residual tracked backend PID ${trackedBackendPid} before installer launch.`);
+          await execFileAsync('taskkill.exe', ['/PID', String(trackedBackendPid), '/T', '/F'], { timeout: 2500 });
+          await execFileAsync(
+            'powershell.exe',
+            ['-NoProfile', '-Command', `Stop-Process -Force -Id ${trackedBackendPid} -ErrorAction SilentlyContinue`],
+            { timeout: 2500 }
+          );
+        }
+        await execFileAsync('net.exe', ['stop', 'LabryoLIMS'], { timeout: 2000 });
+        await execFileAsync('net.exe', ['stop', 'LabryoService'], { timeout: 2000 });
       } catch (e) {}
     }
 

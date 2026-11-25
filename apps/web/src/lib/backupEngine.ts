@@ -2,6 +2,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import zlib from 'zlib';
+import { Transform } from 'stream';
+import { pipeline } from 'stream/promises';
+import { once } from 'events';
 import { PrismaClient } from '@prisma/client';
 import { getOrCreateBackupSecret } from './backupAuth';
 import { withSqliteRetry } from './sqliteLock';
@@ -20,7 +24,8 @@ import { hydrateSettingsFromRow, readLicenseFromKvWithClient } from './repos/set
 export const LABBAK_MAGIC = Buffer.from('LABRYOBK', 'ascii');
 export const LABBAK_FORMAT_VERSION = 1;
 export const LABBAK_FLAG_ENCRYPTED = 0x01;
-export const MAX_BACKUP_PAYLOAD_BYTES = 250 * 1024 * 1024;
+export const LABBAK_FLAG_GZIP = 0x02;
+export const MAX_BACKUP_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming limit
 export const DEFAULT_BACKUP_MAX_KEEP = 15;
 
 export interface BackupCoreCounts {
@@ -35,6 +40,7 @@ export interface BackupSnapshotInfo {
   createdAt: string;
   format: 'labbak' | 'json';
   encrypted: boolean;
+  compression?: 'gzip' | 'none';
   quickCheck?: string;
   counts?: BackupCoreCounts;
 }
@@ -63,6 +69,7 @@ export interface CreateBackupOptions {
   encrypt?: boolean;
   password?: string;
   maxKeep?: number;
+  compress?: boolean;
 }
 
 export interface CreateBackupResult {
@@ -73,6 +80,7 @@ export interface CreateBackupResult {
   createdAt: string;
   format: 'labbak' | 'json';
   encrypted: boolean;
+  compression?: 'gzip' | 'none';
   quickCheck: string;
   counts: BackupCoreCounts;
   sourceCounts: BackupCoreCounts;
@@ -91,6 +99,8 @@ export interface RestoreBackupResult {
 interface LabbakHeaderMeta {
   version: number;
   format: 'sqlite-vacuum';
+  compression?: 'gzip' | 'none';
+  digestLocation?: 'header' | 'trailer-sha256';
   encrypted: boolean;
   algorithm?: 'aes-256-gcm';
   kdf?: 'scrypt-passphrase' | 'hkdf-backup-secret';
@@ -100,7 +110,7 @@ interface LabbakHeaderMeta {
   schemaVersion: number;
   quickCheck: string;
   counts: BackupCoreCounts;
-  sha256Plain: string;
+  sha256Plain?: string;
 }
 
 interface BackupJobRuntimeState {
@@ -346,6 +356,7 @@ export function readLabbakHeader(filePath: string): {
   version: number;
   flags: number;
   encrypted: boolean;
+  compressed: boolean;
   header: LabbakHeaderMeta;
   headerBytes: Buffer;
   dataOffset: number;
@@ -373,10 +384,12 @@ export function readLabbakHeader(filePath: string): {
     const headerBytes = Buffer.alloc(headerLen);
     fs.readSync(fd, headerBytes, 0, headerLen, 14);
     const header = JSON.parse(headerBytes.toString('utf8')) as LabbakHeaderMeta;
+    const compressed = Boolean(flags & LABBAK_FLAG_GZIP) || header.compression === 'gzip';
     return {
       version,
       flags,
       encrypted: Boolean(flags & LABBAK_FLAG_ENCRYPTED) || Boolean(header.encrypted),
+      compressed,
       header,
       headerBytes,
       dataOffset: 14 + headerLen,
@@ -393,6 +406,92 @@ export function readLabbakHeader(filePath: string): {
   }
 }
 
+/**
+ * Streams a Web `ReadableStream<Uint8Array>` chunk-by-chunk directly into a temporary file
+ * inside `os.tmpdir()` with backpressure and a hard byte cap (default 2 GB).
+ * Captures the first 8 magic bytes so callers can classify `.labbak` vs `.json` without RAM buffering.
+ */
+export async function streamReadableToTempFile(
+  readable: ReadableStream<Uint8Array>,
+  maxBytes: number = MAX_BACKUP_PAYLOAD_BYTES
+): Promise<{
+  tempFilePath: string;
+  cleanupDir: string;
+  sizeBytes: number;
+  headerMagic: Buffer;
+}> {
+  const cleanupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-upload-'));
+  const tempFilePath = path.join(cleanupDir, 'upload.bin');
+  const out = fs.createWriteStream(tempFilePath, { flags: 'w' });
+  let writeStreamError: Error | null = null;
+  out.on('error', (streamErr) => {
+    writeStreamError = streamErr;
+  });
+  const reader = readable.getReader();
+
+  let sizeBytes = 0;
+  const magicChunks: Buffer[] = [];
+  let magicLen = 0;
+
+  try {
+    while (true) {
+      if (writeStreamError) throw writeStreamError;
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      sizeBytes += value.byteLength;
+      if (sizeBytes > maxBytes) {
+        const limitErr: any = new Error(`حجم ملف النسخة يتجاوز الحد الأقصى المسموح (${maxBytes} bytes)`);
+        limitErr.code = 'PAYLOAD_TOO_LARGE';
+        throw limitErr;
+      }
+
+      const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      if (magicLen < LABBAK_MAGIC.length) {
+        const take = Math.min(buf.length, LABBAK_MAGIC.length - magicLen);
+        magicChunks.push(Buffer.from(buf.subarray(0, take)));
+        magicLen += take;
+      }
+
+      if (!out.write(buf)) {
+        await once(out, 'drain');
+      }
+      if (writeStreamError) throw writeStreamError;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      if (writeStreamError) return reject(writeStreamError);
+      out.once('error', reject);
+      out.end(() => resolve());
+    });
+
+    const headerMagic = magicChunks.length > 0 ? Buffer.concat(magicChunks) : Buffer.alloc(0);
+    return { tempFilePath, cleanupDir, sizeBytes, headerMagic };
+  } catch (err) {
+    try {
+      await reader.cancel().catch(() => {});
+    } catch {}
+    try {
+      const closedPromise = out.closed
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            out.once('close', () => resolve());
+          });
+      out.destroy();
+      await closedPromise;
+    } catch {}
+    try {
+      fs.rmSync(cleanupDir, { recursive: true, force: true });
+    } catch {}
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+}
+
 export async function sealSqliteToLabbakFile(
   sqliteDbPath: string,
   destLabbakPath: string,
@@ -404,11 +503,12 @@ export async function sealSqliteToLabbakFile(
   options: {
     encrypt?: boolean;
     password?: string;
+    compress?: boolean;
   } = {}
-): Promise<{ encrypted: boolean; sha256Plain: string; sizeBytes: number }> {
+): Promise<{ encrypted: boolean; sha256Plain: string; sizeBytes: number; compression: 'gzip' | 'none' }> {
   const password = options.password?.trim() || undefined;
   const encrypt = Boolean(options.encrypt || password);
-  const sha256Plain = await computeFileSha256(sqliteDbPath);
+  const useGzip = options.compress !== false;
 
   const kdf: LabbakHeaderMeta['kdf'] = encrypt
     ? password
@@ -418,9 +518,22 @@ export async function sealSqliteToLabbakFile(
   const salt = encrypt ? crypto.randomBytes(16) : undefined;
   const iv = encrypt ? crypto.randomBytes(12) : undefined;
 
+  // Legacy uncompressed mode (only when options.compress === false) writes sha256Plain in header.
+  // Default gzip mode computes SHA-256 + gzip + AES-256-GCM in a SINGLE pass over sqliteDbPath
+  // and appends the authenticated 32-byte SHA-256 digest trailer at stream end.
+  let sha256Plain = useGzip ? '' : await computeFileSha256(sqliteDbPath);
+
   const headerMeta: LabbakHeaderMeta = {
     version: LABBAK_FORMAT_VERSION,
     format: 'sqlite-vacuum',
+    ...(useGzip
+      ? {
+          compression: 'gzip' as const,
+          digestLocation: 'trailer-sha256' as const,
+        }
+      : {
+          sha256Plain,
+        }),
     encrypted: encrypt,
     ...(encrypt
       ? {
@@ -434,14 +547,14 @@ export async function sealSqliteToLabbakFile(
     schemaVersion: meta.schemaVersion,
     quickCheck: meta.quickCheck,
     counts: meta.counts,
-    sha256Plain,
   };
 
   const headerBytes = Buffer.from(JSON.stringify(headerMeta), 'utf8');
+  const flags = (encrypt ? LABBAK_FLAG_ENCRYPTED : 0) | (useGzip ? LABBAK_FLAG_GZIP : 0);
   const prefix = Buffer.alloc(14);
   LABBAK_MAGIC.copy(prefix, 0);
   prefix.writeUInt8(LABBAK_FORMAT_VERSION, 8);
-  prefix.writeUInt8(encrypt ? LABBAK_FLAG_ENCRYPTED : 0, 9);
+  prefix.writeUInt8(flags, 9);
   prefix.writeUInt32BE(headerBytes.length, 10);
 
   const destDir = path.dirname(destLabbakPath);
@@ -458,51 +571,77 @@ export async function sealSqliteToLabbakFile(
       cipher.setAAD(headerBytes);
     }
 
-    await new Promise<void>((resolve, reject) => {
-      const out = fs.createWriteStream(tmpDest, { flags: 'w' });
-      const inp = fs.createReadStream(sqliteDbPath, { highWaterMark: 64 * 1024 });
+    const out = fs.createWriteStream(tmpDest, { flags: 'w' });
+    out.write(prefix);
+    out.write(headerBytes);
 
-      const fail = (err: Error) => {
-        inp.destroy();
-        out.destroy();
-        reject(err);
-      };
+    const inp = fs.createReadStream(sqliteDbPath, { highWaterMark: 64 * 1024 });
 
-      out.on('error', fail);
-      inp.on('error', fail);
+    if (useGzip) {
+      const plainHash = crypto.createHash('sha256');
+      const hashTap = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          plainHash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      const gzip = zlib.createGzip({ level: 6 });
 
-      out.write(prefix);
-      out.write(headerBytes);
-
-      inp.on('data', (chunk: string | Buffer) => {
-        try {
-          const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-          const outChunk = cipher ? cipher.update(buf) : buf;
-          if (outChunk.length > 0 && !out.write(outChunk)) {
-            inp.pause();
-            out.once('drain', () => inp.resume());
+      const sealTrailerAndCipher = new Transform({
+        transform(gzChunk: Buffer, _encoding, callback) {
+          try {
+            const outChunk = cipher ? cipher.update(gzChunk) : gzChunk;
+            callback(null, outChunk.length > 0 ? outChunk : undefined);
+          } catch (err: any) {
+            callback(err);
           }
-        } catch (err: any) {
-          fail(err);
-        }
+        },
+        flush(callback) {
+          try {
+            const digestBuf = plainHash.digest();
+            sha256Plain = digestBuf.toString('hex');
+            if (cipher) {
+              const encDigest = cipher.update(digestBuf);
+              const finalChunk = cipher.final();
+              const authTag = cipher.getAuthTag();
+              this.push(Buffer.concat([encDigest, finalChunk, authTag]));
+            } else {
+              this.push(digestBuf);
+            }
+            callback();
+          } catch (err: any) {
+            callback(err);
+          }
+        },
       });
 
-      inp.on('end', () => {
-        try {
-          if (cipher) {
-            const finalChunk = cipher.final();
-            if (finalChunk.length > 0) out.write(finalChunk);
-            const authTag = cipher.getAuthTag();
-            out.write(authTag);
+      await pipeline(inp, hashTap, gzip, sealTrailerAndCipher, out);
+    } else {
+      const cipherTransform = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          try {
+            const outChunk = cipher ? cipher.update(chunk) : chunk;
+            callback(null, outChunk.length > 0 ? outChunk : undefined);
+          } catch (err: any) {
+            callback(err);
           }
-          out.end();
-        } catch (err: any) {
-          fail(err);
-        }
+        },
+        flush(callback) {
+          try {
+            if (cipher) {
+              const finalChunk = cipher.final();
+              const authTag = cipher.getAuthTag();
+              this.push(Buffer.concat([finalChunk, authTag]));
+            }
+            callback();
+          } catch (err: any) {
+            callback(err);
+          }
+        },
       });
 
-      out.on('finish', resolve);
-    });
+      await pipeline(inp, cipherTransform, out);
+    }
 
     if (fs.existsSync(destLabbakPath)) {
       fs.unlinkSync(destLabbakPath);
@@ -513,6 +652,7 @@ export async function sealSqliteToLabbakFile(
       encrypted: encrypt,
       sha256Plain,
       sizeBytes: stat.size,
+      compression: useGzip ? 'gzip' : 'none',
     };
   } catch (err) {
     try {
@@ -529,6 +669,7 @@ export async function extractLabbakToTempDb(
 ): Promise<{
   header: LabbakHeaderMeta;
   encrypted: boolean;
+  compressed: boolean;
   integrity: {
     quickCheck: string;
     counts: BackupCoreCounts;
@@ -541,18 +682,21 @@ export async function extractLabbakToTempDb(
     throw new Error('صيغة ملف .labbak غير صالحة أو تالفة (ترويسة مفقودة)');
   }
 
-  const { encrypted, header, headerBytes, dataOffset, fileSize } = parsed;
-  if (header.format !== 'sqlite-vacuum' || !header.sha256Plain) {
+  const { encrypted, compressed, header, headerBytes, dataOffset, fileSize } = parsed;
+  const hasTrailerDigest = header.digestLocation === 'trailer-sha256' && !header.sha256Plain;
+  if (header.format !== 'sqlite-vacuum' || (!header.sha256Plain && !hasTrailerDigest)) {
     throw new Error('بيانات تعريف النسخة (.labbak) غير مكتملة أو تالفة');
   }
 
-  const payloadEnd = encrypted ? fileSize - 16 : fileSize;
-  if (payloadEnd <= dataOffset) {
-    throw new Error('حجم ملف النسخة (.labbak) غير صالح أو مقطوع');
-  }
+  let payloadEnd = fileSize;
+  let expectedSha256Hex = header.sha256Plain || '';
 
   let decipher: crypto.DecipherGCM | null = null;
   if (encrypted) {
+    payloadEnd = fileSize - 16;
+    if (payloadEnd <= dataOffset || (hasTrailerDigest && payloadEnd - dataOffset <= 32)) {
+      throw new Error('حجم ملف النسخة (.labbak) غير صالح أو مقطوع');
+    }
     if (!header.saltHex || !header.ivHex || !header.kdf) {
       throw new Error('ترويسة التشفير في ملف .labbak ناقصة أو تالفة');
     }
@@ -572,63 +716,115 @@ export async function extractLabbakToTempDb(
     decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAAD(headerBytes);
     decipher.setAuthTag(authTag);
+  } else if (hasTrailerDigest) {
+    payloadEnd = fileSize - 32;
+    if (payloadEnd <= dataOffset) {
+      throw new Error('حجم ملف النسخة (.labbak) غير صالح أو مقطوع');
+    }
+    const trailerBuf = Buffer.alloc(32);
+    const fd = fs.openSync(labbakPath, 'r');
+    try {
+      fs.readSync(fd, trailerBuf, 0, 32, fileSize - 32);
+    } finally {
+      fs.closeSync(fd);
+    }
+    expectedSha256Hex = trailerBuf.toString('hex');
+  } else if (payloadEnd <= dataOffset) {
+    throw new Error('حجم ملف النسخة (.labbak) غير صالح أو مقطوع');
   }
 
   const hash = crypto.createHash('sha256');
   try {
-    await new Promise<void>((resolve, reject) => {
-      const inp = fs.createReadStream(labbakPath, {
-        start: dataOffset,
-        end: payloadEnd - 1,
-        highWaterMark: 64 * 1024,
-      });
-      const out = fs.createWriteStream(destTempDbPath, { flags: 'w' });
-
-      const fail = (err: Error) => {
-        inp.destroy();
-        out.destroy();
-        reject(err);
-      };
-
-      inp.on('error', fail);
-      out.on('error', fail);
-
-      inp.on('data', (chunk: string | Buffer) => {
-        try {
-          const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-          const plainChunk = decipher ? decipher.update(buf) : buf;
-          if (plainChunk.length > 0) {
-            hash.update(plainChunk);
-            if (!out.write(plainChunk)) {
-              inp.pause();
-              out.once('drain', () => inp.resume());
-            }
-          }
-        } catch (err: any) {
-          fail(err);
-        }
-      });
-
-      inp.on('end', () => {
-        try {
-          if (decipher) {
-            const finalChunk = decipher.final();
-            if (finalChunk.length > 0) {
-              hash.update(finalChunk);
-              out.write(finalChunk);
-            }
-          }
-          out.end();
-        } catch {
-          fail(new Error('فشل التحقق من تشفير النسخة الاحتياطية: كلمة المرور خاطئة أو تم التلاعب بالملف'));
-        }
-      });
-
-      out.on('finish', resolve);
+    const inp = fs.createReadStream(labbakPath, {
+      start: dataOffset,
+      end: payloadEnd - 1,
+      highWaterMark: 64 * 1024,
     });
+    const out = fs.createWriteStream(destTempDbPath, { flags: 'w' });
+
+    const stages: Array<NodeJS.ReadableStream | NodeJS.ReadWriteStream | NodeJS.WritableStream> = [inp];
+
+    if (decipher) {
+      stages.push(
+        new Transform({
+          transform(chunk: Buffer, _enc, callback) {
+            try {
+              const plain = decipher!.update(chunk);
+              callback(null, plain.length > 0 ? plain : undefined);
+            } catch (err: any) {
+              callback(err);
+            }
+          },
+          flush(callback) {
+            try {
+              const finalChunk = decipher!.final();
+              callback(null, finalChunk.length > 0 ? finalChunk : undefined);
+            } catch {
+              callback(
+                new Error('فشل التحقق من تشفير النسخة الاحتياطية: كلمة المرور خاطئة أو تم التلاعب بالملف')
+              );
+            }
+          },
+        })
+      );
+
+      if (hasTrailerDigest) {
+        let tail: Buffer = Buffer.alloc(0);
+        stages.push(
+          new Transform({
+            transform(chunk: Buffer, _enc, callback) {
+              const combined = tail.length > 0 ? Buffer.concat([tail, chunk]) : chunk;
+              if (combined.length <= 32) {
+                tail = combined;
+                callback();
+              } else {
+                const emitLen = combined.length - 32;
+                tail = Buffer.from(combined.subarray(emitLen));
+                callback(null, combined.subarray(0, emitLen));
+              }
+            },
+            flush(callback) {
+              if (tail.length !== 32) {
+                callback(new Error('ملف النسخة الاحتياطية (.labbak) مقطوع أو تالف'));
+                return;
+              }
+              expectedSha256Hex = tail.toString('hex');
+              callback();
+            },
+          })
+        );
+      }
+    }
+
+    if (compressed) {
+      stages.push(zlib.createGunzip());
+    }
+
+    stages.push(
+      new Transform({
+        transform(plainSqliteChunk: Buffer, _enc, callback) {
+          hash.update(plainSqliteChunk);
+          callback(null, plainSqliteChunk);
+        },
+      })
+    );
+    stages.push(out);
+
+    try {
+      await (pipeline as (...streams: any[]) => Promise<void>)(...stages);
+    } catch (pipeErr: any) {
+      // With encrypted+gzip streams, a wrong key or corrupted ciphertext causes gunzip
+      // to reject invalid gzip header bytes before decipher.final() runs; normalize to auth error.
+      if (encrypted) {
+        throw new Error(
+          'فشل التحقق من تشفير النسخة الاحتياطية: كلمة المرور خاطئة أو تم التلاعب بالملف'
+        );
+      }
+      throw pipeErr;
+    }
 
     const actualSha = hash.digest('hex');
-    if (actualSha !== header.sha256Plain) {
+    if (!expectedSha256Hex || actualSha !== expectedSha256Hex) {
       throw new Error('فشل التحقق من البصمة الرقمية (SHA-256) لملف النسخة الاحتياطية: تم التلاعب بالملف أو تلفه');
     }
 
@@ -636,11 +832,18 @@ export async function extractLabbakToTempDb(
     if (!integrity.hasCoreTables) {
       throw new Error('ملف النسخة الاحتياطية لا يحتوي على جداول المختبر الأساسية');
     }
-    return { header, encrypted, integrity };
+    return { header, encrypted, compressed, integrity };
   } catch (err) {
     cleanupTempSqliteSidecars(destTempDbPath);
     throw err;
   }
+}
+
+export const unsealLabbakFile = extractLabbakToTempDb;
+
+function toDedicatedVacuumSqliteUrl(filePath: string): string {
+  const normalized = path.resolve(filePath).replace(/\\/g, '/');
+  return `file:${normalized}?connection_limit=1&socket_timeout=120000&busy_timeout=15000`;
 }
 
 async function createVerifiedVacuumTemp(
@@ -656,20 +859,36 @@ async function createVerifiedVacuumTemp(
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const tempDbPath = path.join(workDir, 'snapshot.db');
 
+  // Open a dedicated short-lived PrismaClient so `VACUUM INTO` runs on its own WAL read snapshot
+  // connection and NEVER blocks the singleton `prisma` (?connection_limit=1) API pool!
+  const liveDbPath = await getLiveSqliteDbPath(client);
+  let dedicatedClient: PrismaClient | null = null;
+
   try {
+    let runner: PrismaClient = client;
+    if (liveDbPath && fs.existsSync(liveDbPath)) {
+      dedicatedClient = new PrismaClient({
+        datasources: { db: { url: toDedicatedVacuumSqliteUrl(liveDbPath) } },
+        log: ['error'],
+      });
+      await dedicatedClient.$connect();
+      await dedicatedClient.$queryRawUnsafe('PRAGMA busy_timeout = 15000;');
+      runner = dedicatedClient;
+    }
+
     const sourceBefore = await withSqliteRetry(
-      () => queryBackupCoreCounts(client),
+      () => queryBackupCoreCounts(runner),
       'backup-counts-before'
     );
 
     const escaped = escapeSqliteString(tempDbPath.replace(/\\/g, '/'));
     await withSqliteRetry(
-      () => client.$executeRawUnsafe(`VACUUM INTO '${escaped}';`),
+      () => runner.$executeRawUnsafe(`VACUUM INTO '${escaped}';`),
       'backup-vacuum-into'
     );
 
     const sourceAfter = await withSqliteRetry(
-      () => queryBackupCoreCounts(client),
+      () => queryBackupCoreCounts(runner),
       'backup-counts-after'
     );
 
@@ -701,6 +920,12 @@ async function createVerifiedVacuumTemp(
       fs.rmSync(workDir, { recursive: true, force: true });
     } catch {}
     throw err;
+  } finally {
+    if (dedicatedClient) {
+      try {
+        await dedicatedClient.$disconnect();
+      } catch {}
+    }
   }
 }
 
@@ -782,6 +1007,7 @@ export function listBackupSnapshotsUnified(): BackupSnapshotInfo[] {
             createdAt: stat.mtime.toISOString(),
             format: 'labbak',
             encrypted: Boolean(parsed?.encrypted),
+            compression: parsed?.compressed ? 'gzip' : 'none',
             quickCheck: parsed?.header?.quickCheck,
             counts: parsed?.header?.counts,
           };
@@ -802,41 +1028,13 @@ export function listBackupSnapshotsUnified(): BackupSnapshotInfo[] {
 }
 
 /**
- * Creates a verified atomic SQLite backup (.labbak via VACUUM INTO + quick_check + count match)
- * on 64-bit SQLite mode, or falls back cleanly to legacy JSON snapshot in ia32 mode.
+ * Creates a verified atomic SQLite backup (.labbak via VACUUM INTO + quick_check + count match).
  */
 export async function createBackupSnapshotUnified(
   options: CreateBackupOptions = {}
 ): Promise<CreateBackupResult> {
   if (!isSqlitePrimaryEnabled()) {
-    const serverStoreMod = await import('./serverStore');
-    const fileName = serverStoreMod.createBackupSnapshot(options.label || 'user_manual');
-    const fullPath = path.join(resolveBackupDir(), fileName);
-    const stat = fs.existsSync(fullPath) ? fs.statSync(fullPath) : null;
-    const store = serverStoreMod.getStore();
-    return {
-      success: true,
-      fileName,
-      filePath: fullPath,
-      sizeBytes: stat?.size ?? 0,
-      createdAt: stat?.mtime?.toISOString() ?? new Date().toISOString(),
-      format: 'json',
-      encrypted: false,
-      quickCheck: 'legacy-json',
-      counts: {
-        Patient: Array.isArray(store.patients) ? store.patients.length : 0,
-        Sample: Array.isArray(store.samples) ? store.samples.length : 0,
-        FinancialTransaction: Array.isArray((store as any).financialTransactions)
-          ? (store as any).financialTransactions.length
-          : 0,
-      },
-      sourceCounts: {
-        Patient: Array.isArray(store.patients) ? store.patients.length : 0,
-        Sample: Array.isArray(store.samples) ? store.samples.length : 0,
-        FinancialTransaction: 0,
-      },
-      prunedCount: 0,
-    };
+    throw new Error('النسخ الاحتياطي الذري متاح على قواعد بيانات SQLite فقط');
   }
 
   return runWithVacuumMutex(async () => {
@@ -869,6 +1067,7 @@ export async function createBackupSnapshotUnified(
         {
           encrypt: options.encrypt,
           password: options.password,
+          compress: options.compress,
         }
       );
 
@@ -882,6 +1081,7 @@ export async function createBackupSnapshotUnified(
         details: {
           trigger: options.trigger || 'manual',
           encrypted: sealed.encrypted,
+          compression: sealed.compression,
           quickCheck: vacuum.quickCheck,
           counts: vacuum.counts,
           sizeBytes: stat.size,
@@ -896,6 +1096,7 @@ export async function createBackupSnapshotUnified(
         createdAt: stat.mtime.toISOString(),
         format: 'labbak',
         encrypted: sealed.encrypted,
+        compression: sealed.compression,
         quickCheck: vacuum.quickCheck,
         counts: vacuum.counts,
         sourceCounts: vacuum.sourceCounts,
@@ -910,18 +1111,20 @@ export async function createBackupSnapshotUnified(
 }
 
 /**
- * Exports a verified atomic `.labbak` file (optionally AES-256-GCM encrypted) to a temporary
- * path for streaming HTTP download without leaving duplicate clutter inside `backups/`.
+ * Exports a verified atomic `.labbak` file (gzip-compressed, optionally AES-256-GCM encrypted)
+ * to a temporary path for streaming HTTP download without leaving duplicate clutter inside `backups/`.
  */
 export async function exportLabbakToTempFile(options: {
   encrypt?: boolean;
   password?: string;
+  compress?: boolean;
 } = {}): Promise<{
   tempFilePath: string;
   cleanupDir: string;
   fileName: string;
   sizeBytes: number;
   encrypted: boolean;
+  compression: 'gzip' | 'none';
   quickCheck: string;
   counts: BackupCoreCounts;
 }> {
@@ -958,6 +1161,7 @@ export async function exportLabbakToTempFile(options: {
         {
           encrypt: options.encrypt,
           password: options.password,
+          compress: options.compress,
         }
       );
 
@@ -967,6 +1171,7 @@ export async function exportLabbakToTempFile(options: {
         fileName,
         sizeBytes: sealed.sizeBytes,
         encrypted: sealed.encrypted,
+        compression: sealed.compression,
         quickCheck: vacuum.quickCheck,
         counts: vacuum.counts,
       };
@@ -982,20 +1187,14 @@ export async function exportLabbakToTempFile(options: {
 }
 
 /**
- * Exports full JSON snapshot from SQLite on 64-bit runtime (preventing empty Strangler exports),
- * or delegates to `serverStore.getStore()` on ia32/LAN mode.
+ * Exports full JSON snapshot from SQLite on 64-bit runtime.
  */
 export async function exportFullStoreJsonFromSqlite(): Promise<{
   store: Record<string, any>;
   labName: string;
 }> {
   if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('./serverStore');
-    const store = mod.getStore();
-    return {
-      store,
-      labName: store?.settings?.labName || 'Labryo',
-    };
+    throw new Error('تصدير النسخة الاحتياطية يتطلب تفعيل قاعدة بيانات SQLite');
   }
 
   const client = await ensureDbReady();
@@ -1247,6 +1446,7 @@ async function restoreSqliteDbFileIntoLiveDb(
   try {
     await withSqliteRetry(() => client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);'), 'restore-wal-truncate');
   } catch {}
+  (globalThis as any).__labryoPatientFtsCache?.clear?.();
 
   return queryBackupCoreCounts(client);
 }
@@ -1333,8 +1533,9 @@ async function syncAdditionalJsonCollectionsToSqlite(
 }
 
 export async function restoreBackupUnified(input: {
-  kind: 'fileName' | 'labbakBuffer' | 'jsonText';
+  kind: 'fileName' | 'labbakBuffer' | 'labbakFile' | 'jsonText';
   fileName?: string;
+  filePath?: string;
   buffer?: Buffer;
   jsonText?: string;
   password?: string;
@@ -1351,14 +1552,26 @@ export async function restoreBackupUnified(input: {
         return { success: false, message: 'ملف النسخة الاحتياطية المطلوب غير موجود' };
       }
       if (resolvedFilePath.toLowerCase().endsWith('.labbak')) {
-        kind = 'labbakBuffer';
+        kind = 'labbakFile';
       } else {
         kind = 'jsonText';
         jsonText = fs.readFileSync(resolvedFilePath, 'utf8');
       }
+    } else if (kind === 'labbakFile') {
+      resolvedFilePath = input.filePath ? path.resolve(input.filePath) : null;
+      if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
+        return { success: false, message: 'ملف النسخة الاحتياطية (.labbak) غير موجود' };
+      }
+      const st = fs.statSync(resolvedFilePath);
+      if (st.size <= 0) {
+        return { success: false, message: 'ملف النسخة الاحتياطية (.labbak) فارغ' };
+      }
+      if (st.size > MAX_BACKUP_PAYLOAD_BYTES) {
+        return { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' };
+      }
     }
 
-    if (kind === 'labbakBuffer') {
+    if (kind === 'labbakBuffer' || kind === 'labbakFile') {
       if (!isSqlitePrimaryEnabled()) {
         return {
           success: false,
@@ -1374,7 +1587,7 @@ export async function restoreBackupUnified(input: {
             return { success: false, message: 'ملف النسخة الاحتياطية (.labbak) فارغ' };
           }
           if (labbakBuffer.length > MAX_BACKUP_PAYLOAD_BYTES) {
-            return { success: false, message: 'ملف النسخة كبير جداً (الحد 250MB)' };
+            return { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' };
           }
           sourceLabbakPath = path.join(workDir, 'upload.labbak');
           fs.writeFileSync(sourceLabbakPath, labbakBuffer);
@@ -1417,6 +1630,7 @@ export async function restoreBackupUnified(input: {
           details: {
             format: 'labbak',
             encrypted: extracted.encrypted,
+            compressed: extracted.compressed,
             counts,
             safetyBackupFileName: safetySnap.fileName,
           },
@@ -1449,7 +1663,7 @@ export async function restoreBackupUnified(input: {
       return { success: false, message: 'ملف النسخة الاحتياطية فارغ' };
     }
     if (Buffer.byteLength(rawJson, 'utf8') > MAX_BACKUP_PAYLOAD_BYTES) {
-      return { success: false, message: 'ملف النسخة كبير جداً (الحد 250MB)' };
+      return { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' };
     }
 
     let parsed: any;
@@ -1509,22 +1723,19 @@ export async function restoreBackupUnified(input: {
       };
     }
 
-    const serverStoreMod = await import('./serverStore');
     const sqliteSyncMod = await import('./sqliteSync');
 
     if (!isSqlitePrimaryEnabled()) {
-      const legacyResult = await serverStoreMod.restoreBackupFromFile(rawJson);
-      return { ...legacyResult, format: 'json', encrypted: false };
+      return {
+        success: false,
+        message: 'استرجاع النسخة الاحتياطية يتطلب تفعيل قاعدة بيانات SQLite',
+      };
     }
 
     const client = await ensureDbReady();
     const liveCounts = await queryBackupCoreCounts(client);
-    const memSamples = serverStoreMod.getStore()?.samples?.length || 0;
-    const totalLiveSamples = Math.max(liveCounts.Sample, memSamples);
-    const totalLivePatients = Math.max(
-      liveCounts.Patient,
-      serverStoreMod.getStore()?.patients?.length || 0
-    );
+    const totalLiveSamples = liveCounts.Sample;
+    const totalLivePatients = liveCounts.Patient;
 
     if (
       (totalLiveSamples > 5 || totalLivePatients > 5) &&

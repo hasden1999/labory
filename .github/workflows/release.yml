@@ -45,10 +45,9 @@ jobs:
       - name: Install Monorepo Dependencies
         run: npm ci
 
-      - name: Generate Prisma Clients (Server & Web)
+      - name: Generate Prisma Client
         shell: bash
         run: |
-          npx prisma generate --schema=apps/server/prisma/schema.prisma
           npx prisma generate --schema=apps/web/prisma/schema.prisma
 
       - name: Verify Quality & Security Gates
@@ -61,7 +60,7 @@ jobs:
           npm run test:security
 
       - name: Build Next.js Web Standalone Engine
-        run: npm run build:web
+        run: npm run build:next --workspace=apps/web
 
       - name: Assemble Desktop Engine Package
         shell: bash
@@ -69,17 +68,16 @@ jobs:
           mkdir -p apps/desktop/engine/standalone
           # Copy standalone build
           cp -r apps/web/.next/standalone/* apps/desktop/engine/standalone/
-          # Copy static and public assets
+          # Copy static and public assets to canonical standalone/apps/web paths
           mkdir -p apps/desktop/engine/standalone/apps/web/.next/static
-          mkdir -p apps/desktop/engine/standalone/.next/static
           cp -r apps/web/.next/static/* apps/desktop/engine/standalone/apps/web/.next/static/
-          cp -r apps/web/.next/static/* apps/desktop/engine/standalone/.next/static/
           if [ -d "apps/web/public" ]; then
             mkdir -p apps/desktop/engine/standalone/apps/web/public
             cp -r apps/web/public/* apps/desktop/engine/standalone/apps/web/public/
           fi
-          # Copy node.exe
-          cp "$(which node)" apps/desktop/engine/node.exe
+          # Modern x64 builds default to Electron's embedded runtime (ELECTRON_RUN_AS_NODE=1);
+          # never bundle redundant 88 MB node.exe in release CI.
+          rm -f apps/desktop/engine/node.exe
 
       - name: Build Desktop Application with electron-builder
         run: |

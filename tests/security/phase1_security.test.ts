@@ -32,75 +32,67 @@ function check(name: string, fn: () => void): void {
   console.log(`[PASS] ${name}`);
 }
 
-check('Session model exists in both Prisma schemas', () => {
-  for (const schema of ['apps/server/prisma/schema.prisma', 'apps/web/prisma/schema.prisma']) {
-    const src = read(schema);
-    assert.ok(src.includes('model Session {'), `${schema} must declare Session`);
-    assert.ok(src.includes('revokedAt'), `${schema} Session must support revocation`);
-    assert.ok(src.includes('expiresAt'), `${schema} Session must support expiry`);
-  }
+check('Session model exists in canonical Prisma schema', () => {
+  const src = read('apps/web/prisma/schema.prisma');
+  assert.ok(src.includes('model Session {'), 'apps/web/prisma/schema.prisma must declare Session');
+  assert.ok(src.includes('revokedAt'), 'Session must support revocation');
+  assert.ok(src.includes('expiresAt'), 'Session must support expiry');
 });
 
 check('Session table is created additively on existing databases', () => {
-  for (const file of ['apps/server/src/prisma.ts', 'apps/web/src/lib/prisma.ts']) {
-    const src = read(file);
-    assert.ok(src.includes('CREATE TABLE IF NOT EXISTS "Session"'), `${file} must ensure Session`);
-    assert.ok(src.includes('ensureSessionTable'), `${file} must call ensureSessionTable`);
-  }
+  const src = read('apps/web/src/lib/prisma.ts');
+  assert.ok(src.includes('CREATE TABLE IF NOT EXISTS "Session"'), 'apps/web/src/lib/prisma.ts must ensure Session');
+  assert.ok(src.includes('ensureSessionTable'), 'apps/web/src/lib/prisma.ts must call ensureSessionTable');
 });
 
 check('Login issues a server-side session and signs its id', () => {
-  const src = read('apps/server/src/routes/auth.ts');
-  assert.ok(src.includes('prisma.session.create'), 'login must persist a session');
-  assert.ok(src.includes('sid: sessionId'), 'JWT must carry the session id');
-  assert.ok(src.includes("expiresIn: `${SESSION_TTL_HOURS}h`"), 'JWT must expire');
-  assert.ok(src.includes("action: 'LOGIN'"), 'login must be audited');
+  const loginRoute = read('apps/web/src/app/api/auth/login/route.ts');
+  const authSession = read('apps/web/src/lib/authSession.ts');
+  assert.ok(authSession.includes('client.session.create'), 'login must persist a server-side session in SQLite');
+  assert.ok(authSession.includes('signSessionId(sessionId)'), 'session cookie/token must carry signed session id');
+  assert.ok(authSession.includes('SESSION_TTL_HOURS'), 'sessions must enforce TTL expiration');
+  assert.ok(loginRoute.includes("action: 'LOGIN'"), 'login must be audited');
 });
 
 check('Every authenticated request checks the session in the database', () => {
-  const src = read('apps/server/src/index.ts');
-  assert.ok(src.includes('prisma.session.findUnique'), 'authenticate must load the session');
-  assert.ok(src.includes('session.revokedAt'), 'authenticate must reject revoked sessions');
-  assert.ok(src.includes('session.expiresAt <= now'), 'authenticate must reject expired sessions');
-  assert.ok(src.includes("reply.status(401).send({ message: 'Session expired or revoked' })"), 'revoked/expired sessions must return 401');
+  const src = read('apps/web/src/lib/authSession.ts');
+  assert.ok(src.includes('client.session.findUnique'), 'getCurrentSessionUser must load the session from SQLite');
+  assert.ok(src.includes('session.revokedAt !== null'), 'must reject revoked sessions');
+  assert.ok(src.includes('session.expiresAt.getTime() <= now'), 'must reject expired sessions');
+  assert.ok(src.includes('status: 401'), 'revoked/expired sessions must return 401');
 });
 
 check('Logout and account changes revoke sessions', () => {
-  const src = read('apps/server/src/routes/auth.ts');
-  assert.ok(src.includes("fastify.post('/auth/logout'"), 'logout route must exist');
-  assert.ok(src.includes("fastify.post(\n    '/auth/logout-all'"), 'logout-all route must exist');
-  assert.ok(src.includes('data: { revokedAt: new Date() }'), 'logout must revoke');
+  const logoutRoute = read('apps/web/src/app/api/auth/logout/route.ts');
+  const staffRepo = read('apps/web/src/lib/repos/inventoryStaffRepo.ts');
+  const authSession = read('apps/web/src/lib/authSession.ts');
+  assert.ok(logoutRoute.includes('revokeSessionByIdSql'), 'logout route must revoke session');
+  assert.ok(authSession.includes('data: { revokedAt: new Date() }'), 'revocation must stamp revokedAt');
   assert.ok(
-    src.includes('if (active === false || password)'),
-    'deactivation/password change must revoke sessions'
+    staffRepo.includes('revokeAllSessionsForUserSql'),
+    'deactivation/password change/deletion must revoke all user sessions'
   );
 });
 
 check('Audit writer never breaks the business operation', () => {
-  const src = read('apps/server/src/utils/audit.ts');
-  assert.ok(src.includes('export async function writeAudit'), 'writeAudit must exist');
+  const src = read('apps/web/src/lib/repos/auditRepo.ts');
+  assert.ok(src.includes('export async function recordAuditLogSql'), 'recordAuditLogSql must exist');
   assert.ok(src.includes('catch (err: any)'), 'audit failures must be caught');
   assert.ok(!src.includes('throw'), 'audit failures must never throw');
 });
 
 check('Licensing uses Ed25519 public-key verification', () => {
-  const web = read('apps/web/src/lib/licensing.ts');
-  const server = read('apps/server/src/utils/licensing.ts');
-
-  for (const [name, src] of [['web', web], ['server', server]] as const) {
-    assert.ok(!src.includes('MASTER_SECRET'), `${name} licensing must not keep a symmetric master secret`);
-    assert.ok(src.includes("startsWith('LIC2-')"), `${name} licensing must accept LIC2-`);
-    assert.ok(src.includes('crypto.verify('), `${name} licensing must verify Ed25519 signatures`);
-    assert.ok(src.includes('LABRYO_LICENSE_PUBLIC_KEY'), `${name} licensing must allow public key override`);
-  }
+  const src = read('apps/web/src/lib/licensing.ts');
+  assert.ok(!src.includes('MASTER_SECRET'), 'licensing must not keep a symmetric master secret');
+  assert.ok(src.includes("startsWith('LIC2-')"), 'licensing must accept LIC2-');
+  assert.ok(src.includes('crypto.verify('), 'licensing must verify Ed25519 signatures');
+  assert.ok(src.includes('LABRYO_LICENSE_PUBLIC_KEY'), 'licensing must allow public key override');
 });
 
 check('Legacy LIC- licenses are gated behind an explicit flag', () => {
-  for (const file of ['apps/web/src/lib/licensing.ts', 'apps/server/src/utils/licensing.ts']) {
-    const src = read(file);
-    assert.ok(src.includes("LABRYO_ALLOW_LEGACY_LICENSES === '1'"), `${file} must gate legacy licenses`);
-    assert.ok(src.includes('LABRYO_LEGACY_LICENSE_SECRET'), `${file} must require a legacy secret`);
-  }
+  const src = read('apps/web/src/lib/licensing.ts');
+  assert.ok(src.includes("LABRYO_ALLOW_LEGACY_LICENSES === '1'"), 'licensing must gate legacy licenses');
+  assert.ok(src.includes('LABRYO_LEGACY_LICENSE_SECRET'), 'licensing must require a legacy secret');
 });
 
 check('Client-side license signing is disabled', () => {
@@ -124,12 +116,13 @@ check('Offline key generator exists and never embeds a private key', () => {
 });
 
 check('Trials are bound to the machine HWID', () => {
-  const src = read('apps/server/src/utils/licensing.ts');
+  const statusRoute = read('apps/web/src/app/api/license/status/route.ts');
+  const repo = read('apps/web/src/lib/repos/settingsLicenseRepo.ts');
   assert.ok(
-    src.includes('where: { tier: \'TRIAL\', hardwareId: cleanHwid }'),
+    statusRoute.includes('findPriorTrialByHwid') || statusRoute.includes('l.hardwareId === hwid'),
     'trial lookup must be scoped to the current HWID'
   );
-  assert.ok(src.includes('hardwareId: cleanHwid'), 'new trials must store the current HWID');
+  assert.ok(repo.includes('where: { hardwareId }'), 'SQLite license trial lookup must filter by hardwareId');
 });
 
 check('Login stores the token under the key the API reads', () => {
@@ -141,13 +134,15 @@ check('Login stores the token under the key the API reads', () => {
   assert.ok(login.includes("localStorage.setItem('lab_user'"), 'login must store the current user');
 });
 
-check('Server loads local secrets without a new dependency', () => {
-  const index = read('apps/server/src/index.ts');
-  assert.ok(index.startsWith("import './env';"), 'the env loader must run before Prisma/JWT imports');
-
-  const loader = read('apps/server/src/env.ts');
-  assert.ok(loader.includes('process.env[key] === undefined'), 'real environment variables must win');
-  assert.ok(!loader.includes('console.log'), 'secret values must never be logged');
+check('Unified backend protects secrets without duplicate server directory', () => {
+  assert.strictEqual(
+    fs.existsSync(path.join(root, 'apps/server')),
+    false,
+    'legacy duplicate apps/server must be retired on main'
+  );
+  const netMgr = read('apps/web/src/lib/networkDeviceManager.ts');
+  assert.ok(netMgr.includes('LABRYO_DEVICE_SECRET'), 'device signing secret must support env override');
+  assert.ok(netMgr.includes('device_seal.key'), 'device signing secret must persist in protected key file');
 });
 
 check('Build tracing excludes PHI, databases and secrets', () => {
@@ -162,7 +157,7 @@ check('Build tracing excludes PHI, databases and secrets', () => {
   );
   for (const pattern of [
     '**/apps/web/data/**/*',
-    '**/apps/server/prisma/**/*.db',
+    '**/apps/web/prisma/**/*.db',
     '**/.env',
   ]) {
     assert.ok(config.includes(pattern), `trace patterns must include ${pattern}`);
@@ -170,7 +165,7 @@ check('Build tracing excludes PHI, databases and secrets', () => {
 
   const installer = read('tools/build-standalone-installer.js');
   assert.ok(installer.includes('sensitiveStandaloneDataDirs'), 'installer must clean standalone data');
-  assert.ok(installer.includes('standaloneServerPrismaDir'), 'installer must clean bundled databases');
+  assert.ok(installer.includes('standaloneWebPrismaDir'), 'installer must clean bundled databases');
 });
 
 check('PHI stores are ignored and no longer tracked', () => {

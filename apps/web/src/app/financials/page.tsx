@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { usePathname } from 'next/navigation';
+import dynamicImport from 'next/dynamic';
 import { apiRequest } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
@@ -24,7 +25,11 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
-import PrintPreviewModal from '../../components/common/PrintPreviewModal';
+
+const PrintPreviewModal = dynamicImport(
+  () => import('../../components/common/PrintPreviewModal'),
+  { ssr: false }
+);
 
 function UnifiedFinancialsView({
   initialRightTab = 'DEBTS',
@@ -121,7 +126,29 @@ function UnifiedFinancialsView({
     return () => clearTimeout(timer);
   }, [rightSearch, debouncedRightSearch]);
 
-  const loadAll = useCallback(async (silent?: unknown) => {
+  const loadSummary = useCallback(async (silent?: unknown) => {
+    const isSilent = silent === true;
+    try {
+      const sumRes = await apiRequest(`/financials/summary?timeframe=${encodeURIComponent(timeframe)}`);
+      if (sumRes) {
+        setSummaryData({
+          income: Number(sumRes.income ?? sumRes.totalPaid ?? 0),
+          expense: Number(sumRes.expense ?? sumRes.totalExpenses ?? 0),
+          net: Number(sumRes.net ?? Number(sumRes.income || 0) - Number(sumRes.expense || 0)),
+          totalDebt: Number(sumRes.totalDebt ?? 0),
+          totalDiscounts: Number(sumRes.totalDiscounts ?? 0),
+        });
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'تعذر الاتصال بخادم الحسابات والمالية';
+      setLoadError(msg);
+      if (!isSilent) {
+        toast.error(msg);
+      }
+    }
+  }, [timeframe, toast]);
+
+  const loadLedger = useCallback(async (silent?: unknown) => {
     const isSilent = silent === true;
     if (!isSilent) {
       setLoading(true);
@@ -138,50 +165,8 @@ function UnifiedFinancialsView({
         ledgerParams.set('query', debouncedLeftSearch);
       }
 
-      const debtParams = new URLSearchParams({
-        unpaidOnly: 'true',
-        page: String(debtPage),
-        limit: '50',
-      });
-      if (debouncedRightSearch) {
-        debtParams.set('query', debouncedRightSearch);
-      }
-
-      const [sumOutcome, ledgerOutcome, debtOutcome, doctorsOutcome] = await Promise.allSettled([
-        apiRequest(`/financials/summary?timeframe=${encodeURIComponent(timeframe)}`),
-        apiRequest(`/financials/ledger?${ledgerParams.toString()}`),
-        apiRequest(`/samples?${debtParams.toString()}`),
-        apiRequest('/doctors'),
-      ]);
-
-      const failures = [sumOutcome, ledgerOutcome, debtOutcome, doctorsOutcome].filter(
-        (r): r is PromiseRejectedResult => r.status === 'rejected'
-      );
-
-      if (failures.length > 0) {
-        const firstMsg = failures[0].reason?.message || 'تعذر الاتصال بخادم الحسابات والمالية';
-        setLoadError(firstMsg);
-        if (!isSilent && failures.length >= 3) {
-          toast.error(firstMsg);
-        }
-      } else {
-        setLoadError(null);
-      }
-
-      const sumRes = sumOutcome.status === 'fulfilled' ? sumOutcome.value : null;
-      const ledgerRes = ledgerOutcome.status === 'fulfilled' ? ledgerOutcome.value : null;
-      const debtRes = debtOutcome.status === 'fulfilled' ? debtOutcome.value : null;
-      const doctorsRes = doctorsOutcome.status === 'fulfilled' ? doctorsOutcome.value : [];
-
-      if (sumRes) {
-        setSummaryData({
-          income: Number(sumRes.income ?? sumRes.totalPaid ?? 0),
-          expense: Number(sumRes.expense ?? sumRes.totalExpenses ?? 0),
-          net: Number(sumRes.net ?? Number(sumRes.income || 0) - Number(sumRes.expense || 0)),
-          totalDebt: Number(sumRes.totalDebt ?? 0),
-          totalDiscounts: Number(sumRes.totalDiscounts ?? 0),
-        });
-      }
+      const ledgerRes = await apiRequest(`/financials/ledger?${ledgerParams.toString()}`);
+      setLoadError(null);
 
       const rawItems = Array.isArray(ledgerRes?.items)
         ? ledgerRes.items
@@ -218,7 +203,29 @@ function UnifiedFinancialsView({
       setLedgerRows(mappedLedger);
       setLedgerTotal(typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length);
       setLedgerTotalPages(typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1);
+    } catch (err: any) {
+      const msg = err?.message || 'تعذر تحميل البيانات المالية';
+      setLoadError(msg);
+      if (!isSilent) {
+        toast.error(msg);
+      }
+    } finally {
+      if (!isSilent) setLoading(false);
+    }
+  }, [timeframe, leftFilter, ledgerPage, debouncedLeftSearch, toast]);
 
+  const loadDebts = useCallback(async (silent?: unknown) => {
+    const isSilent = silent === true;
+    try {
+      const debtParams = new URLSearchParams({
+        unpaidOnly: 'true',
+        page: String(debtPage),
+        limit: '50',
+      });
+      if (debouncedRightSearch) {
+        debtParams.set('query', debouncedRightSearch);
+      }
+      const debtRes = await apiRequest(`/samples?${debtParams.toString()}`);
       const rawDebts = Array.isArray(debtRes?.samples)
         ? debtRes.samples
         : Array.isArray(debtRes)
@@ -235,20 +242,49 @@ function UnifiedFinancialsView({
       setUnpaidList(mappedDebts);
       setUnpaidTotal(typeof debtRes?.total === 'number' ? debtRes.total : mappedDebts.length);
       setUnpaidTotalPages(typeof debtRes?.totalPages === 'number' ? Math.max(1, debtRes.totalPages) : 1);
-
-      setDoctors(Array.isArray(doctorsRes) ? doctorsRes : []);
     } catch (err: any) {
       if (!isSilent) {
-        toast.error(err.message || 'تعذر تحميل البيانات المالية');
+        setLoadError((prev) => prev || err?.message || 'تعذر تحميل قائمة الديون');
       }
-    } finally {
-      if (!isSilent) setLoading(false);
     }
-  }, [timeframe, leftFilter, ledgerPage, debouncedLeftSearch, debtPage, debouncedRightSearch, toast]);
+  }, [debtPage, debouncedRightSearch]);
+
+  const loadDoctors = useCallback(async () => {
+    try {
+      const doctorsRes = await apiRequest('/doctors');
+      setDoctors(Array.isArray(doctorsRes) ? doctorsRes : []);
+    } catch {}
+  }, []);
+
+  const loadAll = useCallback(async (silent?: unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) {
+      setLoadError(null);
+    }
+    await Promise.allSettled([
+      loadSummary(isSilent),
+      loadLedger(isSilent),
+      loadDebts(isSilent),
+      loadDoctors(),
+    ]);
+  }, [loadSummary, loadLedger, loadDebts, loadDoctors]);
+
+  // Independent effects so ledger pagination/search/filter ONLY refetches /api/financials/ledger
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    void loadLedger();
+  }, [loadLedger]);
+
+  useEffect(() => {
+    void loadDebts();
+  }, [loadDebts]);
+
+  useEffect(() => {
+    void loadDoctors();
+  }, [loadDoctors]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -303,7 +339,7 @@ function UnifiedFinancialsView({
       setShowExpenseModal(false);
       setExpDesc('');
       setExpAmount('');
-      await loadAll();
+      await Promise.allSettled([loadSummary(true), loadLedger(true)]);
     } catch (err: any) {
       toast.error(err.message || 'تعذر حفظ المصروف');
     } finally {
@@ -315,7 +351,7 @@ function UnifiedFinancialsView({
     try {
       await apiRequest(`/expenses/${id}`, 'DELETE');
       toast.success('تم حذف المصروف');
-      await loadAll();
+      await Promise.allSettled([loadSummary(true), loadLedger(true)]);
     } catch (err: any) {
       toast.error(err.message || 'تعذر حذف المصروف');
     }
@@ -339,7 +375,7 @@ function UnifiedFinancialsView({
       setShowDoctorModal(false);
       setDocName('');
       setDocPhone('');
-      await loadAll();
+      await loadDoctors();
     } catch (err: any) {
       toast.error(err.message || 'تعذر حفظ الطبيب');
     } finally {
@@ -351,7 +387,7 @@ function UnifiedFinancialsView({
     try {
       await apiRequest(`/doctors/${id}`, 'DELETE');
       toast.success('تم حذف الطبيب');
-      await loadAll();
+      await loadDoctors();
     } catch (err: any) {
       toast.error(err.message || 'تعذر حذف الطبيب');
     }
@@ -389,7 +425,7 @@ function UnifiedFinancialsView({
 
       toast.success('تم تسديد الدين وتحديث الصندوق بنجاح');
       setPayingSample(null);
-      await loadAll();
+      await Promise.allSettled([loadSummary(true), loadLedger(true), loadDebts(true)]);
     } catch (err: any) {
       toast.error(err.message || 'تعذر تسديد الدين');
     } finally {
@@ -1433,14 +1469,16 @@ function UnifiedFinancialsView({
         </div>
       )}
 
-      {/* Social Security Receipt Preview Modal */}
-      <PrintPreviewModal
-        previewUrl={previewReceiptUrl}
-        onClose={() => setPreviewReceiptUrl(null)}
-        onChangeUrl={setPreviewReceiptUrl}
-        defaultPaperSize={labProfile?.paperSize || 'A5'}
-        zIndex={110}
-      />
+      {/* Social Security Receipt Preview Modal (lazy-loaded only when opened) */}
+      {previewReceiptUrl && (
+        <PrintPreviewModal
+          previewUrl={previewReceiptUrl}
+          onClose={() => setPreviewReceiptUrl(null)}
+          onChangeUrl={setPreviewReceiptUrl}
+          defaultPaperSize={labProfile?.paperSize || 'A5'}
+          zIndex={110}
+        />
+      )}
     </div>
   );
 }

@@ -50,7 +50,7 @@ function createTempStreamAndCleanup(filePath: string, cleanupDir: string): Reada
 
 async function handleExport(
   request: Request,
-  bodyParams?: { format?: string; encrypt?: boolean; password?: string }
+  bodyParams?: { format?: string; encrypt?: boolean; password?: string; isPost?: boolean }
 ) {
   if (!isLocalLoopbackRequest(request)) {
     return forbiddenLoopbackResponse();
@@ -65,15 +65,27 @@ async function handleExport(
     ).toLowerCase();
     const headerPassphrase = request.headers.get('x-backup-passphrase')?.trim() || undefined;
     const password = bodyParams?.password?.trim() || headerPassphrase;
-    const encryptParam = url.searchParams.get('encrypt');
-    const encrypt = Boolean(
-      bodyParams?.encrypt ||
-        encryptParam === '1' ||
-        encryptParam === 'true' ||
-        password
-    );
+    const encryptParam = url.searchParams.get('encrypt')?.toLowerCase() ?? null;
 
-    if (requestedFormat === 'labbak' || encrypt) {
+    const explicitlyDisabledEncrypt =
+      !password &&
+      (encryptParam === '0' || encryptParam === 'false' || bodyParams?.encrypt === false);
+    const explicitlyEnabledEncrypt =
+      Boolean(password) ||
+      encryptParam === '1' ||
+      encryptParam === 'true' ||
+      bodyParams?.encrypt === true;
+
+    // Default encryption to ON (AES-256-GCM using local HKDF key or user passphrase) for all
+    // `.labbak` exports and POST export requests; bare GET `/api/backup/export` without format/encrypt
+    // preserves legacy JSON compatibility for existing tooling/tests.
+    const useLabbak =
+      requestedFormat === 'labbak' ||
+      explicitlyEnabledEncrypt ||
+      (Boolean(bodyParams?.isPost) && requestedFormat !== 'json');
+    const encrypt = !explicitlyDisabledEncrypt;
+
+    if (useLabbak) {
       const exported = await exportLabbakToTempFile({
         encrypt,
         password,
@@ -88,6 +100,7 @@ async function handleExport(
           'Content-Disposition': `attachment; filename="${encodeURIComponent(exported.fileName)}"`,
           'X-Backup-Format': 'labbak',
           'X-Backup-Encrypted': exported.encrypted ? '1' : '0',
+          'X-Backup-Compression': exported.compression || 'gzip',
           'X-Backup-QuickCheck': exported.quickCheck,
           'Cache-Control': 'no-store, no-cache, must-revalidate',
         },
@@ -131,7 +144,8 @@ export async function POST(request: Request) {
   } catch {}
   return handleExport(request, {
     format: typeof body?.format === 'string' ? body.format : undefined,
-    encrypt: Boolean(body?.encrypt),
+    encrypt: typeof body?.encrypt === 'boolean' ? body.encrypt : undefined,
     password: typeof body?.password === 'string' ? body.password : undefined,
+    isPost: true,
   });
 }

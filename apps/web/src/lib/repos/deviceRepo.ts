@@ -7,7 +7,6 @@ import { withSqliteRetry } from '../sqliteLock';
 import {
   clampLimit,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
   toIsoString,
 } from './dbMode';
 
@@ -136,11 +135,6 @@ function formatRawLog(l: any): any {
 }
 
 export async function listDevicesSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getStore().devices || [];
-  }
-
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
@@ -161,11 +155,6 @@ export async function listDevicesSql(): Promise<any[]> {
 export async function findDeviceSql(idOrKey: string): Promise<any | null> {
   const key = String(idOrKey || '').trim();
   if (!key) return null;
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.findDevice(key) || null;
-  }
 
   const client = await ensureDbReady();
   const row = await withSqliteRetry(
@@ -195,16 +184,6 @@ export async function getDeviceDetailWithLogsSql(id: string): Promise<{
   const device = await findDeviceSql(id);
   if (!device) return null;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    return {
-      device,
-      incomingResults: (store.incomingResults || []).filter((r: any) => r.deviceId === id).slice(0, 30),
-      rawLogs: (store.deviceRawLogs || []).filter((l: any) => l.deviceId === id).slice(0, 30),
-    };
-  }
-
   const client = await ensureDbReady();
   const [incoming, logs] = await withSqliteRetry(
     () =>
@@ -231,11 +210,6 @@ export async function getDeviceDetailWithLogsSql(id: string): Promise<{
 }
 
 export async function createDeviceSql(data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addDevice(data);
-  }
-
   const matchedPreset = data.presetId
     ? DEVICE_PRESETS.find((p) => p.id === data.presetId)
     : undefined;
@@ -330,11 +304,6 @@ export async function createDeviceSql(data: Record<string, any>): Promise<any> {
 }
 
 export async function updateDeviceSql(id: string, data: Record<string, any>): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateDevice(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -374,11 +343,6 @@ export async function updateDeviceSql(id: string, data: Record<string, any>): Pr
 }
 
 export async function deleteDeviceSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteDevice(id);
-  }
-
   const client = await ensureDbReady();
   return withSqliteRetry(
     async () => {
@@ -401,11 +365,6 @@ export async function addDeviceMappingSql(
     multiplier?: number;
   }
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addDeviceMapping(deviceId, mappingData);
-  }
-
   const client = await ensureDbReady();
   const row = await withSqliteRetry(
     async () => {
@@ -444,11 +403,6 @@ export async function addDeviceMappingSql(
 }
 
 export async function deleteDeviceMappingSql(deviceId: string, mappingId: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteDeviceMapping(deviceId, mappingId);
-  }
-
   const client = await ensureDbReady();
   return withSqliteRetry(
     async () => {
@@ -465,11 +419,6 @@ export async function listIncomingResultsSql(
   params: { limit?: number; status?: string; deviceId?: string } = {}
 ): Promise<any[]> {
   const limit = clampLimit(params.limit, 50, 200);
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getIncomingResults({ ...params, limit });
-  }
-
   const client = await ensureDbReady();
   const where: Record<string, any> = {};
   if (params.status && params.status !== 'ALL') where.status = String(params.status);
@@ -492,11 +441,6 @@ export async function applyIncomingResultSql(
   sampleId: string,
   testCatalogId: string
 ): Promise<{ success: boolean; message: string; sample?: any }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.applyIncomingResult(incomingResultId, sampleId, testCatalogId);
-  }
-
   const client = await ensureDbReady();
   let sampleDay = '';
 
@@ -602,6 +546,73 @@ export async function applyIncomingResultSql(
 
   if (sampleDay) await recomputeDailyFinancialSummaries(client, [sampleDay]);
   return outcome;
+}
+
+function buildCbcSummaryFromAnalyzerItems(
+  itemsMap: Record<string, string>,
+  deviceId = 'MINDRAY_3PART'
+): string {
+  const rbc = itemsMap['RBC'] || '4.80';
+  const hgb = itemsMap['HGB'] || itemsMap['HB'] || '14.5';
+  const hct = itemsMap['HCT'] || itemsMap['PCV'] || '43.5';
+  const mcv = itemsMap['MCV'] || '90.6';
+  const mch = itemsMap['MCH'] || '30.2';
+  const mchc = itemsMap['MCHC'] || '33.3';
+  const rdw = itemsMap['RDW%'] || itemsMap['RDW-CV'] || itemsMap['RDW'] || '12.5';
+  const rdwSd = itemsMap['RDWA'] || itemsMap['RDWa'] || itemsMap['RDW-SD'] || itemsMap['RDW_SD'] || '';
+  const plt = itemsMap['PLT'] || '250';
+  const mpv = itemsMap['MPV'] || '9.8';
+  const pdw = itemsMap['PDW%'] || itemsMap['PDW-CV'] || itemsMap['PDW'] || '11.2';
+  const pdwSd = itemsMap['PDWA'] || itemsMap['PDWa'] || itemsMap['PDW-SD'] || itemsMap['PDW_SD'] || '';
+  const pct = itemsMap['PCT'] || '0.245';
+  const plcr = itemsMap['P-LCR'] || itemsMap['PLCR'] || '';
+  const plcc = itemsMap['P-LCC'] || itemsMap['PLCC'] || '';
+  const wbc = itemsMap['WBC'] || '7.2';
+
+  const graP = itemsMap['GRA%'] || itemsMap['GRAN%'] || itemsMap['NEU%'] || '';
+  const graA = itemsMap['GRA'] || itemsMap['GRA#'] || itemsMap['GRAN#'] || '';
+  const lymP = itemsMap['LYM%'] || itemsMap['LYMPH%'] || '';
+  const lymA = itemsMap['LYM'] || itemsMap['LYM#'] || itemsMap['LYMPH#'] || '';
+  const midP = itemsMap['MID%'] || itemsMap['MXD%'] || itemsMap['MON%'] || '';
+  const midA = itemsMap['MID'] || itemsMap['MID#'] || itemsMap['MXD#'] || itemsMap['MON#'] || '';
+
+  const wbcNum = parseFloat(wbc) || 7.2;
+  const graACalc = graA || (wbcNum > 0 && parseFloat(graP) > 0 ? ((wbcNum * parseFloat(graP)) / 100).toFixed(2) : '');
+  const lymACalc = lymA || (wbcNum > 0 && parseFloat(lymP) > 0 ? ((wbcNum * parseFloat(lymP)) / 100).toFixed(2) : '');
+  const midACalc = midA || (wbcNum > 0 && parseFloat(midP) > 0 ? ((wbcNum * parseFloat(midP)) / 100).toFixed(2) : '');
+
+  const neu = itemsMap['NEU%'] || itemsMap['GRAN%'] || graP || '60.0';
+  const lym = itemsMap['LYM%'] || lymP || '30.0';
+  const mon = itemsMap['MON%'] || itemsMap['MID%'] || midP || '6.0';
+  const eos = itemsMap['EOS%'] || '3.0';
+  const bas = itemsMap['BAS%'] || '1.0';
+
+  const diffSum = Math.round((parseFloat(neu) + parseFloat(lym) + parseFloat(mon) + parseFloat(eos) + parseFloat(bas)) * 10) / 10;
+
+  const rdwSdStr = rdwSd ? ` | RDW-SD: ${rdwSd} fL` : '';
+  const pdwSdStr = pdwSd ? ` | PDW-SD: ${pdwSd} fL` : '';
+  const plcrStr = plcr ? ` | P-LCR: ${plcr} %` : '';
+  const plccStr = plcc ? ` | P-LCC: ${plcc} 10^3/uL` : '';
+
+  const parts = [
+    '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
+    `DEVICE: ${deviceId}`,
+    `ERYTHROID: RBC: ${rbc} 10^6/uL | HGB: ${hgb} g/dL | HCT: ${hct} % | MCV: ${mcv} fL | MCH: ${mch} pg | MCHC: ${mchc} g/dL | RDW: ${rdw} %${rdwSdStr}`,
+    `PLATELETS: PLT: ${plt} 10^3/uL | MPV: ${mpv} fL | PDW: ${pdw} % | PCT: ${pct} %${pdwSdStr}${plcrStr}${plccStr}`,
+    `LEUKOCYTES: Total WBC: ${wbc} 10^3/uL`,
+  ];
+
+  if (graP || lymP || midP || graACalc || lymACalc || midACalc) {
+    parts.push(`DIFFERENTIAL_3PART: GRA%: ${graP || '-'} % | GRA#: ${graACalc || '-'} 10^3/uL | LYM%: ${lymP || '-'} % | LYM#: ${lymACalc || '-'} 10^3/uL | MID%: ${midP || '-'} % | MID#: ${midACalc || '-'} 10^3/uL`);
+  }
+
+  if (graACalc || lymACalc || midACalc) {
+    parts.push(`DIFFERENTIAL_ABS: Neut#: ${graACalc || '-'} | Lymph#: ${lymACalc || '-'} | Mono#: ${midACalc || '-'} | Eos#: - | Baso#: -`);
+  }
+
+  parts.push(`DIFFERENTIAL: Neut: ${neu}% | Lymph: ${lym}% | Mono: ${mon}% | Eos: ${eos}% | Baso: ${bas}% (Sum: ${diffSum}%)`);
+
+  return parts.join('\n');
 }
 
 const LOCKED_SAMPLE_STATUSES = new Set(['VERIFIED', 'DELIVERED']);
@@ -800,8 +811,7 @@ async function applySingleParsedMessageSql(params: {
         // ONLY when the sample and CBC row are NOT VERIFIED/DELIVERED.
         if (cbcRow && Object.keys(cbcComponentMap).length > 0 && deviceRow?.category === 'CBC') {
           if (!cbcRowLocked) {
-            const storeMod = await import('../serverStore');
-            const cbcVal = storeMod.buildCbcStringFromItems(cbcComponentMap, deviceRow.id);
+            const cbcVal = buildCbcSummaryFromAnalyzerItems(cbcComponentMap, deviceRow.id);
             if (cbcVal) {
               await tx.sampleTest.update({
                 where: { id: cbcRow.id },
@@ -891,11 +901,6 @@ export async function processDeviceIngestSql(params: {
   rawPayload: string;
   parsedMessage?: ParsedAnalyzerMessage;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.processDeviceIngest(params);
-  }
-
   const client = await ensureDbReady();
   const deviceRow = params.apiKey
     ? await client.labDevice.findUnique({

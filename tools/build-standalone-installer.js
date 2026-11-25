@@ -213,9 +213,14 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
 }
 
 function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
-  const sqliteDbSrc = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
-  if (!fs.existsSync(sqliteDbSrc)) {
-    throw new Error(`❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة في: ${sqliteDbSrc}`);
+  const canonicalDbSrc = path.join(rootDir, 'apps', 'web', 'prisma', 'lab.db');
+  const fallbackDbSrc = path.join(rootDir, 'apps', 'web', 'data', 'lab.db');
+  const sqliteDbSrc =
+    fs.existsSync(canonicalDbSrc) && fs.statSync(canonicalDbSrc).size > 10000
+      ? canonicalDbSrc
+      : fallbackDbSrc;
+  if (!fs.existsSync(sqliteDbSrc) || fs.statSync(sqliteDbSrc).size <= 10000) {
+    throw new Error(`❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة أو فارغة في: ${canonicalDbSrc}`);
   }
 
   const stagingDb = path.join(os.tmpdir(), `staging_sanitized_lab_${Date.now()}.db`);
@@ -225,23 +230,27 @@ function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
   console.log('🧹 تنظيف وتطهير جداول العمليات الحية (Operational Tables) لقاعدة بيانات العميل الجديد...');
   sanitizeSeedDatabaseFile(stagingDb);
 
-  // Place sanitized database at targetStandalone/apps/web/data/lab.db
+  // Place sanitized database ONLY at canonical runtime seed path: targetStandalone/apps/web/data/lab.db
+  // (Proven in apps/desktop/main.js seedSqliteDatabaseSync & apps/web/src/lib/prisma.ts — eliminates 2x redundant copies)
   const targetWebDataDir = path.join(targetStandalone, 'apps', 'web', 'data');
   if (!fs.existsSync(targetWebDataDir)) {
     fs.mkdirSync(targetWebDataDir, { recursive: true });
   }
   const primaryDbDest = path.join(targetWebDataDir, 'lab.db');
   fs.copyFileSync(stagingDb, primaryDbDest);
-  console.log(`  ✅ تم وضع قاعدة البيانات المطهرة في: ${primaryDbDest}`);
+  console.log(`  ✅ تم وضع قاعدة البيانات المطهرة الوحيدة المعتمدة في: ${primaryDbDest}`);
 
-  // Also populate candidate fallback directories
-  const altDataDir = path.join(targetStandalone, 'data');
-  if (!fs.existsSync(altDataDir)) fs.mkdirSync(altDataDir, { recursive: true });
-  fs.copyFileSync(stagingDb, path.join(altDataDir, 'lab.db'));
-
-  const directEngineDataDir = path.join(engineDir, 'data');
-  if (!fs.existsSync(directEngineDataDir)) fs.mkdirSync(directEngineDataDir, { recursive: true });
-  fs.copyFileSync(stagingDb, path.join(directEngineDataDir, 'lab.db'));
+  // Remove any stale redundant lab.db duplicates from earlier builds
+  for (const staleDb of [
+    path.join(targetStandalone, 'data', 'lab.db'),
+    path.join(engineDir, 'data', 'lab.db'),
+  ]) {
+    if (fs.existsSync(staleDb)) {
+      try {
+        fs.unlinkSync(staleDb);
+      } catch (e) {}
+    }
+  }
 
   try {
     fs.unlinkSync(stagingDb);
@@ -254,35 +263,57 @@ function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
 function pruneEngineContents(rootDir, targetStandalone) {
   console.log('✂️ تنفيذ التقليم الانتقائي لحزم Prisma والمكتبات الإضافية...');
 
-  // 1. Copy .prisma/client while excluding Linux binaries (*.so.node)
+  // 1. Copy .prisma/client while excluding Linux binaries (*.so.node) and TypeScript declarations
   const prismaClientSrc = path.join(rootDir, 'node_modules', '.prisma');
   const prismaClientDest = path.join(targetStandalone, 'node_modules', '.prisma');
   if (fs.existsSync(prismaClientSrc)) {
     console.log('  -> نسخ محرك Prisma (.prisma) مع استبعاد ثنائيات لينكس (*.so.node)...');
     fs.cpSync(prismaClientSrc, prismaClientDest, {
       recursive: true,
-      filter: (src) => !src.endsWith('.so.node'),
+      filter: (src) => !src.endsWith('.so.node') && !src.endsWith('.d.ts'),
     });
   }
 
-  // 2. Copy @prisma/client runtime only (NOT @prisma/engines, fetch-engine, get-platform)
+  // 2. Copy @prisma/client runtime only (NOT @prisma/engines, fetch-engine, get-platform, generator-build, WASM, or binary engine)
   const atPrismaClientSrc = path.join(rootDir, 'node_modules', '@prisma', 'client');
   const atPrismaClientDest = path.join(targetStandalone, 'node_modules', '@prisma', 'client');
   if (fs.existsSync(atPrismaClientSrc)) {
-    console.log('  -> نسخ مكتبة @prisma/client...');
+    console.log('  -> نسخ مكتبة @prisma/client (محرك library الأصلي فقط)...');
     fs.cpSync(atPrismaClientSrc, atPrismaClientDest, { recursive: true });
 
-    // Prune non-sqlite wasm binaries from runtime
+    // Strip build-time generator and postinstall scripts
+    for (const unusedSubdir of ['generator-build', 'scripts']) {
+      const unusedDirPath = path.join(atPrismaClientDest, unusedSubdir);
+      if (fs.existsSync(unusedDirPath)) {
+        fs.rmSync(unusedDirPath, { recursive: true, force: true });
+        console.log(`     ✂️ إزالة مجلد بناء Prisma غير المستخدم: @prisma/client/${unusedSubdir}`);
+      }
+    }
+
+    // Prune ALL WASM engines (including unused query_engine_bg.sqlite.wasm), binary.js, and edge/browser runtimes
+    // Runtime uses native N-API query_engine-windows.dll.node via runtime/library.js exclusively.
     const runtimeDir = path.join(atPrismaClientDest, 'runtime');
     if (fs.existsSync(runtimeDir)) {
-      const nonSqliteWasmPatterns = ['mysql', 'postgresql', 'cockroachdb'];
       const runtimeFiles = fs.readdirSync(runtimeDir);
+      const unusedRuntimeNames = new Set([
+        'binary.js',
+        'edge.js',
+        'edge-esm.js',
+        'wasm.js',
+        'index-browser.js',
+      ]);
       for (const file of runtimeFiles) {
-        if (nonSqliteWasmPatterns.some((p) => file.includes(p)) && (file.endsWith('.wasm') || file.endsWith('.js'))) {
+        const isUnused =
+          file.endsWith('.wasm') ||
+          file.startsWith('query_engine_bg.') ||
+          unusedRuntimeNames.has(file) ||
+          file.endsWith('.d.ts') ||
+          file.endsWith('.map');
+        if (isUnused) {
           const filePath = path.join(runtimeDir, file);
           try {
             fs.unlinkSync(filePath);
-            console.log(`     ✂️ استبعاد ملف wasm غير مستخدم: ${file}`);
+            console.log(`     ✂️ استبعاد ملف Prisma غير مستخدم بالتشغيل: ${file}`);
           } catch (e) {}
         }
       }
@@ -301,10 +332,10 @@ function pruneEngineContents(rootDir, targetStandalone) {
     }
   }
 
-  // 4. Prune dev tools and heavy packages from standalone node_modules
+  // 4. Prune dev tools, @types, and heavy build-only packages from standalone node_modules
   const standaloneNm = path.join(targetStandalone, 'node_modules');
   if (fs.existsSync(standaloneNm)) {
-    for (const devPkg of ['typescript', '@img', 'sharp']) {
+    for (const devPkg of ['typescript', '@types', '@img', 'sharp']) {
       const devPkgPath = path.join(standaloneNm, devPkg);
       if (fs.existsSync(devPkgPath)) {
         console.log(`     ✂️ تقليم حزمة التطوير ${devPkg} من node_modules المدمجة...`);
@@ -314,7 +345,7 @@ function pruneEngineContents(rootDir, targetStandalone) {
   }
 
   // 4b. Ensure puppeteer & headless browser FULL transitive dependencies (including proxy-agent)
-  // are bundled and verified for report image/PDF generation.
+  // are bundled as standalone fallback outside Electron GUI (e.g. headless Windows Service).
   const puppeteerRoots = ['puppeteer', 'puppeteer-core', '@puppeteer/browsers'];
   const puppeteerRes = copyWhatsAppRuntime({
     rootDir,
@@ -322,12 +353,12 @@ function pruneEngineContents(rootDir, targetStandalone) {
     roots: puppeteerRoots,
     log: () => {},
   });
-  console.log(`  ✅ تم تجهيز ${puppeteerRes.copied} حزمة لمحرك تقارير PDF وPuppeteer.`);
+  console.log(`  ✅ تم تجهيز ${puppeteerRes.copied} حزمة احتياطية لمحرك Puppeteer.`);
   const puppeteerClosure = verifyWhatsAppRuntimeClosure({
     targetStandalone,
     roots: puppeteerRoots,
   });
-  console.log(`  ✅ تم التحقق من اكتمال شجرة اعتماديات Puppeteer داخل الحزمة (${puppeteerClosure.packages} حزمة).`);
+  console.log(`  ✅ تم التحقق من اكتمال شجرة اعتماديات Puppeteer الاحتياطية (${puppeteerClosure.packages} حزمة).`);
 
   // 4c. Ensure WhatsApp Web engine (@whiskeysockets/baileys, qrcode, pino) and the FULL runtime
   // dependency closure is bundled, preserving nested node_modules versions (e.g. keyv@5 -> @keyv/serialize).
@@ -343,35 +374,125 @@ function pruneEngineContents(rootDir, targetStandalone) {
   const waClosure = verifyWhatsAppRuntimeClosure({ targetStandalone });
   console.log(`  ✅ تم التحقق من اكتمال شجرة اعتماديات واتساب داخل الحزمة (${waClosure.packages} حزمة).`);
 
-  // 5. Recursive safety cleanup: remove any stray *.so.node or schema-engine-windows.exe
+  // 5. Recursive hygiene & size cleanup: remove stray *.so.node, schema-engine-windows.exe, @types, *.d.ts, *.map
+  let strippedTypeFiles = 0;
   function removeForbiddenFiles(dir) {
     if (!fs.existsSync(dir)) return;
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (entry.name === '@types' && path.basename(dir) === 'node_modules') {
+          try {
+            fs.rmSync(full, { recursive: true, force: true });
+            strippedTypeFiles++;
+          } catch (e) {}
+          continue;
+        }
         removeForbiddenFiles(full);
-      } else if (entry.name.endsWith('.so.node') || entry.name === 'schema-engine-windows.exe') {
+      } else if (
+        entry.name.endsWith('.so.node') ||
+        entry.name === 'schema-engine-windows.exe'
+      ) {
         try {
           fs.unlinkSync(full);
           console.log(`     ✂️ حذف ملف محظور: ${entry.name}`);
+        } catch (e) {}
+      } else if (
+        entry.name.endsWith('.d.ts') ||
+        entry.name.endsWith('.d.mts') ||
+        entry.name.endsWith('.d.cts') ||
+        entry.name.endsWith('.js.map') ||
+        entry.name.endsWith('.mjs.map') ||
+        entry.name.endsWith('.cjs.map') ||
+        entry.name.endsWith('.tsbuildinfo')
+      ) {
+        try {
+          fs.unlinkSync(full);
+          strippedTypeFiles++;
         } catch (e) {}
       }
     }
   }
   removeForbiddenFiles(targetStandalone);
+  if (strippedTypeFiles > 0) {
+    console.log(`  ✂️ تم تقليم ${strippedTypeFiles} ملف تعريف/خرائط غير مطلوب للتشغيل (*.d.ts, *.map, @types).`);
+  }
+}
+
+function resolveSmokeTestRuntime({ rootDir, desktopDir, engineDir, forceBundledNode = false }) {
+  const bundledNode = engineDir ? path.join(engineDir, 'node.exe') : '';
+  if (forceBundledNode && bundledNode && fs.existsSync(bundledNode)) {
+    return {
+      runtimeExe: bundledNode,
+      useElectronRunAsNode: false,
+      label: 'Bundled node.exe (--bundle-node)',
+    };
+  }
+
+  const electronCandidates = [
+    process.env.LABRYO_ELECTRON_EXE || '',
+    rootDir ? path.join(rootDir, 'node_modules', 'electron', 'dist', 'electron.exe') : '',
+    desktopDir ? path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe') : '',
+  ].filter(Boolean);
+
+  // Also detect unpacked x64 Electron binary produced by electron-builder in apps/desktop/dist/win-unpacked
+  if (desktopDir) {
+    const unpackedDir = path.join(desktopDir, 'dist', 'win-unpacked');
+    if (fs.existsSync(unpackedDir)) {
+      try {
+        const exeFiles = fs
+          .readdirSync(unpackedDir)
+          .filter((f) => f.toLowerCase().endsWith('.exe') && f.toLowerCase() !== 'elevate.exe');
+        for (const exe of exeFiles) {
+          electronCandidates.push(path.join(unpackedDir, exe));
+        }
+      } catch {}
+    }
+  }
+
+  for (const cand of electronCandidates) {
+    if (cand && fs.existsSync(cand)) {
+      return {
+        runtimeExe: cand,
+        useElectronRunAsNode: true,
+        label: 'Electron 30 (ELECTRON_RUN_AS_NODE=1)',
+      };
+    }
+  }
+
+  if (bundledNode && fs.existsSync(bundledNode)) {
+    return {
+      runtimeExe: bundledNode,
+      useElectronRunAsNode: false,
+      label: 'Bundled node.exe',
+    };
+  }
+
+  return {
+    runtimeExe: process.execPath,
+    useElectronRunAsNode: false,
+    label: 'Host Node.js (Electron binary not yet unpacked)',
+  };
 }
 
 // -------------------------------------------------------------
 // Phase 2: Automated Smoke Test Gate
 // -------------------------------------------------------------
-async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000 }) {
-  const nodeExe = path.join(engineDir, 'node.exe');
+async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopDir, forceBundledNode = false, timeoutMs = 45000 }) {
+  const resolvedRoot = rootDir || path.resolve(__dirname, '..');
+  const resolvedDesktop = desktopDir || path.join(resolvedRoot, 'apps', 'desktop');
+  const runtime = resolveSmokeTestRuntime({
+    rootDir: resolvedRoot,
+    desktopDir: resolvedDesktop,
+    engineDir,
+    forceBundledNode,
+  });
   const serverJs = path.join(targetStandalone, 'apps', 'web', 'server.js');
   const sanitizedDbSrc = path.join(targetStandalone, 'apps', 'web', 'data', 'lab.db');
 
-  if (!fs.existsSync(nodeExe)) {
-    throw new Error(`فشل بوابة فحص الدخان: node.exe غير موجود في ${nodeExe}`);
+  if (!fs.existsSync(runtime.runtimeExe)) {
+    throw new Error(`فشل بوابة فحص الدخان: محرك التشغيل غير موجود في ${runtime.runtimeExe}`);
   }
   if (!fs.existsSync(serverJs)) {
     throw new Error(`فشل بوابة فحص الدخان: server.js غير موجود في ${serverJs}`);
@@ -402,7 +523,7 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
       startedAt: '2026-01-01T00:00:00.000Z',
       hostname: os.hostname(),
       arch: process.arch,
-      executable: 'node.exe',
+      executable: path.basename(runtime.runtimeExe),
     }),
     'utf-8'
   );
@@ -411,11 +532,14 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 45000
   const normalizedDbUrl =
     'file:' + tempDb.replace(/\\/g, '/') + '?connection_limit=1&socket_timeout=10000&busy_timeout=5000';
 
-  console.log(`[Smoke Gate] بدء إقلاع خادم الفحص الآلي على المنفذ ${port} باستخدام ${nodeExe}...`);
-  const serverProc = spawn(nodeExe, [serverJs], {
+  console.log(`[Smoke Gate] بدء إقلاع خادم الفحص الآلي على المنفذ ${port} باستخدام ${runtime.label} (${runtime.runtimeExe})...`);
+  const serverProc = spawn(runtime.runtimeExe, [serverJs], {
     cwd: path.join(targetStandalone, 'apps', 'web'),
+    shell: false,
+    windowsHide: true,
     env: {
       ...process.env,
+      ...(runtime.useElectronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       PORT: String(port),
       HOSTNAME: '0.0.0.0',
       NODE_ENV: 'production',
@@ -621,33 +745,41 @@ async function run() {
   const allowSame = process.argv.includes('--allow-same-version') ? ' --allow-same-version' : '';
   execSync(`node tools/verify_build_version.js${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
 
-  logStep('1/5', 'التحقق من وجود محرك Node.js المحمول...');
-  const nodeCandidates = [
-    'C:\\Program Files\\nodejs\\node.exe',
-    'C:\\Program Files (x86)\\nodejs\\node.exe',
-    process.execPath,
-  ];
-
+  const bundleNodeExe = process.argv.includes('--bundle-node');
   let foundNode = null;
-  for (const nc of nodeCandidates) {
-    if (fs.existsSync(nc) && nc.endsWith('node.exe')) {
-      foundNode = nc;
-      break;
+  if (bundleNodeExe) {
+    logStep('1/5', 'التحقق من وجود محرك Node.js المحمول (--bundle-node)...');
+    const nodeCandidates = [
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Program Files (x86)\\nodejs\\node.exe',
+      process.execPath,
+    ];
+
+    for (const nc of nodeCandidates) {
+      if (fs.existsSync(nc) && nc.endsWith('node.exe')) {
+        foundNode = nc;
+        break;
+      }
     }
-  }
 
-  if (!foundNode) {
-    try {
-      const whichNode = execSync('where node.exe', { encoding: 'utf-8' }).trim().split('\n')[0].trim();
-      if (fs.existsSync(whichNode)) foundNode = whichNode;
-    } catch {}
-  }
+    if (!foundNode) {
+      try {
+        const whichNode = execSync('where node.exe', { encoding: 'utf-8' }).trim().split('\n')[0].trim();
+        if (fs.existsSync(whichNode)) foundNode = whichNode;
+      } catch {}
+    }
 
-  if (!foundNode) {
-    throw new Error('لم يتم العثور على node.exe على هذا الجهاز! يرجى التأكد من تثبيت Node.js.');
-  }
+    if (!foundNode) {
+      throw new Error('لم يتم العثور على node.exe على هذا الجهاز! يرجى التأكد من تثبيت Node.js.');
+    }
 
-  console.log(`تم العثور على Node.js في: ${foundNode}`);
+    console.log(`تم العثور على Node.js في: ${foundNode}`);
+  } else {
+    logStep('1/5', 'وضع المحرك المدمج الموحّد x64 (ELECTRON_RUN_AS_NODE=1 — توفير 88 MB بإلغاء node.exe)...');
+    const runtimePreview = resolveSmokeTestRuntime({ rootDir, desktopDir, engineDir });
+    console.log(`  ✅ محرك التشغيل المعتمد لـ x64: Electron 30 (ELECTRON_RUN_AS_NODE=1)`);
+    console.log(`  ✅ محرك بوابة فحص الدخان المكتشف: ${runtimePreview.label} -> ${runtimePreview.runtimeExe}`);
+  }
 
   logStep('2/5', 'بناء وتحديث نسخة الخادم المستقلة (Next.js Standalone)...');
   const standaloneWebDir = path.join(webDir, '.next', 'standalone');
@@ -684,13 +816,21 @@ async function run() {
     fs.mkdirSync(engineDir, { recursive: true });
   }
 
-  // Copy node.exe
+  // Modern x64 uses Electron's built-in Node runtime (ELECTRON_RUN_AS_NODE=1) to save ~88 MB unpacked / ~24-30 MB installer.
+  // Remove any stale node.exe from earlier builds unless --bundle-node is explicitly requested.
   const targetNode = path.join(engineDir, 'node.exe');
-  if (!fs.existsSync(targetNode) || fs.statSync(targetNode).size !== fs.statSync(foundNode).size) {
-    console.log(`نسخ node.exe إلى: ${targetNode}`);
-    fs.copyFileSync(foundNode, targetNode);
-  } else {
-    console.log('node.exe موجود مسبقاً ومطابق.');
+  if (bundleNodeExe && foundNode) {
+    if (!fs.existsSync(targetNode) || fs.statSync(targetNode).size !== fs.statSync(foundNode).size) {
+      console.log(`نسخ node.exe إلى: ${targetNode}`);
+      fs.copyFileSync(foundNode, targetNode);
+    } else {
+      console.log('node.exe موجود مسبقاً ومطابق.');
+    }
+  } else if (fs.existsSync(targetNode)) {
+    try {
+      fs.unlinkSync(targetNode);
+      console.log('✂️ تم حذف node.exe القديم (88 MB) لاعتماد ELECTRON_RUN_AS_NODE=1 في نسخة x64.');
+    } catch (e) {}
   }
 
   // SECURITY: Next.js file tracing can copy local runtime data (PHI, secrets, WhatsApp auth) into standalone.
@@ -734,13 +874,13 @@ async function run() {
     }
   }
 
-  // The server Prisma fallback path must never carry the real patient database.
-  const standaloneServerPrismaDir = path.join(targetStandalone, 'apps', 'server', 'prisma');
-  if (fs.existsSync(standaloneServerPrismaDir)) {
-    for (const entry of fs.readdirSync(standaloneServerPrismaDir)) {
+  // The web Prisma fallback path must never carry the real local patient database.
+  const standaloneWebPrismaDir = path.join(targetStandalone, 'apps', 'web', 'prisma');
+  if (fs.existsSync(standaloneWebPrismaDir)) {
+    for (const entry of fs.readdirSync(standaloneWebPrismaDir)) {
       if (entry === 'lab.db' || entry.startsWith('lab.db-') || entry.startsWith('lab.db.')) {
-        fs.rmSync(path.join(standaloneServerPrismaDir, entry), { recursive: true, force: true });
-        console.log(`🧹 إزالة قاعدة بيانات محلية من الحزمة: ${path.join(standaloneServerPrismaDir, entry)}`);
+        fs.rmSync(path.join(standaloneWebPrismaDir, entry), { recursive: true, force: true });
+        console.log(`🧹 إزالة قاعدة بيانات محلية من الحزمة: ${path.join(standaloneWebPrismaDir, entry)}`);
       }
     }
   }
@@ -757,14 +897,18 @@ async function run() {
     fs.cpSync(foundStaticSrc, staticDest, { recursive: true });
   }
 
-  // Copy public assets into targetStandalone/apps/web/public AND targetStandalone/public
+  // Copy public assets ONCE into canonical targetStandalone/apps/web/public (Next.js standalone chdir(__dirname) serves exclusively from apps/web/public)
   const publicSrc = path.join(webDir, 'public');
   if (fs.existsSync(publicSrc)) {
     const publicDest = path.join(targetStandalone, 'apps', 'web', 'public');
-    const rootPublicDest = path.join(targetStandalone, 'public');
-    console.log('نسخ مجلد public...');
+    const staleRootPublicDest = path.join(targetStandalone, 'public');
+    console.log('نسخ مجلد public إلى المسار المعتمد (apps/web/public)...');
     fs.cpSync(publicSrc, publicDest, { recursive: true });
-    fs.cpSync(publicSrc, rootPublicDest, { recursive: true });
+    if (fs.existsSync(staleRootPublicDest)) {
+      try {
+        fs.rmSync(staleRootPublicDest, { recursive: true, force: true });
+      } catch (e) {}
+    }
   }
 
   // Phase 2: Engine bundling pruning (Prisma + dev tools)
@@ -816,25 +960,39 @@ async function run() {
   storeData.settings.isConfigured = false;
 
   const cleanStoreJson = JSON.stringify(storeData, null, 2);
+  // Write seed lab_store.json ONLY to canonical runtime path targetStandalone/apps/web/data/lab_store.json
+  // (Proven in apps/desktop/main.js seedJsonDatabaseSync — eliminates 2x redundant copies)
   safeWriteFileSync(bundledStoreDest, cleanStoreJson, 'utf-8');
-  safeWriteFileSync(path.join(directDataDest, 'lab_store.json'), cleanStoreJson, 'utf-8');
-  const altStoreDest = path.join(targetStandalone, 'data', 'lab_store.json');
-  if (fs.existsSync(path.dirname(altStoreDest))) {
-    safeWriteFileSync(altStoreDest, cleanStoreJson, 'utf-8');
+  for (const staleStorePath of [
+    path.join(directDataDest, 'lab_store.json'),
+    path.join(targetStandalone, 'data', 'lab_store.json'),
+  ]) {
+    if (fs.existsSync(staleStorePath)) {
+      try {
+        fs.unlinkSync(staleStorePath);
+      } catch (e) {}
+    }
   }
-  console.log('✅ تم تجهيز وحفظ lab_store.json الأولي بصفر بيانات للعميل الجديد.');
+  console.log('✅ تم تجهيز وحفظ lab_store.json الأولي الوحيد المعتمد بصفر بيانات للعميل الجديد.');
 
   logStep('4/5', 'التحقق من سلامة تكوين المحرك وبوابة فحص الدخان (Smoke Test Gate)...');
   const checkServer = path.join(targetStandalone, 'apps', 'web', 'server.js');
   if (!fs.existsSync(checkServer)) {
     throw new Error('فشل التحقق: server.js غير موجود في ' + checkServer);
   }
-  if (!fs.existsSync(targetNode)) {
+  if (bundleNodeExe && !fs.existsSync(targetNode)) {
     throw new Error('فشل التحقق: node.exe غير موجود في ' + targetNode);
   }
 
-  // Execute Smoke Test Gate (port 8198, /health, /api/tests, /api/whatsapp/status, /api/samples, /api/financials/summary, /api/templates/preview)
-  await runSmokeTestGate({ engineDir, targetStandalone, timeoutMs: 60000 });
+  // Execute Smoke Test Gate (port 8198, ELECTRON_RUN_AS_NODE=1 on Electron 30, 48h TRIAL + isConfigured=false + core routes)
+  await runSmokeTestGate({
+    engineDir,
+    targetStandalone,
+    rootDir,
+    desktopDir,
+    forceBundledNode: bundleNodeExe,
+    timeoutMs: 60000,
+  });
 
   // Optional: Skip builder if requested for smoke-only testing
   if (process.argv.includes('--skip-builder') || process.argv.includes('--smoke-only')) {
@@ -973,6 +1131,9 @@ async function run() {
 module.exports = {
   sanitizeSeedDatabaseFile,
   prepareSanitizedSeedDatabase,
+  pruneEngineContents,
+  resolveSmokeTestRuntime,
+  runSmokeTestGate,
 };
 
 if (require.main === module) {

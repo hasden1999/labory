@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getOrCreateBackupSecret, createBackupSessionToken } from '../../../../lib/backupAuth';
 import { isStrictLoopbackAccessRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
 import { startRetentionScheduler } from '../../../../lib/retention';
+import { requireRole } from '../../../../lib/authSession';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,6 +11,11 @@ export async function GET(request: Request) {
   try {
     if (!isStrictLoopbackAccessRequest(request)) {
       return forbiddenLoopbackResponse();
+    }
+
+    const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
+    if (!guard.ok) {
+      return guard.response;
     }
 
     try {

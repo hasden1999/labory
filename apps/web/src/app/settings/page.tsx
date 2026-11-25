@@ -8,7 +8,6 @@ import { apiRequest } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
 import ConfirmModal from '../../components/ConfirmModal';
-import NetworkSettingsPanel from '../../components/network/NetworkSettingsPanel';
 import {
   Layout,
   Layers,
@@ -23,10 +22,20 @@ import {
   ShieldCheck,
   Users,
   Database,
+  Lock,
 } from 'lucide-react';
 import { toEnglishDigits, formatTestDisplayName } from '../../lib/formatters';
 import { catalogCache } from '../../lib/catalogCache';
 import type { ReferenceRangeItem } from '../../components/catalog/ReferenceRangesEditor';
+
+const NetworkSettingsPanel = dynamicImport(() => import('../../components/network/NetworkSettingsPanel'), {
+  ssr: false,
+  loading: () => (
+    <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
+      جاري تحميل إعدادات الشبكة والأجهزة المرتبطة...
+    </div>
+  ),
+});
 
 const PaperDesignerV2 = dynamicImport(() => import('../../components/workspace/PaperDesignerV2'), {
   ssr: false,
@@ -123,6 +132,26 @@ function UnifiedSettingsCatalogView({
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoringBackupFile, setRestoringBackupFile] = useState<string | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<any>(null);
+  const [savingAuthMode, setSavingAuthMode] = useState(false);
+  const currentAuthMode: 'SINGLE_USER' | 'MULTI_USER' =
+    labProfile?.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
+
+  const handleChangeAuthMode = async (nextMode: 'SINGLE_USER' | 'MULTI_USER') => {
+    if (nextMode === currentAuthMode || savingAuthMode) return;
+    setSavingAuthMode(true);
+    try {
+      await updateLabProfile({ authMode: nextMode });
+      if (nextMode === 'MULTI_USER') {
+        toast.success('تم تفعيل وضع متعدد الموظفين (تسجيل دخول وصلاحيات PIN) ✓');
+      } else {
+        toast.success('تم التبديل إلى وضع المختبر الفردي (دخول سريع تلقائي) ✓');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ وضع الدخول وصلاحيات الموظفين');
+    } finally {
+      setSavingAuthMode(false);
+    }
+  };
 
   // WhatsApp Web QR Pairing & Auto-Send State
   const [waStatus, setWaStatus] = useState<{
@@ -366,13 +395,9 @@ function UnifiedSettingsCatalogView({
       setStaffList(Array.isArray(staffRes) ? staffRes : []);
       if (licRes) setLicenseStatus(licRes);
       if (verRes) setUpdaterState(verRes);
-      await Promise.all([fetchWaStatus(), loadBackupSnapshots()]);
+      await loadBackupSnapshots();
     } catch (e) {}
-  }, [fetchWaStatus, loadBackupSnapshots]);
-
-  useEffect(() => {
-    fetchWaStatus();
-  }, [fetchWaStatus]);
+  }, [loadBackupSnapshots]);
 
   useEffect(() => {
     const onOpenWaQr = () => {
@@ -382,6 +407,8 @@ function UnifiedSettingsCatalogView({
     return () => window.removeEventListener('labryo:open-whatsapp-qr', onOpenWaQr);
   }, []);
 
+  // Only fetch WhatsApp status when explicitly viewing the WHATSAPP tab (never on /catalog or SYSTEM boot)
+  // and NEVER auto-trigger POST /api/whatsapp/connect (Baileys) on tab switch!
   useEffect(() => {
     if (activeTab === 'CATALOG') {
       loadCatalog();
@@ -392,18 +419,11 @@ function UnifiedSettingsCatalogView({
     }
   }, [activeTab, loadCatalog, loadSystemData, fetchWaStatus]);
 
-  // Automatically start generating QR barcode silently when user opens WHATSAPP or SYSTEM tab if not connected yet
+  // Poll WhatsApp connection status ONLY while actively pairing QR or when connected on the WHATSAPP tab
   useEffect(() => {
-    if (activeTab !== 'WHATSAPP' && activeTab !== 'SYSTEM') return;
-    if (!waStatus.connected && !waStatus.qrDataUrl && !waLoading) {
-      handleConnectWhatsApp(false, true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
-
-  // Poll WhatsApp connection status (every 2.5s while pairing QR is active, or every 12s once connected)
-  useEffect(() => {
-    if (activeTab !== 'WHATSAPP' && activeTab !== 'SYSTEM' && waStatus.status !== 'PAIRING') return;
+    const isActivelyPairing = waStatus.status === 'PAIRING';
+    const isConnectedOnWaTab = activeTab === 'WHATSAPP' && waStatus.connected;
+    if (!isActivelyPairing && !isConnectedOnWaTab) return;
     const intervalMs = waStatus.connected ? 12000 : 2500;
     const timer = setInterval(() => {
       fetchWaStatus();
@@ -1503,7 +1523,13 @@ function UnifiedSettingsCatalogView({
                       }}
                     >
                       <RefreshCw size={15} className={waLoading ? 'animate-spin' : ''} />
-                      <span>{waLoading ? 'جاري توليد الباركود...' : 'تحديث / إعادة توليد الباركود (QR)'}</span>
+                      <span>
+                        {waLoading
+                          ? 'جاري توليد الباركود...'
+                          : waStatus.qrDataUrl
+                            ? 'تحديث / إعادة توليد الباركود (QR)'
+                            : 'اتصال واتساب (توليد الباركود QR)'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -2184,7 +2210,7 @@ function UnifiedSettingsCatalogView({
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <button
                         type="button"
-                        onClick={() => handleConnectWhatsApp(true)}
+                        onClick={() => handleConnectWhatsApp(Boolean(waStatus.qrDataUrl))}
                         disabled={waLoading}
                         style={{
                           flex: 1,
@@ -2208,7 +2234,7 @@ function UnifiedSettingsCatalogView({
                             ? 'جاري توليد الباركود...'
                             : waStatus.qrDataUrl
                               ? 'تحديث رمز الباركود (QR)'
-                              : 'ربط واتساب ويب الآن (عرض الباركود QR)'}
+                              : 'اتصال واتساب (عرض الباركود QR)'}
                         </span>
                       </button>
                     </div>
@@ -2555,6 +2581,99 @@ function UnifiedSettingsCatalogView({
                 >
                   مفعل ✓
                 </span>
+              </div>
+
+              {/* Card 2.5: Auth Mode & Staff Permissions (SINGLE_USER vs MULTI_USER) */}
+              <div
+                dir="rtl"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: currentAuthMode === 'MULTI_USER' ? '1.5px solid #0284c7' : '1px solid var(--border-color)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Lock size={18} color="#0284c7" />
+                    <div>
+                      <div style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                        وضع الدخول وصلاحيات الموظفين
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        اختر بين الدخول المباشر السريع للمختبرات الفردية أو تفعيل حسابات الموظفين وصلاحيات الأدوار
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      padding: '3px 10px',
+                      borderRadius: '999px',
+                      backgroundColor: currentAuthMode === 'MULTI_USER' ? 'rgba(2, 132, 199, 0.12)' : 'rgba(15, 118, 110, 0.1)',
+                      color: currentAuthMode === 'MULTI_USER' ? '#0284c7' : '#0f766e',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                    }}
+                  >
+                    {currentAuthMode === 'MULTI_USER' ? 'متعدد الموظفين' : 'مختبر فردي'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      {
+                        value: 'SINGLE_USER' as const,
+                        title: 'مختبر فردي (دخول سريع تلقائي)',
+                        desc: 'دخول مباشر بدون شاشة تسجيل دخول على الجهاز الرئيسي، مثالي للمختبرات التي يديرها شخص واحد.',
+                      },
+                      {
+                        value: 'MULTI_USER' as const,
+                        title: 'متعدد الموظفين (تسجيل دخول وصلاحيات PIN)',
+                        desc: 'تفعيل تسجيل الدخول بكلمة المرور أو رمز PIN مع صلاحيات الأدوار وسجل التدقيق الكامل للموظفين.',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const selected = currentAuthMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingAuthMode}
+                        onClick={() => handleChangeAuthMode(opt.value)}
+                        style={{
+                          flex: '1 1 210px',
+                          textAlign: 'right',
+                          padding: '12px 14px',
+                          borderRadius: '10px',
+                          border: selected ? '2px solid #0284c7' : '1px solid var(--border-color)',
+                          backgroundColor: selected ? 'rgba(2, 132, 199, 0.08)' : 'var(--bg-input)',
+                          color: 'var(--text-main)',
+                          cursor: savingAuthMode ? 'wait' : 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '4px',
+                          transition: 'border-color 0.15s ease, background-color 0.15s ease',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 900, color: selected ? '#0284c7' : 'var(--text-main)' }}>
+                            {opt.title}
+                          </span>
+                          {selected && <Check size={15} color="#0284c7" />}
+                        </div>
+                        <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5, fontWeight: 600 }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Card 3: Staff Management */}

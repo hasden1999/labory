@@ -6,7 +6,8 @@ import {
   verifyBackupSessionTokenSync,
 } from '../../apps/web/src/lib/backupAuth';
 import { verifyBackupSessionToken } from '../../apps/web/src/lib/backupTokenUtils';
-import { restoreBackupFromFile, getStore } from '../../apps/web/src/lib/serverStore';
+import { restoreBackupUnified } from '../../apps/web/src/lib/backupEngine';
+import { prisma, initDbWAL, shutdownDbCleanly } from '../../apps/web/src/lib/prisma';
 
 async function runTests() {
   console.log('--- Running Hardened Backup Security Tests ---');
@@ -69,29 +70,58 @@ async function runTests() {
   });
   assert.strictEqual(isLocalLoopbackRequest(foreignOriginReq), false, 'Foreign origin must be rejected');
 
-  // 8. Restore integrity validation
-  const invalidJson = await restoreBackupFromFile('{"corrupted": true}');
-  assert.strictEqual(invalidJson.success, false, 'Invalid backup structure must be rejected');
+  // 8. Restore integrity validation (SQLite-backed unified backupEngine)
+  await initDbWAL();
+  try {
+    const invalidJson = await restoreBackupUnified({
+      kind: 'jsonText',
+      jsonText: '{"corrupted": true}',
+    });
+    assert.strictEqual(invalidJson.success, false, 'Invalid backup structure must be rejected');
 
-  // Seed sample in store if needed to test blank wipe prevention
-  const store = getStore();
-  if (!store.samples || store.samples.length < 6) {
-    store.samples = Array.from({ length: 10 }, (_, i) => ({
-      id: `sample-${i}`,
-      sampleNumber: 1000 + i,
-      createdAt: new Date().toISOString(),
-      status: 'COMPLETED',
-      patientId: `pat-${i}`,
-    } as any));
+    // Seed patients & samples in isolated SQLite DB to test blank wipe prevention
+    const existingSamples = await prisma.sample.count();
+    if (existingSamples < 6) {
+      for (let i = 0; i < 8; i++) {
+        await prisma.patient.upsert({
+          where: { id: `pat-sec-${i}` },
+          update: {},
+          create: {
+            id: `pat-sec-${i}`,
+            name: `مريض أمان ${i}`,
+            gender: 'ذكر',
+          },
+        });
+        await prisma.sample.upsert({
+          where: { id: `sample-sec-${i}` },
+          update: {},
+          create: {
+            id: `sample-sec-${i}`,
+            sampleNumber: 9000 + i,
+            patientId: `pat-sec-${i}`,
+            status: 'COMPLETED',
+            priceTotal: 10000,
+            paidAmount: 10000,
+            remainingAmount: 0,
+            paymentMethod: 'نقداً',
+          },
+        });
+      }
+    }
+
+    const blankWipePayload = JSON.stringify({
+      patients: [],
+      samples: [],
+      settings: { labName: 'PWNED-BY-LAN' },
+    });
+    const wipeResult = await restoreBackupUnified({
+      kind: 'jsonText',
+      jsonText: blankWipePayload,
+    });
+    assert.strictEqual(wipeResult.success, false, 'Blank wipe attack must be rejected');
+  } finally {
+    await shutdownDbCleanly();
   }
-
-  const blankWipePayload = JSON.stringify({
-    patients: [],
-    samples: [],
-    settings: { labName: 'PWNED-BY-LAN' },
-  });
-  const wipeResult = await restoreBackupFromFile(blankWipePayload);
-  assert.strictEqual(wipeResult.success, false, 'Blank wipe attack must be rejected');
 
   console.log('[PASS] All Hardened Backup Security Tests Passed Successfully!');
   process.exit(0);

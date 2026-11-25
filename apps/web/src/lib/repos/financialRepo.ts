@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { Prisma } from '@prisma/client';
 import {
   recomputeDailyFinancialSummaries,
   toLocalDayString,
@@ -10,14 +9,12 @@ import {
   clampLimit,
   clampPage,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
   toIsoString,
 } from './dbMode';
 import { getInventoryAlertsSql } from './inventoryStaffRepo';
 import {
   buildLocalDayRange,
   escapeSqlLike,
-  isElectronicPaymentMethod,
 } from './normalization';
 import { allocateNextVoucherInTx } from './sampleRepo';
 
@@ -38,6 +35,17 @@ function sqlElectronicPredicate(colExpr: string): string {
   )`;
 }
 
+function resolveFinancialTimeframeRange(timeframe?: string): { startMs: number; endMs: number } | null {
+  const tf = String(timeframe || '').trim().toUpperCase();
+  if (tf === 'YEAR') {
+    const now = new Date();
+    const startMs = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0).getTime();
+    const endMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    return { startMs, endMs };
+  }
+  return buildLocalDayRange(timeframe);
+}
+
 function parseDateBounds(params: { timeframe?: string; startDate?: string; endDate?: string }): { startMs: number; endMs: number } | null {
   if (params.startDate || params.endDate) {
     const startMs = params.startDate ? Date.parse(params.startDate) : 0;
@@ -54,15 +62,10 @@ function parseDateBounds(params: { timeframe?: string; startDate?: string; endDa
       endMs,
     };
   }
-  return buildLocalDayRange(params.timeframe);
+  return resolveFinancialTimeframeRange(params.timeframe);
 }
 
 export async function getNextVoucherNumberSql(): Promise<number> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getNextVoucherNumber();
-  }
-
   const client = await ensureDbReady();
   return withSqliteRetry(
     () => client.$transaction((tx) => allocateNextVoucherInTx(tx)),
@@ -71,139 +74,141 @@ export async function getNextVoucherNumberSql(): Promise<number> {
 }
 
 /**
- * Computes comprehensive financial summary from SQLite using indexed aggregates
- * without double-counting Sample/Expense-linked FinancialTransaction mirror rows.
+ * Computes comprehensive financial summary from SQLite using O(days) `DailyFinancialSummary`
+ * rollup for ALL standard timeframes (`today`, `yesterday`, `week`, `month`, `rolling_month`, `year`, `all`)
+ * whenever `DailyFinancialSummary` is populated, with a clean indexed live fallback when empty.
  */
 export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getFinancialSummary();
-  }
-
   const client = await ensureDbReady();
-  const range = buildLocalDayRange(timeframe);
+  const range = resolveFinancialTimeframeRange(timeframe);
+  const startDay = range ? toLocalDayString(range.startMs) : null;
+  const endDay = range ? toLocalDayString(range.endMs) : null;
+
   const directSampleDateFilter = range
     ? `AND s."createdAt" >= ? AND s."createdAt" <= ?`
     : '';
   const sampleDateParams = range ? [range.startMs, range.endMs] : [];
+  const expDirectDateFilter = range ? `WHERE "date" >= ? AND "date" <= ?` : '';
+  const ftDirectDateFilter = range ? `AND "createdAt" >= ? AND "createdAt" <= ?` : '';
 
-  const expDateCol = sqlEpochMs('COALESCE("date", "createdAt")');
-  const expDateFilter = range ? `WHERE ${expDateCol} >= ? AND ${expDateCol} <= ?` : '';
-  const ftDirectDateFilter = range
-    ? `AND "createdAt" >= ? AND "createdAt" <= ?`
-    : '';
+  // Fast O(days) path via DailyFinancialSummary for ALL standard timeframes (today, week, month, year, all)
+  const dailyDayWhere = range ? `WHERE "day" >= ? AND "day" <= ?` : '';
+  const dailyDayParams = range ? [startDay!, endDay!] : [];
+  const debtDateFilter = range ? `AND "createdAt" >= ? AND "createdAt" <= ?` : '';
 
-  // Fast O(days) path via DailyFinancialSummary when querying large all-time datasets (>15K samples)
-  if (!range) {
-    const [liveCntRows, dailyTotalsRows, debtRows, expCatRows, nonPatDebtRows, dailyRows] =
-      await withSqliteRetry(
-        () =>
-          Promise.all([
-            client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
-              'SELECT COUNT(*) AS cnt FROM "Sample" WHERE "isDeleted" = 0;'
-            ),
-            client.$queryRawUnsafe<
-              Array<{
-                daysCnt: number | bigint;
-                sampleCount: number | bigint | null;
-                revenue: number | null;
-                expenses: number | null;
-                cashTotal: number | null;
-                electronicTotal: number | null;
-              }>
-            >(
-              `SELECT
-                 COUNT(*) AS daysCnt,
-                 COALESCE(SUM("sampleCount"), 0) AS sampleCount,
-                 COALESCE(SUM("revenue"), 0) AS revenue,
-                 COALESCE(SUM("expenses"), 0) AS expenses,
-                 COALESCE(SUM("cashTotal"), 0) AS cashTotal,
-                 COALESCE(SUM("electronicTotal"), 0) AS electronicTotal
-               FROM "DailyFinancialSummary";`
-            ),
-            client.$queryRawUnsafe<Array<{ totalDebt: number | null }>>(
-              `SELECT COALESCE(SUM("remainingAmount"), 0) AS totalDebt
-               FROM "Sample"
-               WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED';`
-            ),
-            client.$queryRawUnsafe<Array<{ category: string; total: number | null }>>(
-              `SELECT COALESCE("category", 'مصاريف تشغيلية') AS category, COALESCE(SUM("amount"), 0) AS total
-               FROM "Expense"
-               GROUP BY COALESCE("category", 'مصاريف تشغيلية')
-               ORDER BY total DESC;`
-            ),
-            client.$queryRawUnsafe<Array<{ nonPatientDebt: number | null }>>(
-              `SELECT COALESCE(SUM(
-                 CASE
-                   WHEN d."type" IN ('PATIENT', 'CLINIC') THEN MAX(0, net)
-                   ELSE 0
-                 END
-               ), 0) AS nonPatientDebt
-               FROM (
-                 SELECT d."id", d."type",
-                   COALESCE(SUM(CASE WHEN dr."type" = 'DEBT' THEN dr."amount" ELSE -dr."amount" END), 0) AS net
-                 FROM "Debtor" d
-                 LEFT JOIN "DebtRecord" dr ON dr."debtorId" = d."id" AND dr."sampleId" IS NULL
-                 WHERE d."patientId" IS NULL
-                 GROUP BY d."id", d."type"
-               ) d;`
-            ),
-            client.dailyFinancialSummary.findMany({
-              orderBy: { day: 'desc' },
-              take: 30,
-            }),
-          ]),
-        'financial-summary-rollup-check'
-      );
+  const [dailyTotalsRows, debtRows, expCatRows, nonPatDebtRows, dailyRows] = await withSqliteRetry(
+    () =>
+      Promise.all([
+        client.$queryRawUnsafe<
+          Array<{
+            populatedDays: number | bigint;
+            matchedDays: number | bigint;
+            sampleCount: number | bigint | null;
+            revenue: number | null;
+            expenses: number | null;
+            cashTotal: number | null;
+            electronicTotal: number | null;
+          }>
+        >(
+          `SELECT
+             (SELECT COUNT(*) FROM "DailyFinancialSummary") AS populatedDays,
+             COUNT(*) AS matchedDays,
+             COALESCE(SUM("sampleCount"), 0) AS sampleCount,
+             COALESCE(SUM("revenue"), 0) AS revenue,
+             COALESCE(SUM("expenses"), 0) AS expenses,
+             COALESCE(SUM("cashTotal"), 0) AS cashTotal,
+             COALESCE(SUM("electronicTotal"), 0) AS electronicTotal
+           FROM "DailyFinancialSummary"
+           ${dailyDayWhere};`,
+          ...dailyDayParams
+        ),
+        client.$queryRawUnsafe<Array<{ totalDebt: number | null }>>(
+          `SELECT COALESCE(SUM("remainingAmount"), 0) AS totalDebt
+           FROM "Sample"
+           WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED'
+           ${debtDateFilter};`,
+          ...sampleDateParams
+        ),
+        client.$queryRawUnsafe<Array<{ category: string; total: number | null }>>(
+          `SELECT COALESCE("category", 'مصاريف تشغيلية') AS category, COALESCE(SUM("amount"), 0) AS total
+           FROM "Expense"
+           ${expDirectDateFilter}
+           GROUP BY COALESCE("category", 'مصاريف تشغيلية')
+           ORDER BY total DESC;`,
+          ...sampleDateParams
+        ),
+        client.$queryRawUnsafe<Array<{ nonPatientDebt: number | null }>>(
+          `SELECT COALESCE(SUM(
+             CASE
+               WHEN d."type" IN ('PATIENT', 'CLINIC') THEN MAX(0, net)
+               ELSE 0
+             END
+           ), 0) AS nonPatientDebt
+           FROM (
+             SELECT d."id", d."type",
+               COALESCE(SUM(CASE WHEN dr."type" = 'DEBT' THEN dr."amount" ELSE -dr."amount" END), 0) AS net
+             FROM "Debtor" d
+             LEFT JOIN "DebtRecord" dr ON dr."debtorId" = d."id" AND dr."sampleId" IS NULL
+             WHERE d."patientId" IS NULL
+             GROUP BY d."id", d."type"
+           ) d;`
+        ),
+        client.dailyFinancialSummary.findMany({
+          ...(range ? { where: { day: { gte: startDay!, lte: endDay! } } } : {}),
+          orderBy: { day: 'desc' },
+          take: 30,
+        }),
+      ]),
+    'financial-summary-daily-fastpath'
+  );
 
-    const liveCount = Number(liveCntRows?.[0]?.cnt || 0);
-    const dt = dailyTotalsRows?.[0];
-    if (liveCount > 15_000 && Number(dt?.daysCnt || 0) > 0) {
-      const income = Number(dt?.revenue || 0);
-      const cashIncome = Number(dt?.cashTotal || 0);
-      const electronicIncome = Number(dt?.electronicTotal || 0);
-      const totalExpenses = Number(dt?.expenses || 0);
-      const sampleDebt = Number(debtRows?.[0]?.totalDebt || 0);
-      const totalDebt = sampleDebt + Number(nonPatDebtRows?.[0]?.nonPatientDebt || 0);
-      const totalRevenue = income + sampleDebt;
-      const net = income - totalExpenses;
-      return {
-        timeframe,
-        sampleCount: Number(dt?.sampleCount || liveCount),
-        totalGross: totalRevenue,
-        totalRevenue,
-        totalPaid: income,
-        income,
-        cashIncome,
-        electronicIncome,
-        totalDiscounts: 0,
-        totalDebt,
-        totalExpenses,
-        expense: totalExpenses,
-        doctorCommissions: 0,
-        totalCommissions: 0,
-        reagentCost: 0,
-        totalReagentCost: 0,
-        net,
-        netProfit: net,
-        expenseByCategory: (expCatRows || []).map((r) => ({
-          category: String(r.category || 'مصاريف تشغيلية'),
-          amount: Number(r.total || 0),
-        })),
-        dailySummaries: (dailyRows || []).reverse().map((d) => ({
-          day: d.day,
-          revenue: Number(d.revenue || 0),
-          expenses: Number(d.expenses || 0),
-          refunds: Number(d.refunds || 0),
-          cashTotal: Number(d.cashTotal || 0),
-          electronicTotal: Number(d.electronicTotal || 0),
-          sampleCount: Number(d.sampleCount || 0),
-        })),
-      };
-    }
+  const dt = dailyTotalsRows?.[0];
+  if (Number(dt?.populatedDays || 0) > 0) {
+    const income = Number(dt?.revenue || 0);
+    const cashIncome = Number(dt?.cashTotal || 0);
+    const electronicIncome = Number(dt?.electronicTotal || 0);
+    const totalExpenses = Number(dt?.expenses || 0);
+    const sampleDebt = Number(debtRows?.[0]?.totalDebt || 0);
+    const totalDebt = sampleDebt + Number(nonPatDebtRows?.[0]?.nonPatientDebt || 0);
+    const totalRevenue = income + sampleDebt;
+    const net = income - totalExpenses;
+    return {
+      timeframe,
+      sampleCount: Number(dt?.sampleCount || 0),
+      totalGross: totalRevenue,
+      totalRevenue,
+      totalPaid: income,
+      income,
+      cashIncome,
+      electronicIncome,
+      totalDiscounts: 0,
+      totalDebt,
+      totalExpenses,
+      expense: totalExpenses,
+      doctorCommissions: 0,
+      totalCommissions: 0,
+      reagentCost: 0,
+      totalReagentCost: 0,
+      net,
+      netProfit: net,
+      expenseByCategory: (expCatRows || []).map((r) => ({
+        category: String(r.category || 'مصاريف تشغيلية'),
+        amount: Number(r.total || 0),
+      })),
+      dailySummaries: (dailyRows || []).reverse().map((d) => ({
+        day: d.day,
+        revenue: Number(d.revenue || 0),
+        expenses: Number(d.expenses || 0),
+        refunds: Number(d.refunds || 0),
+        cashTotal: Number(d.cashTotal || 0),
+        electronicTotal: Number(d.electronicTotal || 0),
+        sampleCount: Number(d.sampleCount || 0),
+      })),
+    };
   }
 
-  const [sampleAgg, reagentAgg, expAgg, ftExtraIncomeAgg, ftExtraExpAgg, expCatRows, nonPatDebtRows, dailyRows] =
+  // Fallback path ONLY when DailyFinancialSummary has zero rows (e.g., freshly seeded test DB)
+  const [sampleAgg, reagentAgg, expAgg, ftExtraIncomeAgg, ftExtraExpAgg] =
     await withSqliteRetry(
       () =>
         Promise.all([
@@ -232,7 +237,7 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
                COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS doctorCommissions
              FROM "Sample" s
              WHERE s."isDeleted" = 0
-               AND COALESCE(s."status", '') != 'REJECTED'
+               AND s."status" != 'REJECTED'
                ${directSampleDateFilter};`,
             ...sampleDateParams
           ),
@@ -241,14 +246,14 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
              FROM "SampleTest" st
              JOIN "Sample" s ON s."id" = st."sampleId"
              WHERE s."isDeleted" = 0
-               AND COALESCE(s."status", '') != 'REJECTED'
+               AND s."status" != 'REJECTED'
                ${directSampleDateFilter};`,
             ...sampleDateParams
           ),
           client.$queryRawUnsafe<Array<{ totalExpenses: number | null }>>(
             `SELECT COALESCE(SUM(COALESCE("amount", 0)), 0) AS totalExpenses
              FROM "Expense"
-             ${expDateFilter};`,
+             ${expDirectDateFilter};`,
             ...sampleDateParams
           ),
           client.$queryRawUnsafe<Array<{ extraIncome: number | null; cashExtra: number | null; elecExtra: number | null }>>(
@@ -272,36 +277,8 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
                ${ftDirectDateFilter};`,
             ...sampleDateParams
           ),
-          client.$queryRawUnsafe<Array<{ category: string; total: number | null }>>(
-            `SELECT COALESCE("category", 'مصاريف تشغيلية') AS category, COALESCE(SUM("amount"), 0) AS total
-             FROM "Expense"
-             ${expDateFilter}
-             GROUP BY COALESCE("category", 'مصاريف تشغيلية')
-             ORDER BY total DESC;`,
-            ...sampleDateParams
-          ),
-          client.$queryRawUnsafe<Array<{ nonPatientDebt: number | null }>>(
-            `SELECT COALESCE(SUM(
-               CASE
-                 WHEN d."type" IN ('PATIENT', 'CLINIC') THEN MAX(0, net)
-                 ELSE 0
-               END
-             ), 0) AS nonPatientDebt
-             FROM (
-               SELECT d."id", d."type",
-                 COALESCE(SUM(CASE WHEN dr."type" = 'DEBT' THEN dr."amount" ELSE -dr."amount" END), 0) AS net
-               FROM "Debtor" d
-               LEFT JOIN "DebtRecord" dr ON dr."debtorId" = d."id" AND dr."sampleId" IS NULL
-               WHERE d."patientId" IS NULL
-               GROUP BY d."id", d."type"
-             ) d;`
-          ),
-          client.dailyFinancialSummary.findMany({
-            orderBy: { day: 'desc' },
-            take: 30,
-          }),
         ]),
-      'financial-summary'
+      'financial-summary-live-fallback'
     );
 
   const sa = sampleAgg?.[0];
@@ -358,6 +335,8 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
 
 /**
  * Returns unified paginated cash ledger without double-counting Sample-linked or Expense-mirror FinancialTransaction rows.
+ * Pushes date-range (`createdAt`/`date`), type, paymentMethod, and search predicates INSIDE each UNION ALL branch
+ * using direct indexed column comparisons so SQLite never materializes full tables.
  */
 export async function listLedgerSql(filter: {
   page?: number;
@@ -381,197 +360,268 @@ export async function listLedgerSql(filter: {
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const entries: any[] = [];
-    for (const s of store.samples || []) {
-      if (Number(s.paidAmount || 0) > 0) {
-        entries.push({
-          id: `smp-${s.id}`,
-          source: 'SAMPLE',
-          type: 'INCOME',
-          category: 'فحوصات مخبرية',
-          amount: Number(s.paidAmount),
-          paymentMethod: s.paymentMethod || 'نقداً',
-          description: `عينة #${s.sampleNumber} - ${s.patient?.name || ''}`,
-          createdAt: s.createdAt,
-        });
-      }
-    }
-    for (const e of store.expenses || []) {
-      entries.push({
-        id: e.id,
-        source: 'EXPENSE',
-        type: 'EXPENSE',
-        category: e.category || 'مصاريف تشغيلية',
-        amount: Number(e.amount || 0),
-        paymentMethod: (e as any).paymentMethod || 'نقداً',
-        description: e.description,
-        createdAt: e.date || e.createdAt,
-      });
-    }
-    entries.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    const total = entries.length;
-    const sliced = entries.slice(offset, offset + limit);
-    const totalIncome = entries.filter((x) => x.type === 'INCOME').reduce((s, x) => s + x.amount, 0);
-    const totalExpense = entries.filter((x) => x.type === 'EXPENSE').reduce((s, x) => s + x.amount, 0);
-    return {
-      items: sliced,
-      transactions: sliced,
-      total,
-      page,
-      limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-      totals: { totalIncome, totalExpense, net: totalIncome - totalExpense },
-    };
-  }
-
   const client = await ensureDbReady();
   const bounds = parseDateBounds(filter);
-  const outerClauses: string[] = ['1=1'];
-  const params: any[] = [];
+  const typeFilter = filter.type && filter.type !== 'ALL' ? String(filter.type).toUpperCase() : null;
+  const paymentMethodFilter =
+    filter.paymentMethod && filter.paymentMethod !== 'ALL' ? String(filter.paymentMethod) : null;
+  const searchRaw = filter.search?.trim() || '';
+  const hasSearch = Boolean(searchRaw);
+  const searchPattern = hasSearch ? `%${escapeSqlLike(searchRaw)}%` : '';
 
-  if (filter.type && filter.type !== 'ALL') {
-    outerClauses.push('u."type" = ?');
-    params.push(String(filter.type).toUpperCase());
-  }
-  if (filter.paymentMethod && filter.paymentMethod !== 'ALL') {
-    outerClauses.push('u."paymentMethod" = ?');
-    params.push(String(filter.paymentMethod));
-  }
-  if (bounds) {
-    outerClauses.push('u."createdAtMs" >= ? AND u."createdAtMs" <= ?');
-    params.push(bounds.startMs, bounds.endMs);
-  }
-  if (filter.search?.trim()) {
-    const q = `%${escapeSqlLike(filter.search.trim())}%`;
-    outerClauses.push(
-      '(COALESCE(u."description", \'\') LIKE ? ESCAPE \'\\\' OR COALESCE(u."category", \'\') LIKE ? ESCAPE \'\\\' OR COALESCE(u."patientName", \'\') LIKE ? ESCAPE \'\\\' OR CAST(COALESCE(u."voucherNumber", \'\') AS TEXT) LIKE ? ESCAPE \'\\\')'
-    );
-    params.push(q, q, q, q);
-  }
+  const includeSampleBranch = typeFilter !== 'EXPENSE';
+  const includeExpenseBranch = typeFilter !== 'INCOME';
 
-  const hasSearch = Boolean(filter.search?.trim());
-  const buildUnifiedCte = (includeSampleVoucherInScan: boolean) => `
-    WITH unified AS (
-      SELECT
-        'smp-' || s."id" AS "id",
-        'SAMPLE' AS "source",
-        'INCOME' AS "type",
-        'فحوصات مخبرية' AS "category",
-        CAST(COALESCE(s."paidAmount", 0) AS REAL) AS "amount",
-        COALESCE(s."paymentMethod", 'نقداً') AS "paymentMethod",
-        'عينة #' || s."sampleNumber" || COALESCE(' - ' || p."name", '') AS "description",
-        s."id" AS "sampleId",
-        s."sampleNumber" AS "sampleNumber",
-        p."name" AS "patientName",
-        ${
-          includeSampleVoucherInScan
-            ? '(SELECT MAX("voucherNumber") FROM "FinancialTransaction" ft WHERE ft."sampleId" = s."id")'
-            : 'NULL'
-        } AS "voucherNumber",
-        ${sqlEpochMs('s."createdAt"')} AS "createdAtMs"
-      FROM "Sample" s
-      LEFT JOIN "Patient" p ON p."id" = s."patientId"
-      WHERE COALESCE(s."isDeleted", 0) = 0
-        AND COALESCE(s."status", '') != 'REJECTED'
-        AND COALESCE(s."paidAmount", 0) > 0
+  const buildBranchSql = (mode: 'agg' | 'page'): { sql: string; params: any[] } => {
+    const branches: string[] = [];
+    const params: any[] = [];
+    const branchTopK = offset + limit;
 
-      UNION ALL
+    // 1. Sample INCOME branch (indexed on Sample_isDeleted_createdAt_id_idx)
+    if (includeSampleBranch) {
+      const sWhere: string[] = [
+        's."isDeleted" = 0',
+        `s."status" != 'REJECTED'`,
+        's."paidAmount" > 0',
+      ];
+      const sParams: any[] = [];
+      if (bounds) {
+        sWhere.push('s."createdAt" >= ? AND s."createdAt" <= ?');
+        sParams.push(bounds.startMs, bounds.endMs);
+      }
+      if (paymentMethodFilter) {
+        sWhere.push(`COALESCE(s."paymentMethod", 'نقداً') = ?`);
+        sParams.push(paymentMethodFilter);
+      }
+      if (hasSearch) {
+        sWhere.push(
+          `(
+            ('عينة #' || s."sampleNumber" || COALESCE(' - ' || p."name", '')) LIKE ? ESCAPE '\\'
+            OR 'فحوصات مخبرية' LIKE ? ESCAPE '\\'
+            OR COALESCE(p."name", '') LIKE ? ESCAPE '\\'
+            OR EXISTS (
+              SELECT 1 FROM "FinancialTransaction" ftv
+              WHERE ftv."sampleId" = s."id"
+                AND CAST(COALESCE(ftv."voucherNumber", '') AS TEXT) LIKE ? ESCAPE '\\'
+            )
+          )`
+        );
+        sParams.push(searchPattern, searchPattern, searchPattern, searchPattern);
+      }
 
-      SELECT
-        e."id" AS "id",
-        'EXPENSE' AS "source",
-        'EXPENSE' AS "type",
-        COALESCE(e."category", 'مصاريف تشغيلية') AS "category",
-        CAST(COALESCE(e."amount", 0) AS REAL) AS "amount",
-        COALESCE(e."paymentMethod", 'نقداً') AS "paymentMethod",
-        e."description" AS "description",
-        NULL AS "sampleId",
-        NULL AS "sampleNumber",
-        e."staffName" AS "patientName",
-        e."voucherNumber" AS "voucherNumber",
-        ${sqlEpochMs('COALESCE(e."date", e."createdAt")')} AS "createdAtMs"
-      FROM "Expense" e
-      WHERE COALESCE(e."amount", 0) > 0
+      if (mode === 'agg') {
+        const joinSql = hasSearch ? 'LEFT JOIN "Patient" p ON p."id" = s."patientId"' : '';
+        branches.push(`
+          SELECT 'INCOME' AS "type", CAST(s."paidAmount" AS REAL) AS "amount"
+          FROM "Sample" s
+          ${joinSql}
+          WHERE ${sWhere.join(' AND ')}
+        `);
+        params.push(...sParams);
+      } else {
+        branches.push(`
+          SELECT * FROM (
+            SELECT
+              'smp-' || s."id" AS "id",
+              'SAMPLE' AS "source",
+              'INCOME' AS "type",
+              'فحوصات مخبرية' AS "category",
+              CAST(s."paidAmount" AS REAL) AS "amount",
+              COALESCE(s."paymentMethod", 'نقداً') AS "paymentMethod",
+              'عينة #' || s."sampleNumber" || COALESCE(' - ' || p."name", '') AS "description",
+              s."id" AS "sampleId",
+              s."sampleNumber" AS "sampleNumber",
+              p."name" AS "patientName",
+              NULL AS "voucherNumber",
+              ${sqlEpochMs('s."createdAt"')} AS "createdAtMs"
+            FROM "Sample" s
+            LEFT JOIN "Patient" p ON p."id" = s."patientId"
+            WHERE ${sWhere.join(' AND ')}
+            ORDER BY s."createdAt" DESC, s."id" DESC
+            LIMIT ?
+          )
+        `);
+        params.push(...sParams, branchTopK);
+      }
+    }
 
-      UNION ALL
+    // 2. Expense branch (indexed on Expense_date_idx)
+    if (includeExpenseBranch) {
+      const eWhere: string[] = ['e."amount" > 0'];
+      const eParams: any[] = [];
+      if (bounds) {
+        eWhere.push('e."date" >= ? AND e."date" <= ?');
+        eParams.push(bounds.startMs, bounds.endMs);
+      }
+      if (paymentMethodFilter) {
+        eWhere.push(`COALESCE(e."paymentMethod", 'نقداً') = ?`);
+        eParams.push(paymentMethodFilter);
+      }
+      if (hasSearch) {
+        eWhere.push(
+          `(
+            COALESCE(e."description", '') LIKE ? ESCAPE '\\'
+            OR COALESCE(e."category", 'مصاريف تشغيلية') LIKE ? ESCAPE '\\'
+            OR COALESCE(e."staffName", '') LIKE ? ESCAPE '\\'
+            OR CAST(COALESCE(e."voucherNumber", '') AS TEXT) LIKE ? ESCAPE '\\'
+          )`
+        );
+        eParams.push(searchPattern, searchPattern, searchPattern, searchPattern);
+      }
 
-      SELECT
-        ft."id" AS "id",
-        'TRANSACTION' AS "source",
-        CASE
-          WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN 'INCOME'
-          ELSE 'EXPENSE'
-        END AS "type",
-        COALESCE(ft."category", ft."type") AS "category",
-        CAST(COALESCE(ft."amount", 0) AS REAL) AS "amount",
-        COALESCE(ft."paymentMethod", 'نقداً') AS "paymentMethod",
-        COALESCE(ft."description", ft."notes", ft."type") AS "description",
-        ft."sampleId" AS "sampleId",
-        NULL AS "sampleNumber",
-        p."name" AS "patientName",
-        ft."voucherNumber" AS "voucherNumber",
-        ${sqlEpochMs('ft."createdAt"')} AS "createdAtMs"
-      FROM "FinancialTransaction" ft
-      LEFT JOIN "Patient" p ON p."id" = ft."patientId"
-      WHERE ft."sampleId" IS NULL
-        AND ft."id" NOT LIKE 'ft-exp-%'
-        AND COALESCE(ft."amount", 0) > 0
-    )
+      if (mode === 'agg') {
+        branches.push(`
+          SELECT 'EXPENSE' AS "type", CAST(e."amount" AS REAL) AS "amount"
+          FROM "Expense" e
+          WHERE ${eWhere.join(' AND ')}
+        `);
+        params.push(...eParams);
+      } else {
+        branches.push(`
+          SELECT * FROM (
+            SELECT
+              e."id" AS "id",
+              'EXPENSE' AS "source",
+              'EXPENSE' AS "type",
+              COALESCE(e."category", 'مصاريف تشغيلية') AS "category",
+              CAST(e."amount" AS REAL) AS "amount",
+              COALESCE(e."paymentMethod", 'نقداً') AS "paymentMethod",
+              e."description" AS "description",
+              NULL AS "sampleId",
+              NULL AS "sampleNumber",
+              e."staffName" AS "patientName",
+              e."voucherNumber" AS "voucherNumber",
+              ${sqlEpochMs('COALESCE(e."date", e."createdAt")')} AS "createdAtMs"
+            FROM "Expense" e
+            WHERE ${eWhere.join(' AND ')}
+            ORDER BY e."date" DESC, e."id" DESC
+            LIMIT ?
+          )
+        `);
+        params.push(...eParams, branchTopK);
+      }
+    }
+
+    // 3. Standalone FinancialTransaction branch (non-sample, non-expense mirror rows)
+    {
+      const ftWhere: string[] = [
+        'ft."sampleId" IS NULL',
+        `ft."id" NOT LIKE 'ft-exp-%'`,
+        'ft."amount" > 0',
+      ];
+      const ftParams: any[] = [];
+      if (typeFilter === 'INCOME') {
+        ftWhere.push(`UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT')`);
+      } else if (typeFilter === 'EXPENSE') {
+        ftWhere.push(`UPPER(TRIM(ft."type")) NOT IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT')`);
+      }
+      if (bounds) {
+        ftWhere.push('ft."createdAt" >= ? AND ft."createdAt" <= ?');
+        ftParams.push(bounds.startMs, bounds.endMs);
+      }
+      if (paymentMethodFilter) {
+        ftWhere.push(`COALESCE(ft."paymentMethod", 'نقداً') = ?`);
+        ftParams.push(paymentMethodFilter);
+      }
+      if (hasSearch) {
+        ftWhere.push(
+          `(
+            COALESCE(ft."description", ft."notes", ft."type", '') LIKE ? ESCAPE '\\'
+            OR COALESCE(ft."category", ft."type", '') LIKE ? ESCAPE '\\'
+            OR COALESCE(p."name", '') LIKE ? ESCAPE '\\'
+            OR CAST(COALESCE(ft."voucherNumber", '') AS TEXT) LIKE ? ESCAPE '\\'
+          )`
+        );
+        ftParams.push(searchPattern, searchPattern, searchPattern, searchPattern);
+      }
+
+      if (mode === 'agg') {
+        const joinSql = hasSearch ? 'LEFT JOIN "Patient" p ON p."id" = ft."patientId"' : '';
+        branches.push(`
+          SELECT
+            CASE
+              WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN 'INCOME'
+              ELSE 'EXPENSE'
+            END AS "type",
+            CAST(ft."amount" AS REAL) AS "amount"
+          FROM "FinancialTransaction" ft
+          ${joinSql}
+          WHERE ${ftWhere.join(' AND ')}
+        `);
+        params.push(...ftParams);
+      } else {
+        branches.push(`
+          SELECT * FROM (
+            SELECT
+              ft."id" AS "id",
+              'TRANSACTION' AS "source",
+              CASE
+                WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN 'INCOME'
+                ELSE 'EXPENSE'
+              END AS "type",
+              COALESCE(ft."category", ft."type") AS "category",
+              CAST(ft."amount" AS REAL) AS "amount",
+              COALESCE(ft."paymentMethod", 'نقداً') AS "paymentMethod",
+              COALESCE(ft."description", ft."notes", ft."type") AS "description",
+              ft."sampleId" AS "sampleId",
+              NULL AS "sampleNumber",
+              p."name" AS "patientName",
+              ft."voucherNumber" AS "voucherNumber",
+              ${sqlEpochMs('ft."createdAt"')} AS "createdAtMs"
+            FROM "FinancialTransaction" ft
+            LEFT JOIN "Patient" p ON p."id" = ft."patientId"
+            WHERE ${ftWhere.join(' AND ')}
+            ORDER BY ft."createdAt" DESC, ft."id" DESC
+            LIMIT ?
+          )
+        `);
+        params.push(...ftParams, branchTopK);
+      }
+    }
+
+    return { sql: branches.join('\nUNION ALL\n'), params };
+  };
+
+  const aggQuery = buildBranchSql('agg');
+  const pageQuery = buildBranchSql('page');
+
+  const aggSql = `
+    WITH unified AS (${aggQuery.sql})
+    SELECT
+      COUNT(*) AS total,
+      COALESCE(SUM(CASE WHEN u."type" = 'INCOME' THEN u."amount" ELSE 0 END), 0) AS totalIncome,
+      COALESCE(SUM(CASE WHEN u."type" = 'EXPENSE' THEN u."amount" ELSE 0 END), 0) AS totalExpense
+    FROM unified u;
   `;
 
-  const whereSql = outerClauses.join(' AND ');
-  const aggCte = buildUnifiedCte(hasSearch);
-  const pageSql = hasSearch
-    ? `${buildUnifiedCte(true)}
-       SELECT u.*
-       FROM unified u
-       WHERE ${whereSql}
-       ORDER BY u."createdAtMs" DESC, u."id" DESC
-       LIMIT ? OFFSET ?;`
-    : `${buildUnifiedCte(false)},
-       paged AS (
-         SELECT u.*
-         FROM unified u
-         WHERE ${whereSql}
-         ORDER BY u."createdAtMs" DESC, u."id" DESC
-         LIMIT ? OFFSET ?
-       )
-       SELECT
-         p."id", p."source", p."type", p."category", p."amount", p."paymentMethod",
-         p."description", p."sampleId", p."sampleNumber", p."patientName",
-         CASE
-           WHEN p."source" = 'SAMPLE' AND p."sampleId" IS NOT NULL THEN (
-             SELECT MAX(ft."voucherNumber") FROM "FinancialTransaction" ft WHERE ft."sampleId" = p."sampleId"
-           )
-           ELSE p."voucherNumber"
-         END AS "voucherNumber",
-         p."createdAtMs"
-       FROM paged p;`;
+  const pageSql = `
+    WITH unified AS (${pageQuery.sql}),
+    paged AS (
+      SELECT u.*
+      FROM unified u
+      ORDER BY u."createdAtMs" DESC, u."id" DESC
+      LIMIT ? OFFSET ?
+    )
+    SELECT
+      p."id", p."source", p."type", p."category", p."amount", p."paymentMethod",
+      p."description", p."sampleId", p."sampleNumber", p."patientName",
+      CASE
+        WHEN p."source" = 'SAMPLE' AND p."sampleId" IS NOT NULL THEN (
+          SELECT MAX(ft."voucherNumber") FROM "FinancialTransaction" ft WHERE ft."sampleId" = p."sampleId"
+        )
+        ELSE p."voucherNumber"
+      END AS "voucherNumber",
+      p."createdAtMs"
+    FROM paged p;
+  `;
 
   const [aggRows, pageRows] = await withSqliteRetry(
     () =>
       Promise.all([
         client.$queryRawUnsafe<
           Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
-        >(
-          `${aggCte}
-           SELECT
-             COUNT(*) AS total,
-             COALESCE(SUM(CASE WHEN u."type" = 'INCOME' THEN u."amount" ELSE 0 END), 0) AS totalIncome,
-             COALESCE(SUM(CASE WHEN u."type" = 'EXPENSE' THEN u."amount" ELSE 0 END), 0) AS totalExpense
-           FROM unified u
-           WHERE ${whereSql};`,
-          ...params
-        ),
-        client.$queryRawUnsafe<Array<any>>(
-          pageSql,
-          ...params,
-          limit,
-          offset
-        ),
+        >(aggSql, ...aggQuery.params),
+        client.$queryRawUnsafe<Array<any>>(pageSql, ...pageQuery.params, limit, offset),
       ]),
     'financial-ledger-query'
   );
@@ -621,23 +671,6 @@ export async function listExpensesSql(filter: {
   const limit = clampLimit(filter.limit, 100, 200);
   const offset = (page - 1) * limit;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const exps = [...(mod.getStore().expenses || [])].sort(
-      (a, b) => Date.parse(b.date || b.createdAt) - Date.parse(a.date || a.createdAt)
-    );
-    const total = exps.length;
-    const totalAmount = exps.reduce((s, e) => s + Number(e.amount || 0), 0);
-    return {
-      expenses: exps.slice(offset, offset + limit),
-      total,
-      totalAmount,
-      page,
-      limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-    };
-  }
-
   const client = await ensureDbReady();
   const where: Record<string, any> = {};
   if (filter.category && filter.category !== 'ALL') where.category = String(filter.category);
@@ -645,7 +678,7 @@ export async function listExpensesSql(filter: {
     const q = filter.search.trim();
     where.OR = [{ description: { contains: q } }, { staffName: { contains: q } }, { category: { contains: q } }];
   }
-  const range = buildLocalDayRange(filter.timeframe);
+  const range = resolveFinancialTimeframeRange(filter.timeframe);
   if (range) {
     where.date = { gte: new Date(range.startMs), lte: new Date(range.endMs) };
   }
@@ -694,11 +727,6 @@ export async function createExpenseSql(data: {
   staffName?: string;
   date?: string;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addExpense(data);
-  }
-
   const description = String(data?.description || '').trim();
   const amount = Number(data?.amount || 0);
   if (!description || !Number.isFinite(amount) || amount <= 0) {
@@ -771,11 +799,6 @@ export async function createExpenseSql(data: {
 }
 
 export async function deleteExpenseSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteExpense(id);
-  }
-
   const client = await ensureDbReady();
   let expDay = '';
   let desc = '';
@@ -806,21 +829,34 @@ export async function deleteExpenseSql(id: string): Promise<boolean> {
   return true;
 }
 
-export async function getDoctorsWithStatsSql(): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    return (store.doctors || []).map((doc: any) => {
-      const docSamples = (store.samples || []).filter((s: any) => s.doctorId === doc.id);
-      return {
-        ...doc,
-        sampleCount: docSamples.length,
-        totalRevenue: docSamples.reduce((sum, s) => sum + Math.max(0, s.priceTotal - (s.discount || 0)), 0),
-        totalCommission: docSamples.reduce((sum, s) => sum + Number(s.doctorCommission || 0), 0),
-      };
-    });
-  }
+/**
+ * Fast lightweight doctor listing directly from `ReferringDoctor` with ZERO join to `Sample`.
+ * Used by `GET /api/doctors?lite=1` for intake dropdowns and catalog cache refreshes.
+ */
+export async function getDoctorsLiteSql(): Promise<any[]> {
+  const client = await ensureDbReady();
+  const rows = await withSqliteRetry(
+    () =>
+      client.referringDoctor.findMany({
+        orderBy: { name: 'asc' },
+      }),
+    'doctors-lite'
+  );
 
+  return rows.map((d) => ({
+    id: String(d.id),
+    name: String(d.name || ''),
+    phone: d.phone ?? null,
+    clinic: d.clinic ?? null,
+    clinicAddress: d.clinic ?? null,
+    specialty: d.specialty ?? null,
+    commissionPercent: Number(d.commissionPercent || 0),
+    isActive: d.isActive !== false,
+    createdAt: toIsoString(d.createdAt),
+  }));
+}
+
+export async function getDoctorsWithStatsSql(): Promise<any[]> {
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
@@ -834,8 +870,8 @@ export async function getDoctorsWithStatsSql(): Promise<any[]> {
         FROM "ReferringDoctor" d
         LEFT JOIN "Sample" s
           ON s."doctorId" = d."id"
-         AND COALESCE(s."isDeleted", 0) = 0
-         AND COALESCE(s."status", '') != 'REJECTED'
+         AND s."isDeleted" = 0
+         AND s."status" != 'REJECTED'
         GROUP BY d."id"
         ORDER BY d."name" ASC;
       `),
@@ -861,10 +897,6 @@ export async function getDoctorsWithStatsSql(): Promise<any[]> {
 
 export async function findDoctorSql(id: string): Promise<any | null> {
   if (!id) return null;
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return (mod.getStore().doctors || []).find((d: any) => d.id === id) || null;
-  }
 
   const client = await ensureDbReady();
   const row = await withSqliteRetry(
@@ -893,24 +925,8 @@ export async function getDoctorWithSamplesSql(
   if (!doctor) return null;
   const limit = clampLimit(options.limit, 50, 200);
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const samples = (mod.getStore().samples || [])
-      .filter((s: any) => s.doctorId === id)
-      .sort((a: any, b: any) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return {
-      ...doctor,
-      samples: samples.slice(0, limit),
-      stats: {
-        sampleCount: samples.length,
-        totalRevenue: samples.reduce((sum, s) => sum + Math.max(0, s.priceTotal - (s.discount || 0)), 0),
-        totalCommission: samples.reduce((sum, s) => sum + Number(s.doctorCommission || 0), 0),
-      },
-    };
-  }
-
   const client = await ensureDbReady();
-  const range = buildLocalDayRange(options.dateFilter);
+  const range = resolveFinancialTimeframeRange(options.dateFilter);
   const where: Record<string, any> = { doctorId: String(id), isDeleted: false };
   if (range) where.createdAt = { gte: new Date(range.startMs), lte: new Date(range.endMs) };
 
@@ -960,11 +976,6 @@ export async function getDoctorWithSamplesSql(
 }
 
 export async function createDoctorSql(data: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addDoctor({ ...data, name: String(data.name || '').trim() });
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الطبيب مطلوب');
 
@@ -993,11 +1004,6 @@ export async function createDoctorSql(data: Record<string, any>): Promise<any> {
 }
 
 export async function updateDoctorSql(id: string, data: Record<string, any>): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateDoctor(id, data);
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -1030,15 +1036,6 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
 }
 
 export async function deleteDoctorSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const res = mod.deleteDoctor(id);
-    if (res.inUse) {
-      throw new Error('لا يمكن حذف الطبيب لوجود عينات مرتبطة به');
-    }
-    return Boolean(res.success);
-  }
-
   const client = await ensureDbReady();
   return withSqliteRetry(
     () =>
@@ -1059,25 +1056,9 @@ export async function deleteDoctorSql(id: string): Promise<boolean> {
 
 /**
  * Generates dashboard KPIs directly via indexed SQLite aggregates (no O(N) table scans).
+ * Shares `DailyFinancialSummary` / partial-index counts to minimize round-trips.
  */
 export async function getDashboardReportSql(): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const summary = mod.getFinancialSummary();
-    const store = mod.getStore();
-    return {
-      today: summary,
-      overall: summary,
-      counts: {
-        patients: (store.patients || []).length,
-        samples: (store.samples || []).length,
-        tests: (store.tests || []).length,
-        doctors: (store.doctors || []).length,
-      },
-      recentSamples: (store.samples || []).slice(0, 10),
-    };
-  }
-
   const client = await ensureDbReady();
   const todayBounds = buildLocalDayRange('today')!;
   const thirtyDaysAgoMs = Date.now() - 30 * 86_400_000;
@@ -1096,7 +1077,6 @@ export async function getDashboardReportSql(): Promise<any> {
         client.$queryRawUnsafe<
           Array<{
             patientCount: number | bigint;
-            sampleCount: number | bigint;
             testCount: number | bigint;
             doctorCount: number | bigint;
             pendingSamplesCount: number | bigint;
@@ -1105,7 +1085,6 @@ export async function getDashboardReportSql(): Promise<any> {
         >(
           `SELECT
              (SELECT COUNT(*) FROM "Patient" WHERE "isDeleted" = 0) AS patientCount,
-             (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS sampleCount,
              (SELECT COUNT(*) FROM "TestCatalog" WHERE "active" = 1) AS testCount,
              (SELECT COUNT(*) FROM "ReferringDoctor" WHERE "isActive" = 1) AS doctorCount,
              (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingSamplesCount,
@@ -1146,7 +1125,7 @@ export async function getDashboardReportSql(): Promise<any> {
       () =>
         client.sample.findMany({
           where: { isDeleted: false },
-          include: { patient: true, tests: { include: { test: true } } },
+          include: { patient: true, tests: { select: { id: true } } },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: 10,
         }),
@@ -1161,7 +1140,7 @@ export async function getDashboardReportSql(): Promise<any> {
     overall: allSummary,
     counts: {
       patients: Number(cRow?.patientCount || 0),
-      samples: Number(cRow?.sampleCount || 0),
+      samples: Number(allSummary?.sampleCount || 0),
       tests: Number(cRow?.testCount || 0),
       doctors: Number(cRow?.doctorCount || 0),
       pendingSamples: Number(cRow?.pendingSamplesCount || 0),
@@ -1189,15 +1168,10 @@ export async function getDashboardReportSql(): Promise<any> {
 }
 
 export async function getTestProfitabilitySql(timeframe = 'all'): Promise<any[]> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getTestProfitability(timeframe);
-  }
-
   const client = await ensureDbReady();
-  const range = buildLocalDayRange(timeframe);
+  const range = resolveFinancialTimeframeRange(timeframe);
   const dateClause = range
-    ? `AND ${sqlEpochMs('s."createdAt"')} >= ? AND ${sqlEpochMs('s."createdAt"')} <= ?`
+    ? `AND s."createdAt" >= ? AND s."createdAt" <= ?`
     : '';
   const params = range ? [range.startMs, range.endMs] : [];
 
@@ -1222,11 +1196,11 @@ export async function getTestProfitabilitySql(timeframe = 'all'): Promise<any[]>
            COUNT(*) AS count,
            COALESCE(SUM(COALESCE(st."priceAtTime", tc."price", 0)), 0) AS totalRevenue,
            COALESCE(SUM(COALESCE(st."costAtTime", tc."costEstimate", 0)), 0) AS totalCost
-         FROM "SampleTest" st
-         JOIN "Sample" s ON s."id" = st."sampleId"
+         FROM "Sample" s
+         JOIN "SampleTest" st ON st."sampleId" = s."id"
          JOIN "TestCatalog" tc ON tc."id" = st."testId"
-         WHERE COALESCE(s."isDeleted", 0) = 0
-           AND COALESCE(s."status", '') != 'REJECTED'
+         WHERE s."isDeleted" = 0
+           AND s."status" != 'REJECTED'
            ${dateClause}
          GROUP BY st."testId", tc."code", tc."name", tc."category"
          ORDER BY totalRevenue DESC;`,
@@ -1255,12 +1229,6 @@ export async function getTestProfitabilitySql(timeframe = 'all'): Promise<any[]>
 }
 
 export async function syncPatientDebtorsSql(): Promise<number> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    mod.syncPatientDebtors();
-    return 0;
-  }
-
   const client = await ensureDbReady();
   return withSqliteRetry(
     () =>
@@ -1270,8 +1238,9 @@ export async function syncPatientDebtorsSql(): Promise<number> {
           FROM "Sample" s
           JOIN "Patient" p ON p."id" = s."patientId"
           LEFT JOIN "Debtor" d ON d."patientId" = p."id"
-          WHERE COALESCE(s."isDeleted", 0) = 0
-            AND COALESCE(s."remainingAmount", 0) > 0
+          WHERE s."isDeleted" = 0
+            AND s."remainingAmount" > 0
+            AND s."status" != 'REJECTED'
             AND d."id" IS NULL;
         `);
 
@@ -1307,22 +1276,6 @@ export async function getDebtorsSummarySql(
     activeDebtorsCount: number;
   };
 }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const res = mod.getDebtorsSummary(type, status, query);
-    const totalReceivables = Number(res.totals?.totalReceivables || 0);
-    const totalPayables = Number(res.totals?.totalPayables || 0);
-    return {
-      debtors: res.debtors || [],
-      summary: {
-        totalReceivables,
-        totalPayables,
-        netBalance: totalReceivables - totalPayables,
-        activeDebtorsCount: Number(res.totals?.activeAccounts || 0),
-      },
-    };
-  }
-
   await syncPatientDebtorsSql();
   const client = await ensureDbReady();
 
@@ -1338,8 +1291,8 @@ export async function getDebtorsSummarySql(
             COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS totalBilled,
             COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS totalPaid
           FROM "Sample"
-          WHERE COALESCE("isDeleted", 0) = 0
-            AND COALESCE("status", '') != 'REJECTED'
+          WHERE "isDeleted" = 0
+            AND "status" != 'REJECTED'
             AND "patientId" IS NOT NULL
           GROUP BY "patientId";
         `),
@@ -1484,11 +1437,6 @@ export async function createDebtorSql(data: {
   patientId?: string;
   initialAmount?: number;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.createDebtor(data);
-  }
-
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الحساب مطلوب');
 
@@ -1532,11 +1480,6 @@ export async function createDebtorSql(data: {
 }
 
 export async function getDebtorStatementSql(debtorId: string): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.getDebtorStatement(debtorId);
-  }
-
   const client = await ensureDbReady();
   const debtor = await withSqliteRetry(
     () =>
@@ -1571,8 +1514,8 @@ export async function getDebtorStatementSql(debtorId: string): Promise<any> {
                COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS totalBilled,
                COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS totalPaid
              FROM "Sample"
-             WHERE COALESCE("isDeleted", 0) = 0
-               AND COALESCE("status", '') != 'REJECTED'
+             WHERE "isDeleted" = 0
+               AND "status" != 'REJECTED'
                AND "patientId" = ?;`,
             debtor.patientId
           ),
@@ -1645,11 +1588,6 @@ export async function recordDebtTransactionSql(
     notes?: string;
   }
 ): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.recordDebtTransaction(debtorId, params);
-  }
-
   const amount = Number(params.amount || 0);
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('المبلغ يجب أن يكون أكبر من صفر');
@@ -1779,11 +1717,6 @@ export async function settleAllDebtorSql(
   debtorId: string,
   params: { amount?: number; paymentMethod?: string; notes?: string } = {}
 ): Promise<{ success: boolean; voucherNumber: number; paidAmount: number; newBalance: number }> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.settleAllDebtor(debtorId, params);
-  }
-
   const statement = await getDebtorStatementSql(debtorId);
   const currentRemaining = Number(statement.summary.remainingBalance || 0);
   if (currentRemaining <= 0) {
@@ -1818,20 +1751,6 @@ export async function paySampleRemainingSql(
   sampleId: string,
   params: { amount?: number; paymentMethod?: string; notes?: string } = {}
 ): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = (store.samples || []).find((s: any) => s.id === sampleId);
-    const remaining = smp
-      ? Math.max(0, Number(smp.priceTotal || 0) - Number(smp.discount || 0) - Number(smp.paidAmount || 0))
-      : 0;
-    return mod.paySampleRemaining(sampleId, {
-      paidAmount: params.amount != null ? Number(params.amount) : remaining,
-      paymentMethod: params.paymentMethod,
-      notes: params.notes,
-    });
-  }
-
   const client = await ensureDbReady();
   const now = new Date();
   const touchedDays = new Set<string>([toLocalDayString(now)]);
@@ -1954,9 +1873,9 @@ async function computeShiftLiveTotals(client: any, openedAt: Date, closedAt: Dat
          COALESCE(SUM(CASE WHEN NOT ${electronicSql} THEN COALESCE("paidAmount", 0) ELSE 0 END), 0) AS cashSales,
          COALESCE(SUM(CASE WHEN ${electronicSql} THEN COALESCE("paidAmount", 0) ELSE 0 END), 0) AS electronicSales
        FROM "Sample"
-       WHERE COALESCE("isDeleted", 0) = 0
-         AND COALESCE("status", '') != 'REJECTED'
-         AND ${sqlEpochMs('"createdAt"')} >= ? AND ${sqlEpochMs('"createdAt"')} <= ?;`,
+       WHERE "isDeleted" = 0
+         AND "status" != 'REJECTED'
+         AND "createdAt" >= ? AND "createdAt" <= ?;`,
       startMs,
       endMs
     ),
@@ -1968,7 +1887,7 @@ async function computeShiftLiveTotals(client: any, openedAt: Date, closedAt: Dat
        WHERE "sampleId" IS NULL
          AND "id" NOT LIKE 'ft-exp-%'
          AND UPPER(TRIM("type")) IN ('DEBT_PAYMENT', 'INCOME', 'INCOME_SAMPLE', 'PAYMENT')
-         AND ${sqlEpochMs('"createdAt"')} >= ? AND ${sqlEpochMs('"createdAt"')} <= ?;`,
+         AND "createdAt" >= ? AND "createdAt" <= ?;`,
       startMs,
       endMs
     ),
@@ -1976,7 +1895,7 @@ async function computeShiftLiveTotals(client: any, openedAt: Date, closedAt: Dat
       `SELECT COALESCE(SUM(COALESCE("amount", 0)), 0) AS expenses
        FROM "Expense"
        WHERE NOT ${electronicSql}
-         AND ${sqlEpochMs('COALESCE("date", "createdAt")')} >= ? AND ${sqlEpochMs('COALESCE("date", "createdAt")')} <= ?;`,
+         AND "date" >= ? AND "date" <= ?;`,
       startMs,
       endMs
     ),
@@ -1993,12 +1912,6 @@ async function computeShiftLiveTotals(client: any, openedAt: Date, closedAt: Dat
 }
 
 export async function getCurrentShiftSql(): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    return (store.shifts || []).find((s: any) => s.status === 'OPEN') || null;
-  }
-
   const client = await ensureDbReady();
   const shift = await withSqliteRetry(
     () =>
@@ -2038,12 +1951,6 @@ export async function getCurrentShiftSql(): Promise<any | null> {
 
 export async function getShiftHistorySql(limit = 50): Promise<any[]> {
   const safeLimit = clampLimit(limit, 50, 200);
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    return (store.shifts || []).slice(0, safeLimit);
-  }
-
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
@@ -2067,27 +1974,6 @@ export async function openShiftSql(data: {
   openedById?: string;
   notes?: string;
 }): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    if (!store.shifts) store.shifts = [];
-    const existing = store.shifts.find((s: any) => s.status === 'OPEN');
-    if (existing) throw new Error('يوجد وردية صندوق مفتوحة حالياً');
-    const shift = {
-      id: `shift-${Date.now()}`,
-      shiftNumber: store.shifts.length + 1,
-      openedById: data.openedById || 'single_operator',
-      openedAt: new Date().toISOString(),
-      startingCash: Number(data.startingCash || 0),
-      status: 'OPEN' as const,
-      notes: data.notes ?? null,
-      createdAt: new Date().toISOString(),
-    };
-    store.shifts.unshift(shift);
-    mod.saveStoreToFile();
-    return shift;
-  }
-
   const client = await ensureDbReady();
   const created = await withSqliteRetry(
     () =>
@@ -2140,26 +2026,6 @@ export async function closeShiftSql(data: {
   const actualCash = Number(data.actualCash);
   if (!Number.isFinite(actualCash) || actualCash < 0) {
     throw new Error('قيمة الجرد الفعلي غير صالحة');
-  }
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const shift = (store.shifts || []).find(
-      (s: any) => (data.shiftId ? s.id === data.shiftId : s.status === 'OPEN')
-    );
-    if (!shift || shift.status === 'CLOSED') throw new Error('لا توجد وردية مفتوحة لإغلاقها');
-    const summary = mod.getFinancialSummary();
-    const expectedCash = Number(shift.startingCash || 0) + Number(summary.todayRevenue || 0) - Number(summary.totalExpenses || 0);
-    shift.status = 'CLOSED';
-    shift.closedAt = new Date().toISOString();
-    shift.closedById = data.closedById || 'single_operator';
-    shift.expectedCash = expectedCash;
-    shift.actualCash = actualCash;
-    shift.discrepancy = actualCash - expectedCash;
-    if (data.notes) shift.notes = data.notes;
-    mod.saveStoreToFile();
-    return shift;
   }
 
   const client = await ensureDbReady();

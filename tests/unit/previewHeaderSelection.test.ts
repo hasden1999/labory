@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-preview-header-'));
-const sourceDb = path.resolve(process.cwd(), 'apps', 'server', 'prisma', 'lab.db');
+const sourceDb = path.resolve(process.cwd(), 'apps', 'web', 'prisma', 'lab.db');
 const tempDb = path.join(tempDir, 'lab.db');
 if (fs.existsSync(sourceDb)) {
   fs.copyFileSync(sourceDb, tempDb);
@@ -15,8 +15,8 @@ process.env.DATABASE_URL = `file:${tempDb.replace(/\\/g, '/')}?connection_limit=
 async function run() {
   console.log('🧪 Running Preview & Blank Header Selection Tests...');
 
-  const { getStoreAsync } = await import('../../apps/web/src/lib/serverStore');
-  await getStoreAsync();
+  const { initDbWAL } = await import('../../apps/web/src/lib/prisma');
+  await initDbWAL();
   const { POST: postPreviewRoute } = await import('../../apps/web/src/app/api/templates/preview/route');
   const { GET: getBlankRoute } = await import('../../apps/web/src/app/api/templates/blank/print/route');
 

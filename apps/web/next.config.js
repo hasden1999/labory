@@ -6,9 +6,9 @@ const API_URL = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL;
 // `data/` holds patient stores, SQLite databases, backups and local device state.
 const SENSITIVE_TRACE_PATTERNS = [
   '**/apps/web/data/**/*',
-  '**/apps/server/prisma/**/*.db',
-  '**/apps/server/prisma/**/*.db-*',
-  '**/apps/server/prisma/**/*.db.*',
+  '**/apps/web/prisma/**/*.db',
+  '**/apps/web/prisma/**/*.db-*',
+  '**/apps/web/prisma/**/*.db.*',
   '**/apps/desktop/**/data/**/*',
   '**/apps/desktop/**/standalone/**/data/**/*',
   '**/.env',

@@ -24,8 +24,7 @@ function getAllSourceFiles(dir, fileList = []) {
 const repoRoot = path.resolve(__dirname, '..');
 const files = getAllSourceFiles(path.join(repoRoot, 'packages'));
 const appsFiles = getAllSourceFiles(path.join(repoRoot, 'apps/web/src'));
-const serverFiles = getAllSourceFiles(path.join(repoRoot, 'apps/server/src'));
-const allFiles = [...files, ...appsFiles, ...serverFiles];
+const allFiles = [...files, ...appsFiles];
 
 const violations = [];
 

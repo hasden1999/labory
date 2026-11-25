@@ -1,6 +1,5 @@
 'use client';
 
-
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -15,9 +14,6 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
-  Sparkles,
-  Server,
-  Activity,
   KeyRound,
 } from 'lucide-react';
 
@@ -36,50 +32,31 @@ export default function AdminLoginPage() {
     setErrorMessage(null);
 
     if (!username.trim() || !password) {
-      toast.warning('يرجى إدخال اسم المستخدم وكلمة المرور الخاصة بالإدارة', 'بيانات ناقصة');
+      const msg = 'يرجى إدخال اسم المستخدم وكلمة المرور الخاصة بالإدارة';
+      setErrorMessage(msg);
+      toast.warning(msg, 'بيانات ناقصة');
       return;
     }
 
     try {
       setLoading(true);
-      const res = await apiRequest('/auth/admin/login', 'POST', {
+      const res = await apiRequest('/auth/login', 'POST', {
         username: username.trim(),
         password,
+        requireAdmin: true,
       });
 
-      if (res && res.token && res.user) {
-        setAdminAuth(res.token, res.user);
+      if (res && res.authenticated && res.user) {
+        setAdminAuth(res.token || '', res.user);
         toast.success(`مرحباً بك ${res.user.name} في منصة الإدارة والتحكم`, 'تم التحقق بنجاح');
         router.push('/admin');
       } else {
-        throw new Error('لم يتم استلام مفتاح جلسة صالح من الخادم');
+        throw new Error('لم يتم استلام جلسة إدارية صالحة من الخادم');
       }
     } catch (err: any) {
-      const msg = err.message || 'بيانات الدخول غير صحيحة أو ليس لديك صلاحية إدارية';
+      const msg = err?.message || 'بيانات الدخول غير صحيحة أو ليس لديك صلاحية إدارية';
       setErrorMessage(msg);
-      toast.error(msg, 'فشل دخول الأدمن');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Quick One-Click Admin Demo Login helper (for owner)
-  const handleQuickAdminLogin = async () => {
-    setUsername('owner');
-    setPassword('owner123');
-    try {
-      setLoading(true);
-      const res = await apiRequest('/auth/admin/login', 'POST', {
-        username: 'owner',
-        password: 'owner123',
-      });
-      if (res && res.token) {
-        setAdminAuth(res.token, res.user);
-        toast.success('تم تسجيل دخول مدير النظام بنجاح', 'دخول سريع');
-        router.push('/admin');
-      }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'فشل تسجيل الدخول التلقائي');
+      toast.error(msg, 'فشل دخول الإدارة');
     } finally {
       setLoading(false);
     }
@@ -132,7 +109,7 @@ export default function AdminLoginPage() {
         style={{
           maxWidth: '460px',
           width: '100%',
-          background: 'rgba(15, 23, 42, 0.85)',
+          background: 'rgba(15, 23, 42, 0.88)',
           backdropFilter: 'blur(20px)',
           border: '1px solid rgba(255, 255, 255, 0.12)',
           boxShadow: '0 25px 60px rgba(0, 0, 0, 0.6), 0 0 30px rgba(13, 148, 136, 0.15)',
@@ -143,11 +120,11 @@ export default function AdminLoginPage() {
         }}
       >
         {/* Top Header Badge */}
-        <div style={{ textAlign: 'center', marginBottom: '28px' }}>
+        <div style={{ textAlign: 'center', marginBottom: '26px' }}>
           <div
             style={{
-              width: '64px',
-              height: '64px',
+              width: '62px',
+              height: '62px',
               borderRadius: '16px',
               background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
               color: '#ffffff',
@@ -158,7 +135,7 @@ export default function AdminLoginPage() {
               marginBottom: '16px',
             }}
           >
-            <ShieldCheck size={36} />
+            <ShieldCheck size={34} />
           </div>
 
           <div
@@ -177,7 +154,7 @@ export default function AdminLoginPage() {
             }}
           >
             <KeyRound size={13} />
-            <span>منطقة وصول مشفرة للمدير العام</span>
+            <span>منطقة وصول مشفرة لمدير المختبر</span>
           </div>
 
           <h1
@@ -199,13 +176,14 @@ export default function AdminLoginPage() {
               lineHeight: 1.5,
             }}
           >
-            يرجى إدخال بيانات الدخول المخصصة لمدير النظام للوصول إلى لوحة التحكم والتقارير التنفيذية
+            يرجى إدخال بيانات حساب مدير المختبر (OWNER) للوصول إلى لوحة التحكم وسجل التدقيق
           </p>
         </div>
 
-        {/* Error Alert if any */}
+        {/* Error Alert */}
         {errorMessage && (
           <div
+            role="alert"
             style={{
               background: 'rgba(239, 68, 68, 0.12)',
               border: '1px solid rgba(239, 68, 68, 0.3)',
@@ -214,7 +192,7 @@ export default function AdminLoginPage() {
               borderRadius: '12px',
               fontSize: '12.5px',
               fontWeight: 700,
-              marginBottom: '20px',
+              marginBottom: '18px',
               display: 'flex',
               alignItems: 'center',
               gap: '10px',
@@ -254,9 +232,10 @@ export default function AdminLoginPage() {
               </div>
               <input
                 type="text"
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="اسم المستخدم الإداري (مثال: owner)"
+                placeholder="أدخل اسم المستخدم الإداري"
                 required
                 autoFocus
                 style={{
@@ -270,7 +249,6 @@ export default function AdminLoginPage() {
                   fontWeight: 600,
                   outline: 'none',
                   boxSizing: 'border-box',
-                  transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
                 }}
               />
             </div>
@@ -303,6 +281,7 @@ export default function AdminLoginPage() {
               </div>
               <input
                 type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="كلمة المرور الخاصة بالإدارة"
@@ -318,12 +297,12 @@ export default function AdminLoginPage() {
                   fontWeight: 600,
                   outline: 'none',
                   boxSizing: 'border-box',
-                  transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
                 }}
               />
               <button
                 type="button"
-                onClick={() => setShowPassword(!showPassword)}
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
                 style={{
                   position: 'absolute',
                   left: '12px',
@@ -361,79 +340,40 @@ export default function AdminLoginPage() {
               gap: '8px',
               boxShadow: '0 6px 20px rgba(13, 148, 136, 0.35)',
               opacity: loading ? 0.7 : 1,
-              transition: 'transform 0.1s ease, box-shadow 0.2s ease',
             }}
           >
             {loading ? (
               <span>جاري التحقق من الصلاحيات...</span>
             ) : (
               <>
-                <span>دخول لوحة تحكم الأدمن</span>
+                <span>دخول لوحة تحكم الإدارة</span>
                 <ArrowRight size={18} />
               </>
             )}
           </button>
         </form>
 
-        {/* Quick Demo Fill */}
-        <div style={{ marginTop: '20px', textAlign: 'center' }}>
-          <button
-            type="button"
-            onClick={handleQuickAdminLogin}
-            style={{
-              background: 'rgba(255, 255, 255, 0.05)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              color: '#94a3b8',
-              borderRadius: '8px',
-              padding: '6px 14px',
-              fontSize: '11px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <Sparkles size={13} style={{ color: '#0d9488' }} />
-            <span>دخول سريع لحساب المدير الافتراضي (`owner`)</span>
-          </button>
-        </div>
-
-        {/* Bottom Switch back to Client Login */}
+        {/* Bottom Switch back to Standard Staff Login */}
         <div
           style={{
-            marginTop: '28px',
-            paddingTop: '20px',
+            marginTop: '26px',
+            paddingTop: '18px',
             borderTop: '1px solid rgba(255, 255, 255, 0.08)',
             display: 'flex',
-            justifyContent: 'space-between',
+            justifyContent: 'center',
             alignItems: 'center',
-            fontSize: '12px',
+            fontSize: '12.5px',
           }}
         >
           <Link
-            href="/"
-            style={{
-              color: '#0d9488',
-              textDecoration: 'none',
-              fontWeight: 700,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <span>محطة الاستقبال السريرية</span>
-          </Link>
-
-          <Link
             href="/login"
             style={{
-              color: '#94a3b8',
+              color: '#5eead4',
               textDecoration: 'none',
-              fontWeight: 600,
+              fontWeight: 700,
             }}
           >
-            تسجيل دخول موظف عادي
+            العودة إلى تسجيل دخول الموظفين
           </Link>
         </div>
       </div>

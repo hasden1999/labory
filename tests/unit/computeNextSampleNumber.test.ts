@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { computeNextSampleNumber } from '../../apps/web/src/lib/serverStore';
+import { computeNextSampleNumber } from '../../apps/web/src/lib/labStoreTypes';
 
 console.log('🧪 Testing computeNextSampleNumber scalability and call stack limits...');
 

@@ -15,17 +15,17 @@
     Abort
   ${EndIf}
 
-  ; 1. إغلاق أي نسخة شغالة من التطبيق فوراً قبل بدء الاستبدال
+  ; 1. إغلاق أي نسخة شغالة من التطبيق (شاملاً العملية الفرعية ELECTRON_RUN_AS_NODE=1) فوراً قبل بدء الاستبدال
   DetailPrint "Checking and closing running instances of Labryo LIMS..."
-  nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
-  nsExec::Exec 'taskkill /F /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
-  nsExec::Exec 'taskkill /F /IM "مختبر الرضا - إدارة المختبرات الطبية.exe"'
-  nsExec::Exec 'taskkill /F /IM "Labryo.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "مختبر الرضا - إدارة المختبرات الطبية.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "Labryo.exe"'
 
-  ; 2. إيقاف أي عملية Node تابعة لمحرك النظام الداخلي
-  DetailPrint "Stopping internal backend engine processes..."
-  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' -or $$_.Path -like $\'*Labryo*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  ; 2. تحرير منفذ الخادم المحلي وإيقاف أي عملية محرك قديمة (ترقية آمنة من الإصدارات السابقة)
+  DetailPrint "Stopping internal backend engine processes by port..."
   nsExec::Exec 'powershell -NoProfile -Command "netstat -ano -p tcp | ForEach-Object { if ($$_ -match $\':8080\s+.*LISTENING\s+(\d+)$\') { Stop-Process -Id $$Matches[1] -Force -ErrorAction SilentlyContinue } }"'
+  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
   
   ; 3. إيقاف أي خدمة ويندوز مرتبطة بالنظام بأمان في حال كانت قيد التشغيل
   DetailPrint "Stopping Windows Services if running..."
@@ -57,9 +57,10 @@
 !macroend
 
 !macro customUnInstall
-  ; عند إلغاء التثبيت: إغلاق العمليات والخدمات مع الإبقاء التام على بيانات المختبر
-  nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
-  nsExec::Exec 'taskkill /F /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
-  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' -or $$_.Path -like $\'*Labryo*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  ; عند إلغاء التثبيت: إغلاق العمليات (شاملاً ELECTRON_RUN_AS_NODE=1 والمنفذ 8080) والخدمات مع الإبقاء التام على بيانات المختبر
+  nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
+  nsExec::Exec 'powershell -NoProfile -Command "netstat -ano -p tcp | ForEach-Object { if ($$_ -match $\':8080\s+.*LISTENING\s+(\d+)$\') { Stop-Process -Id $$Matches[1] -Force -ErrorAction SilentlyContinue } }"'
+  nsExec::Exec 'powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like $\'*\resources\engine\*$\' } | Stop-Process -Force -ErrorAction SilentlyContinue"'
   nsExec::Exec 'powershell -NoProfile -Command "Get-Service -Name LabryoLIMS, LabryoService, LabManager -ErrorAction SilentlyContinue | Where-Object { $$_.Status -eq \"Running\" } | Stop-Service -Force -ErrorAction SilentlyContinue"'
 !macroend

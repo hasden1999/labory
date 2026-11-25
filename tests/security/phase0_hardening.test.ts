@@ -24,33 +24,39 @@ function check(name: string, fn: () => void): void {
   console.log(`[PASS] ${name}`);
 }
 
-check('Fastify authentication is fail-closed', () => {
-  const src = read('apps/server/src/index.ts');
+check('Unified web authentication is fail-closed', () => {
+  const src = read('apps/web/src/lib/authSession.ts');
   assert.ok(
     !src.includes('LAB_MANAGER_SECRET_KEY_LOCAL_OFFLINE_2026'),
     'hard-coded JWT secret must be removed'
   );
   assert.ok(
-    !src.includes("'single_operator'"),
-    'single-operator OWNER fallback must be removed'
+    src.includes('export async function requireRole('),
+    'requireRole guard must exist in unified authSession.ts'
   );
   assert.ok(
-    src.includes("reply.status(401).send({ message: 'Authentication required' })"),
-    'missing Authorization header must return 401'
+    src.includes('status: 401'),
+    'missing or invalid session must return 401'
   );
   assert.ok(
-    src.includes("reply.status(403).send({ message: 'Owner privileges required' })"),
-    'non-owner must receive 403'
+    src.includes('status: 403'),
+    'insufficient role privileges must return 403'
   );
 });
 
-check('Fastify CORS is allowlisted', () => {
-  const src = read('apps/server/src/index.ts');
-  assert.ok(!src.includes('origin: true'), 'wildcard CORS must be removed');
-  assert.ok(
-    src.includes('CORS origin is not allowed'),
-    'disallowed origins must be rejected'
+check('Legacy duplicate backend and JSON store are retired on main', () => {
+  assert.strictEqual(
+    fs.existsSync(path.join(root, 'apps/server')),
+    false,
+    'legacy duplicate apps/server directory must be retired on main'
   );
+  assert.strictEqual(
+    fs.existsSync(path.join(root, 'apps/web/src/lib/serverStore.ts')),
+    false,
+    'legacy apps/web/src/lib/serverStore.ts must be retired on main'
+  );
+  const mw = read('apps/web/src/middleware.ts');
+  assert.ok(!mw.includes('origin: true'), 'wildcard CORS must not exist');
 });
 
 check('Web middleware does not trust forwarding headers', () => {
@@ -110,13 +116,13 @@ check('LAN auto-pairing is disabled by default', () => {
 });
 
 check('Unmatched analyzer results are rejected, never guessed', () => {
-  const store = read('apps/web/src/lib/serverStore.ts');
+  const repo = read('apps/web/src/lib/repos/deviceRepo.ts');
   assert.ok(
-    !store.includes('targetSample = store.samples[0]'),
+    !repo.includes('targetSample = store.samples[0]'),
     'must never fall back to the newest sample'
   );
   assert.ok(
-    store.includes("status: 'UNMATCHED_SAMPLE'"),
+    repo.includes("status: 'UNMATCHED_SAMPLE'"),
     'unmatched results must return UNMATCHED_SAMPLE'
   );
 

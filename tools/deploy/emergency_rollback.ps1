@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # سكربت التراجع السريع في حالات الطوارئ السريرية (PowerShell - Windows)
 # Clinical Emergency Rollback
 # ==============================================================================
@@ -52,7 +52,7 @@ if (Test-Path $LatestBackupPointer) {
             Write-Log "⚠️ تفعيل خيار استعادة قاعدة البيانات الطبية بالكامل من النسخة الاحتياطية..."
             $BakDb = Get-ChildItem -Path $LatestBackupDir -Filter "*.db" | Select-Object -First 1
             if ($BakDb) {
-                $TargetDb = Join-Path $RootDir "apps\server\prisma\lab.db"
+                $TargetDb = Join-Path $RootDir "apps\web\prisma\lab.db"
                 Copy-Item -Path $BakDb.FullName -Destination $TargetDb -Force
                 Write-Log "تمت استعادة قاعدة بيانات الفحوصات الطبية بنجاح: $($BakDb.Name)"
             }
@@ -63,7 +63,7 @@ if (Test-Path $LatestBackupPointer) {
 # 3. إعادة توليد Prisma ومحاولة إعادة تشغيل الخدمات
 Push-Location $RootDir
 Write-Log "تحديث Prisma Client..."
-npx prisma generate --schema="apps\server\prisma\schema.prisma"
+npx prisma generate --schema="apps\web\prisma\schema.prisma"
 Pop-Location
 
 Write-Log "✅ اكتملت إجراءات التراجع الفوري بنجاح. يرجى إعادة تشغيل التطبيق والتحقق من الجاهزية."

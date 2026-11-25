@@ -7,16 +7,15 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npx prisma generate --schema=apps/server/prisma/schema.prisma && npm run build:web",
-    "dev": "concurrently -n \"server,web\" -c \"cyan.bold,magenta.bold\" \"npm run dev:server\" \"npm run start --workspace=apps/web\"",
-    "dev:server": "npm run dev --workspace=apps/server",
+    "build": "npx prisma generate --schema=apps/web/prisma/schema.prisma && npm run build:next --workspace=apps/web",
+    "dev": "npm run dev --workspace=apps/web",
     "dev:web": "npm run dev --workspace=apps/web",
     "dev:staging": "npm run staging --workspace=apps/web",
     "start:web": "npm run start --workspace=apps/web",
-    "build:server": "npm run build --workspace=apps/server",
     "build:web": "npm run build --workspace=apps/web",
-    "db:push": "npm run db:push --workspace=apps/server",
-    "db:seed": "npm run db:seed --workspace=apps/server",
+    "db:generate": "npx prisma generate --schema=apps/web/prisma/schema.prisma",
+    "db:push": "npx prisma db push --schema=apps/web/prisma/schema.prisma",
+    "db:seed": "npx tsx -e \"import { ensureSqliteCatalogSynced } from './apps/web/src/lib/sqliteSync'; ensureSqliteCatalogSynced().then((r) => { console.log(r); process.exit(0); });\"",
     "desktop": "electron apps/desktop",
     "desktop:dev": "node tools/dev-desktop.js",
     "preview:desktop": "node tools/dev-desktop.js",
@@ -37,7 +36,7 @@
     "check:scope": "node tools/check_scope.js",
     "lint:boundaries": "node tools/lint_boundaries.js",
     "verify": "npm run typecheck && npm run lint:boundaries && npm run test:domain && npm run test:unit && npm run test:security && npm run test:acceptance && npm run test:golden && npm run build",
-    "typecheck": "tsc --noEmit -p apps/server/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json"
+    "typecheck": "tsc --noEmit -p apps/web/tsconfig.json"
   },
   "dependencies": {
     "@prisma/client": "^5.12.1",

@@ -35,6 +35,10 @@ function setUrlQueryParam(rawUrl: string, updates: Record<string, string | null>
   }
 }
 
+let _cachedDesktopPrinters: ElectronPrinterInfo[] | null = null;
+let _cachedDesktopPrintersAt = 0;
+const DESKTOP_PRINTERS_CACHE_TTL_MS = 60_000;
+
 export default function PrintPreviewModal({
   previewUrl,
   onClose,
@@ -43,11 +47,12 @@ export default function PrintPreviewModal({
   zIndex = 9999,
 }: PrintPreviewModalProps) {
   const toast = useToast();
-  const [printers, setPrinters] = useState<ElectronPrinterInfo[]>([]);
+  const [printers, setPrinters] = useState<ElectronPrinterInfo[]>(() => _cachedDesktopPrinters || []);
   const [selectedPrinter, setSelectedPrinter] = useState<string>('');
   const [isPrinting, setIsPrinting] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
+  const isModalOpen = Boolean(previewUrl);
   const isReceiptPreview = Boolean(previewUrl?.includes('/receipt'));
   const isBarcodePreview = Boolean(previewUrl?.includes('/barcode'));
   const isBlankPreview = Boolean(previewUrl?.includes('/templates/blank/print'));
@@ -87,17 +92,28 @@ export default function PrintPreviewModal({
     });
   }, [previewUrl]);
 
+  // Query Windows Print Spooler ONLY when modal opens (cached across A4/A5 paper-size toggles)
+  // so toggling A4/A5 neither blocks on spooler IPC nor resets the user's selectedPrinter!
   useEffect(() => {
-    if (!previewUrl) return;
+    if (!isModalOpen) {
+      setSelectedPrinter('');
+      return;
+    }
+    if (_cachedDesktopPrinters && Date.now() - _cachedDesktopPrintersAt < DESKTOP_PRINTERS_CACHE_TTL_MS) {
+      setPrinters(_cachedDesktopPrinters);
+      return;
+    }
     let active = true;
-    setSelectedPrinter('');
     getDesktopPrinters().then((list) => {
-      if (active) setPrinters(list);
+      if (!active) return;
+      _cachedDesktopPrinters = list;
+      _cachedDesktopPrintersAt = Date.now();
+      setPrinters(list);
     });
     return () => {
       active = false;
     };
-  }, [previewUrl]);
+  }, [isModalOpen]);
 
   const handleTogglePaperSize = useCallback(
     (newSize: 'A4' | 'A5') => {

@@ -1,8 +1,10 @@
+import fs from 'fs';
 import { NextResponse } from 'next/server';
 import {
   isLabbakBuffer,
   MAX_BACKUP_PAYLOAD_BYTES,
   restoreBackupUnified,
+  streamReadableToTempFile,
 } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
 
@@ -10,6 +12,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
+  let cleanupDir: string | null = null;
   try {
     if (!isLocalLoopbackRequest(request)) {
       return forbiddenLoopbackResponse();
@@ -35,15 +38,22 @@ export async function POST(request: Request) {
       }
       if (uploaded.size > MAX_BACKUP_PAYLOAD_BYTES) {
         return NextResponse.json(
-          { success: false, message: 'ملف النسخة كبير جداً (الحد 250MB)' },
+          { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' },
           { status: 413 }
         );
       }
 
-      const buf = Buffer.from(await uploaded.arrayBuffer());
-      const result = isLabbakBuffer(buf)
-        ? await restoreBackupUnified({ kind: 'labbakBuffer', buffer: buf, password })
-        : await restoreBackupUnified({ kind: 'jsonText', jsonText: buf.toString('utf8'), password });
+      // Stream uploaded File chunks directly to os.tmpdir() instead of buffering entire >250MB payload in RAM
+      const streamed = await streamReadableToTempFile(uploaded.stream(), MAX_BACKUP_PAYLOAD_BYTES);
+      cleanupDir = streamed.cleanupDir;
+
+      const result = isLabbakBuffer(streamed.headerMagic)
+        ? await restoreBackupUnified({ kind: 'labbakFile', filePath: streamed.tempFilePath, password })
+        : await restoreBackupUnified({
+            kind: 'jsonText',
+            jsonText: fs.readFileSync(streamed.tempFilePath, 'utf8'),
+            password,
+          });
 
       if (!result.success) {
         return NextResponse.json(result, { status: 400 });
@@ -51,27 +61,27 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     }
 
-    const rawBuf = Buffer.from(await request.arrayBuffer());
-    if (!rawBuf || rawBuf.length === 0) {
+    if (!request.body) {
       return NextResponse.json({ success: false, message: 'ملف النسخة الاحتياطية فارغ' }, { status: 400 });
     }
 
-    if (rawBuf.length > MAX_BACKUP_PAYLOAD_BYTES) {
-      return NextResponse.json(
-        { success: false, message: 'ملف النسخة كبير جداً (الحد 250MB)' },
-        { status: 413 }
-      );
+    // Stream raw request body directly to os.tmpdir() (supports >250MB up to 2GB safely)
+    const streamed = await streamReadableToTempFile(request.body, MAX_BACKUP_PAYLOAD_BYTES);
+    cleanupDir = streamed.cleanupDir;
+
+    if (streamed.sizeBytes === 0) {
+      return NextResponse.json({ success: false, message: 'ملف النسخة الاحتياطية فارغ' }, { status: 400 });
     }
 
-    const result = isLabbakBuffer(rawBuf)
+    const result = isLabbakBuffer(streamed.headerMagic)
       ? await restoreBackupUnified({
-          kind: 'labbakBuffer',
-          buffer: rawBuf,
+          kind: 'labbakFile',
+          filePath: streamed.tempFilePath,
           password: headerPassword,
         })
       : await restoreBackupUnified({
           kind: 'jsonText',
-          jsonText: rawBuf.toString('utf8'),
+          jsonText: fs.readFileSync(streamed.tempFilePath, 'utf8'),
           password: headerPassword,
         });
 
@@ -81,9 +91,21 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result);
   } catch (err: any) {
+    if (err?.code === 'PAYLOAD_TOO_LARGE') {
+      return NextResponse.json(
+        { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' },
+        { status: 413 }
+      );
+    }
     return NextResponse.json(
       { success: false, message: 'خطأ أثناء استرجاع النسخة: ' + (err?.message || '') },
       { status: 500 }
     );
+  } finally {
+    if (cleanupDir) {
+      try {
+        fs.rmSync(cleanupDir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 }

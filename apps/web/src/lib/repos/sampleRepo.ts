@@ -26,12 +26,12 @@ import {
   resolveReferenceRange,
 } from '../orderHelpers';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
-import { recordAuditLogSql } from './auditRepo';
+import { recordAuditLogInTx, recordAuditLogSql } from './auditRepo';
 import {
   clampLimit,
   clampPage,
   ensureDbReady,
-  isSqlitePrimaryEnabled,
+  isPatientFtsAvailable,
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
@@ -39,7 +39,9 @@ import { deductReagentsInTx } from './inventoryStaffRepo';
 import {
   buildFtsMatchStringFromTokens,
   buildLocalDayRange,
+  escapeFts5TrigramQuery,
   escapeSqlLike,
+  nextLexPrefix,
 } from './normalization';
 
 export interface ListSamplesFilter {
@@ -177,11 +179,24 @@ function formatSampleRow(s: any, visitCountMap?: Map<string, number>): any {
 }
 
 /**
- * Generates the next sequential voucher number atomically using SystemKV and historical maxima.
+ * Generates the next sequential voucher number atomically using SystemKV.
+ * Trusts `counter:lastVoucherNumber` in SystemKV when present (O(1) PK lookup),
+ * only scanning MAX(voucherNumber) across the 3 tables once to seed a missing counter.
  */
 export async function allocateNextVoucherInTx(tx: Prisma.TransactionClient): Promise<number> {
-  const [maxRows, kvRows] = await Promise.all([
-    tx.$queryRawUnsafe<Array<{ maxV: number | bigint | null }>>(`
+  const kvRows = await tx.$queryRawUnsafe<Array<{ valueJson: string }>>(
+    'SELECT "valueJson" FROM "SystemKV" WHERE "key" = ? LIMIT 1;',
+    SYSTEM_KV_KEYS.COUNTER_LAST_VOUCHER_NUMBER
+  );
+
+  const hasKv = Array.isArray(kvRows) && kvRows.length > 0 && kvRows[0]?.valueJson != null;
+  const kvVal = hasKv ? Number(parseJsonSafe<number>(kvRows[0].valueJson, 0)) : NaN;
+
+  let baseVoucher: number;
+  if (hasKv && Number.isFinite(kvVal) && kvVal >= 1000) {
+    baseVoucher = Math.trunc(kvVal);
+  } else {
+    const maxRows = await tx.$queryRawUnsafe<Array<{ maxV: number | bigint | null }>>(`
       SELECT MAX(v) AS maxV FROM (
         SELECT COALESCE(MAX("voucherNumber"), 0) AS v FROM "FinancialTransaction"
         UNION ALL
@@ -189,19 +204,12 @@ export async function allocateNextVoucherInTx(tx: Prisma.TransactionClient): Pro
         UNION ALL
         SELECT COALESCE(MAX("voucherNumber"), 0) AS v FROM "Expense"
       );
-    `),
-    tx.$queryRawUnsafe<Array<{ valueJson: string }>>(
-      'SELECT "valueJson" FROM "SystemKV" WHERE "key" = ? LIMIT 1;',
-      SYSTEM_KV_KEYS.COUNTER_LAST_VOUCHER_NUMBER
-    ),
-  ]);
+    `);
+    const dbMax = Number(maxRows?.[0]?.maxV || 0);
+    baseVoucher = Math.max(1000, dbMax, Number.isFinite(kvVal) ? Math.trunc(kvVal) : 0);
+  }
 
-  const dbMax = Number(maxRows?.[0]?.maxV || 0);
-  const kvVal =
-    Array.isArray(kvRows) && kvRows[0]?.valueJson
-      ? parseJsonSafe<number>(kvRows[0].valueJson, 0)
-      : 0;
-  const nextVoucher = Math.max(1000, dbMax, Number(kvVal || 0)) + 1;
+  const nextVoucher = baseVoucher + 1;
 
   await tx.$executeRawUnsafe(
     `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
@@ -256,11 +264,6 @@ export async function computeNextSampleNumberSql(): Promise<number> {
     }
   }
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.computeNextSampleNumber();
-  }
-
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
@@ -281,11 +284,6 @@ export async function enrichSamplesWithDeltaCheckSql<T extends { id: string; pat
   samples: T[]
 ): Promise<T[]> {
   if (!samples || samples.length === 0) return samples;
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.enrichSamplesWithDeltaCheck(samples as any) as unknown as T[];
-  }
 
   const patientIds = Array.from(new Set(samples.map((s) => String(s.patientId)).filter(Boolean)));
   const testIds = Array.from(
@@ -320,7 +318,7 @@ export async function enrichSamplesWithDeltaCheckSql<T extends { id: string; pat
            st."resultValue" AS resultValue
          FROM "Sample" s
          JOIN "SampleTest" st ON st."sampleId" = s."id"
-         WHERE COALESCE(s."isDeleted", 0) = 0
+         WHERE s."isDeleted" = 0
            AND s."patientId" IN (${pPlaceholders})
            AND st."testId" IN (${tPlaceholders})
            AND st."resultValue" IS NOT NULL
@@ -377,13 +375,13 @@ export async function enrichSamplesWithDeltaCheckSql<T extends { id: string; pat
 
 /**
  * Looks up a single active sample by ID or sampleNumber with SQLite primary lookup
- * and safe synthetic in-memory fallback (used by print/image/WhatsApp pipelines and APIs).
+ * and safe synthetic in-memory test-double lookup when explicitly injected on `__labStore.samples`.
  */
 export async function lookupSampleByIdOrNumber(idOrNumber: string): Promise<any | null> {
   const raw = String(idOrNumber || '').trim();
   if (!raw) return null;
 
-  // Prefer synthetic/legacy in-memory sample doubles when explicitly injected onto __labStore.samples (always [] in 64-bit SQLite runtime).
+  // Prefer synthetic in-memory sample doubles when explicitly injected onto __labStore.samples (always [] in production).
   const g = globalThis as any;
   const memSamples: any[] = Array.isArray(g.__labStore?.samples) ? g.__labStore.samples : [];
   if (memSamples.length > 0) {
@@ -393,63 +391,51 @@ export async function lookupSampleByIdOrNumber(idOrNumber: string): Promise<any 
     if (memMatch) return memMatch;
   }
 
-  if (isSqlitePrimaryEnabled()) {
-    const client = await ensureDbReady();
-    const numeric = /^\d+$/.test(raw) ? Math.trunc(Number(raw)) : null;
+  const client = await ensureDbReady();
+  const numeric = /^\d+$/.test(raw) ? Math.trunc(Number(raw)) : null;
 
-    const row = await withSqliteRetry(
-      () =>
-        client.sample.findFirst({
-          where: {
-            isDeleted: false,
-            OR: [
-              { id: raw },
-              ...(numeric !== null ? [{ sampleNumber: numeric }] : []),
-            ],
-          },
-          include: {
-            patient: { include: { referringDoctor: true } },
-            doctor: true,
-            tests: {
-              include: {
-                test: {
-                  include: {
-                    referenceRanges: { orderBy: { sortOrder: 'asc' } },
-                    specialty: true,
-                    group: true,
-                  },
+  const row = await withSqliteRetry(
+    () =>
+      client.sample.findFirst({
+        where: {
+          isDeleted: false,
+          OR: [
+            { id: raw },
+            ...(numeric !== null ? [{ sampleNumber: numeric }] : []),
+          ],
+        },
+        include: {
+          patient: { include: { referringDoctor: true } },
+          doctor: true,
+          tests: {
+            include: {
+              test: {
+                include: {
+                  referenceRanges: { orderBy: { sortOrder: 'asc' } },
+                  specialty: true,
+                  group: true,
                 },
               },
             },
           },
-        }),
-      'sample-lookup-id-or-num'
-    );
+        },
+      }),
+    'sample-lookup-id-or-num'
+  );
 
-    if (row) {
-      const visitRows = await withSqliteRetry(
-        () =>
-          client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
-            'SELECT COUNT(*) AS cnt FROM "Sample" WHERE COALESCE("isDeleted", 0) = 0 AND "patientId" = ?;',
-            row.patientId
-          ),
-        'sample-lookup-visit-count'
-      );
-      const visitMap = new Map<string, number>([[row.patientId, Number(visitRows?.[0]?.cnt || 0)]]);
-      const formatted = formatSampleRow(row, visitMap);
-      await enrichSamplesWithDeltaCheckSql([formatted]);
-      return formatted;
-    }
-  }
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    return (
-      (store.samples || []).find(
-        (s: any) => String(s.id) === raw || String(s.sampleNumber) === raw
-      ) || null
+  if (row) {
+    const visitRows = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
+          'SELECT COUNT(*) AS cnt FROM "Sample" WHERE "isDeleted" = 0 AND "patientId" = ?;',
+          row.patientId
+        ),
+      'sample-lookup-visit-count'
     );
+    const visitMap = new Map<string, number>([[row.patientId, Number(visitRows?.[0]?.cnt || 0)]]);
+    const formatted = formatSampleRow(row, visitMap);
+    await enrichSamplesWithDeltaCheckSql([formatted]);
+    return formatted;
   }
 
   return null;
@@ -472,7 +458,8 @@ export function invalidateSampleQueueStatsCache(): void {
 }
 
 /**
- * Paginated sample query executed directly inside SQLite with bounded limit (1..200)
+ * Paginated sample query executed directly inside SQLite with bounded limit (1..200),
+ * clean FTS5 / indexed prefix search (never combining FTS5 with OR LIKE),
  * and zero-N+1 hydration of patient visit counts and delta-check values.
  */
 export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
@@ -487,96 +474,42 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const todayStr = toLocalDayString(new Date());
-    const q = (filter.search || '').trim().toLowerCase();
-
-    let all = [...(store.samples || [])];
-    const todayCount = all.filter((s) => toLocalDayString(s.createdAt) === todayStr).length;
-    const pendingCount = all.filter(
-      (s) => !['COMPLETED', 'READY', 'DELIVERED', 'REJECTED'].includes(String(s.status || ''))
-    ).length;
-    const debtTotal = all.reduce((sum, s) => sum + Math.max(0, Number(s.remainingAmount || 0)), 0);
-
-    if (filter.status && filter.status !== 'ALL') {
-      all = all.filter((s) => s.status === filter.status);
-    }
-    if (filter.urgent) all = all.filter((s) => Boolean(s.isUrgent));
-    if (filter.activePendingOnly) {
-      all = all.filter(
-        (s) => !['COMPLETED', 'READY', 'DELIVERED'].includes(String(s.status || ''))
-      );
-    }
-    if (filter.debtOnly || filter.hasDebt) {
-      all = all.filter((s) => Number(s.remainingAmount || 0) > 0);
-    }
-    if (filter.doctorId) all = all.filter((s) => s.doctorId === filter.doctorId);
-    if (filter.patientId) all = all.filter((s) => s.patientId === filter.patientId);
-
-    const dayRange = buildLocalDayRange(filter.dateFilter, filter.customDate);
-    if (dayRange) {
-      all = all.filter((s) => {
-        const ms = Date.parse(s.createdAt);
-        return ms >= dayRange.startMs && ms <= dayRange.endMs;
-      });
-    }
-
-    if (q) {
-      all = all.filter(
-        (s) =>
-          String(s.sampleNumber).includes(q.replace(/^#/, '')) ||
-          (s.patient?.name || '').toLowerCase().includes(q) ||
-          (s.patient?.phone || '').includes(q) ||
-          (s.referringDoctorName || '').toLowerCase().includes(q)
-      );
-    }
-
-    all.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    const total = all.length;
-    const sliced = all.slice(offset, offset + limit);
-    return {
-      samples: filter.includeDeltaCheck === false ? sliced : mod.enrichSamplesWithDeltaCheck(sliced),
-      total,
-      page,
-      limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-      stats: { todayCount, pendingCount, debtTotal },
-    };
-  }
-
   const client = await ensureDbReady();
-  const clauses: string[] = ['s."isDeleted" = 0'];
-  const params: any[] = [];
+  const baseClauses: string[] = ['s."isDeleted" = 0'];
+  const baseParams: any[] = [];
 
   if (filter.status && filter.status !== 'ALL') {
-    clauses.push('s."status" = ?');
-    params.push(String(filter.status));
+    baseClauses.push('s."status" = ?');
+    baseParams.push(String(filter.status));
   }
   if (filter.urgent) {
-    clauses.push('COALESCE(s."isUrgent", 0) = 1');
+    baseClauses.push('s."isUrgent" = 1');
   }
   if (filter.activePendingOnly) {
-    clauses.push(`COALESCE(s."status", 'RECEIVED') NOT IN ('COMPLETED', 'READY', 'DELIVERED')`);
+    baseClauses.push(`s."status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')`);
   }
   if (filter.debtOnly || filter.hasDebt) {
-    clauses.push('COALESCE(s."remainingAmount", 0) > 0');
+    baseClauses.push(`s."remainingAmount" > 0 AND s."status" != 'REJECTED'`);
   }
   if (filter.doctorId) {
-    clauses.push('s."doctorId" = ?');
-    params.push(String(filter.doctorId));
+    baseClauses.push('s."doctorId" = ?');
+    baseParams.push(String(filter.doctorId));
   }
   if (filter.patientId) {
-    clauses.push('s."patientId" = ?');
-    params.push(String(filter.patientId));
+    baseClauses.push('s."patientId" = ?');
+    baseParams.push(String(filter.patientId));
   }
 
   const dayRange = buildLocalDayRange(filter.dateFilter, filter.customDate);
   if (dayRange) {
-    clauses.push('s."createdAt" >= ? AND s."createdAt" <= ?');
-    params.push(dayRange.startMs, dayRange.endMs);
+    baseClauses.push('s."createdAt" >= ? AND s."createdAt" <= ?');
+    baseParams.push(dayRange.startMs, dayRange.endMs);
   }
+
+  const clauses = [...baseClauses];
+  const params = [...baseParams];
+  let joinPatientSql = '';
+  let canFallbackToDoctorSearch = false;
 
   const rawSearch = String(filter.search || '').trim();
   if (rawSearch) {
@@ -585,61 +518,115 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     const digitsSearch = normalizePhone(rawSearch) || '';
     const tokens = normSearch.split(/\s+/).filter(Boolean);
     const ftsQuery = normSearch.length >= 3 ? buildFtsMatchStringFromTokens(tokens) : null;
-    const likeRaw = `%${escapeSqlLike(rawSearch)}%`;
+    const isPureNumeric = /^\d+$/.test(cleanNum);
+    const isPurePhoneDigits =
+      digitsSearch.length >= 2 && digitsSearch.length >= rawSearch.replace(/[\s\-+()]/g, '').length;
 
-    let useFts = false;
-    if (
-      ftsQuery &&
-      digitsSearch.length === 0 &&
-      !/^\d+$/.test(cleanNum) &&
-      !rawSearch.toLowerCase().startsWith('pat-') &&
-      !rawSearch.toLowerCase().startsWith('smp-')
-    ) {
-      try {
-        await client.$queryRawUnsafe('SELECT 1 FROM "patient_fts" LIMIT 1;');
-        useFts = true;
-      } catch {
-        useFts = false;
+    if (rawSearch.toLowerCase().startsWith('smp-')) {
+      clauses.push('s."id" >= ? AND s."id" < ?');
+      params.push(rawSearch, nextLexPrefix(rawSearch));
+    } else if (rawSearch.toLowerCase().startsWith('pat-')) {
+      clauses.push('s."patientId" >= ? AND s."patientId" < ?');
+      params.push(rawSearch, nextLexPrefix(rawSearch));
+    } else if (isPureNumeric || isPurePhoneDigits) {
+      // Pure sample number and/or phone digits: resolve matching patientIds via indexed phone prefix (zero OR LIKE)
+      const matchedPatientIds: string[] = [];
+      if (digitsSearch.length >= 2) {
+        const phoneRows = await withSqliteRetry(
+          () =>
+            !digitsSearch.startsWith('0')
+              ? client.$queryRawUnsafe<Array<{ id: string }>>(
+                  `SELECT "id" FROM "Patient"
+                   WHERE "isDeleted" = 0
+                     AND (
+                       ("normalizedPhone" >= ? AND "normalizedPhone" < ?)
+                       OR ("normalizedPhone" >= ? AND "normalizedPhone" < ?)
+                     )
+                   LIMIT 50;`,
+                  digitsSearch,
+                  nextLexPrefix(digitsSearch),
+                  `0${digitsSearch}`,
+                  nextLexPrefix(`0${digitsSearch}`)
+                )
+              : client.$queryRawUnsafe<Array<{ id: string }>>(
+                  `SELECT "id" FROM "Patient"
+                   WHERE "isDeleted" = 0
+                     AND "normalizedPhone" >= ? AND "normalizedPhone" < ?
+                   LIMIT 50;`,
+                  digitsSearch,
+                  nextLexPrefix(digitsSearch)
+                ),
+          'sample-list-phone-prefix'
+        );
+        for (const r of phoneRows || []) matchedPatientIds.push(String(r.id));
+
+        if (matchedPatientIds.length === 0 && digitsSearch.length >= 3 && (await isPatientFtsAvailable(client))) {
+          try {
+            const ftsPhoneRows = await withSqliteRetry(
+              () =>
+                client.$queryRawUnsafe<Array<{ id: string }>>(
+                  `SELECT p."id" FROM "patient_fts" f
+                   JOIN "Patient" p ON p.rowid = f.rowid
+                   WHERE "patient_fts" MATCH ? AND p."isDeleted" = 0
+                   LIMIT 50;`,
+                  escapeFts5TrigramQuery(digitsSearch)
+                ),
+              'sample-list-phone-fts'
+            );
+            for (const r of ftsPhoneRows || []) matchedPatientIds.push(String(r.id));
+          } catch {}
+        }
       }
-    }
 
-    const searchParts: string[] = [];
-    if (useFts && ftsQuery) {
-      searchParts.push('p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)');
+      if (isPureNumeric && matchedPatientIds.length > 0) {
+        const pPlace = matchedPatientIds.map(() => '?').join(',');
+        clauses.push(`(s."sampleNumber" = ? OR s."patientId" IN (${pPlace}))`);
+        params.push(Math.trunc(Number(cleanNum)), ...matchedPatientIds);
+      } else if (isPureNumeric) {
+        clauses.push('s."sampleNumber" = ?');
+        params.push(Math.trunc(Number(cleanNum)));
+      } else if (matchedPatientIds.length > 0) {
+        const pPlace = matchedPatientIds.map(() => '?').join(',');
+        clauses.push(`s."patientId" IN (${pPlace})`);
+        params.push(...matchedPatientIds);
+      } else {
+        // No phone matched — impossible condition so we avoid a full table scan
+        clauses.push('1 = 0');
+      }
+    } else if (ftsQuery && (await isPatientFtsAvailable(client))) {
+      // Pure FTS5 plan on Patient (NEVER combined with OR LIKE on Sample columns!)
+      joinPatientSql = 'JOIN "Patient" p ON p."id" = s."patientId"';
+      clauses.push('p."isDeleted" = 0');
+      clauses.push('p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)');
       params.push(ftsQuery);
-      searchParts.push(
-        's."id" LIKE ? ESCAPE \'\\\'',
-        'COALESCE(s."referringDoctorName", \'\') LIKE ? ESCAPE \'\\\'',
-        'COALESCE(s."companyName", \'\') LIKE ? ESCAPE \'\\\''
-      );
-      params.push(`${escapeSqlLike(rawSearch)}%`, likeRaw, likeRaw);
+      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
+      for (const st of shortTokens) {
+        clauses.push('p."normalizedName" LIKE ? ESCAPE \'\\\'');
+        params.push(`%${escapeSqlLike(st)}%`);
+      }
+      canFallbackToDoctorSearch = true;
+    } else if (normSearch.length >= 1 && normSearch.length < 3) {
+      // 1-2 char Arabic/text query: indexed normalizedName prefix range on Patient
+      joinPatientSql = 'JOIN "Patient" p ON p."id" = s."patientId"';
+      clauses.push('p."isDeleted" = 0');
+      clauses.push('p."normalizedName" >= ? AND p."normalizedName" < ?');
+      params.push(normSearch, nextLexPrefix(normSearch));
+      canFallbackToDoctorSearch = true;
     } else {
+      // Fallback only when patient_fts is unavailable on an isolated schema
+      joinPatientSql = 'JOIN "Patient" p ON p."id" = s."patientId"';
       const likeNorm = `%${escapeSqlLike(normSearch || rawSearch)}%`;
-      searchParts.push(
-        'p."normalizedName" LIKE ? ESCAPE \'\\\'',
-        'p."name" LIKE ? ESCAPE \'\\\'',
-        's."id" LIKE ? ESCAPE \'\\\'',
-        'COALESCE(s."referringDoctorName", \'\') LIKE ? ESCAPE \'\\\'',
-        'COALESCE(s."companyName", \'\') LIKE ? ESCAPE \'\\\''
+      const likeRaw = `%${escapeSqlLike(rawSearch)}%`;
+      clauses.push(
+        '(p."normalizedName" LIKE ? ESCAPE \'\\\' OR p."name" LIKE ? ESCAPE \'\\\')'
       );
-      params.push(likeNorm, likeRaw, `${escapeSqlLike(rawSearch)}%`, likeRaw, likeRaw);
+      params.push(likeNorm, likeRaw);
+      canFallbackToDoctorSearch = true;
     }
-
-    if (/^\d+$/.test(cleanNum)) {
-      searchParts.push('s."sampleNumber" = ?');
-      params.push(Math.trunc(Number(cleanNum)));
-    }
-    if (digitsSearch.length >= 2) {
-      searchParts.push('p."normalizedPhone" LIKE ? ESCAPE \'\\\'');
-      params.push(`%${escapeSqlLike(digitsSearch)}%`);
-    }
-
-    clauses.push(`(${searchParts.join(' OR ')})`);
   }
 
-  const whereSql = clauses.join(' AND ');
+  let whereSql = clauses.join(' AND ');
   const todayBounds = buildLocalDayRange('today')!;
-  const joinPatientSql = rawSearch ? 'JOIN "Patient" p ON p."id" = s."patientId"' : '';
   const isUnfiltered = clauses.length === 1;
   const currentDbUrl = process.env.DATABASE_URL || '';
   const todayKey = toLocalDayString(new Date());
@@ -650,7 +637,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     _queueStatsCache.dayKey === todayKey &&
     nowMs < _queueStatsCache.expiresAt;
 
-  const [countRows, idRows, queueStatsRows] = await withSqliteRetry(
+  let [countRows, idRows, queueStatsRows] = await withSqliteRetry(
     () =>
       Promise.all([
         isUnfiltered
@@ -686,7 +673,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
               `SELECT
                  (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
                  (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
-                 (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0) AS debtTotal,
+                 (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
                  (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
               todayBounds.startMs,
               todayBounds.endMs
@@ -694,6 +681,47 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
       ]),
     'sample-list-paged'
   );
+
+  // If pure patient FTS5/prefix search found 0 results, check tiny ReferringDoctor table (uses Sample_active_doctor_idx)
+  if (canFallbackToDoctorSearch && Number(countRows?.[0]?.total || 0) === 0 && rawSearch.length >= 2) {
+    const likeRaw = `%${escapeSqlLike(rawSearch)}%`;
+    const matchedDocs = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<Array<{ id: string }>>(
+          `SELECT "id" FROM "ReferringDoctor" WHERE "name" LIKE ? ESCAPE '\\' LIMIT 20;`,
+          likeRaw
+        ),
+      'sample-list-doctor-fallback'
+    );
+    if (matchedDocs && matchedDocs.length > 0) {
+      const docIds = matchedDocs.map((d) => String(d.id));
+      const dPlace = docIds.map(() => '?').join(',');
+      const docClauses = [...baseClauses, `s."doctorId" IN (${dPlace})`];
+      const docParams = [...baseParams, ...docIds];
+      whereSql = docClauses.join(' AND ');
+      const [docCountRows, docIdRows] = await withSqliteRetry(
+        () =>
+          Promise.all([
+            client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+              `SELECT COUNT(*) AS total FROM "Sample" s WHERE ${whereSql};`,
+              ...docParams
+            ),
+            client.$queryRawUnsafe<Array<{ id: string }>>(
+              `SELECT s."id" FROM "Sample" s
+               WHERE ${whereSql}
+               ORDER BY s."createdAt" DESC, s."id" DESC
+               LIMIT ? OFFSET ?;`,
+              ...docParams,
+              limit,
+              offset
+            ),
+          ]),
+        'sample-list-doctor-query'
+      );
+      countRows = docCountRows;
+      idRows = docIdRows;
+    }
+  }
 
   if (!hasFreshStats && queueStatsRows && queueStatsRows[0]) {
     const q = queueStatsRows[0];
@@ -786,11 +814,6 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
 }
 
 export async function createSampleSql(input: Record<string, any>): Promise<any> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.addSample(input);
-  }
-
   const rawTestIds: string[] = Array.isArray(input.testIds)
     ? Array.from(new Set(input.testIds.map(String).filter(Boolean)))
     : Array.isArray(input.tests)
@@ -1049,6 +1072,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
         });
 
         const deductionItems: Array<{ sampleTestId: string; code: string | null }> = [];
+        const createdSampleTests: any[] = [];
         for (const tid of orderedTestIds) {
           const cat = testMap.get(tid);
           if (!cat) continue;
@@ -1060,7 +1084,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
             now
           );
           const stId = `st-${crypto.randomUUID()}`;
-          await tx.sampleTest.create({
+          const createdSt = await tx.sampleTest.create({
             data: {
               id: stId,
               sampleId: createdSample.id,
@@ -1075,6 +1099,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
               unit: cat.unit ?? null,
             },
           });
+          createdSampleTests.push({ ...createdSt, test: cat });
           deductionItems.push({ sampleTestId: stId, code: cat.code ?? null });
         }
 
@@ -1136,18 +1161,21 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
           sampleCount: 1,
         });
 
-        const hydratedSample = await tx.sample.findUniqueOrThrow({
-          where: { id: createdSample.id },
-          include: {
-            patient: true,
-            doctor: true,
-            tests: {
-              include: {
-                test: { include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } } },
-              },
-            },
-          },
+        // Fold audit log write into the SAME SQLite transaction (1 fsync instead of 2 under synchronous=FULL)
+        await recordAuditLogInTx(tx, {
+          action: 'CREATE',
+          entity: 'SAMPLE',
+          entityId: createdSample.id,
+          details: `تسجيل عينة جديدة #${createdSample.sampleNumber} للمريض ${patientRow?.name || ''}`,
         });
+
+        // Assemble hydrated sample directly from already-loaded/created records (avoids redundant 5-table findUniqueOrThrow)
+        const hydratedSample = {
+          ...createdSample,
+          patient: patientRow,
+          doctor: doctorRow,
+          tests: createdSampleTests,
+        };
 
         return { hydratedSample, reagentAlerts };
       }, SQLITE_TX_OPTIONS),
@@ -1155,12 +1183,6 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
   );
 
   invalidateSampleQueueStatsCache();
-  await recordAuditLogSql({
-    action: 'CREATE',
-    entity: 'SAMPLE',
-    entityId: result.hydratedSample.id,
-    details: `تسجيل عينة جديدة #${result.hydratedSample.sampleNumber} للمريض ${result.hydratedSample.patient?.name || ''}`,
-  });
 
   const formatted = formatSampleRow(result.hydratedSample);
   formatted.reagentAlerts = result.reagentAlerts;
@@ -1169,11 +1191,6 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
 }
 
 export async function updateSampleSql(id: string, patch: Record<string, any>): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.updateSample(id, patch);
-  }
-
   const client = await ensureDbReady();
   const touchedDays = new Set<string>();
   let paymentDeltaLog = 0;
@@ -1322,11 +1339,6 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
 }
 
 export async function deleteSampleSql(id: string): Promise<boolean> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    return mod.deleteSample(id);
-  }
-
   const client = await ensureDbReady();
   let deletedDay = '';
   let sampleNumber = 0;
@@ -1375,35 +1387,6 @@ export async function addSampleTestsSql(
   if (incomingIds.length === 0) return lookupSampleByIdOrNumber(sampleId);
   const priceOverrides =
     params.priceOverrides && typeof params.priceOverrides === 'object' ? params.priceOverrides : {};
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    if (!smp) return null;
-    const existingSet = new Set((smp.tests || []).map((t: any) => t.testId));
-    for (const tid of incomingIds) {
-      if (existingSet.has(tid)) continue;
-      const cat = store.tests.find((t: any) => t.id === tid);
-      if (!cat) continue;
-      const effPrice =
-        priceOverrides[cat.id] !== undefined && Number.isFinite(Number(priceOverrides[cat.id]))
-          ? Math.max(0, Number(priceOverrides[cat.id]))
-          : Number(cat.price || 0);
-      smp.tests.push({
-        id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sampleId: smp.id,
-        testId: cat.id,
-        test: cat,
-        status: 'PENDING',
-        priceAtTime: effPrice,
-      });
-      smp.priceTotal = Number(smp.priceTotal || 0) + effPrice;
-    }
-    smp.remainingAmount = Math.max(0, smp.priceTotal - (smp.discount || 0) - (smp.paidAmount || 0));
-    mod.saveStoreToFile();
-    return smp;
-  }
 
   const client = await ensureDbReady();
   let sampleDay = '';
@@ -1520,20 +1503,6 @@ export async function addSampleTestsSql(
 }
 
 export async function removeSampleTestSql(sampleId: string, sampleTestId: string): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    if (!smp) return null;
-    const target = smp.tests.find((t: any) => t.id === sampleTestId || t.testId === sampleTestId);
-    if (!target) return null;
-    smp.tests = smp.tests.filter((t: any) => t.id !== target.id);
-    smp.priceTotal = Math.max(0, Number(smp.priceTotal || 0) - Number(target.priceAtTime ?? target.test?.price ?? 0));
-    smp.remainingAmount = Math.max(0, smp.priceTotal - (smp.discount || 0) - (smp.paidAmount || 0));
-    mod.saveStoreToFile();
-    return smp;
-  }
-
   const client = await ensureDbReady();
   let sampleDay = '';
 
@@ -1609,17 +1578,6 @@ export async function updateSampleTestIncludePreviousSql(
   sampleTestId: string,
   includePrevious: boolean
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    const st = smp?.tests.find((t: any) => t.id === sampleTestId);
-    if (!st) return null;
-    st.includePrevious = Boolean(includePrevious);
-    mod.saveStoreToFile();
-    return st;
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -1890,16 +1848,6 @@ export async function saveSampleResultsSql(
     notes?: string;
   }
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    if (!smp) return null;
-    applyResultsToInMemorySample(smp, input.tests ?? input.results ?? [], input.markReady, input.notes);
-    mod.saveStoreToFile();
-    return smp;
-  }
-
   const rawEntries = input.tests ?? input.results ?? [];
   const entries: SaveSampleResultEntry[] = Array.isArray(rawEntries)
     ? rawEntries
@@ -2063,20 +2011,6 @@ export async function rejectSampleSql(
   sampleId: string,
   params: { reason: string; notes?: string; rejectedBy?: string }
 ): Promise<any | null> {
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    if (!smp) return null;
-    smp.status = 'REJECTED';
-    smp.rejectionReason = params.reason;
-    smp.rejectionNotes = params.notes ?? null;
-    smp.rejectedAt = new Date().toISOString();
-    smp.rejectedBy = params.rejectedBy || 'المختبر';
-    mod.saveStoreToFile();
-    return smp;
-  }
-
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
     async () => {
@@ -2141,17 +2075,6 @@ export async function addCriticalCallLogSql(
     actionTaken: entry.actionTaken,
     notes: entry.notes,
   };
-
-  if (!isSqlitePrimaryEnabled()) {
-    const mod = await import('../serverStore');
-    const store = mod.getStore();
-    const smp = store.samples.find((s: any) => s.id === sampleId);
-    if (!smp) return null;
-    if (!Array.isArray(smp.criticalCallLogs)) smp.criticalCallLogs = [];
-    smp.criticalCallLogs.unshift(newLog);
-    mod.saveStoreToFile();
-    return { sample: smp, log: newLog };
-  }
 
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(

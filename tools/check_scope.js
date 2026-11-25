@@ -16,20 +16,18 @@ const MODULE_RULES = {
   ],
   reports: [
     /^packages\/reports\//,
-    /^apps\/server\/src\/utils\/pdf\.ts/,
     /^apps\/web\/src\/lib\/puppeteerPdfGenerator\.ts/,
-    /^apps\/server\/src\/routes\/reports\.ts/
+    /^apps\/web\/src\/app\/api\/samples\/\[id\]\/print\//
   ],
   data: [
     /^packages\/data\//,
     /^apps\/web\/src\/app\/catalog\//,
     /^apps\/web\/src\/lib\/catalog/,
-    /^apps\/server\/prisma\/seed\.ts/,
+    /^apps\/web\/prisma\/schema\.prisma/,
     /^tools\/.*(?:catalog|dedupe|duplicate).*/
   ],
   core: [
     /^packages\/core\//,
-    /^apps\/server\//,
     /^apps\/desktop\//,
     /^package\.json/,
     /^package-lock\.json/,
@@ -37,8 +35,7 @@ const MODULE_RULES = {
   ],
   messaging: [
     /^packages\/messaging\//,
-    /^apps\/server\/src\/services\/whatsappService\.ts/,
-    /^apps\/server\/src\/routes\/whatsapp\.ts/,
+    /^apps\/web\/src\/lib\/whatsapp/,
     /^apps\/web\/src\/app\/api\/whatsapp\//
   ],
   domain: [
@@ -62,7 +59,7 @@ const MODULE_RULES = {
     /^apps\/web\/src\/app\/api\/doctors\//,
     /^apps\/web\/src\/components\/common\/ReferringDoctorSelect\.tsx/,
     /^apps\/web\/src\/app\/settings\/page\.tsx/,
-    /^apps\/web\/src\/lib\/serverStore\.ts/,
+    /^apps\/web\/src\/lib\/repos\//,
     /^apps\/web\/src\/lib\/sqliteSync\.ts/
   ],
   patients: [
@@ -76,7 +73,7 @@ const MODULE_RULES = {
     /^apps\/web\/src\/components\/workspace\/TechnicianCommandCenter\.tsx/,
     /^apps\/web\/src\/lib\/orderHelpers\.ts/,
     /^apps\/web\/src\/lib\/formatters\.ts/,
-    /^apps\/web\/src\/lib\/serverStore\.ts/,
+    /^apps\/web\/src\/lib\/repos\//,
     /^apps\/web\/src\/lib\/sqliteSync\.ts/,
     /^apps\/web\/src\/types\/index\.ts/,
     /^packages\/domain\//,

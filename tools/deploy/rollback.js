@@ -54,7 +54,7 @@ if (fs.existsSync(latestPointer)) {
       const dbBak = files.find(f => f.endsWith('.db'));
       if (dbBak) {
         const sourceDb = path.join(latestBackupDir, dbBak);
-        const targetDb = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
+        const targetDb = path.join(rootDir, 'apps', 'web', 'prisma', 'lab.db');
         fs.copyFileSync(sourceDb, targetDb);
         log(`تمت استعادة قاعدة بيانات الفحوصات الطبية بنجاح من: ${dbBak}`);
       }
@@ -65,7 +65,7 @@ if (fs.existsSync(latestPointer)) {
 // 3. إعادة توليد عميل Prisma
 log('إعادة توليد Prisma Client...');
 try {
-  execSync('npx prisma generate --schema=apps/server/prisma/schema.prisma', { cwd: rootDir, stdio: 'inherit' });
+  execSync('npx prisma generate --schema=apps/web/prisma/schema.prisma', { cwd: rootDir, stdio: 'inherit' });
 } catch (e) {
   log('تحذير أثناء توليد Prisma Client: ' + e.message);
 }

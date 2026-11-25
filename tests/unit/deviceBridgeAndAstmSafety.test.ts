@@ -48,7 +48,7 @@ const prevBridgeSecret = process.env.LABRYO_DEVICE_SECRET;
 
 function provisionIsolatedDb(): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [process.cwd()] });
-  const schemaPath = path.resolve(process.cwd(), 'apps', 'server', 'prisma', 'schema.prisma');
+  const schemaPath = path.resolve(process.cwd(), 'apps', 'web', 'prisma', 'schema.prisma');
   const dbUrl = `file:${tmpDbPath.replace(/\\/g, '/')}`;
   const res = spawnSync(
     process.execPath,
@@ -625,55 +625,46 @@ describe('3. Ingest Auth Hardening & Verified-Result Overwrite Protection (SQLit
   });
 });
 
-describe('4. 32-bit Long-Term Store Stability (serverStore.ts)', () => {
-  it('caps incomingResults at 500, prunes auto_snapshot_*.json to newest 14, and writes atomically with fsync+rename', async () => {
-    const serverStoreMod = await import('../../apps/web/src/lib/serverStore');
+describe('4. SQLite-Only Unified Backend & Retention Stability on main', () => {
+  it('retires legacy serverStore.ts/storeJournal.ts and enforces SQLite-only repos + bounded retention on main', async () => {
+    const repoRoot = process.cwd();
+    assert.strictEqual(
+      fs.existsSync(path.resolve(repoRoot, 'apps/web/src/lib/serverStore.ts')),
+      false,
+      'Legacy apps/web/src/lib/serverStore.ts must be retired on main'
+    );
+    assert.strictEqual(
+      fs.existsSync(path.resolve(repoRoot, 'apps/web/src/lib/storeJournal.ts')),
+      false,
+      'Legacy apps/web/src/lib/storeJournal.ts must be retired on main'
+    );
 
-    // A. incomingResults cap at 500
-    const fakeStore: any = {
-      incomingResults: Array.from({ length: 850 }, (_, i) => ({ id: `inc-${i}`, testCode: 'WBC', value: String(i) })),
-      deviceRawLogs: Array.from({ length: 300 }, (_, i) => ({ id: `log-${i}` })),
-      auditLogs: Array.from({ length: 1200 }, (_, i) => ({ id: `aud-${i}` })),
-    };
-    serverStoreMod.pruneTransientCollections(fakeStore);
-    assert.strictEqual(fakeStore.incomingResults.length, 500, 'incomingResults must be capped at 500');
-    assert.strictEqual(fakeStore.deviceRawLogs.length, 200, 'deviceRawLogs must remain capped at 200');
-    assert.strictEqual(fakeStore.auditLogs.length, 1000, 'auditLogs must remain capped at 1000');
+    const { isSqlitePrimaryEnabled } = await import('../../apps/web/src/lib/repos/dbMode');
+    assert.strictEqual(isSqlitePrimaryEnabled(), true, 'SQLite primary mode must be active on main');
 
-    // B. auto_snapshot_*.json retention rotation keeping newest 14 without touching manual backups
-    const snapDir = path.join(tmpRoot, 'snapshots-test');
-    fs.mkdirSync(snapDir, { recursive: true });
-    const baseTime = Date.now() - 30 * 86400 * 1000;
-    for (let day = 1; day <= 20; day++) {
-      const dd = String(day).padStart(2, '0');
-      const p = path.join(snapDir, `auto_snapshot_2026-10-${dd}.json`);
-      fs.writeFileSync(p, JSON.stringify({ day }), 'utf8');
-      const t = new Date(baseTime + day * 86400 * 1000);
-      fs.utimesSync(p, t, t);
+    // Verify zero serverStore dynamic fallback imports remain in any repo or backupEngine
+    const unifiedFiles = [
+      'apps/web/src/lib/backupEngine.ts',
+      'apps/web/src/lib/puppeteerImageGenerator.ts',
+      'apps/web/src/lib/repos/patientRepo.ts',
+      'apps/web/src/lib/repos/sampleRepo.ts',
+      'apps/web/src/lib/repos/financialRepo.ts',
+      'apps/web/src/lib/repos/catalogRepo.ts',
+      'apps/web/src/lib/repos/deviceRepo.ts',
+      'apps/web/src/lib/repos/auditRepo.ts',
+      'apps/web/src/lib/repos/inventoryStaffRepo.ts',
+      'apps/web/src/lib/repos/settingsLicenseRepo.ts',
+    ];
+    for (const rel of unifiedFiles) {
+      const src = fs.readFileSync(path.resolve(repoRoot, rel), 'utf8');
+      assert.ok(!src.includes('serverStore'), `${rel} must not reference retired serverStore`);
     }
-    const manualPath = path.join(snapDir, 'manual_backup_important.json');
-    fs.writeFileSync(manualPath, JSON.stringify({ manual: true }), 'utf8');
 
-    const deletedCount = serverStoreMod.pruneAutoDailySnapshots(snapDir, 14);
-    assert.strictEqual(deletedCount, 6, 'Must delete 6 oldest auto snapshots out of 20');
-    const remainingAuto = fs.readdirSync(snapDir).filter((f) => f.startsWith('auto_snapshot_')).sort();
-    assert.strictEqual(remainingAuto.length, 14, 'Must retain exactly 14 newest auto_snapshot_*.json files');
-    assert.strictEqual(remainingAuto[0], 'auto_snapshot_2026-10-07.json', 'Oldest 6 (01..06) must be pruned');
-    assert.strictEqual(remainingAuto[13], 'auto_snapshot_2026-10-20.json', 'Newest snapshot must be retained');
-    assert.strictEqual(fs.existsSync(manualPath), true, 'Manual backup JSON files must never be deleted');
-
-    // C. Atomic write-to-temp + fs.fsyncSync + fs.renameSync verification
-    const atomicTarget = path.join(tmpRoot, 'atomic_store_test.json');
-    serverStoreMod.atomicWriteFileSync(atomicTarget, JSON.stringify({ ok: true, count: 42 }));
-    const parsedTarget = JSON.parse(fs.readFileSync(atomicTarget, 'utf8'));
-    assert.strictEqual(parsedTarget.ok, true);
-    assert.strictEqual(parsedTarget.count, 42);
-    const leftoverTmps = fs.readdirSync(tmpRoot).filter((f) => f.startsWith('atomic_store_test.json.') && f.endsWith('.tmp'));
-    assert.strictEqual(leftoverTmps.length, 0, 'No stray temp files may remain after atomic write');
-
-    const storeSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/web/src/lib/serverStore.ts'), 'utf8');
-    assert.ok(storeSrc.includes('fs.fsyncSync(fd)'), 'Atomic snapshot writer must call fs.fsyncSync(fd)');
-    assert.ok(storeSrc.includes('fs.renameSync(tempFile, targetFile)'), 'Atomic snapshot writer must call fs.renameSync');
+    // Verify SQLite retention bounds transient logs (DeviceRawLog, Session, OutboxJob)
+    const retentionSrc = fs.readFileSync(path.resolve(repoRoot, 'apps/web/src/lib/retention.ts'), 'utf8');
+    assert.ok(retentionSrc.includes('DeviceRawLog'), 'retention.ts must prune aged DeviceRawLog rows');
+    assert.ok(retentionSrc.includes('OutboxJob'), 'retention.ts must prune aged OutboxJob rows');
+    assert.ok(retentionSrc.includes('Session'), 'retention.ts must prune aged Session rows');
   });
 });
 
