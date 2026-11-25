@@ -9,6 +9,12 @@ export interface ParsedItem {
   timestamp?: string;
 }
 
+export interface CbcHistogramData {
+  wbc?: number[];
+  rbc?: number[];
+  plt?: number[];
+}
+
 export interface ParsedAnalyzerMessage {
   protocol: 'ASTM_1394' | 'HL7_V2' | 'CSV_DELIMITED' | 'CUSTOM_TEXT';
   sampleNumber?: number;
@@ -18,7 +24,364 @@ export interface ParsedAnalyzerMessage {
   messageType?: string;
   timestamp?: Date;
   items: ParsedItem[];
+  histograms?: CbcHistogramData;
   rawMessage: string;
+}
+
+export const MAX_CBC_HISTOGRAM_POINTS = 256;
+
+/**
+ * Sanitizes and bounds a single histogram curve to finite non-negative numbers
+ * with at most `maxPoints` (default 256) buckets via bucket averaging.
+ */
+export function sanitizeHistogramCurve(
+  rawPoints: unknown,
+  maxPoints = MAX_CBC_HISTOGRAM_POINTS
+): number[] | undefined {
+  if (!rawPoints) return undefined;
+  let source: number[];
+  if (rawPoints instanceof Uint8Array) {
+    source = Array.from(rawPoints);
+  } else if (Array.isArray(rawPoints)) {
+    source = rawPoints.map((v) => Number(v));
+  } else {
+    return undefined;
+  }
+
+  const cleaned: number[] = [];
+  for (const n of source) {
+    if (Number.isFinite(n) && n >= 0) {
+      cleaned.push(Math.min(1_000_000, Math.round(n * 100) / 100));
+    }
+  }
+
+  if (cleaned.length < 4 || !cleaned.some((n) => n > 0)) {
+    return undefined;
+  }
+
+  const cap = Math.max(8, Math.min(MAX_CBC_HISTOGRAM_POINTS, Math.trunc(maxPoints || MAX_CBC_HISTOGRAM_POINTS)));
+  if (cleaned.length <= cap) {
+    return cleaned;
+  }
+
+  const downsampled: number[] = [];
+  const step = cleaned.length / cap;
+  for (let i = 0; i < cap; i++) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end && j < cleaned.length; j++) {
+      sum += cleaned[j];
+      count++;
+    }
+    downsampled.push(count > 0 ? Math.round((sum / count) * 100) / 100 : 0);
+  }
+  return downsampled;
+}
+
+/**
+ * Sanitizes a full WBC/RBC/PLT histogram object, returning null if no valid curves exist.
+ */
+export function sanitizeHistograms(
+  histograms?: CbcHistogramData | null,
+  maxPoints = MAX_CBC_HISTOGRAM_POINTS
+): CbcHistogramData | null {
+  if (!histograms || typeof histograms !== 'object') return null;
+  const wbc = sanitizeHistogramCurve((histograms as any).wbc, maxPoints);
+  const rbc = sanitizeHistogramCurve((histograms as any).rbc, maxPoints);
+  const plt = sanitizeHistogramCurve((histograms as any).plt, maxPoints);
+  if (!wbc && !rbc && !plt) return null;
+  return {
+    ...(wbc ? { wbc } : {}),
+    ...(rbc ? { rbc } : {}),
+    ...(plt ? { plt } : {}),
+  };
+}
+
+function decodeBase64ToBytes(b64: string): number[] | null {
+  const compact = String(b64 || '').replace(/\s+/g, '');
+  if (compact.length < 4 || !/^[A-Za-z0-9+/]+=*$/.test(compact)) {
+    return null;
+  }
+  try {
+    if (typeof Buffer !== 'undefined') {
+      const buf = Buffer.from(compact, 'base64');
+      if (buf.length < 4) return null;
+      return Array.from(buf);
+    }
+    if (typeof atob === 'function') {
+      const bin = atob(compact);
+      if (bin.length < 4) return null;
+      const out: number[] = [];
+      for (let i = 0; i < bin.length; i++) {
+        out.push(bin.charCodeAt(i) & 0xff);
+      }
+      return out;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseHl7HistogramObx(params: {
+  rawCodePart: string;
+  testCode: string;
+  testName: string;
+  testIdentifier: string;
+  valueType: string;
+  value: string;
+}): { channel: 'wbc' | 'rbc' | 'plt'; points: number[] } | null {
+  const { rawCodePart, testCode, testName, testIdentifier, valueType, value } = params;
+  const rawVal = String(value || '').trim();
+  if (!rawVal) return null;
+
+  const label = `${rawCodePart} ${testCode} ${testName} ${testIdentifier}`.toUpperCase();
+  const isHistogramLike =
+    label.includes('HISTOGRAM') ||
+    label.includes('CURVE') ||
+    valueType === 'ED' ||
+    /^(15000|15050|15100|15008|15056|15116)$/.test(rawCodePart);
+
+  if (!isHistogramLike) return null;
+
+  // Exclude scalar histogram metadata & raster bitmap images (BMP/PNG)
+  if (
+    /\b(LEFT\s*LINE|RIGHT\s*LINE|MID(?:DLE)?\s*LINE|META\s*LENGTH|TOTAL|DISCRIMINATOR|BMP|PNG|JPEG|JPG|BITMAP|THRESHOLD|LINE)\b/i.test(
+      label
+    ) ||
+    /IMAGE\^(BMP|PNG|JPEG|JPG)/i.test(rawVal)
+  ) {
+    return null;
+  }
+
+  let channel: 'wbc' | 'rbc' | 'plt' | null = null;
+  if (/\bWBC\b/.test(label) || /^(15000|15008)$/.test(rawCodePart)) {
+    channel = 'wbc';
+  } else if (/\bRBC\b/.test(label) || /^(15050|15056)$/.test(rawCodePart)) {
+    channel = 'rbc';
+  } else if (/\bPLT\b/.test(label) || /^(15100|15116)$/.test(rawCodePart)) {
+    channel = 'plt';
+  }
+  if (!channel) return null;
+
+  // 1. Caret-separated HL7 ED (`^Application^Octet-stream^Base64^<data>`) or HL7 NA (`0^4^15^...`)
+  if (rawVal.includes('^')) {
+    const parts = rawVal.split('^').map((p) => p.trim());
+    const nonEmpty = parts.filter(Boolean);
+    if (nonEmpty.length >= 4 && nonEmpty.every((p) => /^\d+(?:\.\d+)?$/.test(p))) {
+      const pts = sanitizeHistogramCurve(nonEmpty.map(Number));
+      return pts ? { channel, points: pts } : null;
+    }
+
+    const base64Idx = parts.findIndex((p) => p.toUpperCase() === 'BASE64');
+    const encoded =
+      base64Idx >= 0 && parts[base64Idx + 1]
+        ? parts[base64Idx + 1]
+        : nonEmpty[nonEmpty.length - 1] || '';
+    const bytes = decodeBase64ToBytes(encoded);
+    const pts = bytes ? sanitizeHistogramCurve(bytes) : undefined;
+    return pts ? { channel, points: pts } : null;
+  }
+
+  // 2. Comma / space / semicolon separated numeric curve arrays
+  const numericTokens = rawVal.split(/[\s,;]+/).filter(Boolean);
+  if (numericTokens.length >= 4 && numericTokens.every((t) => /^\d+(?:\.\d+)?$/.test(t))) {
+    const pts = sanitizeHistogramCurve(numericTokens.map(Number));
+    return pts ? { channel, points: pts } : null;
+  }
+
+  // 3. Raw Base64 byte array (Mindray/Dymind `HISTOGRAM.BINARY` or `OBX-2=ED`)
+  if (valueType === 'ED' || label.includes('BINARY') || label.includes('HISTOGRAM')) {
+    const bytes = decodeBase64ToBytes(rawVal);
+    const pts = bytes ? sanitizeHistogramCurve(bytes) : undefined;
+    return pts ? { channel, points: pts } : null;
+  }
+
+  return null;
+}
+
+function escapeSvgText(str: unknown): string {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+/**
+ * Computes smooth quadratic Bezier SVG path & closed area fill path for a histogram curve.
+ */
+export function buildSmoothHistogramSvgPath(
+  points: number[],
+  width = 210,
+  height = 68,
+  padX = 8,
+  padTop = 8,
+  padBottom = 16
+): { strokePath: string; areaPath: string; baseY: number } {
+  const safePts = sanitizeHistogramCurve(points) || [];
+  const baseY = Math.max(padTop + 4, height - padBottom);
+  if (safePts.length < 2) {
+    return { strokePath: '', areaPath: '', baseY };
+  }
+
+  const plotW = Math.max(10, width - padX * 2);
+  const plotH = Math.max(10, baseY - padTop);
+  const maxVal = Math.max(...safePts, 1);
+
+  const coords = safePts.map((val, idx) => {
+    const x = padX + (idx / (safePts.length - 1)) * plotW;
+    const y = baseY - (val / maxVal) * plotH;
+    return { x, y };
+  });
+
+  const parts: string[] = [`M ${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)}`];
+  for (let i = 1; i < coords.length - 1; i++) {
+    const midX = ((coords[i].x + coords[i + 1].x) / 2).toFixed(1);
+    const midY = ((coords[i].y + coords[i + 1].y) / 2).toFixed(1);
+    parts.push(`Q ${coords[i].x.toFixed(1)},${coords[i].y.toFixed(1)} ${midX},${midY}`);
+  }
+  const last = coords[coords.length - 1];
+  parts.push(`L ${last.x.toFixed(1)},${last.y.toFixed(1)}`);
+
+  const strokePath = parts.join(' ');
+  const areaPath = `${strokePath} L ${last.x.toFixed(1)},${baseY.toFixed(1)} L ${coords[0].x.toFixed(1)},${baseY.toFixed(1)} Z`;
+
+  return { strokePath, areaPath, baseY };
+}
+
+export interface RenderCbcHistogramsSvgOptions {
+  title?: string;
+  width?: number;
+  height?: number;
+  compact?: boolean;
+  isA5?: boolean;
+}
+
+const CBC_HISTOGRAM_CHANNEL_META: Record<
+  'wbc' | 'rbc' | 'plt',
+  {
+    label: string;
+    color: string;
+    rangeLabel: string;
+    minTick: string;
+    midTick: string;
+    maxTick: string;
+    discriminators: number[];
+  }
+> = {
+  wbc: {
+    label: 'WBC Histogram',
+    color: '#16a34a',
+    rangeLabel: '30 - 300 fL',
+    minTick: '30',
+    midTick: '150',
+    maxTick: '300 fL',
+    discriminators: [0.3, 0.56],
+  },
+  rbc: {
+    label: 'RBC Histogram',
+    color: '#dc2626',
+    rangeLabel: '25 - 250 fL',
+    minTick: '25',
+    midTick: '125',
+    maxTick: '250 fL',
+    discriminators: [0.22, 0.72],
+  },
+  plt: {
+    label: 'PLT Histogram',
+    color: '#d97706',
+    rangeLabel: '2 - 30 fL',
+    minTick: '2',
+    midTick: '15',
+    maxTick: '30 fL',
+    discriminators: [0.58],
+  },
+};
+
+/**
+ * Pure, XSS-safe inline HTML+SVG strip renderer for stored analyzer CBC histograms (WBC, RBC, PLT).
+ * Returns empty string when no valid histogram curves are present.
+ */
+export function renderCbcHistogramsSvg(
+  histograms?: CbcHistogramData | null,
+  options: RenderCbcHistogramsSvgOptions = {}
+): string {
+  const clean = sanitizeHistograms(histograms);
+  if (!clean) return '';
+
+  const isCompact = Boolean(options.compact || options.isA5);
+  const width = Math.max(120, Math.min(480, Math.trunc(options.width ?? (isCompact ? 175 : 210))));
+  const height = Math.max(42, Math.min(180, Math.trunc(options.height ?? (isCompact ? 54 : 68))));
+  const padX = 8;
+  const padTop = 7;
+  const padBottom = 15;
+  const plotW = width - padX * 2;
+
+  const channels: Array<'wbc' | 'rbc' | 'plt'> = (['wbc', 'rbc', 'plt'] as const).filter(
+    (ch) => Array.isArray(clean[ch]) && (clean[ch]?.length ?? 0) >= 4
+  );
+  if (channels.length === 0) return '';
+
+  const cardsHtml = channels
+    .map((ch) => {
+      const meta = CBC_HISTOGRAM_CHANNEL_META[ch];
+      const pts = clean[ch]!;
+      const { strokePath, areaPath, baseY } = buildSmoothHistogramSvgPath(
+        pts,
+        width,
+        height,
+        padX,
+        padTop,
+        padBottom
+      );
+      if (!strokePath) return '';
+
+      const discHtml = meta.discriminators
+        .map((ratio) => {
+          const dx = (padX + plotW * ratio).toFixed(1);
+          return `<line x1="${dx}" y1="${padTop}" x2="${dx}" y2="${baseY}" stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="2.5,2.5" />`;
+        })
+        .join('');
+
+      const gridY1 = (padTop + (baseY - padTop) * 0.33).toFixed(1);
+      const gridY2 = (padTop + (baseY - padTop) * 0.66).toFixed(1);
+      const tickY = (height - 3).toFixed(1);
+
+      return `<div data-histogram-channel="${ch}" style="flex:1;min-width:0;border:1px solid #cbd5e1;border-radius:6px;padding:${isCompact ? '3px 6px' : '4px 8px'};background:#ffffff;box-sizing:border-box;">
+  <div style="display:flex;justify-content:space-between;align-items:center;font-size:${isCompact ? '8.5px' : '9.5px'};font-weight:800;color:#334155;margin-bottom:2px;" dir="ltr">
+    <span>${meta.label}</span>
+    <span style="color:#64748b;font-size:${isCompact ? '7.5px' : '8px'};font-weight:700;">${meta.rangeLabel}</span>
+  </div>
+  <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${meta.label}" style="display:block;width:100%;height:auto;max-height:${height}px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+    <line x1="${padX}" y1="${gridY1}" x2="${width - padX}" y2="${gridY1}" stroke="#e2e8f0" stroke-dasharray="2,2" />
+    <line x1="${padX}" y1="${gridY2}" x2="${width - padX}" y2="${gridY2}" stroke="#e2e8f0" stroke-dasharray="2,2" />
+    <line x1="${padX}" y1="${baseY}" x2="${width - padX}" y2="${baseY}" stroke="#64748b" stroke-width="1" />
+    <line x1="${padX}" y1="${padTop}" x2="${padX}" y2="${baseY}" stroke="#64748b" stroke-width="1" />
+    ${discHtml}
+    <path d="${areaPath}" fill="${meta.color}" fill-opacity="0.16" />
+    <path d="${strokePath}" fill="none" stroke="${meta.color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="${padX}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" font-family="Arial, sans-serif">${meta.minTick}</text>
+    <text x="${(width / 2).toFixed(1)}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" text-anchor="middle" font-family="Arial, sans-serif">${meta.midTick}</text>
+    <text x="${width - padX}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" text-anchor="end" font-family="Arial, sans-serif">${meta.maxTick}</text>
+  </svg>
+</div>`;
+    })
+    .filter(Boolean)
+    .join('');
+
+  if (!cardsHtml) return '';
+
+  const safeTitle = options.title ? escapeSvgText(options.title) : '';
+  const titleHtml = safeTitle
+    ? `<div style="font-size:${isCompact ? '9px' : '10px'};font-weight:800;color:#475569;margin-bottom:4px;letter-spacing:0.2px;" dir="ltr">${safeTitle}</div>`
+    : '';
+
+  return `<div data-cbc-histograms="true" style="margin:${isCompact ? '4px 0 2px 0' : '6px 0 4px 0'};-webkit-print-color-adjust:exact;print-color-adjust:exact;" dir="ltr">${titleHtml}<div style="display:flex;gap:${isCompact ? '6px' : '10px'};align-items:stretch;">${cardsHtml}</div></div>`;
 }
 
 export type ClinicalProfileKey = 
@@ -503,6 +866,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
     patientId?: string;
     messageType: string;
     items: ParsedItem[];
+    histograms: CbcHistogramData;
     lines: string[];
     hasObr: boolean;
     hasPid: boolean;
@@ -514,10 +878,19 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
   let currentBlock: Hl7Block | null = null;
   const blocks: Hl7Block[] = [];
 
+  const hasBlockHistograms = (b: Hl7Block | null): boolean =>
+    Boolean(
+      b &&
+        ((b.histograms.wbc && b.histograms.wbc.length > 0) ||
+          (b.histograms.rbc && b.histograms.rbc.length > 0) ||
+          (b.histograms.plt && b.histograms.plt.length > 0))
+    );
+
   const hasBlockContent = (b: Hl7Block | null): boolean =>
     Boolean(
       b &&
         (b.items.length > 0 ||
+          hasBlockHistograms(b) ||
           b.hasObr ||
           b.hasPid ||
           b.sampleNumber !== undefined ||
@@ -528,6 +901,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
     if (
       currentBlock &&
       (currentBlock.items.length > 0 ||
+        hasBlockHistograms(currentBlock) ||
         currentBlock.hasObr ||
         currentBlock.sampleNumber !== undefined ||
         currentBlock.sampleBarcode ||
@@ -595,6 +969,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
           pidSampleCandidate,
           messageType,
           items: [],
+          histograms: {},
           lines: [line],
           hasObr: false,
           hasPid: true,
@@ -630,6 +1005,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
             pidSampleCandidate: currentPatient.pidSampleCandidate,
             messageType,
             items: [],
+            histograms: {},
             lines: [],
             hasObr: false,
             hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
@@ -668,6 +1044,35 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         const upperCode = testCode.toUpperCase().trim();
         const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
 
+        // Extract Mindray/Dymind HL7 CBC histogram curves (HISTOGRAM.BINARY base64 or numeric arrays)
+        // WITHOUT polluting `items` (preserving 100% compatibility with scalar item parsers)
+        const parsedHistogram = parseHl7HistogramObx({
+          rawCodePart,
+          testCode,
+          testName,
+          testIdentifier,
+          valueType,
+          value,
+        });
+        if (parsedHistogram) {
+          if (!currentBlock) {
+            currentBlock = {
+              patientId: currentPatient.patientId,
+              patientName: currentPatient.patientName,
+              pidSampleCandidate: currentPatient.pidSampleCandidate,
+              messageType,
+              items: [],
+              histograms: {},
+              lines: [],
+              hasObr: false,
+              hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
+            };
+          }
+          currentBlock.histograms[parsedHistogram.channel] = parsedHistogram.points;
+          currentBlock.lines.push(line);
+          continue;
+        }
+
         // Dymind DH33/DH36 occasionally emits numeric clinical CBC values with OBX-2 = IS instead of NM
         const isDymindNumericIsResult =
           valueType === 'IS' &&
@@ -704,6 +1109,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
             pidSampleCandidate: currentPatient.pidSampleCandidate,
             messageType,
             items: [],
+            histograms: {},
             lines: [],
             hasObr: false,
             hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
@@ -765,6 +1171,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
       const num = b.pidSampleCandidate.match(/\d+/);
       if (num) sampleNumber = parseInt(num[0], 10);
     }
+    const cleanHistograms = sanitizeHistograms(b.histograms);
     return {
       protocol: 'HL7_V2',
       sampleNumber,
@@ -774,6 +1181,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
       messageType: b.messageType,
       timestamp: now,
       items: b.items,
+      ...(cleanHistograms ? { histograms: cleanHistograms } : {}),
       rawMessage: useOriginalRaw ? raw : [mshLine, ...b.lines].filter(Boolean).join('\r'),
     };
   };

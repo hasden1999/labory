@@ -1,33 +1,33 @@
 {
-  "timestamp": "2026-11-22T18:29:58.617Z",
+  "timestamp": "2026-11-25T14:54:58.492Z",
   "engine": {
     "path": "apps/desktop/engine",
     "exists": true,
-    "sizeBytes": 213768084,
-    "sizeFormatted": "203.87 MB",
-    "fileCount": 7546
+    "sizeBytes": 84839222,
+    "sizeFormatted": "80.91 MB",
+    "fileCount": 5731
   },
   "standaloneNodeModules": {
     "path": "apps/desktop/engine/standalone/node_modules",
     "exists": true,
-    "sizeBytes": 100485838,
-    "sizeFormatted": "95.83 MB",
-    "fileCount": 7003
+    "sizeBytes": 71799193,
+    "sizeFormatted": "68.47 MB",
+    "fileCount": 5181
   },
   "latestSetupExe": {
-    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.4.5.exe",
-    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.4.5.exe",
-    "sizeBytes": 116818521,
-    "sizeFormatted": "111.41 MB",
-    "modifiedTime": "2026-11-22T18:29:35.537Z"
+    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.0.exe",
+    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.0.exe",
+    "sizeBytes": 88870957,
+    "sizeFormatted": "84.75 MB",
+    "modifiedTime": "2026-11-25T14:54:36.479Z"
   },
   "topNodeModulesFolders": [
     {
       "name": ".prisma",
       "path": "apps/desktop/engine/standalone/node_modules/.prisma",
-      "sizeBytes": 21708060,
-      "sizeFormatted": "20.70 MB",
-      "fileCount": 13
+      "sizeBytes": 19800473,
+      "sizeFormatted": "18.88 MB",
+      "fileCount": 8
     },
     {
       "name": "next",
@@ -39,58 +39,58 @@
     {
       "name": "@whiskeysockets/baileys",
       "path": "apps/desktop/engine/standalone/node_modules/@whiskeysockets/baileys",
-      "sizeBytes": 12965526,
-      "sizeFormatted": "12.36 MB",
-      "fileCount": 396
-    },
-    {
-      "name": "chromium-bidi",
-      "path": "apps/desktop/engine/standalone/node_modules/chromium-bidi",
-      "sizeBytes": 7905344,
-      "sizeFormatted": "7.54 MB",
-      "fileCount": 259
+      "sizeBytes": 9599392,
+      "sizeFormatted": "9.15 MB",
+      "fileCount": 217
     },
     {
       "name": "puppeteer-core",
       "path": "apps/desktop/engine/standalone/node_modules/puppeteer-core",
-      "sizeBytes": 6784138,
-      "sizeFormatted": "6.47 MB",
-      "fileCount": 1508
-    },
-    {
-      "name": "@prisma/client",
-      "path": "apps/desktop/engine/standalone/node_modules/@prisma/client",
-      "sizeBytes": 4119828,
-      "sizeFormatted": "3.93 MB",
-      "fileCount": 32
+      "sizeBytes": 4267007,
+      "sizeFormatted": "4.07 MB",
+      "fileCount": 841
     },
     {
       "name": "devtools-protocol",
       "path": "apps/desktop/engine/standalone/node_modules/devtools-protocol",
-      "sizeBytes": 3114537,
-      "sizeFormatted": "2.97 MB",
-      "fileCount": 11
+      "sizeBytes": 1878764,
+      "sizeFormatted": "1.79 MB",
+      "fileCount": 7
     },
     {
-      "name": "protobufjs",
-      "path": "apps/desktop/engine/standalone/node_modules/protobufjs",
-      "sizeBytes": 3053104,
-      "sizeFormatted": "2.91 MB",
-      "fileCount": 79
-    },
-    {
-      "name": "@types/node",
-      "path": "apps/desktop/engine/standalone/node_modules/@types/node",
-      "sizeBytes": 2288801,
-      "sizeFormatted": "2.18 MB",
-      "fileCount": 69
+      "name": "bare-url",
+      "path": "apps/desktop/engine/standalone/node_modules/bare-url",
+      "sizeBytes": 1528214,
+      "sizeFormatted": "1.46 MB",
+      "fileCount": 23
     },
     {
       "name": "axios",
       "path": "apps/desktop/engine/standalone/node_modules/axios",
-      "sizeBytes": 2059576,
-      "sizeFormatted": "1.96 MB",
-      "fileCount": 115
+      "sizeBytes": 1470470,
+      "sizeFormatted": "1.40 MB",
+      "fileCount": 101
+    },
+    {
+      "name": "chromium-bidi",
+      "path": "apps/desktop/engine/standalone/node_modules/chromium-bidi",
+      "sizeBytes": 1341459,
+      "sizeFormatted": "1.28 MB",
+      "fileCount": 90
+    },
+    {
+      "name": "bare-fs",
+      "path": "apps/desktop/engine/standalone/node_modules/bare-fs",
+      "sizeBytes": 1273740,
+      "sizeFormatted": "1.21 MB",
+      "fileCount": 23
+    },
+    {
+      "name": "protobufjs",
+      "path": "apps/desktop/engine/standalone/node_modules/protobufjs",
+      "sizeBytes": 1253415,
+      "sizeFormatted": "1.20 MB",
+      "fileCount": 69
     }
   ]
 }

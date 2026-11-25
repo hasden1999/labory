@@ -1,14 +1,95 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
-import { parseDeviceMessages, type ParsedAnalyzerMessage } from '../deviceEngine';
+import {
+  parseDeviceMessages,
+  sanitizeHistograms,
+  type CbcHistogramData,
+  type ParsedAnalyzerMessage,
+} from '../deviceEngine';
 import { DEVICE_PRESETS } from '../devicePresets';
 import { recomputeDailyFinancialSummaries, toLocalDayString } from '../dbMigration';
 import { withSqliteRetry } from '../sqliteLock';
 import {
   clampLimit,
   ensureDbReady,
+  parseJsonSafe,
   toIsoString,
 } from './dbMode';
+
+export const CBC_HISTOGRAM_KV_PREFIX = 'cbc:histograms:';
+
+export function getCbcHistogramKvKey(sampleId: string): string {
+  return `${CBC_HISTOGRAM_KV_PREFIX}${String(sampleId || '').trim()}`;
+}
+
+async function saveSampleCbcHistogramsInTx(
+  tx: Prisma.TransactionClient,
+  sampleId: string,
+  histograms?: CbcHistogramData | null,
+  meta?: { deviceName?: string; receivedAt?: string }
+): Promise<CbcHistogramData | null> {
+  const safeSampleId = String(sampleId || '').trim();
+  if (!safeSampleId) return null;
+  const clean = sanitizeHistograms(histograms);
+  if (!clean) return null;
+
+  const payload = {
+    ...clean,
+    ...(meta?.deviceName ? { deviceName: String(meta.deviceName).slice(0, 120) } : {}),
+    updatedAt: meta?.receivedAt || new Date().toISOString(),
+  };
+
+  await tx.systemKV.upsert({
+    where: { key: getCbcHistogramKvKey(safeSampleId) },
+    create: {
+      key: getCbcHistogramKvKey(safeSampleId),
+      valueJson: JSON.stringify(payload),
+    },
+    update: {
+      valueJson: JSON.stringify(payload),
+    },
+  });
+
+  return clean;
+}
+
+export async function saveSampleCbcHistogramsSql(
+  sampleId: string,
+  histograms?: CbcHistogramData | null,
+  meta?: { deviceName?: string; receivedAt?: string }
+): Promise<CbcHistogramData | null> {
+  const safeSampleId = String(sampleId || '').trim();
+  if (!safeSampleId) return null;
+  const clean = sanitizeHistograms(histograms);
+  if (!clean) return null;
+
+  const client = await ensureDbReady();
+  return withSqliteRetry(
+    () =>
+      client.$transaction((tx) => saveSampleCbcHistogramsInTx(tx, safeSampleId, clean, meta)),
+    'device-save-cbc-histograms'
+  );
+}
+
+export async function getSampleCbcHistogramsSql(
+  sampleId: string
+): Promise<CbcHistogramData | null> {
+  const safeSampleId = String(sampleId || '').trim();
+  if (!safeSampleId) return null;
+
+  const client = await ensureDbReady();
+  const row = await withSqliteRetry(
+    () =>
+      client.systemKV.findUnique({
+        where: { key: getCbcHistogramKvKey(safeSampleId) },
+      }),
+    'device-get-cbc-histograms'
+  );
+  if (!row?.valueJson) return null;
+
+  const parsed = parseJsonSafe<Record<string, any> | null>(row.valueJson, null);
+  return sanitizeHistograms(parsed as CbcHistogramData | null);
+}
 
 async function appendBoundedDeviceLogInTx(
   tx: Prisma.TransactionClient,
@@ -117,21 +198,155 @@ function formatIncomingResult(r: any): any {
 }
 
 function formatRawLog(l: any): any {
+  const rawStatus = String(l.status || 'APPLIED');
   return {
     id: String(l.id),
     deviceId: String(l.deviceId),
+    deviceName: l.device?.name ?? l.deviceName ?? '',
+    deviceBrand: l.device?.brand ?? '',
+    deviceModel: l.device?.model ?? '',
     direction: String(l.direction || 'INCOMING'),
-    protocol: l.protocol ?? '',
+    protocol: l.protocol ?? l.device?.protocol ?? '',
     message: String(l.message || ''),
     summary: String(l.message || ''),
     rawPayload: l.rawPayload ?? '',
     parsedCount: l.parsedCount != null ? Number(l.parsedCount) : 0,
     dedupHash: l.dedupHash ?? null,
-    status: String(l.status || 'APPLIED'),
+    status: rawStatus,
     error: l.error ?? null,
     processedAt: toIsoString(l.processedAt),
     createdAt: toIsoString(l.createdAt),
   };
+}
+
+export async function listDeviceRawLogsSql(
+  params: { limit?: number; status?: string; deviceId?: string } = {}
+): Promise<any[]> {
+  const limit = clampLimit(params.limit, 50, 200);
+  const client = await ensureDbReady();
+  const where: Record<string, any> = {};
+
+  const statusFilter = String(params.status || '').trim().toUpperCase();
+  if (statusFilter && statusFilter !== 'ALL') {
+    if (statusFilter === 'PROCESSED') {
+      where.status = { in: ['PROCESSED', 'APPLIED'] };
+    } else if (statusFilter === 'UNMATCHED_SAMPLE' || statusFilter === 'UNMATCHED') {
+      where.status = { in: ['UNMATCHED_SAMPLE', 'UNMATCHED'] };
+    } else {
+      where.status = statusFilter;
+    }
+  }
+  if (params.deviceId) {
+    where.deviceId = String(params.deviceId).trim();
+  }
+
+  const rows = await withSqliteRetry(
+    () =>
+      client.deviceRawLog.findMany({
+        where,
+        include: {
+          device: {
+            select: {
+              id: true,
+              name: true,
+              brand: true,
+              model: true,
+              protocol: true,
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      }),
+    'device-raw-logs-list'
+  );
+  return rows.map(formatRawLog);
+}
+
+export async function getDeviceRawLogCountsSql(deviceId?: string): Promise<{
+  total: number;
+  processed: number;
+  pending: number;
+  unmatched: number;
+  error: number;
+  duplicate: number;
+}> {
+  const client = await ensureDbReady();
+  const where = deviceId ? { deviceId: String(deviceId).trim() } : undefined;
+  const grouped = await withSqliteRetry(
+    () =>
+      client.deviceRawLog.groupBy({
+        by: ['status'],
+        where,
+        _count: { _all: true },
+      }),
+    'device-raw-logs-counts'
+  );
+
+  const summary = { total: 0, processed: 0, pending: 0, unmatched: 0, error: 0, duplicate: 0 };
+  for (const g of grouped) {
+    const cnt = Number(g._count?._all || 0);
+    const st = String(g.status || '').toUpperCase();
+    summary.total += cnt;
+    if (st === 'APPLIED' || st === 'PROCESSED') summary.processed += cnt;
+    else if (st === 'PENDING') summary.pending += cnt;
+    else if (st === 'UNMATCHED_SAMPLE' || st === 'UNMATCHED') summary.unmatched += cnt;
+    else if (st === 'ERROR') summary.error += cnt;
+    else if (st === 'DUPLICATE') summary.duplicate += cnt;
+  }
+  return summary;
+}
+
+export async function dismissIncomingResultSql(
+  id: string,
+  options: { dismissSiblingBatch?: boolean } = {}
+): Promise<{ success: boolean; dismissedCount: number; message: string }> {
+  const safeId = String(id || '').trim();
+  if (!safeId) {
+    return { success: false, dismissedCount: 0, message: 'معرّف النتيجة مطلوب' };
+  }
+
+  const client = await ensureDbReady();
+  return withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        const inc = await tx.incomingResult.findUnique({ where: { id: safeId } });
+        if (!inc) {
+          return { success: false, dismissedCount: 0, message: 'النتيجة غير موجودة' };
+        }
+
+        const shouldDismissBatch = options.dismissSiblingBatch === true && Boolean(inc.rawFrame);
+        if (shouldDismissBatch) {
+          const res = await tx.incomingResult.updateMany({
+            where: {
+              deviceId: inc.deviceId,
+              rawFrame: inc.rawFrame,
+              status: 'PENDING',
+            },
+            data: { status: 'IGNORED' },
+          });
+          if (res.count === 0) {
+            await tx.incomingResult.update({
+              where: { id: inc.id },
+              data: { status: 'IGNORED' },
+            });
+            return { success: true, dismissedCount: 1, message: 'تم تجاهل النتيجة بنجاح' };
+          }
+          return {
+            success: true,
+            dismissedCount: res.count,
+            message: `تم تجاهل (${res.count}) قراءة من هذه الحزمة بنجاح`,
+          };
+        }
+
+        await tx.incomingResult.update({
+          where: { id: inc.id },
+          data: { status: 'IGNORED' },
+        });
+        return { success: true, dismissedCount: 1, message: 'تم تجاهل النتيجة بنجاح' };
+      }),
+    'device-incoming-dismiss'
+  );
 }
 
 export async function listDevicesSql(): Promise<any[]> {
@@ -436,13 +651,114 @@ export async function listIncomingResultsSql(
   return rows.map(formatIncomingResult);
 }
 
+const CBC_PANEL_PARAM_CODES = new Set([
+  'WBC',
+  'RBC',
+  'HGB',
+  'HB',
+  'HCT',
+  'PCV',
+  'MCV',
+  'MCH',
+  'MCHC',
+  'RDW',
+  'RDW%',
+  'RDW-CV',
+  'RDW-SD',
+  'RDWA',
+  'RDW_SD',
+  'PLT',
+  'MPV',
+  'PDW',
+  'PDW%',
+  'PDW-CV',
+  'PDW-SD',
+  'PDWA',
+  'PDW_SD',
+  'PCT',
+  'P-LCR',
+  'PLCR',
+  'P-LCC',
+  'PLCC',
+  'LYM%',
+  'LYM#',
+  'LYM',
+  'LYMPH%',
+  'LYMPH#',
+  'MID%',
+  'MID#',
+  'MID',
+  'MXD%',
+  'MXD#',
+  'GRA%',
+  'GRA#',
+  'GRA',
+  'GRAN%',
+  'GRAN#',
+  'NEU%',
+  'NEU#',
+  'NEUT%',
+  'NEUT#',
+  'MON%',
+  'MON#',
+  'MONO%',
+  'MONO#',
+  'EOS%',
+  'EOS#',
+  'BAS%',
+  'BAS#',
+  'BASO%',
+  'BASO#',
+]);
+
+function extractHistogramsFromRawFrame(
+  protocol: string | null | undefined,
+  rawFrame: string | null | undefined,
+  preferredSampleNumber?: number | null
+): CbcHistogramData | null {
+  if (!rawFrame || !String(rawFrame).trim()) return null;
+  try {
+    const parsedMsgs = parseDeviceMessages(protocol || 'HL7_V2', rawFrame);
+    if (preferredSampleNumber != null && Number.isFinite(Number(preferredSampleNumber))) {
+      const exact = parsedMsgs.find(
+        (m) => m.sampleNumber === Number(preferredSampleNumber) && sanitizeHistograms(m.histograms)
+      );
+      if (exact?.histograms) return sanitizeHistograms(exact.histograms);
+    }
+    for (const msg of parsedMsgs) {
+      const clean = sanitizeHistograms(msg.histograms);
+      if (clean) return clean;
+    }
+  } catch {
+    // Best-effort histogram extraction from stored rawFrame
+  }
+  return null;
+}
+
+export interface ApplyIncomingResultOptions {
+  forceOverwrite?: boolean;
+  applySiblingBatch?: boolean;
+}
+
 export async function applyIncomingResultSql(
   incomingResultId: string,
   sampleId: string,
-  testCatalogId: string
-): Promise<{ success: boolean; message: string; sample?: any }> {
+  testCatalogId?: string | null,
+  options: ApplyIncomingResultOptions = {}
+): Promise<{
+  success: boolean;
+  message: string;
+  warning?: string;
+  locked?: boolean;
+  appliedItems?: number;
+  skippedVerifiedItems?: number;
+  histogramsSaved?: boolean;
+  sample?: any;
+}> {
   const client = await ensureDbReady();
   let sampleDay = '';
+  const forceOverwrite = Boolean(options?.forceOverwrite);
+  const explicitCatalogId = testCatalogId ? String(testCatalogId).trim() : '';
 
   const outcome = await withSqliteRetry(
     () =>
@@ -450,76 +766,448 @@ export async function applyIncomingResultSql(
         const inc = await tx.incomingResult.findUnique({ where: { id: String(incomingResultId) } });
         if (!inc) return { success: false, message: 'النتيجة غير موجودة' };
 
-        const sample = await tx.sample.findFirst({
-          where: { id: String(sampleId), isDeleted: false },
-          include: { tests: true },
+        const sampleRef = String(sampleId || '').trim();
+        if (!sampleRef) return { success: false, message: 'يرجى تحديد العينة المطلوبة' };
+
+        let sample = await tx.sample.findFirst({
+          where: { id: sampleRef, isDeleted: false },
+          include: { patient: true, tests: { include: { test: true } } },
         });
+        if (!sample && /^\d+$/.test(sampleRef)) {
+          sample = await tx.sample.findFirst({
+            where: { sampleNumber: Number(sampleRef), isDeleted: false },
+            include: { patient: true, tests: { include: { test: true } } },
+          });
+        }
         if (!sample) return { success: false, message: 'العينة غير موجودة' };
 
-        const catTest = await tx.testCatalog.findUnique({ where: { id: String(testCatalogId) } });
-        if (!catTest) return { success: false, message: 'الفحص غير موجود في الكتالوج' };
+        const sampleLocked = isSampleLockedForAutoOverwrite(sample.status);
+        if (sampleLocked && !forceOverwrite) {
+          return {
+            success: false,
+            locked: true,
+            message:
+              'العينة معتمدة أو مسلّمة مسبقاً (VERIFIED/DELIVERED) ولا يمكن استبدال نتائجها تلقائياً بدون تأكيد الفني الصريح',
+            warning:
+              'هذه العينة معتمدة أو مسلّمة مسبقاً — يرجى تأكيد الفني الصريح (forceOverwrite) قبل استبدال نتائجها',
+          };
+        }
 
-        sampleDay = toLocalDayString(sample.createdAt);
+        const deviceRow = inc.deviceId
+          ? await tx.labDevice.findUnique({
+              where: { id: inc.deviceId },
+              include: { mappings: { include: { testCatalog: true } } },
+            })
+          : null;
+        const mappings = deviceRow?.mappings || [];
+
         const now = new Date();
-        let st = sample.tests.find((t) => t.testId === catTest.id);
-        let stId = st?.id;
+        let didCreateSampleTest = false;
+        let createdPriceDelta = 0;
+        let appliedItems = 0;
+        let skippedVerifiedItems = 0;
 
-        if (st) {
-          await tx.sampleTest.update({
-            where: { id: st.id },
+        const sampleTestByTestId = new Map<string, any>(sample.tests.map((t) => [t.testId, t]));
+        const sampleTestByCode = new Map<string, any>(
+          sample.tests
+            .filter((t) => t.test?.code)
+            .map((t) => [String(t.test!.code).toUpperCase(), t])
+        );
+        const cbcRow =
+          sampleTestByCode.get('CBC') ||
+          sample.tests.find((t) => String(t.test?.name || '').toUpperCase().includes('CBC'));
+
+        // Legacy explicit single testCatalogId path (still enforces VERIFIED/DELIVERED lock!)
+        if (explicitCatalogId) {
+          const catTest = await tx.testCatalog.findUnique({ where: { id: explicitCatalogId } });
+          if (!catTest) return { success: false, message: 'الفحص غير موجود في الكتالوج' };
+
+          const st = sampleTestByTestId.get(catTest.id);
+          if (st && isSampleTestLockedForAutoOverwrite(sample.status, st.status) && !forceOverwrite) {
+            return {
+              success: false,
+              locked: true,
+              skippedVerifiedItems: 1,
+              message:
+                'الفحص المحدد معتمد أو مسلّم مسبقاً (VERIFIED/DELIVERED) ولا يمكن استبداله بدون تأكيد الفني الصريح',
+              warning: 'هذا الفحص معتمد مسبقاً — يرجى تأكيد الفني الصريح لتجاوز القفل',
+            };
+          }
+
+          let stId = st?.id;
+          if (st) {
+            await tx.sampleTest.update({
+              where: { id: st.id },
+              data: {
+                resultValue: inc.resultValue,
+                isAbnormal: Boolean(inc.isAbnormal),
+                isCritical: Boolean(inc.isCritical),
+                status: st.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                isAutoImported: true,
+                importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
+                importedAt: now,
+                enteredAt: now,
+              },
+            });
+          } else {
+            stId = `st-${crypto.randomUUID()}`;
+            await tx.sampleTest.create({
+              data: {
+                id: stId,
+                sampleId: sample.id,
+                testId: catTest.id,
+                resultValue: inc.resultValue,
+                isAbnormal: Boolean(inc.isAbnormal),
+                isCritical: Boolean(inc.isCritical),
+                status: 'COMPLETED',
+                isAutoImported: true,
+                importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
+                importedAt: now,
+                enteredAt: now,
+                priceAtTime: Number(catTest.price || 0),
+                costAtTime: Number(catTest.costEstimate || 0),
+                refRangeLow: catTest.refRangeLow,
+                refRangeHigh: catTest.refRangeHigh,
+                refRangeText: catTest.refRangeText,
+                unit: catTest.unit,
+                notes: `[مستورد آلياً من جهاز ${inc.deviceName || 'التحليل'}]`,
+              },
+            });
+            didCreateSampleTest = true;
+            createdPriceDelta = Number(catTest.price || 0);
+          }
+
+          if (didCreateSampleTest) {
+            sampleDay = toLocalDayString(sample.createdAt);
+            const nextPriceTotal = Number(sample.priceTotal || 0) + createdPriceDelta;
+            const nextRemaining = Math.max(
+              0,
+              nextPriceTotal - Number(sample.discount || 0) - Number(sample.paidAmount || 0)
+            );
+            await tx.sample.update({
+              where: { id: sample.id },
+              data: { priceTotal: nextPriceTotal, remainingAmount: nextRemaining },
+            });
+          }
+
+          let histogramsSaved = false;
+          const extractedHist = extractHistogramsFromRawFrame(
+            inc.protocol || deviceRow?.protocol,
+            inc.rawFrame,
+            inc.sampleNumber
+          );
+          if (extractedHist) {
+            const saved = await saveSampleCbcHistogramsInTx(tx, sample.id, extractedHist, {
+              deviceName: inc.deviceName || deviceRow?.name || undefined,
+              receivedAt: now.toISOString(),
+            });
+            histogramsSaved = Boolean(saved);
+          }
+
+          const refreshed = await tx.sampleTest.findMany({ where: { sampleId: sample.id } });
+          const allDone =
+            refreshed.length > 0 &&
+            refreshed.every((t) => t.status === 'COMPLETED' || t.status === 'VERIFIED');
+          const nextStatus = sampleLocked
+            ? sample.status
+            : allDone
+            ? 'READY'
+            : sample.status === 'RECEIVED'
+            ? 'IN_PROGRESS'
+            : sample.status;
+
+          const updatedSample = await tx.sample.update({
+            where: { id: sample.id },
+            data: { status: nextStatus },
+            include: { patient: true, tests: { include: { test: true } } },
+          });
+
+          await tx.incomingResult.update({
+            where: { id: inc.id },
             data: {
-              resultValue: inc.resultValue,
-              isAbnormal: Boolean(inc.isAbnormal),
-              isCritical: Boolean(inc.isCritical),
-              status: 'COMPLETED',
-              isAutoImported: true,
-              importedFrom: inc.deviceName || 'Analyzer',
-              importedAt: now,
-              enteredAt: now,
+              status: 'APPLIED',
+              matchedSampleId: sample.id,
+              matchedSampleNumber: sample.sampleNumber,
+              matchedTestCatalogId: catTest.id,
+              matchedSampleTestId: stId,
+              appliedAt: now,
             },
           });
-        } else {
-          stId = `st-${crypto.randomUUID()}`;
-          await tx.sampleTest.create({
-            data: {
-              id: stId,
-              sampleId: sample.id,
-              testId: catTest.id,
-              resultValue: inc.resultValue,
-              isAbnormal: Boolean(inc.isAbnormal),
-              isCritical: Boolean(inc.isCritical),
-              status: 'COMPLETED',
-              isAutoImported: true,
-              importedFrom: inc.deviceName || 'Analyzer',
-              importedAt: now,
-              enteredAt: now,
-              priceAtTime: Number(catTest.price || 0),
-              costAtTime: Number(catTest.costEstimate || 0),
-              refRangeLow: catTest.refRangeLow,
-              refRangeHigh: catTest.refRangeHigh,
-              refRangeText: catTest.refRangeText,
-              unit: catTest.unit,
-              notes: `[مستورد آلياً من جهاز ${inc.deviceName || 'التحليل'}]`,
-            },
-          });
 
-          const nextPriceTotal = Number(sample.priceTotal || 0) + Number(catTest.price || 0);
+          return {
+            success: true,
+            appliedItems: 1,
+            skippedVerifiedItems: 0,
+            histogramsSaved,
+            message:
+              sampleLocked && forceOverwrite
+                ? `تم إسناد النتيجة وتحديث العينة المعتمدة #${sample.sampleNumber} بناءً على تأكيد الفني`
+                : 'تم إسناد النتيجة وتحديث العينة بنجاح',
+            ...(sampleLocked && forceOverwrite
+              ? { warning: 'تنبيه: تم تحديث نتيجة عينة معتمدة/مسلّمة مسبقاً بناءً على تأكيد الفني الصريح' }
+              : {}),
+            sample: updatedSample,
+          };
+        }
+
+        // 1-click Inbox assignment path (auto-maps single item OR full analyzer batch sharing rawFrame)
+        let batchRows = [inc];
+        if (options.applySiblingBatch !== false && inc.rawFrame) {
+          const siblings = await tx.incomingResult.findMany({
+            where: {
+              deviceId: inc.deviceId,
+              rawFrame: inc.rawFrame,
+              status: 'PENDING',
+            },
+            orderBy: { receivedAt: 'asc' },
+          });
+          if (siblings.length > 0) {
+            const seen = new Set(siblings.map((s) => s.id));
+            batchRows = seen.has(inc.id) ? siblings : [inc, ...siblings];
+          }
+        }
+
+        const cbcComponentMap: Record<string, string> = {};
+        const isCbcBatch = Boolean(
+          cbcRow &&
+            (deviceRow?.category === 'CBC' ||
+              batchRows.some((r) => CBC_PANEL_PARAM_CODES.has(String(r.testCode || '').toUpperCase())))
+        );
+
+        const appliedRowMeta: Array<{
+          rowId: string;
+          testCatalogId: string | null;
+          sampleTestId: string | null;
+        }> = [];
+        const pendingCbcRows: typeof batchRows = [];
+
+        for (const row of batchRows) {
+          const code = String(row.testCode || '').trim().toUpperCase();
+          if (!code) continue;
+          cbcComponentMap[code] = String(row.resultValue ?? '');
+
+          const mapping = mappings.find((m) => m.deviceTestCode.toUpperCase() === code);
+          let matchedSt =
+            (mapping ? sampleTestByTestId.get(mapping.testCatalogId) : undefined) ||
+            (row.matchedTestCatalogId ? sampleTestByTestId.get(row.matchedTestCatalogId) : undefined) ||
+            sampleTestByCode.get(code);
+
+          if (matchedSt) {
+            if (isSampleTestLockedForAutoOverwrite(sample.status, matchedSt.status) && !forceOverwrite) {
+              skippedVerifiedItems += 1;
+              continue;
+            }
+            await tx.sampleTest.update({
+              where: { id: matchedSt.id },
+              data: {
+                resultValue: row.resultValue,
+                isAbnormal: Boolean(row.isAbnormal),
+                isCritical: Boolean(row.isCritical),
+                status: matchedSt.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                isAutoImported: true,
+                importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
+                importedAt: now,
+                enteredAt: now,
+              },
+            });
+            appliedItems += 1;
+            appliedRowMeta.push({
+              rowId: row.id,
+              testCatalogId: matchedSt.testId,
+              sampleTestId: matchedSt.id,
+            });
+            continue;
+          }
+
+          if (isCbcBatch && cbcRow && CBC_PANEL_PARAM_CODES.has(code)) {
+            pendingCbcRows.push(row);
+            continue;
+          }
+
+          // Resolve catalog entry so an unmatched test can be added to the selected sample
+          let catTest = mapping?.testCatalog || null;
+          if (!catTest && row.matchedTestCatalogId) {
+            catTest = await tx.testCatalog.findUnique({ where: { id: row.matchedTestCatalogId } });
+          }
+          if (!catTest) {
+            catTest = await tx.testCatalog.findFirst({ where: { code } });
+          }
+
+          if (catTest) {
+            const existingAfterCreate = sampleTestByTestId.get(catTest.id);
+            if (existingAfterCreate) {
+              if (
+                isSampleTestLockedForAutoOverwrite(sample.status, existingAfterCreate.status) &&
+                !forceOverwrite
+              ) {
+                skippedVerifiedItems += 1;
+                continue;
+              }
+              await tx.sampleTest.update({
+                where: { id: existingAfterCreate.id },
+                data: {
+                  resultValue: row.resultValue,
+                  isAbnormal: Boolean(row.isAbnormal),
+                  isCritical: Boolean(row.isCritical),
+                  status:
+                    existingAfterCreate.status === 'VERIFIED' && forceOverwrite
+                      ? 'VERIFIED'
+                      : 'COMPLETED',
+                  isAutoImported: true,
+                  importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
+                  importedAt: now,
+                  enteredAt: now,
+                },
+              });
+              appliedItems += 1;
+              appliedRowMeta.push({
+                rowId: row.id,
+                testCatalogId: catTest.id,
+                sampleTestId: existingAfterCreate.id,
+              });
+            } else {
+              const newStId = `st-${crypto.randomUUID()}`;
+              const createdSt = await tx.sampleTest.create({
+                data: {
+                  id: newStId,
+                  sampleId: sample.id,
+                  testId: catTest.id,
+                  resultValue: row.resultValue,
+                  isAbnormal: Boolean(row.isAbnormal),
+                  isCritical: Boolean(row.isCritical),
+                  status: 'COMPLETED',
+                  isAutoImported: true,
+                  importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
+                  importedAt: now,
+                  enteredAt: now,
+                  priceAtTime: Number(catTest.price || 0),
+                  costAtTime: Number(catTest.costEstimate || 0),
+                  refRangeLow: catTest.refRangeLow,
+                  refRangeHigh: catTest.refRangeHigh,
+                  refRangeText: catTest.refRangeText,
+                  unit: catTest.unit,
+                  notes: `[مستورد آلياً من جهاز ${row.deviceName || deviceRow?.name || 'التحليل'}]`,
+                },
+              });
+              sampleTestByTestId.set(catTest.id, createdSt);
+              if (catTest.code) sampleTestByCode.set(String(catTest.code).toUpperCase(), createdSt);
+              didCreateSampleTest = true;
+              createdPriceDelta += Number(catTest.price || 0);
+              appliedItems += 1;
+              appliedRowMeta.push({
+                rowId: row.id,
+                testCatalogId: catTest.id,
+                sampleTestId: newStId,
+              });
+            }
+          }
+        }
+
+        // Apply composite CBC panel if present on sample
+        if (isCbcBatch && cbcRow && Object.keys(cbcComponentMap).length > 0) {
+          if (isSampleTestLockedForAutoOverwrite(sample.status, cbcRow.status) && !forceOverwrite) {
+            skippedVerifiedItems += Math.max(1, pendingCbcRows.length);
+          } else {
+            const cbcVal = buildCbcSummaryFromAnalyzerItems(
+              cbcComponentMap,
+              deviceRow?.id || 'MINDRAY_3PART'
+            );
+            if (cbcVal) {
+              await tx.sampleTest.update({
+                where: { id: cbcRow.id },
+                data: {
+                  resultValue: cbcVal,
+                  status: cbcRow.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                  isAutoImported: true,
+                  importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
+                  importedAt: now,
+                  enteredAt: now,
+                },
+              });
+              for (const row of pendingCbcRows) {
+                appliedRowMeta.push({
+                  rowId: row.id,
+                  testCatalogId: cbcRow.testId,
+                  sampleTestId: cbcRow.id,
+                });
+                appliedItems += 1;
+              }
+              if (appliedItems === 0) appliedItems = 1;
+            }
+          }
+        }
+
+        if (appliedItems === 0) {
+          if (skippedVerifiedItems > 0) {
+            return {
+              success: false,
+              locked: true,
+              skippedVerifiedItems,
+              message:
+                'النتيجة المستهدفة معتمدة أو مسلّمة مسبقاً (VERIFIED/DELIVERED) — يتطلب تأكيد الفني الصريح لتجاوز القفل',
+              warning: 'توجد نتائج معتمدة أو مسلّمة مسبقاً لم يتم استبدالها',
+            };
+          }
+          return {
+            success: false,
+            message:
+              'تعذر مطابقة أكواد فحوصات هذه الحزمة مع الكتالوج — يرجى ربط كود الجهاز من تبويب مطابقة الأكواد أولاً',
+          };
+        }
+
+        if (didCreateSampleTest && createdPriceDelta > 0) {
+          sampleDay = toLocalDayString(sample.createdAt);
+          const nextPriceTotal = Number(sample.priceTotal || 0) + createdPriceDelta;
           const nextRemaining = Math.max(
             0,
             nextPriceTotal - Number(sample.discount || 0) - Number(sample.paidAmount || 0)
           );
           await tx.sample.update({
             where: { id: sample.id },
+            data: { priceTotal: nextPriceTotal, remainingAmount: nextRemaining },
+          });
+        }
+
+        // Persist CBC histograms from rawFrame into SystemKV when present
+        let histogramsSaved = false;
+        const extractedHist = extractHistogramsFromRawFrame(
+          inc.protocol || deviceRow?.protocol,
+          inc.rawFrame,
+          inc.sampleNumber
+        );
+        if (extractedHist) {
+          const saved = await saveSampleCbcHistogramsInTx(tx, sample.id, extractedHist, {
+            deviceName: inc.deviceName || deviceRow?.name || undefined,
+            receivedAt: now.toISOString(),
+          });
+          histogramsSaved = Boolean(saved);
+        }
+
+        for (const meta of appliedRowMeta) {
+          await tx.incomingResult.update({
+            where: { id: meta.rowId },
             data: {
-              priceTotal: nextPriceTotal,
-              remainingAmount: nextRemaining,
+              status: 'APPLIED',
+              matchedSampleId: sample.id,
+              matchedSampleNumber: sample.sampleNumber,
+              matchedTestCatalogId: meta.testCatalogId,
+              matchedSampleTestId: meta.sampleTestId,
+              appliedAt: now,
             },
           });
         }
 
         const refreshed = await tx.sampleTest.findMany({ where: { sampleId: sample.id } });
-        const allDone = refreshed.length > 0 && refreshed.every((t) => t.status === 'COMPLETED');
-        const nextStatus = allDone ? 'READY' : sample.status === 'RECEIVED' ? 'IN_PROGRESS' : sample.status;
+        const allDone =
+          refreshed.length > 0 &&
+          refreshed.every((t) => t.status === 'COMPLETED' || t.status === 'VERIFIED');
+        const nextStatus = sampleLocked
+          ? sample.status
+          : allDone
+          ? 'READY'
+          : sample.status === 'RECEIVED'
+          ? 'IN_PROGRESS'
+          : sample.status;
 
         const updatedSample = await tx.sample.update({
           where: { id: sample.id },
@@ -527,19 +1215,22 @@ export async function applyIncomingResultSql(
           include: { patient: true, tests: { include: { test: true } } },
         });
 
-        await tx.incomingResult.update({
-          where: { id: inc.id },
-          data: {
-            status: 'APPLIED',
-            matchedSampleId: sample.id,
-            matchedSampleNumber: sample.sampleNumber,
-            matchedTestCatalogId: catTest.id,
-            matchedSampleTestId: stId,
-            appliedAt: now,
-          },
-        });
-
-        return { success: true, message: 'تم إسناد النتيجة وتحديث العينة بنجاح', sample: updatedSample };
+        return {
+          success: true,
+          appliedItems,
+          skippedVerifiedItems,
+          histogramsSaved,
+          message:
+            sampleLocked && forceOverwrite
+              ? `تم إسناد (${appliedItems}) قراءة وتحديث العينة المعتمدة #${sample.sampleNumber} بناءً على تأكيد الفني`
+              : `تم ربط وتنزيل (${appliedItems}) قراءة للعينة #${sample.sampleNumber} بنجاح`,
+          ...(sampleLocked && forceOverwrite
+            ? { warning: 'تنبيه: تم تحديث نتائج عينة معتمدة/مسلّمة مسبقاً بناءً على تأكيد الفني الصريح' }
+            : skippedVerifiedItems > 0
+            ? { warning: `تم تخطي (${skippedVerifiedItems}) فحص معتمد مسبقاً لحمايته من الاستبدال` }
+            : {}),
+          sample: updatedSample,
+        };
       }),
     'device-apply-incoming'
   );
@@ -666,6 +1357,7 @@ async function applySingleParsedMessageSql(params: {
 
   if (!targetSample) {
     if (deviceRow) {
+      const unmatchedMappings = deviceRow.mappings || [];
       await withSqliteRetry(
         () =>
           client.$transaction(async (tx: any) => {
@@ -673,6 +1365,42 @@ async function applySingleParsedMessageSql(params: {
               where: { id: deviceRow.id },
               data: { lastSeenAt: now, status: 'ONLINE' },
             });
+            for (const item of parsed.items) {
+              const code = String(item.testCode || '').trim().toUpperCase();
+              if (!code) continue;
+              const mapping = unmatchedMappings.find(
+                (m: any) => String(m.deviceTestCode || '').toUpperCase() === code
+              );
+              let valStr = String(item.value ?? '');
+              if (mapping && mapping.multiplier !== 1 && !Number.isNaN(Number(valStr))) {
+                valStr = String(Math.round(Number(valStr) * mapping.multiplier * 100) / 100);
+              }
+              await tx.incomingResult.create({
+                data: {
+                  deviceId: deviceRow.id,
+                  deviceName: deviceRow.name,
+                  protocol,
+                  sampleNumber: rawSampleNum && Number.isFinite(rawSampleNum) ? rawSampleNum : null,
+                  sampleBarcode: parsed.sampleBarcode ?? null,
+                  patientName: parsed.patientName ?? null,
+                  testCode: code,
+                  testName: item.testName || mapping?.deviceTestName || code,
+                  resultValue: valStr,
+                  unit: item.unit || mapping?.unit || null,
+                  flags: item.flags ?? null,
+                  isAbnormal: Boolean(item.isAbnormal),
+                  isCritical: Boolean(item.isCritical),
+                  rawFrame: rawPayload,
+                  status: 'PENDING',
+                  matchedSampleId: null,
+                  matchedSampleNumber: null,
+                  matchedTestCatalogId: mapping?.testCatalogId ?? null,
+                  matchedSampleTestId: null,
+                  appliedAt: null,
+                  receivedAt: now,
+                },
+              });
+            }
             await appendBoundedDeviceLogInTx(tx, {
               deviceId: deviceRow.id,
               direction: 'INBOUND',
@@ -827,6 +1555,15 @@ async function applySingleParsedMessageSql(params: {
               if (appliedCount === 0) appliedCount = 1;
             }
           }
+        }
+
+        // Persist sanitized CBC histograms in SystemKV (`cbc:histograms:<sampleId>`) when unlocked
+        const cleanHistograms = sanitizeHistograms(parsed.histograms);
+        if (cleanHistograms && !sampleLocked && !cbcRowLocked) {
+          await saveSampleCbcHistogramsInTx(tx, targetSample.id, cleanHistograms, {
+            deviceName: deviceRow?.name || undefined,
+            receivedAt: now.toISOString(),
+          });
         }
 
         // Preserve VERIFIED/DELIVERED sample status — and only advance sample status when >= 1 item was actually applied

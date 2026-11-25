@@ -27,6 +27,12 @@ import {
   Lock
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { apiRequest } from '../../lib/api';
+import {
+  buildSmoothHistogramSvgPath,
+  sanitizeHistograms,
+  type CbcHistogramData,
+} from '../../lib/deviceEngine';
 import { 
   validateDifferentialSum, 
   calculateCbcIndices, 
@@ -404,6 +410,7 @@ interface CbcModalProps {
   patientName?: string;
   sampleNumber?: number | string;
   initialValue?: string;
+  histograms?: CbcHistogramData | null;
   onSave?: (serialized: string, isAbnormal: boolean) => Promise<void> | void;
   onApply?: (formattedResult: string, rawData: CbcAnalysisData) => void;
 }
@@ -415,6 +422,7 @@ export default function CbcModal({
   patientName,
   sampleNumber,
   initialValue,
+  histograms,
   onSave,
   onApply,
 }: CbcModalProps) {
@@ -446,6 +454,7 @@ export default function CbcModal({
   const [showFieldPicker, setShowFieldPicker] = useState(false);
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [customizerFields, setCustomizerFields] = useState<CbcFieldMeta[]>([]);
+  const [storedHistograms, setStoredHistograms] = useState<CbcHistogramData | null>(null);
 
   const resolvedPatientName = patientName || sample?.patient?.name || 'مريض غير محدد';
   const resolvedSampleNumber = sampleNumber || sample?.sampleNumber || sample?.id || '---';
@@ -482,10 +491,32 @@ export default function CbcModal({
       setDeviceFields(getPatientDeviceCbcFields(devToUse, sample?.patient, serverCfg.matrix, serverCfg.rangeMode));
     });
 
+    // Load stored analyzer CBC histograms cleanly ONLY when available for this sample
+    const directHist = sanitizeHistograms(
+      histograms ?? sample?.cbcHistograms ?? sample?.histograms ?? null
+    );
+    if (directHist) {
+      setStoredHistograms(directHist);
+    } else if (sample?.id) {
+      setStoredHistograms(null);
+      apiRequest<any>(
+        `/devices/incoming-results?histogramsForSampleId=${encodeURIComponent(String(sample.id))}`
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setStoredHistograms(sanitizeHistograms(res?.histograms ?? null));
+        })
+        .catch(() => {
+          if (!cancelled) setStoredHistograms(null);
+        });
+    } else {
+      setStoredHistograms(null);
+    }
+
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialValue, sample?.patient]);
+  }, [isOpen, initialValue, sample?.id, sample?.patient, sample?.cbcHistograms, sample?.histograms, histograms]);
 
   if (!isOpen) return null;
 
@@ -3390,6 +3421,123 @@ export default function CbcModal({
                   </div>
                 )}
               </div>
+
+              {/* Section 4: Stored Analyzer CBC Histograms (ONLY rendered when histogram data exists!) */}
+              {storedHistograms && (
+                <div dir="ltr" data-cbc-modal-histograms="true" style={{ direction: 'ltr', textAlign: 'left', marginTop: '4px' }}>
+                  <div
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      color: '#0f766e',
+                      borderBottom: '1px solid #e2e8f0',
+                      paddingBottom: '2px',
+                      marginBottom: '6px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <span>ANALYZER HISTOGRAMS</span>
+                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: 700 }}>WBC / RBC / PLT</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
+                    {(
+                      [
+                        {
+                          key: 'wbc' as const,
+                          label: 'WBC',
+                          range: '30-300 fL',
+                          color: '#16a34a',
+                          minTick: '30',
+                          maxTick: '300',
+                        },
+                        {
+                          key: 'rbc' as const,
+                          label: 'RBC',
+                          range: '25-250 fL',
+                          color: '#dc2626',
+                          minTick: '25',
+                          maxTick: '250',
+                        },
+                        {
+                          key: 'plt' as const,
+                          label: 'PLT',
+                          range: '2-30 fL',
+                          color: '#d97706',
+                          minTick: '2',
+                          maxTick: '30',
+                        },
+                      ] as const
+                    ).map((ch) => {
+                      const pts = storedHistograms[ch.key];
+                      if (!pts || pts.length < 4) return null;
+                      const svgW = 140;
+                      const svgH = 54;
+                      const { strokePath, areaPath, baseY } = buildSmoothHistogramSvgPath(
+                        pts,
+                        svgW,
+                        svgH,
+                        6,
+                        6,
+                        13
+                      );
+                      if (!strokePath) return null;
+                      return (
+                        <div
+                          key={ch.key}
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '6px',
+                            padding: '4px',
+                            background: '#f8fafc',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              fontSize: '9px',
+                              fontWeight: 800,
+                              color: '#334155',
+                              marginBottom: '2px',
+                            }}
+                          >
+                            <span>{ch.label}</span>
+                            <span style={{ color: '#64748b', fontSize: '8px' }}>{ch.range}</span>
+                          </div>
+                          <svg
+                            width={svgW}
+                            height={svgH}
+                            viewBox={`0 0 ${svgW} ${svgH}`}
+                            role="img"
+                            aria-label={`${ch.label} Histogram`}
+                            style={{ display: 'block', width: '100%', height: 'auto', background: '#ffffff', borderRadius: '4px' }}
+                          >
+                            <line x1={6} y1={baseY} x2={svgW - 6} y2={baseY} stroke="#94a3b8" strokeWidth={0.9} />
+                            <line x1={6} y1={6} x2={6} y2={baseY} stroke="#94a3b8" strokeWidth={0.9} />
+                            <path d={areaPath} fill={ch.color} fillOpacity={0.16} />
+                            <path
+                              d={strokePath}
+                              fill="none"
+                              stroke={ch.color}
+                              strokeWidth={1.6}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <text x={6} y={svgH - 2} fontSize="7.5" fontWeight="700" fill="#64748b">
+                              {ch.minTick}
+                            </text>
+                            <text x={svgW - 6} y={svgH - 2} fontSize="7.5" fontWeight="700" fill="#64748b" textAnchor="end">
+                              {ch.maxTick} fL
+                            </text>
+                          </svg>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Stamp / verification text */}

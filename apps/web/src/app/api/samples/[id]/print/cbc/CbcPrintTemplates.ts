@@ -1,5 +1,18 @@
 import { classifyResultRange, getPatientCbcDemographicRanges } from '@lab-manager/domain';
 import { escapeHtml, sanitizeCssColor, toEnglishDigits } from '../PrintHeader';
+import {
+  renderCbcHistogramsSvg,
+  sanitizeHistograms,
+  type CbcHistogramData,
+  type RenderCbcHistogramsSvgOptions,
+} from '../../../../../../lib/deviceEngine';
+
+export {
+  renderCbcHistogramsSvg,
+  sanitizeHistograms,
+  type CbcHistogramData,
+  type RenderCbcHistogramsSvgOptions,
+};
 
 export type CbcLayoutTemplateId =
   | 'SWELAB_3PART'
@@ -347,6 +360,7 @@ export interface RenderCbcTemplateContext {
   sample?: any;
   patient?: any;
   paperSize?: 'A4' | 'A5';
+  histograms?: CbcHistogramData | null;
 }
 
 function evalFlag(val: string, low: number, high: number) {
@@ -419,6 +433,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     sample,
     patient,
     paperSize,
+    histograms: ctxHistograms,
   } = ctx;
 
   const textColor = sanitizeCssColor(rawTextColor, '#0f172a');
@@ -428,12 +443,37 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
   const specialFormFontSize = isA5 ? Math.max(8.5, rawSpecialFormFontSize - 2.5) : rawSpecialFormFontSize;
   const customCellPadding = isA5 ? '2px 5px' : rawCustomCellPadding;
+  const attachedHistograms = sanitizeHistograms(
+    ctxHistograms ??
+      (cbc as any)?.histograms ??
+      (sample as any)?.cbcHistograms ??
+      (sample as any)?.histograms ??
+      null
+  );
+  const compactAttachedHistogramStrip = attachedHistograms
+    ? renderCbcHistogramsSvg(attachedHistograms, { compact: true, isA5 })
+    : '';
   const generateHistogramSvg = (
     type: 'WBC' | 'RBC' | 'PLT',
     points?: number[],
     width?: number,
     height?: number
-  ) => rawGenerateHistogramSvg(type, points, isA5 ? (width ?? 160) : width, isA5 ? (height ?? 42) : height);
+  ) => {
+    const channelKey = type.toLowerCase() as 'wbc' | 'rbc' | 'plt';
+    const attachedCurve = attachedHistograms?.[channelKey];
+    if (attachedCurve && attachedCurve.length >= 4) {
+      return renderCbcHistogramsSvg(
+        { [channelKey]: attachedCurve } as CbcHistogramData,
+        {
+          width: isA5 ? (width ?? 160) : width,
+          height: isA5 ? (height ?? 42) : height,
+          compact: true,
+          isA5,
+        }
+      );
+    }
+    return rawGenerateHistogramSvg(type, points, isA5 ? (width ?? 160) : width, isA5 ? (height ?? 42) : height);
+  };
 
   const isZebra = Boolean(settings?.tableZebraStriping || settings?.tableStyle === 'zebra');
   const zebraColor = '#edf2f7';
@@ -703,6 +743,14 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     };
 
     const renderSwelabCurveSvg = (type: 'WBC' | 'RBC' | 'PLT', width = 260, height = 88): string => {
+      const channelKey = type.toLowerCase() as 'wbc' | 'rbc' | 'plt';
+      const attachedCurve = attachedHistograms?.[channelKey];
+      if (attachedCurve && attachedCurve.length >= 4) {
+        return renderCbcHistogramsSvg(
+          { [channelKey]: attachedCurve } as CbcHistogramData,
+          { width, height, compact: true, isA5 }
+        );
+      }
       const maxLabel = type === 'WBC' ? '450' : type === 'RBC' ? '250' : '30';
       const midLabel = type === 'WBC' ? '225' : type === 'RBC' ? '125' : '15';
       let curvePath = '';
@@ -1273,7 +1321,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
             </tbody>
           </table>
         </div>
-      </div>
+      </div>${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1327,7 +1375,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${mentzerHtml ? `<div style="padding: 8px;">${mentzerHtml}</div>` : ''}
         </div>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
 
@@ -1390,7 +1438,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${mentzerHtml}
         </div>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
 
@@ -1466,7 +1514,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </tbody>
         </table>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
 
@@ -1521,7 +1569,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </tbody>
         </table>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
 
@@ -1599,7 +1647,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </table>
         </div>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
 
@@ -1707,11 +1755,14 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
         </div>
       </div>
 
-      <div style="margin-bottom: 10px; display: flex; gap: 10px;" dir="ltr">
+      ${
+        compactAttachedHistogramStrip ||
+        `<div style="margin-bottom: 10px; display: flex; gap: 10px;" dir="ltr">
         ${generateHistogramSvg('WBC', (cbc as any).wbcCurve)}
         ${generateHistogramSvg('RBC', (cbc as any).rbcCurve)}
         ${generateHistogramSvg('PLT', (cbc as any).pltCurve)}
-      </div>
+      </div>`
+      }
       ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
     `;
   }
@@ -1845,10 +1896,13 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     </div>
 
     <!-- Graphical RBC, PLT & WBC Histograms -->
-    <div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">
+    ${
+      compactAttachedHistogramStrip ||
+      `<div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">
       ${generateHistogramSvg('WBC', (cbc as any).wbcCurve)}
       ${generateHistogramSvg('RBC', (cbc as any).rbcCurve)}
       ${generateHistogramSvg('PLT', (cbc as any).pltCurve)}
-    </div>
+    </div>`
+    }
   `;
 }

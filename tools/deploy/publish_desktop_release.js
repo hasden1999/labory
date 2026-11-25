@@ -1,127 +1,791 @@
 #!/usr/bin/env node
 // ==============================================================================
 // أداة بناء وتجهيز وتوزيع تحديثات تطبيق سطح المكتب لنظام المختبرات (Labryo LIMS)
+// تدعم قناتي التوزيع المزدوجتين (modern x64 + legacy Universal LTS) مع الحفاظ
+// الإلزامي على بيانات القناة الأخرى في latest.json عند النشر الأحادي:
+//   --modern-only   نشر النسخة الحديثة x64 فقط مع الحفاظ على بيانات legacy LTS
+//   --legacy-only   نشر النسخة الشاملة legacy فقط مع الحفاظ على بيانات modern
+//   --build         بناء المثبّت قبل التجهيز
+//   --publish       رفع الأصول إلى GitHub Releases
 // ==============================================================================
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const https = require('https');
-const { execSync } = require('child_process');
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const https = require('node:https');
+const { execSync, execFileSync } = require('node:child_process');
 
 const rootDir = path.resolve(__dirname, '../..');
 const desktopDir = path.join(rootDir, 'apps', 'desktop');
 const distDir = path.join(desktopDir, 'dist');
+const distLegacyDir = path.join(desktopDir, 'dist-legacy');
 const desktopPkg = require(path.join(desktopDir, 'package.json'));
 
-const VERSION = desktopPkg.version || '1.0.2';
-const TAG = `v${VERSION}`;
 const OWNER = 'hasden1999';
 const REPO = 'lab-releases';
 
-console.log(`\n======================================================`);
-console.log(`  [LIS-RELEASE] معالجة وتوزيع إصدار المختبر: ${VERSION} (${TAG})`);
-console.log(`======================================================`);
+// القيم المرجعية الافتراضية المعتمدة لقناة الأجهزة القديمة (Windows 7/8/8.1 & 32-bit LTS)
+// تُستخدم كخيار احتياطي آمن إذا لم يحتوي latest.json السابق على قسم legacy بعد
+const DEFAULT_LEGACY_LTS_CHANNEL = Object.freeze({
+  version: '2.4.6',
+  tag: 'v2.4.6',
+  filename: 'Labryo.LIMS.Universal.Setup.2.4.6.exe',
+  localFilename: 'Labryo_LIMS_v2_Universal_All_Windows_32-64bit_Setup.exe',
+  url: `https://github.com/${OWNER}/${REPO}/releases/download/v2.4.6/Labryo.LIMS.Universal.Setup.2.4.6.exe`,
+  downloadUrl: `https://github.com/${OWNER}/${REPO}/releases/download/v2.4.6/Labryo.LIMS.Universal.Setup.2.4.6.exe`,
+  sha256: '79e7d2ef954f219419750d725cb92545973a5e2d83076b9402dde520c604adef',
+  sizeBytes: 92161846,
+  arch: 'ia32',
+  minOs: 'Windows 7 SP1 / 8 / 8.1 / 10 (32-bit & 64-bit)',
+  lts: true,
+  releaseDate: '2026-11-25T09:08:41.388Z',
+});
 
-// 1. فحص خيار البناء
-if (process.argv.includes('--build')) {
-  console.log('جاري بناء مثبت سطح المكتب عبر tools/build-standalone-installer.js --rebuild...');
-  const allowSame = process.argv.includes('--allow-same-version') ? ' --allow-same-version' : '';
-  execSync(`node tools/build-standalone-installer.js --rebuild${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
+function getArgValue(argv, flagName) {
+  const prefix = `${flagName}=`;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length).trim();
+    }
+    if (arg === flagName && i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      return argv[i + 1].trim();
+    }
+  }
+  return '';
 }
 
-// 2. البحث الدقيق عن ملف المثبت الرئيسي Setup .exe المطابق للإصدار
-const files = fs.readdirSync(distDir);
-const sanitizedRemoteName = `Labryo.LIMS.Setup.${VERSION}.exe`;
-const setupExe = files.find(f => 
-  f.endsWith('.exe') && 
-  !f.includes('Portable') && 
-  f !== sanitizedRemoteName && 
-  f.includes('Setup') && 
-  f.includes(VERSION)
-);
+function parsePublishArgs(argv = process.argv.slice(2)) {
+  const modernOnly = argv.includes('--modern-only');
+  const legacyOnly = argv.includes('--legacy-only');
+  if (modernOnly && legacyOnly) {
+    throw new Error('لا يمكن تمرير --modern-only و --legacy-only معاً في نفس الأمر.');
+  }
 
-if (!setupExe) {
-  console.error(`❌ لم يتم العثور على أي ملف تثبيت .exe للإصدار ${VERSION} في مجلد: ${distDir}`);
-  process.exit(1);
+  const mode = modernOnly ? 'modern-only' : legacyOnly ? 'legacy-only' : 'dual';
+  const legacySizeRaw = getArgValue(argv, '--legacy-size');
+  const legacySizeNum = legacySizeRaw ? Number(legacySizeRaw) : undefined;
+
+  return {
+    mode,
+    modernOnly,
+    legacyOnly,
+    shouldBuild: argv.includes('--build'),
+    shouldPublish: argv.includes('--publish'),
+    allowSameVersion: argv.includes('--allow-same-version'),
+    skipRemoteManifestFetch: argv.includes('--no-remote-manifest'),
+    legacyOverrides: {
+      version: getArgValue(argv, '--legacy-version') || undefined,
+      tag: getArgValue(argv, '--legacy-tag') || undefined,
+      filename: getArgValue(argv, '--legacy-filename') || undefined,
+      url: getArgValue(argv, '--legacy-url') || undefined,
+      sha256: getArgValue(argv, '--legacy-sha256') || undefined,
+      sizeBytes: Number.isFinite(legacySizeNum) && legacySizeNum > 0 ? legacySizeNum : undefined,
+    },
+  };
 }
 
-const setupExePath = path.join(distDir, setupExe);
-
-// Strict Windows PE Header Validation
-const { execFileSync } = require('child_process');
-let productVersion = '';
-try {
-  productVersion = execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-Command',
-    `(Get-Item -LiteralPath '${setupExePath}').VersionInfo.ProductVersion`
-  ], { encoding: 'utf-8' }).trim();
-} catch (e) {
-  console.error(`❌ فشل قراءة ProductVersion: ${e.message}`);
-  process.exit(1);
+function isValidSha256(val) {
+  return typeof val === 'string' && /^[0-9a-f]{64}$/i.test(val.trim());
 }
 
-if (productVersion !== VERSION) {
-  console.error(`❌ تعارض في الإصدار الداخلي: الملف يحمل ${productVersion} والمطلوب ${VERSION}`);
-  process.exit(1);
+function isValidChannelEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const url = entry.url || entry.downloadUrl;
+  return Boolean(
+    typeof entry.version === 'string' &&
+      entry.version.trim().length > 0 &&
+      typeof url === 'string' &&
+      /^https?:\/\//i.test(url.trim()) &&
+      isValidSha256(entry.sha256)
+  );
 }
 
-const fileStats = fs.statSync(setupExePath);
-console.log(`تم التحقق بنجاح من ملف التثبيت المعتمد: ${setupExe}`);
-console.log(`رقم الإصدار المدمج الموثق: ${productVersion}`);
-console.log(`الحجم: ${(fileStats.size / (1024 * 1024)).toFixed(2)} MB`);
+function normalizeChannelEntry(entry, defaults = {}) {
+  const merged = { ...defaults, ...(entry || {}) };
+  const version = String(merged.version || '').trim().replace(/^v/i, '');
+  const tag = String(merged.tag || (version ? `v${version}` : '')).trim();
+  const filename = String(merged.filename || '').trim();
+  const resolvedUrl = String(merged.url || merged.downloadUrl || '').trim();
+  const sha256 = isValidSha256(merged.sha256) ? merged.sha256.trim().toLowerCase() : '';
+  const sizeBytes = Number(merged.sizeBytes) > 0 ? Number(merged.sizeBytes) : 0;
 
-// 3. حساب بصمة الأمان SHA-256
-console.log('حساب بصمة التشفير الرقمية (SHA-256)...');
-const fileBuffer = fs.readFileSync(setupExePath);
-const sha256Hash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
-console.log(`بصمة التشفير SHA-256: ${sha256Hash}`);
-fs.writeFileSync(`${setupExePath}.sha256`, sha256Hash, 'utf-8');
+  const out = {
+    version,
+    tag,
+    filename,
+    url: resolvedUrl,
+    downloadUrl: resolvedUrl,
+    sha256,
+    sizeBytes,
+    arch: merged.arch || defaults.arch || 'x64',
+    minOs: merged.minOs || defaults.minOs || 'Windows 10 / 11 (64-bit)',
+    releaseDate: merged.releaseDate || defaults.releaseDate || new Date().toISOString(),
+  };
+
+  if (merged.localFilename) {
+    out.localFilename = String(merged.localFilename).trim();
+  }
+  if (merged.lts === true || defaults.lts === true) {
+    out.lts = true;
+  }
+  return out;
+}
+
+function parseLegacyYmlVersion(ymlContent) {
+  if (typeof ymlContent !== 'string') return '';
+  const m = ymlContent.match(/^\s*version:\s*['"]?([0-9]+\.[0-9]+\.[0-9]+[^\s'"]*)['"]?/m);
+  return m ? m[1].trim() : '';
+}
+
+function readExistingManifest(manifestPath) {
+  try {
+    if (manifestPath && fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.warn(`⚠️ تعذر قراءة ملف latest.json السابق (${manifestPath}): ${err.message}`);
+  }
+  return null;
+}
+
+function fetchJsonUrl(url, timeoutMs = 8000, maxRedirects = 5) {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL(url);
+      const req = https.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || 443,
+          path: parsed.pathname + parsed.search,
+          method: 'GET',
+          headers: {
+            'User-Agent': 'NodeJS-Labryo-Deployment',
+            Accept: 'application/json',
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          if (
+            res.statusCode >= 300 &&
+            res.statusCode < 400 &&
+            res.headers.location &&
+            maxRedirects > 0
+          ) {
+            res.resume();
+            const nextUrl = new URL(res.headers.location, url).toString();
+            resolve(fetchJsonUrl(nextUrl, timeoutMs, maxRedirects - 1));
+            return;
+          }
+          if (res.statusCode !== 200) {
+            res.resume();
+            resolve(null);
+            return;
+          }
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            body += chunk;
+          });
+          res.on('end', () => {
+            try {
+              const json = JSON.parse(body);
+              resolve(json && typeof json === 'object' ? json : null);
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+      );
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.end();
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function buildLegacyOverridesFromEnv(env = process.env) {
+  const sizeRaw = env.LABRYO_LEGACY_SIZE ? Number(env.LABRYO_LEGACY_SIZE) : undefined;
+  return {
+    version: env.LABRYO_LEGACY_VERSION || undefined,
+    tag: env.LABRYO_LEGACY_TAG || undefined,
+    filename: env.LABRYO_LEGACY_FILENAME || undefined,
+    url: env.LABRYO_LEGACY_URL || undefined,
+    sha256: env.LABRYO_LEGACY_SHA256 || undefined,
+    sizeBytes: Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : undefined,
+  };
+}
+
+function stripUndefined(obj) {
+  const cleaned = {};
+  if (!obj || typeof obj !== 'object') return cleaned;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined && v !== null && v !== '') {
+      cleaned[k] = v;
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Resolves the `legacy` channel entry while guaranteeing it is NEVER deleted or set to null.
+ * Priority:
+ *   1. Freshly built legacy channel (when mode !== 'modern-only' and freshLegacy is valid)
+ *   2. Preserved existing manifest's `legacy` entry (if valid)
+ *   3. Built-in DEFAULT_LEGACY_LTS_CHANNEL (v2.4.6 Universal LTS)
+ *   + Explicit CLI / ENV overrides applied cleanly on top when provided.
+ */
+function resolveLegacyChannel({
+  mode = 'dual',
+  freshLegacy = null,
+  existingManifest = null,
+  cliOverrides = {},
+  env = process.env,
+} = {}) {
+  const existingLegacy =
+    existingManifest && isValidChannelEntry(existingManifest.legacy)
+      ? existingManifest.legacy
+      : null;
+
+  let base;
+  if (mode !== 'modern-only' && isValidChannelEntry(freshLegacy)) {
+    base = normalizeChannelEntry(freshLegacy, DEFAULT_LEGACY_LTS_CHANNEL);
+  } else if (existingLegacy) {
+    base = normalizeChannelEntry(existingLegacy, DEFAULT_LEGACY_LTS_CHANNEL);
+  } else {
+    base = normalizeChannelEntry(DEFAULT_LEGACY_LTS_CHANNEL, DEFAULT_LEGACY_LTS_CHANNEL);
+  }
+
+  const envOverrides = stripUndefined(buildLegacyOverridesFromEnv(env));
+  const explicitCli = stripUndefined(cliOverrides);
+  const mergedOverrides = { ...envOverrides, ...explicitCli };
+
+  if (Object.keys(mergedOverrides).length > 0) {
+    const nextVersion = mergedOverrides.version || base.version;
+    const nextTag = mergedOverrides.tag || `v${nextVersion}`;
+    const nextFilename =
+      mergedOverrides.filename ||
+      (mergedOverrides.version
+        ? `Labryo.LIMS.Universal.Setup.${nextVersion}.exe`
+        : base.filename);
+    const nextUrl =
+      mergedOverrides.url ||
+      (mergedOverrides.version || mergedOverrides.filename
+        ? `https://github.com/${OWNER}/${REPO}/releases/download/${nextTag}/${nextFilename}`
+        : base.url);
+
+    return normalizeChannelEntry(
+      {
+        ...base,
+        ...mergedOverrides,
+        version: nextVersion,
+        tag: nextTag,
+        filename: nextFilename,
+        url: nextUrl,
+        downloadUrl: nextUrl,
+      },
+      DEFAULT_LEGACY_LTS_CHANNEL
+    );
+  }
+
+  return base;
+}
+
+/**
+ * Resolves the `modern` channel entry.
+ * In `--legacy-only` mode, preserves existing `modern` (or legacy top-level modern fields) intact.
+ */
+function resolveModernChannel({
+  mode = 'dual',
+  freshModern = null,
+  existingManifest = null,
+} = {}) {
+  if (mode !== 'legacy-only' && isValidChannelEntry(freshModern)) {
+    return normalizeChannelEntry(freshModern, {
+      arch: 'x64',
+      minOs: 'Windows 10 / 11 (64-bit)',
+    });
+  }
+
+  if (existingManifest && isValidChannelEntry(existingManifest.modern)) {
+    return normalizeChannelEntry(existingManifest.modern, {
+      arch: 'x64',
+      minOs: 'Windows 10 / 11 (64-bit)',
+    });
+  }
+
+  // Backward compatibility: upgrade older single-channel latest.json top-level fields into `modern`
+  if (existingManifest && isValidChannelEntry(existingManifest)) {
+    return normalizeChannelEntry(
+      {
+        version: existingManifest.version,
+        tag: existingManifest.tag,
+        filename: existingManifest.filename,
+        localFilename: existingManifest.localFilename,
+        url: existingManifest.downloadUrl || existingManifest.url,
+        downloadUrl: existingManifest.downloadUrl || existingManifest.url,
+        sha256: existingManifest.sha256,
+        sizeBytes: existingManifest.sizeBytes,
+        releaseDate: existingManifest.releaseDate,
+        arch: 'x64',
+        minOs: 'Windows 10 / 11 (64-bit)',
+      },
+      {
+        arch: 'x64',
+        minOs: 'Windows 10 / 11 (64-bit)',
+      }
+    );
+  }
+
+  return null;
+}
+
+/**
+ * Builds the dual-channel `latest.json` manifest cleanly while maintaining
+ * full backward compatibility with existing top-level fields AND preserving
+ * both `modern` and `legacy` channel sections across `--modern-only` / `--legacy-only`.
+ */
+function buildDualChannelManifest({
+  productName = desktopPkg.build?.productName || 'Labryo LIMS',
+  releaseDate = new Date().toISOString(),
+  releaseNotes = '',
+  mandatory = false,
+  mode = 'dual',
+  freshModern = null,
+  freshLegacy = null,
+  existingManifest = null,
+  cliOverrides = {},
+  env = process.env,
+  smartInstaller = null,
+} = {}) {
+  const modern = resolveModernChannel({ mode, freshModern, existingManifest });
+  const legacy = resolveLegacyChannel({ mode, freshLegacy, existingManifest, cliOverrides, env });
+
+  if (!modern && mode !== 'legacy-only') {
+    throw new Error('بيانات القناة الحديثة (modern) مطلوبة لبناء بيان الإصدار latest.json.');
+  }
+  if (!legacy || !isValidChannelEntry(legacy)) {
+    throw new Error('بيانات قناة الأجهزة القديمة (legacy) غير صالحة أو مفقودة.');
+  }
+
+  const primary = modern || legacy;
+  const manifest = {
+    schemaVersion: 2,
+    version: primary.version,
+    tag: primary.tag,
+    productName,
+    filename: primary.filename,
+    ...(primary.localFilename ? { localFilename: primary.localFilename } : {}),
+    sizeBytes: primary.sizeBytes,
+    sha256: primary.sha256,
+    releaseDate: primary.releaseDate || releaseDate,
+    downloadUrl: primary.downloadUrl,
+    mandatory: Boolean(mandatory),
+    releaseNotes:
+      releaseNotes ||
+      (existingManifest && existingManifest.releaseNotes) ||
+      `تحديث Labryo LIMS ${primary.tag}: تحسينات السرعة والاستقرار والأمان.`,
+    modern: modern || null,
+    legacy,
+  };
+
+  if (smartInstaller && smartInstaller.filename && isValidSha256(smartInstaller.sha256)) {
+    manifest.smartInstaller = {
+      filename: smartInstaller.filename,
+      url: smartInstaller.url,
+      sha256: smartInstaller.sha256.toLowerCase(),
+      sizeBytes: Number(smartInstaller.sizeBytes) || 0,
+    };
+  } else if (
+    existingManifest &&
+    existingManifest.smartInstaller &&
+    isValidSha256(existingManifest.smartInstaller.sha256)
+  ) {
+    manifest.smartInstaller = existingManifest.smartInstaller;
+  }
+
+  return manifest;
+}
+
+/**
+ * Pure helper computing the exact GitHub release assets to upload based on publish mode.
+ */
+function collectUploadPlan({
+  mode = 'dual',
+  manifestPath,
+  modernArtifacts = null,
+  legacyArtifacts = null,
+  smartInstallerArtifacts = null,
+}) {
+  const items = [];
+
+  if (mode !== 'legacy-only' && modernArtifacts) {
+    items.push({ localFile: modernArtifacts.exePath, remoteName: modernArtifacts.remoteName });
+    if (modernArtifacts.blockmapPath && fs.existsSync(modernArtifacts.blockmapPath)) {
+      items.push({
+        localFile: modernArtifacts.blockmapPath,
+        remoteName: `${modernArtifacts.remoteName}.blockmap`,
+      });
+    }
+    if (modernArtifacts.sha256Path && fs.existsSync(modernArtifacts.sha256Path)) {
+      items.push({
+        localFile: modernArtifacts.sha256Path,
+        remoteName: `${modernArtifacts.remoteName}.sha256`,
+      });
+    }
+    if (modernArtifacts.latestYmlPath) {
+      items.push({ localFile: modernArtifacts.latestYmlPath, remoteName: 'latest.yml' });
+    }
+    if (modernArtifacts.stableYmlPath) {
+      items.push({ localFile: modernArtifacts.stableYmlPath, remoteName: 'stable.yml' });
+    }
+  }
+
+  if (mode !== 'modern-only' && legacyArtifacts) {
+    items.push({ localFile: legacyArtifacts.exePath, remoteName: legacyArtifacts.remoteName });
+    if (legacyArtifacts.blockmapPath && fs.existsSync(legacyArtifacts.blockmapPath)) {
+      items.push({
+        localFile: legacyArtifacts.blockmapPath,
+        remoteName: `${legacyArtifacts.remoteName}.blockmap`,
+      });
+    }
+    if (legacyArtifacts.sha256Path && fs.existsSync(legacyArtifacts.sha256Path)) {
+      items.push({
+        localFile: legacyArtifacts.sha256Path,
+        remoteName: `${legacyArtifacts.remoteName}.sha256`,
+      });
+    }
+    if (legacyArtifacts.legacyYmlPath && fs.existsSync(legacyArtifacts.legacyYmlPath)) {
+      items.push({ localFile: legacyArtifacts.legacyYmlPath, remoteName: 'legacy.yml' });
+    }
+  }
+
+  if (smartInstallerArtifacts && smartInstallerArtifacts.exePath && fs.existsSync(smartInstallerArtifacts.exePath)) {
+    items.push({
+      localFile: smartInstallerArtifacts.exePath,
+      remoteName: smartInstallerArtifacts.remoteName,
+    });
+    if (smartInstallerArtifacts.sha256Path && fs.existsSync(smartInstallerArtifacts.sha256Path)) {
+      items.push({
+        localFile: smartInstallerArtifacts.sha256Path,
+        remoteName: `${smartInstallerArtifacts.remoteName}.sha256`,
+      });
+    }
+  }
+
+  if (manifestPath) {
+    items.push({ localFile: manifestPath, remoteName: 'latest.json' });
+  }
+
+  return items;
+}
 
 function getChangelogNotes(version) {
   const changelogPath = path.join(rootDir, 'CHANGELOG.md');
   if (!fs.existsSync(changelogPath)) return '';
-  const content = fs.readFileSync(changelogPath, 'utf-8');
-  const regex = new RegExp(`##\\s*\\[v?${version.replace(/\\./g, '\\.')}\\][^\n]*\n([\\s\\S]*?)(?=\\n##\\s*\\[|$)`);
+  const content = fs.readFileSync(changelogPath, 'utf8');
+  const escapedVersion = String(version).replace(/\./g, '\\.');
+  const regex = new RegExp(`##\\s*\\[v?${escapedVersion}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n##\\s*\\[|$)`);
   const match = content.match(regex);
   return match ? match[1].trim() : '';
 }
 
-// 4. توليد بيان التحديث latest.json
-const manifest = {
-  version: VERSION,
-  tag: TAG,
-  productName: desktopPkg.build?.productName || 'Labryo LIMS',
-  filename: sanitizedRemoteName,
-  localFilename: setupExe,
-  sizeBytes: fileStats.size,
-  sha256: sha256Hash,
-  releaseDate: new Date().toISOString(),
-  downloadUrl: `https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/${sanitizedRemoteName}`,
-  mandatory: false,
-  releaseNotes: getChangelogNotes(VERSION) || `تحديث Labryo LIMS ${TAG}: تحسينات السرعة الفائقة للنظام وإزالة الزوائد البصرية وتفعيل معاينة التقرير قبل الطباعة.`
-};
+function readPeProductVersion(exePath) {
+  const escaped = exePath.replace(/'/g, "''");
+  return execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', `(Get-Item -LiteralPath '${escaped}').VersionInfo.ProductVersion`],
+    { encoding: 'utf8' }
+  ).trim();
+}
 
-const manifestPath = path.join(distDir, 'latest.json');
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8');
-console.log(`✅ تم إنشاء بيان الإصدار: ${manifestPath}`);
+function inspectModernBuild(version) {
+  if (!fs.existsSync(distDir)) {
+    throw new Error(`مجلد المخرجات غير موجود: ${distDir}`);
+  }
+  const files = fs.readdirSync(distDir);
+  const sanitizedRemoteName = `Labryo.LIMS.Setup.${version}.exe`;
+  const setupExe = files.find(
+    (f) =>
+      f.endsWith('.exe') &&
+      !f.includes('Portable') &&
+      !f.includes('Smart-Installer') &&
+      !f.includes('Universal') &&
+      f !== sanitizedRemoteName &&
+      f.includes('Setup') &&
+      f.includes(version)
+  );
 
-// 5. النشر على GitHub Releases إذا تم تمرير --publish
-if (process.argv.includes('--publish')) {
+  if (!setupExe) {
+    throw new Error(`لم يتم العثور على أي ملف تثبيت .exe للإصدار ${version} في مجلد: ${distDir}`);
+  }
+
+  const setupExePath = path.join(distDir, setupExe);
+  const productVersion = readPeProductVersion(setupExePath);
+  if (productVersion !== version) {
+    throw new Error(`تعارض في الإصدار الداخلي: الملف يحمل ${productVersion} والمطلوب ${version}`);
+  }
+
+  const fileStats = fs.statSync(setupExePath);
+  const fileBuffer = fs.readFileSync(setupExePath);
+  const sha256Hash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+  const sha512Hash = crypto.createHash('sha512').update(fileBuffer).digest('base64');
+  const sha256Path = `${setupExePath}.sha256`;
+  fs.writeFileSync(sha256Path, sha256Hash, 'utf8');
+
+  const tag = `v${version}`;
+  const downloadUrl = `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${sanitizedRemoteName}`;
+  const releaseDate = new Date().toISOString();
+
+  return {
+    channel: {
+      version,
+      tag,
+      filename: sanitizedRemoteName,
+      localFilename: setupExe,
+      url: downloadUrl,
+      downloadUrl,
+      sha256: sha256Hash,
+      sizeBytes: fileStats.size,
+      arch: 'x64',
+      minOs: 'Windows 10 / 11 (64-bit)',
+      releaseDate,
+    },
+    artifacts: {
+      exePath: setupExePath,
+      remoteName: sanitizedRemoteName,
+      blockmapPath: `${setupExePath}.blockmap`,
+      sha256Path,
+      sha512Hash,
+      sizeBytes: fileStats.size,
+      releaseDate,
+    },
+  };
+}
+
+function inspectLegacyBuild(fallbackVersion) {
+  if (!fs.existsSync(distLegacyDir)) {
+    return null;
+  }
+  const legacyFiles = fs.readdirSync(distLegacyDir);
+  const legacyExe = legacyFiles.find(
+    (f) => f.endsWith('.exe') && !f.includes('elevate') && !f.includes('unins') && !f.includes('Smart-Installer')
+  );
+  if (!legacyExe) {
+    return null;
+  }
+
+  const legacyExePath = path.join(distLegacyDir, legacyExe);
+  const legacyYmlPath = path.join(distLegacyDir, 'legacy.yml');
+
+  let legacyVersion = '';
+  if (fs.existsSync(legacyYmlPath)) {
+    legacyVersion = parseLegacyYmlVersion(fs.readFileSync(legacyYmlPath, 'utf8'));
+  }
+  if (!legacyVersion) {
+    try {
+      legacyVersion = readPeProductVersion(legacyExePath);
+    } catch {
+      legacyVersion = fallbackVersion;
+    }
+  }
+  legacyVersion = legacyVersion || fallbackVersion;
+
+  const stats = fs.statSync(legacyExePath);
+  const buf = fs.readFileSync(legacyExePath);
+  const sha256Hash = crypto.createHash('sha256').update(buf).digest('hex');
+  const sha256Path = `${legacyExePath}.sha256`;
+  fs.writeFileSync(sha256Path, sha256Hash, 'utf8');
+
+  const tag = `v${legacyVersion}`;
+  const legacyRemoteName = `Labryo.LIMS.Universal.Setup.${legacyVersion}.exe`;
+  const downloadUrl = `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${legacyRemoteName}`;
+
+  if (fs.existsSync(legacyYmlPath)) {
+    let legContent = fs.readFileSync(legacyYmlPath, 'utf8');
+    legContent = legContent
+      .replace(/- url:.*$/m, `- url: ${legacyRemoteName}`)
+      .replace(/^path:.*$/m, `path: ${legacyRemoteName}`);
+    fs.writeFileSync(legacyYmlPath, legContent, 'utf8');
+  }
+
+  return {
+    channel: {
+      version: legacyVersion,
+      tag,
+      filename: legacyRemoteName,
+      localFilename: legacyExe,
+      url: downloadUrl,
+      downloadUrl,
+      sha256: sha256Hash,
+      sizeBytes: stats.size,
+      arch: 'ia32',
+      minOs: 'Windows 7 SP1 / 8 / 8.1 / 10 (32-bit & 64-bit)',
+      lts: true,
+      releaseDate: new Date().toISOString(),
+    },
+    artifacts: {
+      exePath: legacyExePath,
+      remoteName: legacyRemoteName,
+      blockmapPath: `${legacyExePath}.blockmap`,
+      sha256Path,
+      legacyYmlPath: fs.existsSync(legacyYmlPath) ? legacyYmlPath : null,
+      sizeBytes: stats.size,
+    },
+  };
+}
+
+function inspectSmartInstaller(tag) {
+  const remoteName = 'Labryo-LIMS-Smart-Installer.exe';
+  const exePath = path.join(distDir, remoteName);
+  if (!fs.existsSync(exePath)) {
+    return null;
+  }
+  const stats = fs.statSync(exePath);
+  const sha256 = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
+  const sha256Path = `${exePath}.sha256`;
+  fs.writeFileSync(sha256Path, `${sha256}\n`, 'utf8');
+
+  return {
+    meta: {
+      filename: remoteName,
+      url: `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${remoteName}`,
+      sha256,
+      sizeBytes: stats.size,
+    },
+    artifacts: {
+      exePath,
+      remoteName,
+      sha256Path,
+    },
+  };
+}
+
+async function runCli() {
+  const parsedArgs = parsePublishArgs(process.argv.slice(2));
+  const VERSION = desktopPkg.version || '1.0.2';
+  const TAG = `v${VERSION}`;
+
+  console.log('\n======================================================');
+  console.log(`  [LIS-RELEASE] معالجة وتوزيع إصدار المختبر: ${VERSION} (${TAG}) | الوضع: ${parsedArgs.mode}`);
+  console.log('======================================================');
+
+  // 1. خيار البناء قبل التجهيز
+  if (parsedArgs.shouldBuild) {
+    if (parsedArgs.legacyOnly) {
+      console.log('⚠️ وضع --legacy-only يستخدم مخرجات apps/desktop/dist-legacy الجاهزة (تخطي بناء modern).');
+    } else {
+      console.log('جاري بناء مثبت سطح المكتب عبر tools/build-standalone-installer.js --rebuild...');
+      const allowSame = parsedArgs.allowSameVersion ? ' --allow-same-version' : '';
+      execSync(`node tools/build-standalone-installer.js --rebuild${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
+    }
+  }
+
+  fs.mkdirSync(distDir, { recursive: true });
+  const manifestPath = path.join(distDir, 'latest.json');
+
+  // قراءة latest.json السابق محلياً (ومن GitHub عند النشر إذا لزم) للحفاظ الكامل على القناة غير المعدّلة
+  let existingManifest = readExistingManifest(manifestPath);
+  if (
+    parsedArgs.shouldPublish &&
+    !parsedArgs.skipRemoteManifestFetch &&
+    (!existingManifest || !isValidChannelEntry(existingManifest.legacy) || (parsedArgs.legacyOnly && !isValidChannelEntry(existingManifest.modern)))
+  ) {
+    const remoteManifest = await fetchJsonUrl(
+      `https://github.com/${OWNER}/${REPO}/releases/latest/download/latest.json`
+    );
+    if (remoteManifest) {
+      existingManifest = {
+        ...(remoteManifest || {}),
+        ...(existingManifest || {}),
+        modern: isValidChannelEntry(existingManifest?.modern)
+          ? existingManifest.modern
+          : remoteManifest.modern,
+        legacy: isValidChannelEntry(existingManifest?.legacy)
+          ? existingManifest.legacy
+          : remoteManifest.legacy,
+      };
+    }
+  }
+
+  let modernResult = null;
+  let legacyResult = null;
+
+  if (!parsedArgs.legacyOnly) {
+    modernResult = inspectModernBuild(VERSION);
+    console.log(`✅ تم التحقق بنجاح من ملف التثبيت الحديث (modern x64): ${modernResult.channel.localFilename}`);
+    console.log(`   الإصدار: ${modernResult.channel.version} | الحجم: ${(modernResult.channel.sizeBytes / (1024 * 1024)).toFixed(2)} MB`);
+    console.log(`   SHA-256: ${modernResult.channel.sha256}`);
+  }
+
+  if (!parsedArgs.modernOnly) {
+    legacyResult = inspectLegacyBuild(VERSION);
+    if (legacyResult) {
+      console.log(`📦 تم تجهيز مثبت النسخة الشاملة (legacy ia32): ${legacyResult.channel.localFilename}`);
+      console.log(`   الإصدار: ${legacyResult.channel.version} | الحجم: ${(legacyResult.channel.sizeBytes / (1024 * 1024)).toFixed(2)} MB`);
+      console.log(`   SHA-256: ${legacyResult.channel.sha256}`);
+    } else if (parsedArgs.legacyOnly) {
+      throw new Error(`لم يتم العثور على مثبت النسخة الشاملة في مجلد: ${distLegacyDir}`);
+    }
+  } else {
+    console.log('🔒 وضع --modern-only مفعّل: سيتم الحفاظ على بيانات قناة legacy LTS في latest.json دون مسح أو استبدال بـ null.');
+  }
+
+  const releaseTag = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.tag : TAG;
+  const releaseVersion = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.version : VERSION;
+  const smartInstallerResult = inspectSmartInstaller(releaseTag);
+
+  // 2. توليد بيان التحديث ثنائي القناة latest.json
+  const manifest = buildDualChannelManifest({
+    productName: desktopPkg.build?.productName || 'Labryo LIMS',
+    releaseNotes:
+      getChangelogNotes(releaseVersion) ||
+      `تحديث Labryo LIMS ${releaseTag}: تحسينات السرعة والاستقرار والأمان.`,
+    mandatory: false,
+    mode: parsedArgs.mode,
+    freshModern: modernResult ? modernResult.channel : null,
+    freshLegacy: legacyResult ? legacyResult.channel : null,
+    existingManifest,
+    cliOverrides: parsedArgs.legacyOverrides,
+    env: process.env,
+    smartInstaller: smartInstallerResult ? smartInstallerResult.meta : null,
+  });
+
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  console.log(`✅ تم إنشاء بيان الإصدار ثنائي القناة: ${manifestPath}`);
+  if (manifest.modern) {
+    console.log(`   • modern: v${manifest.modern.version} -> ${manifest.modern.filename}`);
+  }
+  console.log(`   • legacy: v${manifest.legacy.version} -> ${manifest.legacy.filename} (محفوظ وموثّق بـ SHA-256)`);
+
+  // 3. النشر على GitHub Releases فقط إذا تم تمرير --publish
+  if (!parsedArgs.shouldPublish) {
+    console.log('\n💡 للمزامنة والرفع المباشر إلى مستودع التحديثات، أضف الخيار --publish');
+    return;
+  }
+
   console.log('\n--- جاري رفع التحديث ومشاركته للمستخدمين على GitHub Releases ---');
-  
+
   const envPath = path.join(rootDir, '.env');
   let token = null;
   if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf-8');
+    const envContent = fs.readFileSync(envPath, 'utf8');
     const tokenMatch = envContent.match(/GH_TOKEN=([^\r\n]+)/);
     if (tokenMatch) token = tokenMatch[1].trim();
   }
   token = token || process.env.GH_TOKEN;
 
   if (!token) {
-    console.error('❌ لم يتم العثور على GH_TOKEN في ملف .env أو متغيرات النظام!');
-    process.exit(1);
+    throw new Error('لم يتم العثور على GH_TOKEN في ملف .env أو متغيرات النظام!');
   }
 
   function apiRequest(apiPath, method = 'GET', body = null, headers = {}) {
@@ -132,19 +796,19 @@ if (process.argv.includes('--publish')) {
         method,
         headers: {
           'User-Agent': 'NodeJS-Labryo-Deployment',
-          'Authorization': 'token ' + token,
-          'Accept': 'application/vnd.github.v3+json',
+          Authorization: 'token ' + token,
+          Accept: 'application/vnd.github.v3+json',
           ...headers,
-          ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {})
-        }
+          ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}),
+        },
       };
       const req = https.request(options, (res) => {
         let data = '';
-        res.on('data', chunk => data += chunk);
+        res.on('data', (chunk) => (data += chunk));
         res.on('end', () => {
           try {
             resolve({ status: res.statusCode, data: data ? JSON.parse(data) : null });
-          } catch (e) {
+          } catch {
             resolve({ status: res.statusCode, raw: data });
           }
         });
@@ -165,35 +829,38 @@ if (process.argv.includes('--publish')) {
       console.log(`جاري رفع: ${fileName} (${(stats.size / 1024 / 1024).toFixed(2)} MB)...`);
 
       const fileStream = fs.createReadStream(filePath);
-      const req = https.request({
-        hostname: uploadUrl.hostname,
-        path: uploadUrl.pathname + uploadUrl.search,
-        method: 'POST',
-        headers: {
-          'User-Agent': 'NodeJS-Labryo-Deployment',
-          'Authorization': 'token ' + token,
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': stats.size,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      }, (res) => {
-        let data = '';
-        res.on('data', chunk => data += chunk);
-        res.on('end', () => {
-          try {
-            const parsed = data ? JSON.parse(data) : null;
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              console.log(`✅ اكتمل رفع ${fileName} بنجاح! [${res.statusCode}]`);
-              resolve(parsed);
-            } else {
-              console.error(`فشل رفع ${fileName}: HTTP ${res.statusCode}`, parsed);
-              reject(new Error(`Upload failed with status ${res.statusCode}`));
+      const req = https.request(
+        {
+          hostname: uploadUrl.hostname,
+          path: uploadUrl.pathname + uploadUrl.search,
+          method: 'POST',
+          headers: {
+            'User-Agent': 'NodeJS-Labryo-Deployment',
+            Authorization: 'token ' + token,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': stats.size,
+            Accept: 'application/vnd.github.v3+json',
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => (data += chunk));
+          res.on('end', () => {
+            try {
+              const parsed = data ? JSON.parse(data) : null;
+              if (res.statusCode >= 200 && res.statusCode < 300) {
+                console.log(`✅ اكتمل رفع ${fileName} بنجاح! [${res.statusCode}]`);
+                resolve(parsed);
+              } else {
+                console.error(`فشل رفع ${fileName}: HTTP ${res.statusCode}`, parsed);
+                reject(new Error(`Upload failed with status ${res.statusCode}`));
+              }
+            } catch (e) {
+              reject(e);
             }
-          } catch (e) {
-            reject(e);
-          }
-        });
-      });
+          });
+        }
+      );
 
       req.on('error', reject);
 
@@ -201,7 +868,7 @@ if (process.argv.includes('--publish')) {
       let lastLog = 0;
       fileStream.on('data', (chunk) => {
         uploadedBytes += chunk.length;
-        const pct = Math.floor((uploadedBytes / stats.size) * 100);
+        const pct = stats.size > 0 ? Math.floor((uploadedBytes / stats.size) * 100) : 100;
         if (pct >= lastLog + 25 || pct === 100) {
           console.log(`  نسبة الرفع لـ ${fileName}: ${pct}% (${(uploadedBytes / 1024 / 1024).toFixed(1)} MB)`);
           lastLog = pct;
@@ -212,180 +879,181 @@ if (process.argv.includes('--publish')) {
     });
   }
 
-  (async () => {
-    try {
-      console.log('1. الاستعلام عن بيانات الإصدار من المستودع...');
-      let releaseRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/tags/${TAG}`);
-      let release = releaseRes.data;
+  console.log('1. الاستعلام عن بيانات الإصدار من المستودع...');
+  let releaseRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/tags/${releaseTag}`);
+  let release = releaseRes.data;
 
-      if (!release || releaseRes.status === 404) {
-        // فحص ما إذا كان الإصدار موجوداً بالفعل في المستودع كمسودة (Draft)
-        const allReleasesRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases`);
-        if (Array.isArray(allReleasesRes.data)) {
-          release = allReleasesRes.data.find(r => r.tag_name === TAG || r.name === VERSION || (r.name && r.name.includes(VERSION)));
-        }
-      }
+  if (!release || releaseRes.status === 404) {
+    const allReleasesRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases`);
+    if (Array.isArray(allReleasesRes.data)) {
+      release = allReleasesRes.data.find(
+        (r) =>
+          r.tag_name === releaseTag ||
+          r.name === releaseVersion ||
+          (r.name && r.name.includes(releaseVersion))
+      );
+    }
+  }
 
-      const changelogSection = getChangelogNotes(VERSION);
-      const firstLineMatch = changelogSection ? changelogSection.match(/-\s+\*\*([^*]+)\*\*/) : null;
-      const subtitle = firstLineMatch ? firstLineMatch[1].trim() : 'تحديث شامل ومستقر لنظام المختبرات الطبية';
-      const releaseTitle = `Labryo Clinical LIMS ${TAG} - ${subtitle}`;
-      const releaseBody = `## تحديث نظام المختبرات الطبية (${TAG})
+  const changelogSection = getChangelogNotes(releaseVersion);
+  const firstLineMatch = changelogSection ? changelogSection.match(/-\s+\*\*([^*]+)\*\*/) : null;
+  const subtitle = firstLineMatch ? firstLineMatch[1].trim() : 'تحديث شامل ومستقر لنظام المختبرات الطبية';
+  const releaseTitle = `Labryo Clinical LIMS ${releaseTag} - ${subtitle}`;
+  const activeSha = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.sha256 : manifest.sha256;
+  const releaseBody = `## تحديث نظام المختبرات الطبية (${releaseTag})
 
 ${changelogSection || 'تحديث شامل لنظام إدارة المختبرات الطبية.'}
 
 ---
-- بصمة التحقق الرقمية (SHA-256): \`${sha256Hash}\`
+- بصمة التحقق الرقمية (SHA-256): \`${activeSha}\`
+- قناة الأجهزة القديمة (Universal LTS): \`v${manifest.legacy.version}\` (\`${manifest.legacy.sha256}\`)
 `;
 
-      if (!release) {
-        console.log(`2. إنشاء الإصدار الجديد ${TAG} على GitHub...`);
-        const createRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases`, 'POST', JSON.stringify({
-          tag_name: TAG,
-          target_commitish: 'main',
+  if (!release) {
+    console.log(`2. إنشاء الإصدار الجديد ${releaseTag} على GitHub...`);
+    const createRes = await apiRequest(
+      `/repos/${OWNER}/${REPO}/releases`,
+      'POST',
+      JSON.stringify({
+        tag_name: releaseTag,
+        target_commitish: 'main',
+        name: releaseTitle,
+        body: releaseBody,
+        draft: false,
+        prerelease: false,
+      }),
+      { 'Content-Type': 'application/json' }
+    );
+
+    if (createRes.status >= 200 && createRes.status < 300) {
+      release = createRes.data;
+      console.log(`تم إنشاء الإصدار بنجاح! المعرف: ${release.id}`);
+    } else {
+      throw new Error(`فشل إنشاء الإصدار: ${createRes.status}`);
+    }
+  } else {
+    console.log(`تم العثور على الإصدار (ID: ${release.id}, Draft: ${release.draft})`);
+    if (release.draft) {
+      console.log('نشر الإصدار وإلغاء حالة المسودة (Publishing Draft)...');
+      const updateRes = await apiRequest(
+        `/repos/${OWNER}/${REPO}/releases/${release.id}`,
+        'PATCH',
+        JSON.stringify({
+          draft: false,
+          tag_name: releaseTag,
           name: releaseTitle,
           body: releaseBody,
-          draft: false,
-          prerelease: false
-        }), { 'Content-Type': 'application/json' });
-
-        if (createRes.status >= 200 && createRes.status < 300) {
-          release = createRes.data;
-          console.log(`تم إنشاء الإصدار بنجاح! المعرف: ${release.id}`);
-        } else {
-          throw new Error(`فشل إنشاء الإصدار: ${createRes.status}`);
-        }
+        }),
+        { 'Content-Type': 'application/json' }
+      );
+      if (updateRes.status >= 200 && updateRes.status < 300) {
+        release = updateRes.data;
+        console.log('✅ تم نشر الإصدار بنجاح وإلغاء المسودة!');
       } else {
-        console.log(`تم العثور على الإصدار (ID: ${release.id}, Draft: ${release.draft})`);
-        if (release.draft) {
-          console.log(`نشر الإصدار وإلغاء حالة المسودة (Publishing Draft)...`);
-          const updateRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/${release.id}`, 'PATCH', JSON.stringify({
-            draft: false,
-            tag_name: TAG,
-            name: releaseTitle,
-            body: releaseBody
-          }), { 'Content-Type': 'application/json' });
-          if (updateRes.status >= 200 && updateRes.status < 300) {
-            release = updateRes.data;
-            console.log(`✅ تم نشر الإصدار بنجاح وإلغاء المسودة!`);
-          } else {
-            console.warn(`تحذير أثناء نشر المسودة: ${updateRes.status}`, updateRes.data);
-          }
-        }
+        console.warn(`تحذير أثناء نشر المسودة: ${updateRes.status}`, updateRes.data);
       }
-
-      // جلب تفاصيل الأصول الحالية بدقة لحذف أي ملف قديم متطابق
-      const fullReleaseRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/${release.id}`);
-      const existingAssets = fullReleaseRes.data?.assets || [];
-
-      const itemsToUpload = [
-        { localFile: setupExePath, remoteName: sanitizedRemoteName },
-        { localFile: manifestPath, remoteName: 'latest.json' }
-      ];
-
-      const blockmapFile = `${setupExePath}.blockmap`;
-      if (fs.existsSync(blockmapFile)) {
-        itemsToUpload.push({ localFile: blockmapFile, remoteName: `${sanitizedRemoteName}.blockmap` });
-      }
-
-      const sha512Hash = crypto.createHash('sha512').update(fileBuffer).digest('base64');
-      const latestYml = path.join(distDir, 'latest.yml');
-      const ymlContent = `version: ${VERSION}
-files:
-  - url: ${sanitizedRemoteName}
-    sha512: ${sha512Hash}
-    size: ${fileStats.size}
-path: ${sanitizedRemoteName}
-sha512: ${sha512Hash}
-releaseDate: '${new Date().toISOString()}'
-`;
-      fs.writeFileSync(latestYml, ymlContent, 'utf-8');
-      itemsToUpload.push({ localFile: latestYml, remoteName: 'latest.yml' });
-
-      // ضمان رفع stable.yml دائماً للعملاء والمستخدمين المحددة قنواتهم كـ stable
-      const stableYml = path.join(distDir, 'stable.yml');
-      fs.writeFileSync(stableYml, ymlContent, 'utf-8');
-      itemsToUpload.push({ localFile: stableYml, remoteName: 'stable.yml' });
-
-      const sha256File = `${setupExePath}.sha256`;
-      if (fs.existsSync(sha256File)) {
-        itemsToUpload.push({ localFile: sha256File, remoteName: `${sanitizedRemoteName}.sha256` });
-      }
-
-      // تضمين مثبت النسخة الشاملة للأجهزة القديمة (Universal / Legacy) إذا وُجد
-      const distLegacyDir = path.join(desktopDir, 'dist-legacy');
-      if (fs.existsSync(distLegacyDir)) {
-        const legacyFiles = fs.readdirSync(distLegacyDir);
-        const legacyExe = legacyFiles.find(f => f.endsWith('.exe') && !f.includes('elevate') && !f.includes('unins'));
-        if (legacyExe) {
-          const legacyExePath = path.join(distLegacyDir, legacyExe);
-          const legacyRemoteName = `Labryo.LIMS.Universal.Setup.${VERSION}.exe`;
-          itemsToUpload.push({ localFile: legacyExePath, remoteName: legacyRemoteName });
-          console.log(`📦 تم تضمين مثبت النسخة الشاملة (${legacyRemoteName}) ضمن ملفات الرفع.`);
-
-          const legacyBlockmap = path.join(distLegacyDir, `${legacyExe}.blockmap`);
-          if (fs.existsSync(legacyBlockmap)) {
-            itemsToUpload.push({ localFile: legacyBlockmap, remoteName: `${legacyRemoteName}.blockmap` });
-          }
-
-          const legacyYml = path.join(distLegacyDir, 'legacy.yml');
-          if (fs.existsSync(legacyYml)) {
-            let legContent = fs.readFileSync(legacyYml, 'utf-8');
-            legContent = legContent
-              .replace(/- url:.*$/m, `- url: ${legacyRemoteName}`)
-              .replace(/^path:.*$/m, `path: ${legacyRemoteName}`);
-            fs.writeFileSync(legacyYml, legContent, 'utf-8');
-            itemsToUpload.push({ localFile: legacyYml, remoteName: 'legacy.yml' });
-          }
-        }
-      }
-
-      for (const item of itemsToUpload) {
-        const itemStats = fs.statSync(item.localFile);
-        const maxRetries = 5;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          try {
-            const latestRelRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/${release.id}`);
-            const currentAssets = latestRelRes.data?.assets || [];
-            const matched = currentAssets.find(a => a.name === item.remoteName);
-
-            if (matched) {
-              if (matched.size === itemStats.size && matched.state === 'uploaded' && !process.argv.includes('--allow-same-version')) {
-                console.log(`الأصل ${item.remoteName} موجود بالفعل وبنفس الحجم، تم التحقق بنجاح.`);
-                break;
-              }
-              console.log(`حذف الأصل السابق/الجزئي ${item.remoteName} (ID: ${matched.id}) قبل المحاولة #${attempt}...`);
-              await apiRequest(`/repos/${OWNER}/${REPO}/releases/assets/${matched.id}`, 'DELETE');
-              await new Promise(r => setTimeout(r, 1500));
-            }
-
-            await uploadAsset(release.upload_url, item.localFile, item.remoteName);
-            break;
-          } catch (uploadErr) {
-            console.warn(`⚠️ انقطاع أثناء رفع ${item.remoteName} (محاولة ${attempt}/${maxRetries}): ${uploadErr.message}`);
-            if (attempt === maxRetries) throw uploadErr;
-            await new Promise(r => setTimeout(r, 3000));
-          }
-        }
-      }
-
-      console.log(`\n======================================================`);
-      console.log(`🎉 تم نشر وتوزيع التحديث بنجاح تام للمستخدمين!`);
-      console.log(`======================================================`);
-      console.log(`\n📥 1. رابط التحميل المباشر للنسخة الحديثة (Modern Setup x64):`);
-      console.log(`https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/${sanitizedRemoteName}`);
-      console.log(`\n📥 2. رابط التحميل المباشر للنسخة الشاملة للأجهزة القديمة (Universal Setup 32/64-bit):`);
-      console.log(`https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/Labryo.LIMS.Universal.Setup.${VERSION}.exe`);
-      console.log(`\n⚡ 3. رابط التحميل المباشر التلقائي لأحدث إصدار (Always Latest):`);
-      console.log(`https://github.com/${OWNER}/${REPO}/releases/latest/download/${sanitizedRemoteName}`);
-      console.log(`\n🌐 4. صفحة الإصدار الرسمية على GitHub:`);
-      console.log(release.html_url || `https://github.com/${OWNER}/${REPO}/releases/tag/${TAG}`);
-      console.log(`======================================================\n`);
-    } catch (err) {
-      console.error('❌ خطأ أثناء عملية النشر إلى GitHub:', err);
-      process.exit(1);
     }
-  })();
-} else {
-  console.log('\n💡 للمزامنة والرفع المباشر إلى مستودع التحديثات، أضف الخيار --publish');
+  }
+
+  let modernArtifactsForUpload = null;
+  if (!parsedArgs.legacyOnly && modernResult) {
+    const latestYml = path.join(distDir, 'latest.yml');
+    const stableYml = path.join(distDir, 'stable.yml');
+    const ymlContent = `version: ${modernResult.channel.version}
+files:
+  - url: ${modernResult.artifacts.remoteName}
+    sha512: ${modernResult.artifacts.sha512Hash}
+    size: ${modernResult.artifacts.sizeBytes}
+path: ${modernResult.artifacts.remoteName}
+sha512: ${modernResult.artifacts.sha512Hash}
+releaseDate: '${modernResult.artifacts.releaseDate}'
+`;
+    fs.writeFileSync(latestYml, ymlContent, 'utf8');
+    fs.writeFileSync(stableYml, ymlContent, 'utf8');
+
+    modernArtifactsForUpload = {
+      ...modernResult.artifacts,
+      latestYmlPath: latestYml,
+      stableYmlPath: stableYml,
+    };
+  }
+
+  const itemsToUpload = collectUploadPlan({
+    mode: parsedArgs.mode,
+    manifestPath,
+    modernArtifacts: modernArtifactsForUpload,
+    legacyArtifacts: legacyResult ? legacyResult.artifacts : null,
+    smartInstallerArtifacts: smartInstallerResult ? smartInstallerResult.artifacts : null,
+  });
+
+  for (const item of itemsToUpload) {
+    const itemStats = fs.statSync(item.localFile);
+    const maxRetries = 5;
+    for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+      try {
+        const latestRelRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases/${release.id}`);
+        const currentAssets = latestRelRes.data?.assets || [];
+        const matched = currentAssets.find((a) => a.name === item.remoteName);
+
+        if (matched) {
+          if (
+            matched.size === itemStats.size &&
+            matched.state === 'uploaded' &&
+            !parsedArgs.allowSameVersion
+          ) {
+            console.log(`الأصل ${item.remoteName} موجود بالفعل وبنفس الحجم، تم التحقق بنجاح.`);
+            break;
+          }
+          console.log(`حذف الأصل السابق/الجزئي ${item.remoteName} (ID: ${matched.id}) قبل المحاولة #${attempt}...`);
+          await apiRequest(`/repos/${OWNER}/${REPO}/releases/assets/${matched.id}`, 'DELETE');
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+
+        await uploadAsset(release.upload_url, item.localFile, item.remoteName);
+        break;
+      } catch (uploadErr) {
+        console.warn(`⚠️ انقطاع أثناء رفع ${item.remoteName} (محاولة ${attempt}/${maxRetries}): ${uploadErr.message}`);
+        if (attempt === maxRetries) throw uploadErr;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  }
+
+  console.log('\n======================================================');
+  console.log('🎉 تم نشر وتوزيع التحديث بنجاح تام للمستخدمين!');
+  console.log('======================================================');
+  if (manifest.modern) {
+    console.log('\n📥 1. رابط التحميل المباشر للنسخة الحديثة (Modern Setup x64):');
+    console.log(manifest.modern.url);
+  }
+  console.log('\n📥 2. رابط التحميل المباشر للنسخة الشاملة للأجهزة القديمة (Universal LTS 32/64-bit):');
+  console.log(manifest.legacy.url);
+  console.log('\n⚡ 3. رابط المثبّت الذكي التلقائي (Smart Installer):');
+  console.log(`https://github.com/${OWNER}/${REPO}/releases/latest/download/Labryo-LIMS-Smart-Installer.exe`);
+  console.log('\n🌐 4. صفحة الإصدار الرسمية على GitHub:');
+  console.log(release.html_url || `https://github.com/${OWNER}/${REPO}/releases/tag/${releaseTag}`);
+  console.log('======================================================\n');
 }
+
+if (require.main === module) {
+  runCli().catch((err) => {
+    console.error('❌ خطأ أثناء معالجة/نشر الإصدار:', err && err.message ? err.message : err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  OWNER,
+  REPO,
+  DEFAULT_LEGACY_LTS_CHANNEL,
+  parsePublishArgs,
+  isValidSha256,
+  isValidChannelEntry,
+  normalizeChannelEntry,
+  parseLegacyYmlVersion,
+  readExistingManifest,
+  resolveLegacyChannel,
+  resolveModernChannel,
+  buildDualChannelManifest,
+  collectUploadPlan,
+};

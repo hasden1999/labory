@@ -55,6 +55,15 @@ const ReferenceRangesEditor = dynamicImport(() => import('../../components/catal
   ),
 });
 
+const WhatsAppOutboxPanel = dynamicImport(() => import('../../components/whatsapp/WhatsAppOutboxPanel'), {
+  ssr: false,
+  loading: () => (
+    <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px', fontWeight: 700 }}>
+      جاري تحميل مراقب صندوق صادر واتساب...
+    </div>
+  ),
+});
+
 function UnifiedSettingsCatalogView({
   initialTab = 'PAPER_DESIGN',
 }: {
@@ -1276,23 +1285,32 @@ function UnifiedSettingsCatalogView({
         {/* TAB 1: Format Designer (PaperDesignerV2 - 100% Untouched!) */}
         {activeTab === 'PAPER_DESIGN' && <PaperDesignerV2 />}
 
-        {/* TAB WHATSAPP: Dedicated Large WhatsApp Web QR Pairing & Auto-Send Screen */}
+        {/* TAB WHATSAPP: Dedicated Large WhatsApp Web QR Pairing, Auto-Send & Outbox Monitor Screen */}
         {activeTab === 'WHATSAPP' && (
           <div
             style={{
-              maxWidth: '860px',
+              maxWidth: '1040px',
               width: '100%',
               margin: '12px auto',
-              backgroundColor: 'var(--bg-card)',
-              border: '2px solid #16a34a',
-              borderRadius: '16px',
-              padding: '24px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '20px',
-              boxShadow: '0 8px 28px rgba(22, 163, 74, 0.12)',
+              gap: '16px',
             }}
           >
+            <div
+              style={{
+                width: '100%',
+                backgroundColor: 'var(--bg-card)',
+                border: '2px solid #16a34a',
+                borderRadius: '16px',
+                padding: '24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '20px',
+                boxShadow: '0 8px 28px rgba(22, 163, 74, 0.12)',
+                boxSizing: 'border-box',
+              }}
+            >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <div
@@ -1535,6 +1553,10 @@ function UnifiedSettingsCatalogView({
                 </div>
               </div>
             )}
+            </div>
+
+            {/* WhatsApp Outbox Monitor Panel (Lazy Loaded) */}
+            <WhatsAppOutboxPanel waConnected={waStatus.connected} />
           </div>
         )}
 

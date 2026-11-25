@@ -1009,6 +1009,7 @@ async function run() {
     console.log('🧹 تنظيف مسبق لملفات التثبيت والمخلفات السابقة في مجلد dist/...');
     const oldFiles = fs.readdirSync(distDir);
     for (const f of oldFiles) {
+      if (f.startsWith('Labryo-LIMS-Smart-Installer')) continue;
       if (f.endsWith('.exe') || f.endsWith('.blockmap') || f.endsWith('.sha256') || f.endsWith('.nsis.7z')) {
         try {
           fs.unlinkSync(path.join(distDir, f));

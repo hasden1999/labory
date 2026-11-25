@@ -23,11 +23,20 @@ import {
   Printer,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  TrendingUp,
+  Download,
 } from 'lucide-react';
-import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
+import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime } from '../../lib/formatters';
+import { downloadArabicCsv } from '../../lib/csvExport';
 
 const PrintPreviewModal = dynamicImport(
   () => import('../../components/common/PrintPreviewModal'),
+  { ssr: false }
+);
+
+const ShiftsAndProfitabilityPanel = dynamicImport(
+  () => import('../../components/financials/ShiftsAndProfitabilityPanel'),
   { ssr: false }
 );
 
@@ -42,9 +51,12 @@ function UnifiedFinancialsView({
   const { labProfile } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
+  const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'SHIFTS' | 'PROFITABILITY'>('OVERVIEW');
   const [timeframe, setTimeframe] = useState<'today' | 'week' | 'month' | 'all'>('month');
   const [rightTab, setRightTab] = useState<'DEBTS' | 'DOCTORS'>(initialRightTab);
   const [leftFilter, setLeftFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>(initialLeftFilter);
+  const [exportingLedger, setExportingLedger] = useState(false);
+  const [exportingDebts, setExportingDebts] = useState(false);
 
   const [summaryData, setSummaryData] = useState<{
     income: number;
@@ -433,6 +445,148 @@ function UnifiedFinancialsView({
     }
   };
 
+  const handleExportLedgerCsv = async () => {
+    setExportingLedger(true);
+    try {
+      let rowsToExport = filteredLedger;
+      if (ledgerTotal > filteredLedger.length) {
+        try {
+          const exportParams = new URLSearchParams({
+            timeframe,
+            type: leftFilter,
+            page: '1',
+            limit: '200',
+          });
+          if (debouncedLeftSearch) {
+            exportParams.set('query', debouncedLeftSearch);
+          }
+          const exportRes = await apiRequest(`/financials/ledger?${exportParams.toString()}`);
+          const rawItems = Array.isArray(exportRes?.items)
+            ? exportRes.items
+            : Array.isArray(exportRes?.transactions)
+              ? exportRes.transactions
+              : [];
+          if (rawItems.length > 0) {
+            rowsToExport = rawItems.map((item: any) => {
+              const isSample = item.source === 'SAMPLE';
+              const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
+              return {
+                id: String(item.id),
+                type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+                title: isSample
+                  ? item.patientName || 'مراجع مختبر'
+                  : item.description || item.category || 'حركة مالية',
+                subtitle: isSample
+                  ? item.description || `عينة ${sampleNum}`
+                  : item.patientName
+                    ? `${item.category || 'عام'} • ${item.patientName}`
+                    : item.category || 'مصاريف عامة',
+                category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
+                amount: Number(item.amount || 0),
+                date: item.createdAt || new Date().toISOString(),
+              };
+            });
+          }
+        } catch {}
+      }
+
+      if (rowsToExport.length === 0) {
+        toast.warning('لا توجد حركات مالية للتصدير');
+        return;
+      }
+
+      const headers = [
+        'البيان / المراجع',
+        'التفاصيل',
+        'التصنيف',
+        'النوع',
+        'التاريخ والوقت',
+        `المبلغ (${currency})`,
+      ];
+      const csvRows = rowsToExport.map((item) => [
+        item.title,
+        item.subtitle,
+        item.category,
+        item.type === 'INCOME' ? 'مقبوضات' : 'مصروف',
+        formatEnglishDateTime(item.date),
+        item.type === 'INCOME' ? Number(item.amount || 0) : -Math.abs(Number(item.amount || 0)),
+      ]);
+      const todayIso = formatEnglishDate(new Date(), 'ISO');
+      const ok = downloadArabicCsv(`سجل_الصندوق_والمصاريف_${timeframe}_${todayIso}.csv`, headers, csvRows);
+      if (ok) {
+        toast.success(`تم تصدير ${rowsToExport.length} حركة مالية إلى ملف Excel (CSV)`);
+      }
+    } finally {
+      setExportingLedger(false);
+    }
+  };
+
+  const handleExportDebtsCsv = async () => {
+    setExportingDebts(true);
+    try {
+      let debtsToExport = unpaidSamples;
+      if (unpaidTotal > unpaidSamples.length) {
+        try {
+          const exportParams = new URLSearchParams({
+            unpaidOnly: 'true',
+            page: '1',
+            limit: '200',
+          });
+          if (debouncedRightSearch) {
+            exportParams.set('query', debouncedRightSearch);
+          }
+          const debtRes = await apiRequest(`/samples?${exportParams.toString()}`);
+          const rawDebts = Array.isArray(debtRes?.samples)
+            ? debtRes.samples
+            : Array.isArray(debtRes)
+              ? debtRes
+              : [];
+          if (rawDebts.length > 0) {
+            debtsToExport = rawDebts
+              .map((s: any) => {
+                const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? Math.max(0, (s.priceTotal || 0) - (s.discount || 0)));
+                const paidAmt = Number(s.paidAmount ?? finalAmt);
+                const rem = Math.max(0, Number(s.remainingAmount ?? finalAmt - paidAmt));
+                return { ...s, remainingCalc: rem, finalCalc: finalAmt, paidCalc: paidAmt };
+              })
+              .filter((s: any) => s.remainingCalc > 0);
+          }
+        } catch {}
+      }
+
+      if (debtsToExport.length === 0) {
+        toast.warning('لا توجد ديون متبقية للتصدير');
+        return;
+      }
+
+      const headers = [
+        'اسم المريض',
+        'رقم الهاتف',
+        'رقم العينة',
+        'تاريخ الزيارة',
+        `إجمالي الفاتورة (${currency})`,
+        `المدفوع (${currency})`,
+        `المتبقي (${currency})`,
+      ];
+      const csvRows = debtsToExport.map((s) => [
+        s.patient?.name || 'مريض',
+        s.patient?.phone || '',
+        s.sampleNumber != null ? `#${s.sampleNumber}` : '',
+        formatEnglishDateTime(s.createdAt),
+        Number(s.finalCalc || 0),
+        Number(s.paidCalc || 0),
+        Number(s.remainingCalc || 0),
+      ]);
+      const todayIso = formatEnglishDate(new Date(), 'ISO');
+      const ok = downloadArabicCsv(`ديون_المرضى_${todayIso}.csv`, headers, csvRows);
+      if (ok) {
+        toast.success(`تم تصدير ${debtsToExport.length} ذمة مالية إلى ملف Excel (CSV)`);
+      }
+    } finally {
+      setExportingDebts(false);
+    }
+  };
+
   return (
     <div
       dir="rtl"
@@ -652,7 +806,52 @@ function UnifiedFinancialsView({
         </div>
       </header>
 
-      {loadError && (
+      {/* 1.5 Sub-Navigation Tabs: Overview | Cash Drawer Shifts & Z-Report | Test Profitability */}
+      <nav
+        aria-label="أقسام الحسابات والمالية"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          padding: '6px 16px 2px 16px',
+          flexShrink: 0,
+        }}
+      >
+        {[
+          { id: 'OVERVIEW' as const, label: 'الملخص والصندوق', icon: Wallet },
+          { id: 'SHIFTS' as const, label: 'الشفتات و Z-Report', icon: Clock },
+          { id: 'PROFITABILITY' as const, label: 'ربحية التحاليل', icon: TrendingUp },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSection(tab.id)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '7px 14px',
+                borderRadius: '9px',
+                border: isActive ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
+                backgroundColor: isActive ? '#0f766e' : 'var(--bg-card)',
+                color: isActive ? '#ffffff' : 'var(--text-main)',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+                boxShadow: isActive ? '0 2px 6px rgba(15, 118, 110, 0.25)' : 'none',
+              }}
+            >
+              <Icon size={15} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {loadError && activeSection === 'OVERVIEW' && (
         <div
           style={{
             margin: '6px 16px 0 16px',
@@ -694,7 +893,13 @@ function UnifiedFinancialsView({
         </div>
       )}
 
-      {/* 2. Split Workspace (Right: Debts & Referring Doctors | Left: Cash Box & Expenses Ledger) */}
+      {/* 2. Section Content: Overview (existing split workspace) | Lazy Shifts & Z-Report | Lazy Test Profitability */}
+      {activeSection !== 'OVERVIEW' ? (
+        <ShiftsAndProfitabilityPanel
+          mode={activeSection}
+          onShiftChanged={() => void loadAll(true)}
+        />
+      ) : (
       <div
         style={{
           flex: 1,
@@ -780,31 +985,60 @@ function UnifiedFinancialsView({
               </button>
             </div>
 
-            <div style={{ position: 'relative' }}>
-              <Search
-                size={15}
-                color="var(--text-muted)"
-                style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
-              />
-              <input
-                type="text"
-                value={rightSearch}
-                onChange={(e) => setRightSearch(e.target.value)}
-                placeholder={rightTab === 'DEBTS' ? 'بحث عن مريض مديون...' : 'بحث عن طبيب محيل...'}
-                style={{
-                  width: '100%',
-                  height: '36px',
-                  padding: '0 12px 0 32px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-color)',
-                  backgroundColor: 'var(--bg-input)',
-                  color: 'var(--text-main)',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                }}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <div style={{ position: 'relative', flex: 1 }}>
+                <Search
+                  size={15}
+                  color="var(--text-muted)"
+                  style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+                />
+                <input
+                  type="text"
+                  value={rightSearch}
+                  onChange={(e) => setRightSearch(e.target.value)}
+                  placeholder={rightTab === 'DEBTS' ? 'بحث عن مريض مديون...' : 'بحث عن طبيب محيل...'}
+                  style={{
+                    width: '100%',
+                    height: '36px',
+                    padding: '0 12px 0 32px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--text-main)',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+              {rightTab === 'DEBTS' && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportDebtsCsv()}
+                  disabled={exportingDebts || unpaidSamples.length === 0}
+                  title="تصدير قائمة الديون إلى Excel (CSV)"
+                  style={{
+                    height: '36px',
+                    padding: '0 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #0f766e',
+                    backgroundColor: unpaidSamples.length === 0 ? 'var(--bg-input)' : 'rgba(15, 118, 110, 0.08)',
+                    color: unpaidSamples.length === 0 ? 'var(--text-muted)' : '#0f766e',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: exportingDebts || unpaidSamples.length === 0 ? 'not-allowed' : 'pointer',
+                    opacity: unpaidSamples.length === 0 ? 0.55 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Download size={13} />
+                  <span>تصدير Excel</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1051,31 +1285,59 @@ function UnifiedFinancialsView({
               ))}
             </div>
 
-            <div style={{ position: 'relative', width: '240px' }}>
-              <Search
-                size={15}
-                color="var(--text-muted)"
-                style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }}
-              />
-              <input
-                type="text"
-                value={leftSearch}
-                onChange={(e) => setLeftSearch(e.target.value)}
-                placeholder="بحث في الحركات والمصاريف..."
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ position: 'relative', width: '220px' }}>
+                <Search
+                  size={15}
+                  color="var(--text-muted)"
+                  style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }}
+                />
+                <input
+                  type="text"
+                  value={leftSearch}
+                  onChange={(e) => setLeftSearch(e.target.value)}
+                  placeholder="بحث في الحركات والمصاريف..."
+                  style={{
+                    width: '100%',
+                    height: '34px',
+                    padding: '0 10px 0 30px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--text-main)',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleExportLedgerCsv()}
+                disabled={exportingLedger || filteredLedger.length === 0}
+                title="تصدير سجل الصندوق إلى ملف Excel (CSV)"
                 style={{
-                  width: '100%',
                   height: '34px',
-                  padding: '0 10px 0 30px',
+                  padding: '0 12px',
                   borderRadius: '8px',
-                  border: '1px solid var(--border-color)',
-                  backgroundColor: 'var(--bg-input)',
-                  color: 'var(--text-main)',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  outline: 'none',
-                  boxSizing: 'border-box',
+                  border: '1px solid #0f766e',
+                  backgroundColor: filteredLedger.length === 0 ? 'var(--bg-input)' : 'rgba(15, 118, 110, 0.08)',
+                  color: filteredLedger.length === 0 ? 'var(--text-muted)' : '#0f766e',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: exportingLedger || filteredLedger.length === 0 ? 'not-allowed' : 'pointer',
+                  opacity: filteredLedger.length === 0 ? 0.55 : 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
                 }}
-              />
+              >
+                <Download size={14} />
+                <span>{exportingLedger ? 'جاري التصدير...' : 'تصدير Excel (CSV)'}</span>
+              </button>
             </div>
           </div>
 
@@ -1248,6 +1510,7 @@ function UnifiedFinancialsView({
           )}
         </section>
       </div>
+      )}
 
       {/* Add Expense Modal */}
       {showExpenseModal && (

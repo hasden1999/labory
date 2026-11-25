@@ -5,24 +5,59 @@ import { broadcastEvent } from '../../../../../../lib/networkDeviceManager';
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
-    const body = await request.json();
-    if (!body.sampleId || !body.testCatalogId) {
-      return NextResponse.json({ message: 'يرجى تحديد العينة والفحص المطلوب إسناد النتيجة إليه' }, { status: 400 });
+    const body = await request.json().catch(() => ({}));
+    const targetSampleRef =
+      body?.sampleId != null && String(body.sampleId).trim() !== ''
+        ? String(body.sampleId).trim()
+        : body?.sampleNumber != null && String(body.sampleNumber).trim() !== ''
+        ? String(body.sampleNumber).trim()
+        : '';
+
+    if (!targetSampleRef) {
+      return NextResponse.json(
+        { message: 'يرجى تحديد العينة (sampleId أو sampleNumber) المطلوب إسناد النتيجة إليها' },
+        { status: 400 }
+      );
     }
 
     const res = await withAuditActor(request, () =>
-      applyIncomingResultSql(params.id, body.sampleId, body.testCatalogId)
+      applyIncomingResultSql(params.id, targetSampleRef, body?.testCatalogId || undefined, {
+        forceOverwrite: Boolean(body?.forceOverwrite),
+        applySiblingBatch: body?.applyBatch !== false,
+      })
     );
+
     if (!res.success) {
-      return NextResponse.json({ message: res.message }, { status: 400 });
-    }
-    if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('RESULT', 'UPDATE', body.sampleId);
-      broadcastEvent('SAMPLE', 'UPDATE', body.sampleId);
+      return NextResponse.json(
+        {
+          success: false,
+          message: res.message,
+          locked: Boolean(res.locked),
+          warning: res.warning,
+        },
+        { status: res.locked ? 409 : 400 }
+      );
     }
 
-    return NextResponse.json({ success: true, message: res.message, sample: res.sample });
+    if (isSqlitePrimaryEnabled()) {
+      const broadcastId = res.sample?.id || targetSampleRef;
+      broadcastEvent('RESULT', 'UPDATE', broadcastId);
+      broadcastEvent('SAMPLE', 'UPDATE', broadcastId);
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: res.message,
+      warning: res.warning,
+      appliedItems: res.appliedItems ?? 1,
+      skippedVerifiedItems: res.skippedVerifiedItems ?? 0,
+      histogramsSaved: Boolean(res.histogramsSaved),
+      sample: res.sample,
+    });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل إسناد النتيجة', error: err?.message }, { status: 500 });
+    return NextResponse.json(
+      { message: 'فشل إسناد النتيجة', error: err?.message },
+      { status: 500 }
+    );
   }
 }
