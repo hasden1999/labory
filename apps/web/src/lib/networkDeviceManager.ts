@@ -9,12 +9,14 @@ export interface PairedDevice {
   platform: 'windows' | 'android' | 'ios' | 'mac' | 'linux' | 'other';
   ip: string;
   token: string;
-  role: 'OPERATOR' | 'RECEPTION' | 'TECHNICIAN' | 'VIEWER';
+  role: 'ADMIN' | 'OPERATOR' | 'RECEPTION' | 'TECHNICIAN' | 'VIEWER';
   createdAt: number;
   lastSeenAt: number;
   latencyMs?: number;
   isBlocked?: boolean;
 }
+
+export type PublicPairedDevice = Omit<PairedDevice, 'token'>;
 
 export interface PendingPairRequest {
   requestId: string;
@@ -54,8 +56,14 @@ interface GlobalNetworkState {
   nextEventId: number;
   logs: NetworkDiagnosticLog[];
   sseClients: Map<string, (event: NetworkEvent) => void>;
+  sseClosers: Map<string, () => void>;
   serverBootTime: number;
   isInitialized: boolean;
+  devicesFilePath: string | null;
+  devicesFileMtimeMs: number;
+  devicesFileSize: number;
+  cachedSealSecretPath: string | null;
+  cachedSealSecretValue: string | null;
 }
 
 const g = globalThis as unknown as { __labryoNetworkState?: GlobalNetworkState };
@@ -69,12 +77,21 @@ if (!g.__labryoNetworkState) {
     nextEventId: 1,
     logs: [],
     sseClients: new Map(),
+    sseClosers: new Map(),
     serverBootTime: Date.now(),
     isInitialized: false,
+    devicesFilePath: null,
+    devicesFileMtimeMs: -1,
+    devicesFileSize: -1,
+    cachedSealSecretPath: null,
+    cachedSealSecretValue: null,
   };
 }
 if (!g.__labryoNetworkState.approvedRequests) {
   g.__labryoNetworkState.approvedRequests = new Map();
+}
+if (!g.__labryoNetworkState.sseClosers) {
+  g.__labryoNetworkState.sseClosers = new Map();
 }
 
 const state = g.__labryoNetworkState;
@@ -93,53 +110,105 @@ function getDataDir(): string {
   return fallback;
 }
 
-const DEVICES_FILE = path.join(getDataDir(), 'network_devices.json');
-const SERVER_ID_FILE = path.join(getDataDir(), 'network_server_id.txt');
+function getDevicesFilePath(): string {
+  return path.join(getDataDir(), 'network_devices.json');
+}
+
+function getServerIdFilePath(): string {
+  return path.join(getDataDir(), 'network_server_id.txt');
+}
+
+function getDeviceSealKeyPath(): string {
+  return path.join(getDataDir(), 'secrets', 'device_seal.key');
+}
 
 function getOrCreateServerId(): string {
+  const serverIdFile = getServerIdFilePath();
   try {
-    if (fs.existsSync(SERVER_ID_FILE)) {
-      const existing = fs.readFileSync(SERVER_ID_FILE, 'utf-8').trim();
+    if (fs.existsSync(serverIdFile)) {
+      const existing = fs.readFileSync(serverIdFile, 'utf-8').trim();
       if (existing) return existing;
     }
     const created = `srv_${crypto.randomBytes(6).toString('hex')}`;
-    const dir = path.dirname(SERVER_ID_FILE);
+    const dir = path.dirname(serverIdFile);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(SERVER_ID_FILE, created, 'utf-8');
+    fs.writeFileSync(serverIdFile, created, 'utf-8');
     return created;
   } catch {
     return `srv_${os.hostname()}`;
   }
 }
 
-function loadPersistedDevices() {
-  if (state.isInitialized) return;
-  state.isInitialized = true;
+function syncDevicesFromDiskIfChanged() {
+  const devicesFile = getDevicesFilePath();
+  if (state.devicesFilePath !== devicesFile) {
+    state.pairedDevices.clear();
+    state.devicesFilePath = devicesFile;
+    state.devicesFileMtimeMs = -1;
+    state.devicesFileSize = -1;
+    state.isInitialized = false;
+  }
+
   try {
-    if (fs.existsSync(DEVICES_FILE)) {
-      const raw = fs.readFileSync(DEVICES_FILE, 'utf-8');
-      const list: PairedDevice[] = JSON.parse(raw);
-      if (Array.isArray(list)) {
-        for (const dev of list) {
+    if (!fs.existsSync(devicesFile)) {
+      if (!state.isInitialized) {
+        state.isInitialized = true;
+        state.devicesFileMtimeMs = -1;
+        state.devicesFileSize = -1;
+      }
+      return;
+    }
+
+    const stat = fs.statSync(devicesFile);
+    if (
+      state.isInitialized &&
+      stat.mtimeMs === state.devicesFileMtimeMs &&
+      stat.size === state.devicesFileSize
+    ) {
+      return;
+    }
+
+    const raw = fs.readFileSync(devicesFile, 'utf-8');
+    const list: PairedDevice[] = JSON.parse(raw);
+    state.pairedDevices.clear();
+    if (Array.isArray(list)) {
+      for (const dev of list) {
+        if (dev && typeof dev.id === 'string') {
           state.pairedDevices.set(dev.id, dev);
         }
       }
     }
+    state.devicesFileMtimeMs = stat.mtimeMs;
+    state.devicesFileSize = stat.size;
+    state.isInitialized = true;
   } catch (err) {
+    state.isInitialized = true;
     console.warn('[NetworkManager] Error loading devices file:', err);
   }
 }
 
+function loadPersistedDevices() {
+  syncDevicesFromDiskIfChanged();
+}
+
 function savePersistedDevices() {
+  const devicesFile = getDevicesFilePath();
   try {
     const list = Array.from(state.pairedDevices.values());
-    const dir = path.dirname(DEVICES_FILE);
+    const dir = path.dirname(devicesFile);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(DEVICES_FILE, JSON.stringify(list, null, 2), 'utf-8');
+    fs.writeFileSync(devicesFile, JSON.stringify(list, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      const stat = fs.statSync(devicesFile);
+      state.devicesFilePath = devicesFile;
+      state.devicesFileMtimeMs = stat.mtimeMs;
+      state.devicesFileSize = stat.size;
+      state.isInitialized = true;
+    } catch {}
   } catch (err) {
     console.error('[NetworkManager] Error saving devices file:', err);
   }
@@ -283,13 +352,62 @@ export function getPendingRequests(): PendingPairRequest[] {
   return list.sort((a, b) => b.requestedAt - a.requestedAt);
 }
 
-function getDeviceTokenSecret(): string {
-  // Keep identical between Node.js route handlers and Edge middleware.ts.
-  // Never depend on BACKUP_ADMIN_SECRET because backupAuth.ts populates it lazily in Node.js only.
-  return process.env.JWT_SECRET || process.env.LABRYO_DEVICE_SECRET || 'labryo_device_seal';
+function timingSafeEqualString(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  try {
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
 }
 
-function isCurrentDeviceTokenSignatureValid(token: string): boolean {
+export function getDeviceTokenSecret(): string {
+  // Resolution order (aligned with Electron main.js and Edge middleware.ts):
+  // 1. LABRYO_DEVICE_SECRET (injected by desktop main.js from <DATA_DIR>/secrets/device_seal.key)
+  // 2. JWT_SECRET (server deployments)
+  // 3. Persistent per-install 32-byte random hex key at <DATA_DIR>/secrets/device_seal.key (mode 0o600)
+  // Never fall back to any hardcoded static secret or BACKUP_ADMIN_SECRET.
+  const envSecret = (process.env.LABRYO_DEVICE_SECRET || process.env.JWT_SECRET || '').trim();
+  if (envSecret) {
+    return envSecret;
+  }
+
+  const keyPath = getDeviceSealKeyPath();
+  if (state.cachedSealSecretPath === keyPath && state.cachedSealSecretValue) {
+    return state.cachedSealSecretValue;
+  }
+
+  try {
+    if (fs.existsSync(keyPath)) {
+      const stored = fs.readFileSync(keyPath, 'utf-8').trim();
+      if (stored.length >= 32) {
+        state.cachedSealSecretPath = keyPath;
+        state.cachedSealSecretValue = stored;
+        return stored;
+      }
+    }
+  } catch {}
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    const dir = path.dirname(keyPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(keyPath, generated, { encoding: 'utf-8', mode: 0o600 });
+  } catch (err) {
+    console.warn('[NetworkManager] Could not persist device_seal.key:', err);
+  }
+
+  state.cachedSealSecretPath = keyPath;
+  state.cachedSealSecretValue = generated;
+  return generated;
+}
+
+export function isCurrentDeviceTokenSignatureValid(token: string): boolean {
   if (!token || !token.startsWith('lab_') || token.length !== 52) return false;
   const hex = token.slice(4);
   if (!/^[0-9a-f]{48}$/.test(hex)) return false;
@@ -300,11 +418,46 @@ function isCurrentDeviceTokenSignatureValid(token: string): boolean {
     .update(`device:${nonce}`)
     .digest('hex')
     .slice(0, 16);
-  try {
-    return crypto.timingSafeEqual(Buffer.from(sig, 'utf8'), Buffer.from(expected, 'utf8'));
-  } catch {
-    return false;
+  return timingSafeEqualString(sig, expected);
+}
+
+export function computeInternalTokenCheckProof(token: string): string {
+  return crypto
+    .createHmac('sha256', getDeviceTokenSecret())
+    .update(`check:${token}`)
+    .digest('hex');
+}
+
+export function verifyInternalTokenCheckProof(token: string, proof: string | null | undefined): boolean {
+  if (!token || !proof) return false;
+  const expected = computeInternalTokenCheckProof(token);
+  return timingSafeEqualString(proof.trim(), expected);
+}
+
+export function isDeviceTokenActive(
+  token: string | null | undefined
+): { active: boolean; device?: PairedDevice; reason?: 'INVALID_FORMAT' | 'INVALID_SIGNATURE' | 'NOT_FOUND' | 'BLOCKED' } {
+  if (!token || !/^lab_[0-9a-f]{48}$/.test(token)) {
+    return { active: false, reason: 'INVALID_FORMAT' };
   }
+  if (!isCurrentDeviceTokenSignatureValid(token)) {
+    return { active: false, reason: 'INVALID_SIGNATURE' };
+  }
+  syncDevicesFromDiskIfChanged();
+  for (const dev of Array.from(state.pairedDevices.values())) {
+    if (timingSafeEqualString(dev.token, token)) {
+      if (dev.isBlocked) {
+        return { active: false, reason: 'BLOCKED' };
+      }
+      return { active: true, device: dev };
+    }
+  }
+  return { active: false, reason: 'NOT_FOUND' };
+}
+
+export function sanitizePairedDevice(dev: PairedDevice): PublicPairedDevice {
+  const { token: _omitted, ...publicFields } = dev;
+  return publicFields;
 }
 
 export function createSignedDeviceToken(): string {
@@ -443,6 +596,22 @@ export function getPairedDevices(): PairedDevice[] {
   return Array.from(state.pairedDevices.values()).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
 }
 
+function disconnectDeviceSseClients(deviceId: string) {
+  const prefix = `${deviceId}_`;
+  for (const [clientId] of Array.from(state.sseClients.entries())) {
+    if (clientId === deviceId || clientId.startsWith(prefix)) {
+      state.sseClients.delete(clientId);
+      const closer = state.sseClosers.get(clientId);
+      state.sseClosers.delete(clientId);
+      if (closer) {
+        try {
+          closer();
+        } catch {}
+      }
+    }
+  }
+}
+
 export function revokeDevice(deviceId: string): boolean {
   loadPersistedDevices();
   const dev = state.pairedDevices.get(deviceId);
@@ -450,12 +619,8 @@ export function revokeDevice(deviceId: string): boolean {
   state.pairedDevices.delete(deviceId);
   savePersistedDevices();
 
-  // Close any active SSE connection for this device
-  for (const [clientId, send] of Array.from(state.sseClients.entries())) {
-    if (clientId.startsWith(deviceId)) {
-      state.sseClients.delete(clientId);
-    }
-  }
+  // Close any active SSE connection for this device immediately
+  disconnectDeviceSseClients(deviceId);
 
   logNetworkEvent('WARN', 'SECURITY', `تم إلغاء اقتران وحذف الجهاز "${dev.name}"`, { id: deviceId });
   broadcastEvent('SYSTEM', 'DEVICE_UPDATE', deviceId, { actionType: 'REVOKED' });
@@ -468,6 +633,9 @@ export function setDeviceBlocked(deviceId: string, isBlocked: boolean): boolean 
   if (!dev) return false;
   dev.isBlocked = isBlocked;
   savePersistedDevices();
+  if (isBlocked) {
+    disconnectDeviceSseClients(deviceId);
+  }
   logNetworkEvent('WARN', 'SECURITY', `${isBlocked ? 'تم حظر' : 'تم فك حظر'} الجهاز "${dev.name}"`, { id: deviceId });
   broadcastEvent('SYSTEM', 'DEVICE_UPDATE', deviceId, { actionType: isBlocked ? 'BLOCKED' : 'UNBLOCKED' });
   return true;
@@ -485,7 +653,7 @@ export function verifyDeviceToken(token: string | null | undefined, clientIp: st
   loadPersistedDevices();
   const cleanIp = (clientIp || '').replace(/^::ffff:/i, '').trim();
   for (const dev of Array.from(state.pairedDevices.values())) {
-    if (dev.token === token && !dev.isBlocked) {
+    if (timingSafeEqualString(dev.token, token) && !dev.isBlocked) {
       let dirty = false;
       // Self-heal tokens issued under a prior/mismatched secret so Edge middleware accepts them
       if (!isCurrentDeviceTokenSignatureValid(dev.token)) {
@@ -564,12 +732,20 @@ export function getEventsSince(lastEventId: number): NetworkEvent[] {
   return state.eventBuffer.filter((e) => e.eventId > lastEventId);
 }
 
-export function registerSSEClient(clientId: string, sendFn: (event: NetworkEvent) => void): () => void {
+export function registerSSEClient(
+  clientId: string,
+  sendFn: (event: NetworkEvent) => void,
+  closeFn?: () => void
+): () => void {
   state.sseClients.set(clientId, sendFn);
+  if (closeFn) {
+    state.sseClosers.set(clientId, closeFn);
+  }
   logNetworkEvent('INFO', 'CONNECTION', `اتصال عميل جديد للبث المباشر (SSE): ${clientId}`, { totalClients: state.sseClients.size });
 
   return () => {
     state.sseClients.delete(clientId);
+    state.sseClosers.delete(clientId);
     logNetworkEvent('INFO', 'CONNECTION', `انفصال عميل البث المباشر (SSE): ${clientId}`, { totalClients: state.sseClients.size });
   };
 }

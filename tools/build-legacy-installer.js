@@ -154,17 +154,23 @@ async function ensureNode18Binary(rootDir, arch = 'ia32') {
 // -------------------------------------------------------------
 // Clean seed SQLite database preparation for Legacy Engine
 // -------------------------------------------------------------
-function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
-  const sqliteDbSrc = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
-  if (!fs.existsSync(sqliteDbSrc)) {
-    throw new Error(`❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة في: ${sqliteDbSrc}`);
-  }
+function sqliteTableExists(db, tableName) {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = ? LIMIT 1")
+    .get(tableName);
+  return Boolean(row && row.name);
+}
 
-  const stagingDb = path.join(os.tmpdir(), `staging_legacy_sanitized_lab_${Date.now()}.db`);
-  if (fs.existsSync(stagingDb)) fs.unlinkSync(stagingDb);
-  fs.copyFileSync(sqliteDbSrc, stagingDb);
+function sqliteColumnExists(db, tableName, columnName) {
+  if (!sqliteTableExists(db, tableName)) return false;
+  const cols = db.prepare(`PRAGMA table_info("${tableName}")`).all();
+  return cols.some((c) => c.name === columnName);
+}
 
-  console.log('🧹 تنظيف وتطهير جداول العمليات الحية لقاعدة بيانات النسخة الشاملة...');
+function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
+  const minTestCatalogCount =
+    typeof options.minTestCatalogCount === 'number' ? options.minTestCatalogCount : 140;
+
   const db = new DatabaseSync(stagingDb);
 
   const operationalTables = [
@@ -184,28 +190,67 @@ function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
     'ReferringDoctor',
     'ResultArchive',
     'AuditLog',
+    'Session',
+    'OutboxJob',
+    'DailyFinancialSummary',
   ];
 
   try {
     db.exec('PRAGMA foreign_keys = OFF;');
 
+    const cleanedTables = [];
     for (const tbl of operationalTables) {
-      db.exec(`DELETE FROM "${tbl}";`);
+      if (sqliteTableExists(db, tbl)) {
+        db.exec(`DELETE FROM "${tbl}";`);
+        cleanedTables.push(tbl);
+      }
     }
 
-    db.exec(`
-      UPDATE "Settings" 
-      SET labName='', doctorName='', phone='', whatsappNumber='', address='', reportHeader='', reportFooter='', labLicense='';
-    `);
+    if (sqliteTableExists(db, 'SystemKV')) {
+      db.exec(`DELETE FROM "SystemKV" WHERE "key" LIKE 'license:%' OR "key" LIKE 'counter:%';`);
+    }
+
+    if (sqliteTableExists(db, 'Settings')) {
+      const resetClauses = [
+        "labName = ''",
+        "doctorName = ''",
+        "phone = ''",
+        "whatsappNumber = ''",
+        "address = ''",
+        "reportHeader = ''",
+        "reportFooter = ''",
+        "labLicense = ''",
+      ];
+      if (sqliteColumnExists(db, 'Settings', 'logoUrl')) {
+        resetClauses.push("logoUrl = ''");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'logoPath')) {
+        resetClauses.push("logoPath = ''");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'extendedJson')) {
+        resetClauses.push(`extendedJson = '{"isConfigured":false}'`);
+      }
+      db.exec(`UPDATE "Settings" SET ${resetClauses.join(', ')};`);
+    }
 
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('VACUUM;');
 
-    const patientCount = db.prepare('SELECT count(*) as c FROM "Patient"').get().c;
-    const sampleCount = db.prepare('SELECT count(*) as c FROM "Sample"').get().c;
-    const staffCount = db.prepare('SELECT count(*) as c FROM "Staff"').get().c;
-    const licenseCount = db.prepare('SELECT count(*) as c FROM "License"').get().c;
-    const testCatalogCount = db.prepare('SELECT count(*) as c FROM "TestCatalog"').get().c;
+    const patientCount = sqliteTableExists(db, 'Patient')
+      ? db.prepare('SELECT count(*) as c FROM "Patient"').get().c
+      : 0;
+    const sampleCount = sqliteTableExists(db, 'Sample')
+      ? db.prepare('SELECT count(*) as c FROM "Sample"').get().c
+      : 0;
+    const staffCount = sqliteTableExists(db, 'Staff')
+      ? db.prepare('SELECT count(*) as c FROM "Staff"').get().c
+      : 0;
+    const licenseCount = sqliteTableExists(db, 'License')
+      ? db.prepare('SELECT count(*) as c FROM "License"').get().c
+      : 0;
+    const testCatalogCount = sqliteTableExists(db, 'TestCatalog')
+      ? db.prepare('SELECT count(*) as c FROM "TestCatalog"').get().c
+      : 0;
 
     if (patientCount !== 0 || sampleCount !== 0 || staffCount !== 0 || licenseCount !== 0) {
       throw new Error(
@@ -213,17 +258,82 @@ function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
       );
     }
 
-    if (testCatalogCount < 140) {
+    if (testCatalogCount < minTestCatalogCount) {
       throw new Error(
-        `❌ فشل التحقق الصارم: عدد فحوصات الكتالوج أقل من 140 (الحالي: ${testCatalogCount})!`
+        `❌ فشل التحقق الصارم: عدد فحوصات الكتالوج أقل من ${minTestCatalogCount} (الحالي: ${testCatalogCount})!`
       );
     }
 
-    console.log(`  ✅ اجتاز التحقق الصارم: المرضى=0، العينات=0، الموظفين=0، التراخيص=0.`);
+    for (const tbl of cleanedTables) {
+      const c = db.prepare(`SELECT count(*) as c FROM "${tbl}"`).get().c;
+      if (c !== 0) {
+        throw new Error(`❌ فشل التحقق الصارم: الجدول "${tbl}" يحتوي على ${c} سجل بعد التطهير!`);
+      }
+    }
+
+    if (sqliteTableExists(db, 'SystemKV')) {
+      const kvLicenseCount = db
+        .prepare(`SELECT count(*) as c FROM "SystemKV" WHERE "key" LIKE 'license:%'`)
+        .get().c;
+      if (kvLicenseCount !== 0) {
+        throw new Error(
+          `❌ فشل التحقق الصارم: جدول SystemKV ما زال يحتوي على ${kvLicenseCount} مفتاح license:% بعد التطهير!`
+        );
+      }
+      const kvCounterCount = db
+        .prepare(`SELECT count(*) as c FROM "SystemKV" WHERE "key" LIKE 'counter:%'`)
+        .get().c;
+      if (kvCounterCount !== 0) {
+        throw new Error(
+          `❌ فشل التحقق الصارم: جدول SystemKV ما زال يحتوي على ${kvCounterCount} مفتاح counter:% بعد التطهير!`
+        );
+      }
+    }
+
+    if (sqliteTableExists(db, 'Settings') && sqliteColumnExists(db, 'Settings', 'extendedJson')) {
+      const settingsRows = db.prepare('SELECT labName, doctorName, phone, extendedJson FROM "Settings"').all();
+      for (const row of settingsRows) {
+        let parsedExt = null;
+        try {
+          parsedExt = JSON.parse(String(row.extendedJson || '{}'));
+        } catch {
+          parsedExt = null;
+        }
+        if (
+          String(row.labName || '').trim() !== '' ||
+          String(row.doctorName || '').trim() !== '' ||
+          String(row.phone || '').trim() !== '' ||
+          !parsedExt ||
+          parsedExt.isConfigured !== false
+        ) {
+          throw new Error(
+            `❌ فشل التحقق الصارم: إعدادات Settings لم يتم تصفيرها بالكامل (isConfigured=${parsedExt?.isConfigured}, labName=${row.labName})!`
+          );
+        }
+      }
+    }
+
+    console.log(`  ✅ اجتاز التحقق الصارم: المرضى=0، العينات=0، الموظفين=0، التراخيص=0، مفاتيح SystemKV(license:*)=0.`);
     console.log(`  ✅ الحفاظ التام على كتالوج الفحوصات (${testCatalogCount} فحص) والتصنيفات والأجهزة.`);
+    console.log(`  ✅ تصفير بيانات ملف المختبر وSettings.extendedJson بنجاح.`);
+    return { testCatalogCount, cleanedTables };
   } finally {
     db.close();
   }
+}
+
+function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
+  const sqliteDbSrc = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
+  if (!fs.existsSync(sqliteDbSrc)) {
+    throw new Error(`❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة في: ${sqliteDbSrc}`);
+  }
+
+  const stagingDb = path.join(os.tmpdir(), `staging_legacy_sanitized_lab_${Date.now()}.db`);
+  if (fs.existsSync(stagingDb)) fs.unlinkSync(stagingDb);
+  fs.copyFileSync(sqliteDbSrc, stagingDb);
+
+  console.log('🧹 تنظيف وتطهير جداول العمليات الحية لقاعدة بيانات النسخة الشاملة...');
+  sanitizeSeedDatabaseFile(stagingDb);
 
   const targetWebDataDir = path.join(targetStandalone, 'apps', 'web', 'data');
   if (!fs.existsSync(targetWebDataDir)) {
@@ -390,6 +500,11 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
   if (fs.existsSync(sanitizedJsonSrc)) {
     fs.copyFileSync(sanitizedJsonSrc, tempJson);
   }
+  // Ensure fresh-customer simulation starts with ZERO persisted .hwid_seal.json in isolated temp LABRYO_DATA_DIR
+  const tempSealPath = path.join(tempDir, '.hwid_seal.json');
+  if (fs.existsSync(tempSealPath)) {
+    fs.unlinkSync(tempSealPath);
+  }
 
   const port = 8199;
   const normalizedDbUrl =
@@ -459,11 +574,13 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
   let healthOk = false;
   let testsOk = false;
   let licenseOk = false;
+  let settingsOk = false;
   let samplesOk = false;
   let financialsOk = false;
   let previewOk = false;
+  let fatalSmokeError = null;
 
-  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status و /api/samples و /api/financials/summary و /api/templates/preview...');
+  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status (48h TRIAL) و /api/settings و /api/samples و /api/financials/summary و /api/templates/preview...');
   while (Date.now() - startTime < timeoutMs) {
     try {
       if (!healthOk) {
@@ -485,11 +602,37 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
       if (testsOk && !licenseOk) {
         const lRes = await fetchUrl('/api/license/status');
         if (lRes.statusCode === 200) {
-          console.log('  ✅ استجابة مسار الترخيص /api/license/status بنجاح (200 OK)');
+          const parsed = JSON.parse(lRes.body);
+          const validFreshTrial =
+            parsed &&
+            parsed.status === 'TRIAL' &&
+            parsed.isLicensed === true &&
+            parsed.isExpired === false &&
+            typeof parsed.hoursLeft === 'number' &&
+            parsed.hoursLeft >= 47;
+          if (!validFreshTrial) {
+            fatalSmokeError = `❌ فشل فحص الترخيص للعميل الجديد في /api/license/status! المتوقع TRIAL/48h، المستلم: ${lRes.body}`;
+            break;
+          }
+          console.log(
+            `  ✅ استجابة مسار الترخيص /api/license/status بنجاح (TRIAL نشطة، متبقي ${parsed.hoursLeft} ساعة)`
+          );
           licenseOk = true;
         }
       }
-      if (licenseOk && !samplesOk) {
+      if (licenseOk && !settingsOk) {
+        const stRes = await fetchUrl('/api/settings');
+        if (stRes.statusCode === 200) {
+          const parsed = JSON.parse(stRes.body);
+          if (!parsed || parsed.isConfigured !== false) {
+            fatalSmokeError = `❌ فشل فحص الإعدادات الأولية في /api/settings! المتوقع isConfigured=false، المستلم: isConfigured=${parsed?.isConfigured}, labName=${parsed?.labName}`;
+            break;
+          }
+          console.log('  ✅ استجابة مسار الإعدادات /api/settings بنجاح (isConfigured=false لفتح معالج التهيئة للعميل الجديد)');
+          settingsOk = true;
+        }
+      }
+      if (settingsOk && !samplesOk) {
         const sRes = await fetchUrl('/api/samples?page=1&limit=10');
         if (sRes.statusCode === 200) {
           const parsed = JSON.parse(sRes.body);
@@ -523,7 +666,7 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
           readyOk = true;
         }
       }
-      if (healthOk && testsOk && licenseOk && samplesOk && financialsOk && previewOk) {
+      if (healthOk && testsOk && licenseOk && settingsOk && samplesOk && financialsOk && previewOk) {
         readyOk = true;
         break;
       }
@@ -543,10 +686,15 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch (e) {}
 
-  if (!readyOk || !healthOk || !testsOk || !licenseOk || !samplesOk || !financialsOk || !previewOk) {
+  if (fatalSmokeError) {
+    console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
+    throw new Error(fatalSmokeError);
+  }
+
+  if (!readyOk || !healthOk || !testsOk || !licenseOk || !settingsOk || !samplesOk || !financialsOk || !previewOk) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(
-      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}.`
+      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, settings=${settingsOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}.`
     );
   }
 
@@ -616,11 +764,62 @@ async function run() {
   console.log(`  ✅ تم نسخ وتأكيد ترقيع محرك Node 18 المحمول في: ${targetNode}`);
 
   // Copy standalone server from the most complete source
+  const desktopEngineStandalone = path.join(desktopDir, 'engine', 'standalone');
   const sourceStandalone = fs.existsSync(path.join(standaloneWebDir, 'apps', 'web', 'server.js'))
     ? standaloneWebDir
     : desktopEngineStandalone;
   console.log(`  نسخ مجلد الخادم المستقل من ${sourceStandalone} إلى: ${targetStandalone} ...`);
   fs.cpSync(sourceStandalone, targetStandalone, { recursive: true });
+
+  // SECURITY: Remove any local runtime data (PHI, secrets, WhatsApp auth, developer DB/seals) traced into standalone.
+  const sensitiveStandaloneDataDirs = [
+    path.join(targetStandalone, 'apps', 'web', 'data'),
+    path.join(targetStandalone, 'data'),
+  ];
+  for (const dataDir of sensitiveStandaloneDataDirs) {
+    if (!fs.existsSync(dataDir)) continue;
+    for (const entry of fs.readdirSync(dataDir)) {
+      const isSensitive =
+        entry === 'lab_store.json' ||
+        entry === 'lab_store.json.bak' ||
+        entry.startsWith('lab_store.json.') ||
+        entry === 'lab.db' ||
+        entry === 'lab.db-wal' ||
+        entry === 'lab.db-shm' ||
+        entry === 'clinical_templates.json' ||
+        entry === 'network_devices.json' ||
+        entry === '.hwid_seal.json' ||
+        entry === 'backups' ||
+        entry === 'secrets' ||
+        entry === 'whatsapp_auth' ||
+        entry.endsWith('.key');
+      if (!isSensitive) continue;
+      fs.rmSync(path.join(dataDir, entry), { recursive: true, force: true });
+      console.log(`  🧹 إزالة بيانات محلية حساسة من الحزمة الشاملة: ${path.join(dataDir, entry)}`);
+    }
+  }
+
+  for (const sensitiveDir of [
+    path.join(targetStandalone, 'secrets'),
+    path.join(targetStandalone, 'whatsapp_auth'),
+    path.join(targetStandalone, 'apps', 'web', 'secrets'),
+    path.join(targetStandalone, 'apps', 'web', 'whatsapp_auth'),
+  ]) {
+    if (fs.existsSync(sensitiveDir)) {
+      fs.rmSync(sensitiveDir, { recursive: true, force: true });
+      console.log(`  🧹 إزالة مجلد حساس من الحزمة الشاملة: ${sensitiveDir}`);
+    }
+  }
+
+  const standaloneServerPrismaDir = path.join(targetStandalone, 'apps', 'server', 'prisma');
+  if (fs.existsSync(standaloneServerPrismaDir)) {
+    for (const entry of fs.readdirSync(standaloneServerPrismaDir)) {
+      if (entry === 'lab.db' || entry.startsWith('lab.db-') || entry.startsWith('lab.db.')) {
+        fs.rmSync(path.join(standaloneServerPrismaDir, entry), { recursive: true, force: true });
+        console.log(`  🧹 إزالة قاعدة بيانات محلية من الحزمة الشاملة: ${path.join(standaloneServerPrismaDir, entry)}`);
+      }
+    }
+  }
 
   // Copy static assets
   const staticSrcCandidates = [
@@ -678,16 +877,30 @@ async function run() {
   storeData.doctors = [];
   storeData.incomingResults = [];
   storeData.deviceRawLogs = [];
+  storeData.auditLogs = [];
+  storeData.debtors = [];
+  storeData.debtRecords = [];
+  storeData.financialTransactions = [];
+  storeData.cashDrawerShifts = [];
+  storeData.inventoryTransactions = [];
+  storeData.staff = [];
   if (!storeData.settings) storeData.settings = {};
   storeData.settings.labName = '';
   storeData.settings.labSubtitle = 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل ومعتمد';
   storeData.settings.doctorName = '';
   storeData.settings.doctorTitle = 'استشاري التحليلات المرضية والمناعة السريرية';
+  storeData.settings.supervisors = [];
   storeData.settings.phone = '';
   storeData.settings.whatsappNumber = '';
   storeData.settings.address = '';
   storeData.settings.reportHeader = '';
+  storeData.settings.reportFooter = '';
   storeData.settings.labLicense = '';
+  storeData.settings.doctorLicense = '';
+  storeData.settings.logoUrl = '';
+  storeData.settings.logoPath = '';
+  storeData.settings.watermarkImage = '';
+  storeData.settings.customLetterheadUrl = '';
   storeData.settings.isConfigured = false;
 
   const cleanStoreJson = JSON.stringify(storeData, null, 2);
@@ -801,7 +1014,14 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error('\n❌ خطأ أثناء عملية بناء النسخة الشاملة:', err);
-  process.exit(1);
-});
+module.exports = {
+  sanitizeSeedDatabaseFile,
+  prepareSanitizedSeedDatabase,
+};
+
+if (require.main === module) {
+  run().catch((err) => {
+    console.error('\n❌ خطأ أثناء عملية بناء النسخة الشاملة:', err);
+    process.exit(1);
+  });
+}

@@ -95,6 +95,18 @@ function getHwidCachePath(): string | null {
   }
 }
 
+function buildWeakFallbackMachineId(): string {
+  return `${process.platform}-${process.arch}-${process.env.COMPUTERNAME || process.env.HOSTNAME || 'LAB-PC'}`.toLowerCase();
+}
+
+export function isWeakFallbackMachineId(rawId: string): boolean {
+  if (!rawId || typeof rawId !== 'string') return true;
+  const normalized = rawId.trim().toLowerCase();
+  if (!normalized) return true;
+  if (normalized === buildWeakFallbackMachineId()) return true;
+  return /^(win32|linux|darwin)-(x64|ia32|arm64)-/.test(normalized);
+}
+
 function loadPersistedHwidCache(): { rawId: string; hwid: string; legacyHwid: string } | null {
   const filePath = getHwidCachePath();
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -102,6 +114,7 @@ function loadPersistedHwidCache(): { rawId: string; hwid: string; legacyHwid: st
     const raw = fs.readFileSync(filePath, 'utf-8');
     const data = JSON.parse(raw);
     if (!data.rawId || !data.hwid || !data.legacyHwid || !data.seal) return null;
+    if (isWeakFallbackMachineId(data.rawId)) return null;
     const expectedSeal = crypto
       .createHmac('sha256', HWID_NAMESPACE_SECRET)
       .update(`${data.rawId}##${data.hwid}##${data.legacyHwid}`)
@@ -114,6 +127,9 @@ function loadPersistedHwidCache(): { rawId: string; hwid: string; legacyHwid: st
 }
 
 function savePersistedHwidCache(rawId: string, hwid: string, legacyHwid: string): void {
+  // Never persist the weak platform-arch-COMPUTERNAME fallback into .hwid_seal.json:
+  // transient hardware lookup failures must retry real MachineGuid on the next call.
+  if (isWeakFallbackMachineId(rawId)) return;
   const filePath = getHwidCachePath();
   if (!filePath) return;
   try {
@@ -130,7 +146,8 @@ export function getRawMachineId(): string {
 
   let raw = '';
 
-  // Attempt 1: Windows Registry MachineGuid (via reg.exe with absolute paths & 6s timeout)
+  // Attempt 1: Windows Registry MachineGuid (via reg.exe with /reg:64 first for 32/64-bit consistency,
+  // falling back without /reg:64 on true 32-bit Windows where /reg:64 is unsupported)
   if (process.platform === 'win32') {
     const regPaths = [
       'C:\\Windows\\System32\\reg.exe',
@@ -138,21 +155,27 @@ export function getRawMachineId(): string {
       'reg.exe',
       'reg',
     ];
+    const queryArgsList = [
+      'query HKLM\\SOFTWARE\\Microsoft\\Cryptography /v MachineGuid /reg:64',
+      'query HKLM\\SOFTWARE\\Microsoft\\Cryptography /v MachineGuid',
+    ];
 
-    for (const regBin of regPaths) {
-      try {
-        const out = execSync(`"${regBin}" query HKLM\\SOFTWARE\\Microsoft\\Cryptography /v MachineGuid`, {
-          timeout: 6000,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).toString();
-        const match = out.match(/MachineGuid\s+REG_SZ\s+(\S+)/i);
-        if (match && match[1]) {
-          raw = match[1].trim().toLowerCase();
-          break;
+    outer: for (const regBin of regPaths) {
+      for (const queryArgs of queryArgsList) {
+        try {
+          const out = execSync(`"${regBin}" ${queryArgs}`, {
+            timeout: 6000,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          }).toString();
+          const match = out.match(/MachineGuid\s+REG_SZ\s+(\S+)/i);
+          if (match && match[1]) {
+            raw = match[1].trim().toLowerCase();
+            break outer;
+          }
+        } catch {
+          // Continue to fallback variant or next candidate
         }
-      } catch {
-        // Continue to next candidate
       }
     }
   }
@@ -191,12 +214,14 @@ export function getRawMachineId(): string {
     }
   }
 
-  // Attempt 4: OS Network / Platform fallback
+  // Attempt 4: OS Network / Platform weak fallback (never cached to disk or memory permanently)
   if (!raw) {
-    raw = `${process.platform}-${process.arch}-${process.env.COMPUTERNAME || process.env.HOSTNAME || 'LAB-PC'}`.toLowerCase();
+    return buildWeakFallbackMachineId();
   }
 
-  _cachedRawId = raw;
+  if (!isWeakFallbackMachineId(raw)) {
+    _cachedRawId = raw;
+  }
   return raw;
 }
 
@@ -229,16 +254,20 @@ export function getMachineHWID(): string {
   }
 
   const raw = getRawMachineId();
-  _cachedCanonicalHwid = hashToLabFormat(raw);
+  const canonical = hashToLabFormat(raw);
   const legacy = hashToLabFormat(crypto.createHash('sha256').update(raw).digest('hex').toLowerCase());
-  _cachedLegacyHwid = legacy;
-  savePersistedHwidCache(raw, _cachedCanonicalHwid, legacy);
+
+  if (!isWeakFallbackMachineId(raw)) {
+    _cachedCanonicalHwid = canonical;
+    _cachedLegacyHwid = legacy;
+    savePersistedHwidCache(raw, canonical, legacy);
+  }
 
   if (isBench) {
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     console.log(`⏱️ [BENCHMARK] فحص الترخيص (حساب أول مرة): ${ms.toFixed(2)}ms`);
   }
-  return _cachedCanonicalHwid;
+  return canonical;
 }
 
 // Legacy HWID: derived when node-machine-id was hashed with sha256 before HMAC
@@ -253,8 +282,11 @@ export function getLegacyHwid(): string {
   }
   const raw = getRawMachineId();
   const hashedRaw = crypto.createHash('sha256').update(raw).digest('hex').toLowerCase();
-  _cachedLegacyHwid = hashToLabFormat(hashedRaw);
-  return _cachedLegacyHwid;
+  const legacy = hashToLabFormat(hashedRaw);
+  if (!isWeakFallbackMachineId(raw)) {
+    _cachedLegacyHwid = legacy;
+  }
+  return legacy;
 }
 
 // Verify if a hardware ID belongs to this computer (matches either canonical or legacy)

@@ -15,6 +15,48 @@ export function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
+const SAFE_CSS_COLOR_NAMES = new Set([
+  'transparent', 'currentcolor', 'inherit',
+  'black', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta',
+  'gray', 'grey', 'silver', 'maroon', 'olive', 'lime', 'aqua', 'teal',
+  'navy', 'fuchsia', 'purple', 'orange', 'pink', 'brown', 'gold', 'indigo',
+  'violet', 'crimson', 'coral', 'salmon', 'tomato', 'khaki', 'plum', 'orchid',
+  'turquoise', 'skyblue', 'steelblue', 'royalblue', 'midnightblue', 'darkblue',
+  'darkgreen', 'darkred', 'darkgray', 'darkgrey', 'lightgray', 'lightgrey',
+  'slategray', 'slategrey', 'darkslategray', 'darkslategrey', 'lightslategray',
+  'lightslategrey', 'dodgerblue', 'deepskyblue', 'seagreen', 'forestgreen',
+  'firebrick', 'goldenrod', 'rebeccapurple', 'whitesmoke', 'ivory', 'beige',
+]);
+
+const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const RGB_COLOR_RE =
+  /^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.\d+)?%?\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.\d+)?%?\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.\d+)?%?(?:\s*,\s*(?:0|1|0?\.\d+|100%|\d{1,2}%))?\s*\)$/i;
+const HSL_COLOR_RE =
+  /^hsla?\(\s*\d{1,3}(?:\.\d+)?(?:deg)?\s*,\s*(?:100|\d{1,2})(?:\.\d+)?%\s*,\s*(?:100|\d{1,2})(?:\.\d+)?%(?:\s*,\s*(?:0|1|0?\.\d+|100%|\d{1,2}%))?\s*\)$/i;
+
+/**
+ * Strictly validates CSS color values before interpolating into `<style>` blocks or `style="..."`
+ * attributes to prevent CSS breakout / `</style><script>` XSS injection.
+ */
+export function sanitizeCssColor(val: unknown, fallback = '#0f172a'): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 64) return fallback;
+  if (/[<>;{}"'\\`]/.test(trimmed)) return fallback;
+  if (HEX_COLOR_RE.test(trimmed)) return trimmed;
+  if (RGB_COLOR_RE.test(trimmed)) return trimmed;
+  if (HSL_COLOR_RE.test(trimmed)) return trimmed;
+  if (SAFE_CSS_COLOR_NAMES.has(trimmed.toLowerCase())) return trimmed.toLowerCase();
+  return fallback;
+}
+
+function sanitizeOptionalCssColor(val: unknown): string | undefined {
+  if (typeof val !== 'string' || !val.trim()) return undefined;
+  const sentinel = '__INVALID_CSS_COLOR__';
+  const cleaned = sanitizeCssColor(val, sentinel);
+  return cleaned === sentinel ? undefined : cleaned;
+}
+
 export function toEnglishDigits(val: any): string {
   if (val === undefined || val === null) return '';
   return String(val)
@@ -35,37 +77,38 @@ export function formatEnglishDate(dateInput: any): string {
 }
 
 export function generateQrSvg(url: string, size = 64, fgColor = '#0f172a'): string {
-  return generateRealQrSvg(url, size, fgColor);
+  return generateRealQrSvg(url, size, sanitizeCssColor(fgColor, '#0f172a'));
 }
 
 export function renderEmblemSvg(type: string, color = 'currentColor', size = 28): string {
+  const safeColor = sanitizeCssColor(color, 'currentColor');
   if (type === 'tubes') {
     return `
-      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M14.5 2v17.5c0 1.4-1.1 2.5-2.5 2.5s-2.5-1.1-2.5-2.5V2"></path><path d="M8.5 2h7"></path><path d="M9.5 12h5"></path><path d="M6 8v10c0 1.1.9 2 2 2"></path>
       </svg>`;
   }
   if (type === 'dna') {
     return `
-      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="m2 15 5.5-5.5"></path><path d="M7.5 9.5 10 12l5.5-5.5"></path><path d="M10 22a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2"></path><path d="M14 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2"></path><path d="m14 14.5 5.5-5.5"></path>
       </svg>`;
   }
   if (type === 'badge') {
     return `
-      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"></path><path d="m9 12 2 2 4-4"></path>
       </svg>`;
   }
   if (type === 'blood') {
     return `
-      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"></path>
       </svg>`;
   }
   // Default: microscope
   return `
-    <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${safeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M6 18h8"></path><path d="M3 22h18"></path><path d="M14 22a7 7 0 1 0-14 0"></path><path d="M9 14h2"></path><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"></path><path d="M12 6V3a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v3"></path>
     </svg>`;
 }
@@ -187,7 +230,7 @@ export function resolveEffectiveWatermarkConfig(settings: any, paperSize: 'A4' |
   const angle = Number.isFinite(rawAngle) ? Math.max(-180, Math.min(180, rawAngle)) : -30;
   const rawSize = Number(s.watermarkSize);
   const size = Number.isFinite(rawSize) ? Math.max(16, Math.min(140, rawSize)) : 46;
-  const color = String(s.watermarkColor || '#0f172a');
+  const color = sanitizeCssColor(s.watermarkColor, '#0f172a');
   const isA5 = paperSize === 'A5';
   const imageWidthPx = Math.round(size * (isA5 ? 3.4 : 4.8));
   const textFontPx = isA5 ? Math.max(22, Math.round(size * 0.65)) : size;
@@ -311,7 +354,7 @@ export function getReportWatermarkCss(settings: any, paperSize: 'A4' | 'A5' = 'A
 
 export function renderPrintHeader(params: PrintHeaderParams): string {
   const {
-    settings,
+    settings: rawSettings,
     safeLabName,
     safeLabSubtitle,
     safeAddress,
@@ -322,7 +365,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     isPreprinted = false,
     showLabName = true,
     labNameFontSize = 20,
-    labNameColor = '#0284c7',
+    labNameColor: rawLabNameColor = '#0284c7',
     labNameAlignment = 'RIGHT',
     labNameStyle = 'DEFAULT',
     showLabSubtitle = true,
@@ -332,10 +375,25 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     qrPosition = 'HEADER',
     template: initialTemplate = 'CLASSIC',
     headerStyle: explicitHeaderStyle,
-    primaryCol = '#0284c7',
+    primaryCol: rawPrimaryCol = '#0284c7',
     verifyUrl = '',
     paperSize,
   } = params;
+
+  const primaryCol = sanitizeCssColor(rawPrimaryCol, '#0284c7');
+  const labNameColor = sanitizeCssColor(rawLabNameColor, primaryCol);
+  const settings = {
+    ...(rawSettings || {}),
+    primaryColor: sanitizeOptionalCssColor(rawSettings?.primaryColor),
+    secondaryColor: sanitizeOptionalCssColor(rawSettings?.secondaryColor),
+    headerBgColor: sanitizeOptionalCssColor(rawSettings?.headerBgColor),
+    headerTextColor: sanitizeOptionalCssColor(rawSettings?.headerTextColor),
+    borderColor: sanitizeOptionalCssColor(rawSettings?.borderColor),
+    formBgColor: sanitizeOptionalCssColor(rawSettings?.formBgColor),
+    textColor: sanitizeOptionalCssColor(rawSettings?.textColor),
+    watermarkColor: sanitizeOptionalCssColor(rawSettings?.watermarkColor),
+    labNameColor: sanitizeOptionalCssColor(rawSettings?.labNameColor),
+  };
 
   const safeLicense = sanitizeReportLicense(rawSafeLicense, true);
 
@@ -528,17 +586,19 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     : '';
 
   const getLabNameStyleCss = (isDarkBg = false, fallbackColor?: string) => {
+    const safeFallback = sanitizeOptionalCssColor(fallbackColor);
     const effectiveColor = isDarkBg
-      ? (settings.headerTextColor || '#ffffff')
-      : (labNameColor || fallbackColor || settings.headerBgColor || primaryCol || '#0284c7');
+      ? sanitizeCssColor(settings.headerTextColor, '#ffffff')
+      : sanitizeCssColor(labNameColor || safeFallback || settings.headerBgColor || primaryCol, '#0284c7');
+    const safeSecColor = sanitizeCssColor(settings.secondaryColor, effectiveColor);
 
     let css = `font-size: ${effLabFontSize}px; color: ${effectiveColor} !important; line-height: 1.25;`;
     if (labNameStyle === 'BOLD') {
-      css += ` font-weight: 950 !important; display: inline-block; letter-spacing: -0.3px; ${isDarkBg ? 'text-shadow: 0 2px 4px rgba(0,0,0,0.45); border-bottom: 2.5px solid rgba(255,255,255,0.85);' : `text-shadow: 0 1px 2px rgba(0,0,0,0.15); border-bottom: 2.5px solid ${settings.secondaryColor || effectiveColor};`} padding-bottom: 2px;`;
+      css += ` font-weight: 950 !important; display: inline-block; letter-spacing: -0.3px; ${isDarkBg ? 'text-shadow: 0 2px 4px rgba(0,0,0,0.45); border-bottom: 2.5px solid rgba(255,255,255,0.85);' : `text-shadow: 0 1px 2px rgba(0,0,0,0.15); border-bottom: 2.5px solid ${safeSecColor};`} padding-bottom: 2px;`;
     } else if (labNameStyle === 'MODERN_BADGE') {
       css += ` font-weight: 900 !important; display: inline-block; background: ${isDarkBg ? 'rgba(255, 255, 255, 0.22)' : `${effectiveColor}18`} !important; border: ${isDarkBg ? '1.5px solid rgba(255, 255, 255, 0.45)' : `1.5px solid ${effectiveColor}45`} !important; padding: 3px 12px; border-radius: 8px; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;`;
     } else if (labNameStyle === 'ELEGANT_BORDER') {
-      css += ` font-weight: 900 !important; display: inline-block; border: ${isDarkBg ? '2px double #ffffff' : `2px solid ${effectiveColor}`} !important; outline: ${isDarkBg ? '1px solid rgba(255,255,255,0.5)' : `1px solid ${settings.secondaryColor || effectiveColor}`}; outline-offset: 2px; background: ${isDarkBg ? 'rgba(0, 0, 0, 0.18)' : `${effectiveColor}08`} !important; padding: 3px 12px; border-radius: 4px; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;`;
+      css += ` font-weight: 900 !important; display: inline-block; border: ${isDarkBg ? '2px double #ffffff' : `2px solid ${effectiveColor}`} !important; outline: ${isDarkBg ? '1px solid rgba(255,255,255,0.5)' : `1px solid ${safeSecColor}`}; outline-offset: 2px; background: ${isDarkBg ? 'rgba(0, 0, 0, 0.18)' : `${effectiveColor}08`} !important; padding: 3px 12px; border-radius: 4px; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;`;
     } else {
       css += ` font-weight: 800 !important;`;
     }
@@ -2698,8 +2758,10 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   const infoSize = `${isA5 ? Math.max(9.5, Math.round(baseInfoNum - 1.5)) : baseInfoNum}px`;
 
   const layout = settings?.patientLayout || (settings?.reportTemplate === 'INDIAN_DUAL_WING' || settings?.reportTemplate === 'DR_LAL_CLINICAL' ? 'grid' : 'grid');
-  const boxBorder = settings?.borderColor || '#cbd5e1';
-  const sampleIdColor = settings?.headerBgColor || primaryCol || '#0284c7';
+  const safePrimaryCol = sanitizeCssColor(primaryCol, '#0284c7');
+  const boxBorder = sanitizeCssColor(settings?.borderColor, '#cbd5e1');
+  const classicBoxBorder = sanitizeCssColor(settings?.borderColor, '#0f172a');
+  const sampleIdColor = sanitizeCssColor(settings?.headerBgColor, safePrimaryCol);
   const barcodeEnabled = settings?.showBarcode !== false;
   const barcodePosition = String(settings?.barcodePosition || 'HEADER').toUpperCase();
   const showPatientBarcode = barcodeEnabled && barcodePosition === 'PATIENT_BOX';
@@ -2790,7 +2852,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
 
   // Layout 4: Classic Boxed Grid
   return `
-    <div class="patient-meta-box" style="background: #ffffff; border: 1.5px solid ${settings?.borderColor || '#0f172a'}; border-radius: 4px; padding: ${isA5 ? '5px 8px' : '8px 12px'}; margin-bottom: ${isA5 ? '8px' : '14px'}; font-size: ${infoSize}; position: relative; z-index: 1; ${showPatientBarcode ? 'display: flex; align-items: center; gap: 10px;' : ''}" dir="ltr">
+    <div class="patient-meta-box" style="background: #ffffff; border: 1.5px solid ${classicBoxBorder}; border-radius: 4px; padding: ${isA5 ? '5px 8px' : '8px 12px'}; margin-bottom: ${isA5 ? '8px' : '14px'}; font-size: ${infoSize}; position: relative; z-index: 1; ${showPatientBarcode ? 'display: flex; align-items: center; gap: 10px;' : ''}" dir="ltr">
       <div style="${showPatientBarcode ? 'flex: 1;' : ''}">
         <div style="display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; border-bottom: 1px solid ${boxBorder}; padding-bottom: 4px;">
           <div><span style="color: #64748b;">Patient Name: </span><strong style="color: #0f172a; font-size: ${nameSize};">${safePatientName}</strong></div>

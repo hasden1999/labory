@@ -1,0 +1,568 @@
+import assert from 'node:assert';
+import fs from 'node:fs';
+import http from 'node:http';
+import Module from 'node:module';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const DESKTOP_DIR = path.join(ROOT, 'apps', 'desktop');
+
+function readDesktopFile(...parts: string[]): string {
+  return fs.readFileSync(path.join(DESKTOP_DIR, ...parts), 'utf8');
+}
+
+function listenServer(server: net.Server | http.Server, port: number, host: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        resolve(addr.port);
+      } else {
+        reject(new Error('Failed resolving server port'));
+      }
+    });
+  });
+}
+
+function closeServer(server: net.Server | http.Server, sockets?: Set<net.Socket>): Promise<void> {
+  return new Promise((resolve) => {
+    if (sockets) {
+      for (const s of sockets) {
+        try {
+          s.destroy();
+        } catch {}
+      }
+      sockets.clear();
+    }
+    if (typeof (server as any).closeAllConnections === 'function') {
+      try {
+        (server as any).closeAllConnections();
+      } catch {}
+    }
+    server.close(() => resolve());
+  });
+}
+
+async function getFreeEphemeralPort(): Promise<number> {
+  const probe = net.createServer();
+  const port = await listenServer(probe, 0, '127.0.0.1');
+  await closeServer(probe);
+  return port;
+}
+
+async function testMainJsBehavioralAndSecurity() {
+  console.log('▶ [1/5] Testing main.js behavioral resilience (secret, fast port probe, protocol allowlist, temp PHI purge)...');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-desktop-resilience-'));
+  const origLoad = (Module as any)._load;
+  const origEnvSecret = process.env.LABRYO_DEVICE_SECRET;
+
+  let updateServiceRequiredAtLoad = false;
+  const mainJsPath = path.join(DESKTOP_DIR, 'main.js');
+  const updateServicePath = path.join(DESKTOP_DIR, 'services', 'updateService.js');
+
+  const registeredIpcHandlers = new Map<string, (...args: any[]) => any>();
+  const registeredIpcListeners = new Map<string, (...args: any[]) => any>();
+  const openedExternalUrls: string[] = [];
+
+  (Module as any)._load = function (request: string, parent: any, isMain: boolean) {
+    if (request === 'electron') {
+      return {
+        app: {
+          getVersion: () => '2.4.5',
+          getName: () => 'Labryo LIMS',
+          getPath: (name: string) => (name === 'userData' ? path.join(tmpRoot, 'userData') : tmpRoot),
+          getAppPath: () => DESKTOP_DIR,
+          isPackaged: false,
+          disableHardwareAcceleration: () => {},
+          commandLine: { appendSwitch: () => {} },
+          requestSingleInstanceLock: () => true,
+          whenReady: () => new Promise(() => {}), // Stay pending so module import has zero background spawns
+          on: () => {},
+          quit: () => {},
+        },
+        BrowserWindow: class {},
+        ipcMain: {
+          handle: (channel: string, handler: (...args: any[]) => any) => registeredIpcHandlers.set(channel, handler),
+          on: (channel: string, handler: (...args: any[]) => any) => registeredIpcListeners.set(channel, handler),
+        },
+        shell: {
+          openExternal: (url: string) => {
+            openedExternalUrls.push(url);
+            return Promise.resolve();
+          },
+        },
+        dialog: {},
+        Tray: class {},
+        Menu: { buildFromTemplate: () => ({}) },
+        nativeImage: { createEmpty: () => ({}) },
+        Notification: { isSupported: () => false },
+        powerMonitor: { on: () => {} },
+        screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }), on: () => {} },
+      };
+    }
+    if (request === './services/updateService' || request === updateServicePath) {
+      updateServiceRequiredAtLoad = true;
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    delete require.cache[require.resolve(mainJsPath)];
+    const mainExports = require(mainJsPath);
+
+    // 1a. Lazy-load updateService check (MUST NOT be eagerly required at T0)
+    assert.strictEqual(
+      updateServiceRequiredAtLoad,
+      false,
+      'updateService must NOT be eagerly required at T0 during main.js load'
+    );
+
+    // 1b. Per-install persistent LABRYO_DEVICE_SECRET
+    const dataDir = path.join(tmpRoot, 'data');
+    delete process.env.LABRYO_DEVICE_SECRET;
+    const secret1 = mainExports.ensureDeviceSealSecret(dataDir);
+    assert.match(secret1, /^[0-9a-f]{64}$/, 'ensureDeviceSealSecret must generate a 32-byte (64 hex chars) secret');
+    assert.strictEqual(process.env.LABRYO_DEVICE_SECRET, secret1, 'process.env.LABRYO_DEVICE_SECRET must be set');
+    const keyFile = path.join(dataDir, 'secrets', 'device_seal.key');
+    assert.ok(fs.existsSync(keyFile), 'device_seal.key must be persisted under <dataDir>/secrets/');
+    assert.strictEqual(fs.readFileSync(keyFile, 'utf8').trim(), secret1);
+
+    // Calling again must return the exact same persistent secret
+    const secret2 = mainExports.ensureDeviceSealSecret(dataDir);
+    assert.strictEqual(secret2, secret1, 'ensureDeviceSealSecret must reload the same persisted secret');
+
+    // 1c. Fast <1ms-class bind probe in resolveAvailablePort (eliminates ~1,050ms sequential timeout)
+    const freePort = await getFreeEphemeralPort();
+    const t0 = performance.now();
+    const freeRes = await mainExports.resolveAvailablePort(freePort);
+    const elapsedMs = performance.now() - t0;
+    assert.deepStrictEqual(freeRes, { port: freePort, alreadyRunning: false });
+    assert.ok(
+      elapsedMs < 250,
+      `resolveAvailablePort on a free port took ${elapsedMs.toFixed(1)}ms (expected <250ms, old connect probe was ~1050ms)`
+    );
+
+    // Occupied by non-Labryo wildcard listener -> must detect EADDRINUSE and fall back cleanly
+    const occupiedSockets = new Set<net.Socket>();
+    const occupiedServer = net.createServer((sock) => {
+      occupiedSockets.add(sock);
+      sock.on('close', () => occupiedSockets.delete(sock));
+      sock.end();
+    });
+    const occupiedPort = await listenServer(occupiedServer, 0, '0.0.0.0');
+    try {
+      const fbRes = await mainExports.resolveAvailablePort(occupiedPort);
+      assert.notStrictEqual(fbRes.port, occupiedPort, 'Occupied external port must trigger fallback port selection');
+      assert.strictEqual(fbRes.alreadyRunning, false);
+    } finally {
+      await closeServer(occupiedServer, occupiedSockets);
+    }
+
+    // Occupied by healthy Labryo /ready endpoint -> must reuse with alreadyRunning: true
+    const healthyServer = http.createServer((req, res) => {
+      if (req.url?.startsWith('/ready')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ready: true }));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    const healthyPort = await listenServer(healthyServer, 0, '0.0.0.0');
+    try {
+      const reuseRes = await mainExports.resolveAvailablePort(healthyPort);
+      assert.deepStrictEqual(reuseRes, { port: healthyPort, alreadyRunning: true });
+    } finally {
+      await closeServer(healthyServer);
+    }
+
+    // 1d. Protocol allowlist (setWindowOpenHandler & open-external)
+    assert.strictEqual(
+      mainExports.parseAllowedExternalUrl('https://github.com/hasden1999/lab-releases/releases/latest'),
+      'https://github.com/hasden1999/lab-releases/releases/latest'
+    );
+    assert.strictEqual(mainExports.parseAllowedExternalUrl('http://192.168.1.50:8080/connect'), 'http://192.168.1.50:8080/connect');
+    assert.strictEqual(mainExports.parseAllowedExternalUrl('mailto:support@labryo.com'), 'mailto:support@labryo.com');
+
+    const blockedUrls = [
+      'file:///C:/Windows/System32/calc.exe',
+      'file://192.168.1.2/share/evil.exe',
+      'smb://192.168.1.2/share/doc.pdf',
+      '\\\\192.168.1.2\\share\\evil.exe',
+      '//evil.host/share/payload.exe',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ms-msdt:/id PCWDiagnostic',
+      '',
+    ];
+    for (const bad of blockedUrls) {
+      assert.strictEqual(mainExports.parseAllowedExternalUrl(bad), null, `Must block dangerous URL: ${bad}`);
+    }
+
+    // Also verify open-external IPC handler enforces the same allowlist
+    const openExternalListener = registeredIpcListeners.get('open-external');
+    assert.ok(openExternalListener, 'open-external IPC listener must be registered');
+    openExternalListener({}, 'file:///C:/Windows/win.ini');
+    openExternalListener({}, 'javascript:alert(1)');
+    openExternalListener({}, 'mailto:lab@example.com');
+    assert.deepStrictEqual(openedExternalUrls, ['mailto:lab@example.com']);
+
+    // 1e. Temp PHI cleanup (purgeLabryoTempReports)
+    const fakeTemp = path.join(tmpRoot, 'fake-temp');
+    const legacyReports = path.join(fakeTemp, 'labryo_reports');
+    fs.mkdirSync(legacyReports, { recursive: true });
+    fs.writeFileSync(path.join(legacyReports, 'patient_report.png'), 'png');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo_wa_12345_1.png'), 'png');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo-wa-12345-1.png'), 'png');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo_wa_caption_12345.txt'), 'secret caption');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo-wa-share.log'), 'phone=0770');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo-whatsapp-paste.log'), 'phone=0770');
+    fs.writeFileSync(path.join(fakeTemp, 'labryo-preload.log'), 'url');
+    const unrelatedFile = path.join(fakeTemp, 'other-app-file.txt');
+    fs.writeFileSync(unrelatedFile, 'keep-me');
+
+    const removed = mainExports.purgeLabryoTempReports(fakeTemp);
+    assert.ok(removed >= 6, `Expected at least 6 temp PHI artifacts purged, got ${removed}`);
+    assert.strictEqual(fs.existsSync(legacyReports), false, 'labryo_reports dir must be deleted');
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo_wa_12345_1.png')), false);
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-wa-12345-1.png')), false);
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo_wa_caption_12345.txt')), false);
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-wa-share.log')), false);
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-whatsapp-paste.log')), false);
+    assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-preload.log')), false);
+    assert.strictEqual(fs.existsSync(unrelatedFile), true, 'Unrelated temp files must NOT be touched');
+  } finally {
+    (Module as any)._load = origLoad;
+    if (origEnvSecret === undefined) delete process.env.LABRYO_DEVICE_SECRET;
+    else process.env.LABRYO_DEVICE_SECRET = origEnvSecret;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 1f. Static security & watchdog invariants on apps/desktop/main.js
+  const mainSrc = readDesktopFile('main.js');
+  const watchdogBlockMatch = mainSrc.match(/function startBackgroundHealthWatchdog\(\)[\s\S]*?\n\}/);
+  assert.ok(watchdogBlockMatch, 'startBackgroundHealthWatchdog must exist in main.js');
+  const watchdogBlock = watchdogBlockMatch[0];
+  assert.ok(
+    !watchdogBlock.includes('serverStartPromise'),
+    'startBackgroundHealthWatchdog must NOT reference undeclared local serverStartPromise'
+  );
+  assert.ok(
+    watchdogBlock.includes('activeServerStartPromise'),
+    'startBackgroundHealthWatchdog must check module-scoped activeServerStartPromise'
+  );
+  assert.ok(
+    watchdogBlock.indexOf('try {') < watchdogBlock.indexOf('activeServerStartPromise'),
+    'activeServerStartPromise check must be inside try { ... } catch in startBackgroundHealthWatchdog'
+  );
+  assert.ok(mainSrc.includes("process.on('unhandledRejection'"), 'main.js must register unhandledRejection handler');
+  assert.ok(mainSrc.includes("process.on('uncaughtException'"), 'main.js must register uncaughtException handler');
+  assert.ok(mainSrc.includes("process.env.LABRYO_ALLOW_DEVTOOLS === '1'"), 'DevTools shortcut must be gated in packaged builds');
+  assert.ok(
+    mainSrc.includes('const safeSampleId = encodeURIComponent(rawSampleId);'),
+    'report:generate-image must encode sampleId with encodeURIComponent'
+  );
+  assert.ok(mainSrc.includes('sandbox: true'), 'mainWindow webPreferences must enable sandbox: true');
+  assert.ok(!mainSrc.includes("execFile('cmd.exe', ['/c', 'start'"), 'whatsapp:share-direct must NOT fall back to cmd.exe /c start');
+  assert.ok(mainSrc.includes('LABRYO_DEVICE_SECRET: deviceSealSecret'), 'getStartCommand must inject LABRYO_DEVICE_SECRET into backend env');
+  assert.ok(
+    mainSrc.includes('process.env.LABRYO_DATA_DIR = initialDataDir;') &&
+      mainSrc.includes('dataDir: bridgeDataDir,'),
+    'main.js must set process.env.LABRYO_DATA_DIR in main process and pass writable dataDir to deviceBridgeService.start()'
+  );
+  assert.ok(
+    mainSrc.includes("path.join(app.getPath('userData'), 'data')"),
+    'resolveDesktopDataDir must use writable userData/data in packaged perMachine builds'
+  );
+
+  console.log('   ✓ main.js secret, fast port bind probe, watchdog, protocol allowlist, DevTools gate, dataDir bridge wiring & temp PHI cleanup passed');
+}
+
+function testPreloadAndWhatsappScript() {
+  console.log('▶ [2/5] Testing preload.js & whatsappAutoPaste.ps1 privacy and hardening...');
+
+  const preloadSrc = readDesktopFile('preload.js');
+  assert.ok(!preloadSrc.includes('appendFileSync'), 'preload.js must NOT call synchronous fs.appendFileSync');
+  assert.ok(!preloadSrc.includes("require('fs')"), 'preload.js must NOT require fs');
+  assert.ok(!preloadSrc.includes('labryo-preload.log'), 'preload.js must NOT write labryo-preload.log');
+  assert.ok(preloadSrc.includes("contextBridge.exposeInMainWorld('electronDesktop'"), 'preload.js must keep electronDesktop bridge intact');
+  assert.ok(preloadSrc.includes("resetLoopLock: () => ipcRenderer.invoke('updater:reset-loop-lock')"), 'preload.js must expose updater.resetLoopLock');
+
+  const ps1Src = readDesktopFile('services', 'whatsappAutoPaste.ps1');
+  assert.ok(!ps1Src.includes('labryo-whatsapp-paste.log'), 'whatsappAutoPaste.ps1 must NOT log to labryo-whatsapp-paste.log');
+  assert.ok(!ps1Src.includes("Phone='$Phone'"), 'whatsappAutoPaste.ps1 must NOT log raw phone numbers');
+  assert.ok(!ps1Src.includes("Caption='$capSnippet'"), 'whatsappAutoPaste.ps1 must NOT log patient captions');
+  assert.ok(!ps1Src.includes('Copy-Item -Path $cleanP -Destination $perm'), 'whatsappAutoPaste.ps1 must NOT permanently copy patient PNGs into labryo_reports');
+  assert.ok(!/cmd\.exe\s+\/c\s+start/i.test(ps1Src), 'whatsappAutoPaste.ps1 must NOT invoke cmd.exe /c start');
+  assert.ok(ps1Src.includes('Remove-Item -Path $CaptionFile'), 'whatsappAutoPaste.ps1 must clean up temporary caption file');
+  assert.ok(ps1Src.includes('Remove-Item -Path $imgPath'), 'whatsappAutoPaste.ps1 must clean up temporary report PNG files');
+
+  console.log('   ✓ preload.js & whatsappAutoPaste.ps1 privacy and cleanup checks passed');
+}
+
+async function testUpdateServiceResilience() {
+  console.log('▶ [3/5] Testing updateService.js legacy lock, Universal URL, backup-before-kill & loop reset...');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-updater-resilience-'));
+  const origLoad = (Module as any)._load;
+  const origLegacyEnv = process.env.LABRYO_LEGACY_EDITION;
+  const origDataDirEnv = process.env.LABRYO_DATA_DIR;
+
+  const ipcHandlers = new Map<string, (...args: any[]) => any>();
+  const mockAutoUpdater: any = {
+    channel: 'stable',
+    allowPrerelease: false,
+    autoDownload: false,
+    autoInstallOnAppQuit: false,
+    allowDowngrade: false,
+    _events: {} as Record<string, (...args: any[]) => any>,
+    on(evt: string, fn: (...args: any[]) => any) {
+      this._events[evt] = fn;
+    },
+    checkForUpdates: async () => {
+      throw new Error('net::ERR_CONNECTION_TIMED_OUT');
+    },
+    quitAndInstallCalls: 0,
+    quitAndInstall() {
+      this.quitAndInstallCalls += 1;
+    },
+  };
+
+  (Module as any)._load = function (request: string, parent: any, isMain: boolean) {
+    if (request === 'electron') {
+      return {
+        app: {
+          getVersion: () => '2.4.5',
+          getName: () => 'Labryo LIMS',
+          getPath: () => tmpDir,
+          isPackaged: true,
+        },
+        ipcMain: {
+          handle: (ch: string, fn: (...args: any[]) => any) => ipcHandlers.set(ch, fn),
+        },
+      };
+    }
+    if (request === 'electron-updater') {
+      return { autoUpdater: mockAutoUpdater };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const updateServicePath = path.join(DESKTOP_DIR, 'services', 'updateService.js');
+    delete require.cache[require.resolve(updateServicePath)];
+    const { UpdateService } = require(updateServicePath);
+
+    // 3a. Legacy profile channel lock via BOTH direct method and IPC handler
+    process.env.LABRYO_LEGACY_EDITION = '1';
+    const legacySvc = new UpdateService();
+    legacySvc.log = () => {};
+    legacySvc.setupIpcHandlers();
+    assert.strictEqual(legacySvc.getChannel(), 'legacy');
+
+    const setChannelIpc = ipcHandlers.get('updater:set-channel');
+    assert.ok(setChannelIpc, 'updater:set-channel IPC handler must be registered');
+    const blockedStable = setChannelIpc({}, 'stable');
+    assert.strictEqual(blockedStable.success, false, 'Legacy profile MUST refuse switching channel to stable');
+    assert.strictEqual(legacySvc.getChannel(), 'legacy');
+    const blockedBeta = setChannelIpc({}, 'beta');
+    assert.strictEqual(blockedBeta.success, false, 'Legacy profile MUST refuse switching channel to beta');
+    assert.strictEqual(legacySvc.getChannel(), 'legacy');
+
+    // Legacy manualDownloadUrl MUST point to Universal.Setup.<ver>.exe
+    legacySvc.updateHistory = { targetVersion: '2.5.0', attempts: 2 };
+    legacySvc.verifyPostUpdateStatus();
+    assert.strictEqual(legacySvc.isLoopLocked, true);
+    assert.strictEqual(
+      legacySvc.getState().manualDownloadUrl,
+      'https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Universal.Setup.2.5.0.exe',
+      'Legacy profile manualDownloadUrl must point to Labryo.LIMS.Universal.Setup.<ver>.exe'
+    );
+
+    // Loop-lock reset via IPC handler
+    const resetLoopIpc = ipcHandlers.get('updater:reset-loop-lock');
+    assert.ok(resetLoopIpc, 'updater:reset-loop-lock IPC handler must be registered');
+    const resetRes = resetLoopIpc({});
+    assert.strictEqual(resetRes.success, true);
+    assert.strictEqual(legacySvc.isLoopLocked, false);
+    assert.strictEqual(legacySvc.getState().loopDetected, false);
+    assert.strictEqual(legacySvc.getState().manualDownloadUrl, null);
+
+    // 3b. Modern x64 profile channel switching updates autoUpdater.channel & uses x64 Setup URL
+    delete process.env.LABRYO_LEGACY_EDITION;
+    ipcHandlers.clear();
+    const modernSvc = new UpdateService();
+    modernSvc.log = () => {};
+    modernSvc.setupIpcHandlers();
+
+    const modernSetChannelIpc = ipcHandlers.get('updater:set-channel')!;
+    const betaRes = modernSetChannelIpc({}, 'beta');
+    assert.strictEqual(betaRes.success, true);
+    assert.strictEqual(modernSvc.getChannel(), 'beta');
+    assert.strictEqual(mockAutoUpdater.channel, 'beta', 'updater:set-channel MUST update autoUpdater.channel');
+    assert.strictEqual(mockAutoUpdater.allowPrerelease, true);
+
+    modernSvc.updateHistory = { targetVersion: '2.5.0', attempts: 2 };
+    modernSvc.verifyPostUpdateStatus();
+    assert.strictEqual(
+      modernSvc.getState().manualDownloadUrl,
+      'https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Setup.2.5.0.exe',
+      'Modern x64 manualDownloadUrl must point to Labryo.LIMS.Setup.<ver>.exe'
+    );
+
+    // 3c. Dynamic version fallback (NO hardcoded 1.5.9)
+    const netErrRes = await modernSvc.checkForUpdates(true);
+    assert.strictEqual(netErrRes.success, false);
+    assert.ok(!String(netErrRes.error || '').includes('1.5.9'), 'Error message must NOT contain hardcoded 1.5.9');
+    assert.ok(String(netErrRes.error || '').includes('2.4.5'), 'Error message must dynamically include app.getVersion()');
+
+    // 3d. quitAndInstall backup-failure safety:
+    // Case 1: Pre-flight backup destination unwritable -> aborts BEFORE beforeInstallHandler!
+    const badFilePath = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(badFilePath, 'blocker');
+    process.env.LABRYO_DATA_DIR = badFilePath;
+    let beforeInstallCalledOnPreflightFail = false;
+    modernSvc.setBeforeInstallHandler(async () => {
+      beforeInstallCalledOnPreflightFail = true;
+    });
+    const preflightFailRes = await modernSvc.quitAndInstall();
+    assert.strictEqual(preflightFailRes.success, false);
+    assert.strictEqual(
+      beforeInstallCalledOnPreflightFail,
+      false,
+      'Unwritable backup destination must abort BEFORE calling beforeInstallHandler'
+    );
+
+    // Case 2: Backup fails after quiescence -> skips Stop-Process/quitAndInstall AND triggers recovery handler!
+    const goodDataDir = path.join(tmpDir, 'good-data');
+    fs.mkdirSync(goodDataDir, { recursive: true });
+    process.env.LABRYO_DATA_DIR = goodDataDir;
+    let recoveryCalled = false;
+    modernSvc.setBeforeInstallHandler(async () => {});
+    modernSvc.setBackupFailureRecoveryHandler(async () => {
+      recoveryCalled = true;
+    });
+    modernSvc.createPreUpdateBackup = () => false;
+    mockAutoUpdater.quitAndInstallCalls = 0;
+
+    const failBackupRes = await modernSvc.quitAndInstall();
+    assert.strictEqual(failBackupRes.success, false);
+    assert.strictEqual(recoveryCalled, true, 'backupFailureRecoveryHandler must run when backup fails so backend restarts');
+    assert.strictEqual(mockAutoUpdater.quitAndInstallCalls, 0, 'autoUpdater.quitAndInstall must NOT run when backup fails');
+
+    // Verify source ordering: createPreUpdateBackup() appears BEFORE Stop-Process -Force in quitAndInstall()
+    const updSrc = readDesktopFile('services', 'updateService.js');
+    const qaiSrc = updSrc.slice(updSrc.indexOf('async quitAndInstall()'));
+    const backupIdx = qaiSrc.indexOf('const backupOk = this.createPreUpdateBackup();');
+    const forceKillIdx = qaiSrc.indexOf('Stop-Process -Force');
+    assert.ok(backupIdx > 0 && forceKillIdx > backupIdx, 'createPreUpdateBackup() must run BEFORE forceful Stop-Process -Force');
+    assert.ok(!updSrc.includes('1.5.9'), 'updateService.js must not contain stale hardcoded 1.5.9');
+  } finally {
+    (Module as any)._load = origLoad;
+    if (origLegacyEnv === undefined) delete process.env.LABRYO_LEGACY_EDITION;
+    else process.env.LABRYO_LEGACY_EDITION = origLegacyEnv;
+    if (origDataDirEnv === undefined) delete process.env.LABRYO_DATA_DIR;
+    else process.env.LABRYO_DATA_DIR = origDataDirEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ updateService.js legacy lock, Universal URL, backup-before-kill, recovery & dynamic version passed');
+}
+
+function testInstallersAndBuilderConfigs() {
+  console.log('▶ [4/5] Testing NSIS installers (firewall private profile, UDP 41234, legacy customInit kill)...');
+
+  const modernNsh = readDesktopFile('installer.nsh');
+  const legacyNsh = readDesktopFile('installer-legacy.nsh');
+
+  for (const [label, src] of [
+    ['installer.nsh', modernNsh],
+    ['installer-legacy.nsh', legacyNsh],
+  ]) {
+    assert.ok(
+      src.includes('protocol=TCP localport=8080 profile=private'),
+      `${label} must restrict TCP 8080 firewall rule to profile=private`
+    );
+    assert.ok(
+      src.includes('protocol=TCP localport=5000 profile=private'),
+      `${label} must restrict TCP 5000 firewall rule to profile=private`
+    );
+    assert.ok(
+      src.includes('protocol=UDP localport=41234 profile=private'),
+      `${label} must allow UDP 41234 LAN discovery restricted to profile=private`
+    );
+  }
+
+  // Legacy installer must kill :8080 listener inside customInit (BEFORE file copy), NOT in customInstall
+  const initBlockMatch = legacyNsh.match(/!macro customInit([\s\S]*?)!macroend/);
+  const installBlockMatch = legacyNsh.match(/!macro customInstall([\s\S]*?)!macroend/);
+  assert.ok(initBlockMatch && installBlockMatch, 'installer-legacy.nsh must contain customInit and customInstall macros');
+  assert.ok(
+    initBlockMatch[1].includes(':8080') && initBlockMatch[1].includes('taskkill /f /pid'),
+    'installer-legacy.nsh must kill :8080 listener inside customInit before file copy'
+  );
+  assert.ok(
+    !installBlockMatch[1].includes('taskkill /f /pid'),
+    'installer-legacy.nsh must NOT leave :8080 taskkill in customInstall after file copy'
+  );
+
+  console.log('▶ [5/5] Testing electron-builder-legacy.json & apps/desktop/package.json packaging exclusions...');
+
+  const legacyCfg = JSON.parse(readDesktopFile('electron-builder-legacy.json'));
+  const desktopPkg = JSON.parse(readDesktopFile('package.json'));
+
+  assert.deepStrictEqual(
+    legacyCfg.asarUnpack,
+    ['services/**/*'],
+    'electron-builder-legacy.json must define asarUnpack: ["services/**/*"]'
+  );
+
+  const requiredExclusions = [
+    '!**/*.d.ts',
+    '!**/node_modules/@types/**',
+    '!**/.env*',
+    '!**/secrets/**',
+    '!**/*.key',
+    '!**/backups/**',
+    '!**/whatsapp_auth/**',
+  ];
+
+  const legacyFilter: string[] = legacyCfg.extraResources?.[0]?.filter || [];
+  const modernFilter: string[] = desktopPkg.build?.extraResources?.[0]?.filter || [];
+
+  for (const rule of requiredExclusions) {
+    assert.ok(legacyFilter.includes(rule), `electron-builder-legacy.json extraResources.filter missing: ${rule}`);
+    assert.ok(modernFilter.includes(rule), `apps/desktop/package.json build.extraResources.filter missing: ${rule}`);
+  }
+
+  console.log('   ✓ NSIS installers & electron-builder filters verified');
+}
+
+let completedAllTests = false;
+process.on('beforeExit', () => {
+  if (!completedAllTests) {
+    console.error('❌ Test suite exited prematurely before completing all assertions!');
+    process.exit(1);
+  }
+});
+
+async function run() {
+  console.log('🧪 Running Desktop Resilience, Security, Updater & Installer Unit Suite...');
+  await testMainJsBehavioralAndSecurity();
+  testPreloadAndWhatsappScript();
+  await testUpdateServiceResilience();
+  testInstallersAndBuilderConfigs();
+  completedAllTests = true;
+  console.log('✅ ALL DESKTOP RESILIENCE & UPDATER UNIT TESTS PASSED.');
+}
+
+run()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error('❌ Desktop resilience & updater test failed:', err);
+    process.exit(1);
+  });

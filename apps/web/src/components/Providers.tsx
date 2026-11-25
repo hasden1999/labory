@@ -5,6 +5,7 @@ import { ToastProvider } from './Toast';
 import { ThemeProvider } from './ThemeContext';
 import { LabProvider } from './LabContext';
 import LabOnboardingModal from './LabOnboardingModal';
+import FirstRunGuidedTour from './FirstRunGuidedTour';
 import TrialLockGuard from './TrialLockGuard';
 import NetworkSyncProvider from './NetworkSyncProvider';
 
@@ -17,6 +18,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
             <TrialLockGuard>
               {children}
               <LabOnboardingModal />
+              <FirstRunGuidedTour />
             </TrialLockGuard>
           </NetworkSyncProvider>
         </ToastProvider>

@@ -20,14 +20,17 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$logFile = Join-Path $env:TEMP "labryo-whatsapp-paste.log"
-function Log($m) { 
-    $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $m
-    Add-Content -Path $logFile -Value $line -Encoding UTF8 
+$debugLoggingEnabled = ($env:LABRYO_WA_DEBUG -eq "1")
+$logFile = Join-Path $env:TEMP "labryo-whatsapp-paste-status.log"
+function LogStatus($code) {
+    if (-not $debugLoggingEnabled) { return }
+    try {
+        $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $code
+        Add-Content -Path $logFile -Value $line -Encoding UTF8
+    } catch {}
 }
 
-Log "=== WhatsApp Auto-Share & Auto-Paste Started (v6.1 - Multi-Image Supported) ==="
-Log "Params: Phone='$Phone' ImagePath='$ImagePath' ImagePaths='$ImagePaths' CaptionFile='$CaptionFile' SkipLaunch='$SkipProtocolLaunch'"
+LogStatus "STATUS=START"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -142,13 +145,19 @@ public class WaMasterAutomator {
           PutImagesOnClipboard(heldImg, heldMs, imagePaths);
         }
 
-        // 2. Launch WhatsApp protocol (with caption pre-filled in URL so clipboard stays 100% image!)
+        // 2. Launch WhatsApp protocol safely via ShellExecute (digits-only phone, never cmd.exe)
         if (!skipLaunch && !string.IsNullOrEmpty(phone)) {
-          string encodedCap = !string.IsNullOrEmpty(caption) ? "&text=" + Uri.EscapeDataString(caption) : "";
-          Process.Start(new ProcessStartInfo {
-            FileName = "whatsapp://send?phone=" + phone + encodedCap,
-            UseShellExecute = true
-          });
+          bool digitsOnly = true;
+          for (int k = 0; k < phone.Length; k++) {
+            if (phone[k] < '0' || phone[k] > '9') { digitsOnly = false; break; }
+          }
+          if (digitsOnly && phone.Length >= 7 && phone.Length <= 15) {
+            string encodedCap = !string.IsNullOrEmpty(caption) ? "&text=" + Uri.EscapeDataString(caption) : "";
+            Process.Start(new ProcessStartInfo {
+              FileName = "whatsapp://send?phone=" + phone + encodedCap,
+              UseShellExecute = true
+            });
+          }
         }
 
         // 3. Find WhatsApp window
@@ -238,11 +247,25 @@ public class WaMasterAutomator {
 }
 "@
 
-try {
-    # 1. Resolve permanent image cache (supports single and multiple images)
-    $reportsDir = Join-Path $env:TEMP "labryo_reports"
-    if (-not (Test-Path $reportsDir)) { New-Item -ItemType Directory -Path $reportsDir -Force | Out-Null }
+$finalImagePaths = @()
+$tempRootResolved = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
 
+function IsSafeLabryoTempArtifact([string]$candidatePath) {
+    if ([string]::IsNullOrWhiteSpace($candidatePath)) { return $false }
+    try {
+        $full = [System.IO.Path]::GetFullPath($candidatePath)
+        if (-not $full.StartsWith($tempRootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+        $leaf = [System.IO.Path]::GetFileName($full)
+        return ($leaf -match '^labryo[-_]wa[-_]') -or ($full -match '\\labryo_reports\\')
+    } catch {
+        return $false
+    }
+}
+
+try {
+    # 1. Use temporary report image paths directly (NEVER copy patient reports to a permanent cache)
     $allRawPaths = @()
     if ($ImagePaths) {
         $allRawPaths = $ImagePaths.Split('|;,', [System.StringSplitOptions]::RemoveEmptyEntries)
@@ -250,13 +273,10 @@ try {
         $allRawPaths = @($ImagePath)
     }
 
-    $finalImagePaths = @()
     foreach ($p in $allRawPaths) {
         $cleanP = $p.Trim().Trim('"').Trim("'")
         if ($cleanP -and (Test-Path $cleanP)) {
-            $perm = Join-Path $reportsDir (Split-Path $cleanP -Leaf)
-            Copy-Item -Path $cleanP -Destination $perm -Force -ErrorAction SilentlyContinue
-            $finalImagePaths += $perm
+            $finalImagePaths += $cleanP
         }
     }
 
@@ -266,17 +286,35 @@ try {
         $captionText = [System.IO.File]::ReadAllText($CaptionFile, [System.Text.Encoding]::UTF8)
     }
 
-    # 3. Clean Phone
+    # 3. Clean Phone (digits only, never logged)
     $cleanPhone = $Phone -replace '[^0-9]', ''
     if ($cleanPhone.StartsWith("07") -and $cleanPhone.Length -eq 11) { $cleanPhone = "964" + $cleanPhone.Substring(1) }
     elseif ($cleanPhone.StartsWith("7") -and $cleanPhone.Length -eq 10) { $cleanPhone = "964" + $cleanPhone }
 
-    $capSnippet = if ($captionText) { $captionText.Substring(0, [Math]::Min(35, $captionText.Length)) } else { "none" }
-    Log "Invoking WaMasterAutomator v6.1: Phone='$cleanPhone' TotalImages=$($finalImagePaths.Count) Caption='$capSnippet' SkipLaunch=$($SkipProtocolLaunch.IsPresent)"
+    LogStatus ("STATUS=INVOKING imageCount={0} skipLaunch={1}" -f $finalImagePaths.Count, $SkipProtocolLaunch.IsPresent)
     $res = [WaMasterAutomator]::Run([string[]]$finalImagePaths, $captionText, $cleanPhone, $SkipProtocolLaunch.IsPresent)
-    Log "WaMasterAutomator v6.1 finished with result: $res"
+    LogStatus ("STATUS=COMPLETED ok={0}" -f $res)
     if ($res) { exit 0 } else { exit 3 }
 } catch {
-    Log ("ERROR in auto-paste: " + $_.Exception.Message)
+    LogStatus "STATUS=ERROR code=4"
     exit 4
+} finally {
+    # Immediately remove temporary caption file so patient text never lingers on disk
+    if ($CaptionFile -and (IsSafeLabryoTempArtifact $CaptionFile) -and (Test-Path $CaptionFile)) {
+        Remove-Item -Path $CaptionFile -Force -ErrorAction SilentlyContinue
+    }
+    # Short clipboard grace delay before purging temporary report PNGs from %TEMP%
+    if ($finalImagePaths.Count -gt 0) {
+        Start-Sleep -Milliseconds 1500
+        foreach ($imgPath in $finalImagePaths) {
+            if ((IsSafeLabryoTempArtifact $imgPath) -and (Test-Path $imgPath)) {
+                Remove-Item -Path $imgPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    # Purge any legacy %TEMP%\labryo_reports directory left by earlier versions
+    $legacyReportsDir = Join-Path $env:TEMP "labryo_reports"
+    if (Test-Path $legacyReportsDir) {
+        Remove-Item -Path $legacyReportsDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

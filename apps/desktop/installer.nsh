@@ -46,12 +46,14 @@
   ; تأكيد عدم المساس بمجلد بيانات المستخدم (%APPDATA%\@lab-manager\desktop\data)
   DetailPrint "Customer database and data directories preserved untouched."
 
-  ; 4. فتح منافذ الشبكة المحلية تلقائياً في جدار الحماية (8080 لحواسيب المختبر الفرعية و 5000 للأجهزة الطبية)
-  DetailPrint "Configuring Windows Firewall for LAN Multi-PC & Medical Analyzer connectivity..."
+  ; 4. فتح منافذ الشبكة المحلية تلقائياً في جدار الحماية (للشبكة الخاصة Private فقط: 8080 لحواسيب المختبر، 5000 للأجهزة الطبية، UDP 41234 لاكتشاف الشبكة)
+  DetailPrint "Configuring Windows Firewall (Private profile) for LAN Multi-PC, Discovery & Medical Analyzer connectivity..."
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server (8080)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Listener (5000)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery (41234)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private'
 !macroend
 
 !macro customUnInstall

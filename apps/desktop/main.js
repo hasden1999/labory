@@ -28,6 +28,7 @@ process.env.NODE_SKIP_PLATFORM_CHECK = '1';
 const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage, Notification, powerMonitor, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn, execSync } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -50,13 +51,13 @@ if (isSafeMode) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
   app.commandLine.appendSwitch('disable-gpu-compositing');
+  app.commandLine.appendSwitch('no-sandbox');
   // NOTE: Never append 'disable-software-rasterizer'. When GPU is disabled, Chromium requires SwiftShader for CPU rasterization.
 } else {
   // Keep ignore-gpu-blocklist only; omit enable-zero-copy & enable-gpu-rasterization
   // which are prone to DXGI context wedging / blank screens after Windows sleep/idle.
   app.commandLine.appendSwitch('ignore-gpu-blocklist');
 }
-app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 // Enforce single application instance
@@ -74,6 +75,7 @@ let isQuitting = false;
 let isShuttingDown = false;
 let isPreWarmed = false;
 let isStartingUp = false;
+let activeServerStartPromise = null;
 let recoveryInterval = null;
 let WEB_PORT = 8080;
 const FALLBACK_PORTS = [8080, 8085, 8088, 8090, 8180, 3080, 3880];
@@ -214,6 +216,131 @@ function appendDesktopLog(line) {
   } catch {}
 }
 
+// Guard main process against transient unhandled rejections or uncaught exceptions
+process.on('unhandledRejection', (reason) => {
+  try {
+    const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+    console.error('[Desktop] Unhandled Promise Rejection:', msg);
+    appendDesktopLog(`[Desktop] ERROR unhandledRejection: ${msg}`);
+  } catch {}
+});
+
+process.on('uncaughtException', (err) => {
+  try {
+    const msg = err instanceof Error ? err.stack || err.message : String(err);
+    console.error('[Desktop] Uncaught Exception:', msg);
+    appendDesktopLog(`[Desktop] ERROR uncaughtException: ${msg}`);
+  } catch {}
+});
+
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+function parseAllowedExternalUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+// Persistent per-install 32-byte random hex secret for LAN device tokens & local device bridge auth
+function resolveDesktopDataDir() {
+  if (app.isPackaged) {
+    return path.join(app.getPath('userData'), 'data');
+  }
+  return process.env.LABRYO_DATA_DIR || path.join(findProjectRoot(), 'apps', 'web', 'data');
+}
+
+function ensureDeviceSealSecret(dataDir) {
+  if (!dataDir) {
+    if (process.env.LABRYO_DEVICE_SECRET && /^[0-9a-f]{64}$/i.test(process.env.LABRYO_DEVICE_SECRET.trim())) {
+      return process.env.LABRYO_DEVICE_SECRET.trim();
+    }
+    const ephemeral = crypto.randomBytes(32).toString('hex');
+    process.env.LABRYO_DEVICE_SECRET = ephemeral;
+    return ephemeral;
+  }
+
+  const secretsDir = path.join(dataDir, 'secrets');
+  const keyPath = path.join(secretsDir, 'device_seal.key');
+
+  try {
+    if (!fs.existsSync(secretsDir)) {
+      fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+    }
+    if (fs.existsSync(keyPath)) {
+      const existing = fs.readFileSync(keyPath, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(existing)) {
+        process.env.LABRYO_DEVICE_SECRET = existing;
+        return existing;
+      }
+    }
+
+    const generated = crypto.randomBytes(32).toString('hex');
+    const tmpPath = `${keyPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmpPath, generated, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(tmpPath, 0o600);
+    } catch {}
+    fs.renameSync(tmpPath, keyPath);
+    try {
+      fs.chmodSync(keyPath, 0o600);
+    } catch {}
+    process.env.LABRYO_DEVICE_SECRET = generated;
+    return generated;
+  } catch (err) {
+    console.warn('[Desktop Security] Failed persisting device_seal.key:', err?.message || err);
+    const fallback =
+      (process.env.LABRYO_DEVICE_SECRET && process.env.LABRYO_DEVICE_SECRET.trim()) ||
+      crypto.randomBytes(32).toString('hex');
+    process.env.LABRYO_DEVICE_SECRET = fallback;
+    return fallback;
+  }
+}
+
+// Purge temporary patient report PNGs/captions and legacy PHI logs from OS temp directory
+function purgeLabryoTempReports(baseTempDir = os.tmpdir()) {
+  let removedCount = 0;
+  try {
+    if (!baseTempDir || !fs.existsSync(baseTempDir)) return 0;
+
+    // 1. Remove legacy permanent %TEMP%\labryo_reports directory if present
+    const legacyReportsDir = path.join(baseTempDir, 'labryo_reports');
+    if (fs.existsSync(legacyReportsDir)) {
+      try {
+        fs.rmSync(legacyReportsDir, { recursive: true, force: true });
+        removedCount += 1;
+      } catch {}
+    }
+
+    // 2. Remove temporary report images, captions, and legacy PHI logs matching labryo_wa_* / labryo-wa-*
+    const entries = fs.readdirSync(baseTempDir);
+    const legacyPhiLogs = new Set(['labryo-wa-share.log', 'labryo-whatsapp-paste.log', 'labryo-preload.log']);
+    for (const entry of entries) {
+      const lower = entry.toLowerCase();
+      const isTempWaArtifact = /^labryo[-_]wa[-_]/i.test(entry);
+      const isLegacyPhiLog = legacyPhiLogs.has(lower);
+      if (!isTempWaArtifact && !isLegacyPhiLog) continue;
+      const fullPath = path.join(baseTempDir, entry);
+      try {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+        removedCount += 1;
+      } catch {}
+    }
+  } catch (err) {
+    console.warn('[Desktop Privacy] Temp report cleanup notice:', err?.message || err);
+  }
+  return removedCount;
+}
+
 function applyDesktopRuntimeConfig() {
   desktopRuntimeConfig = resolveDesktopRuntimeConfig();
   isLanClientMode = desktopRuntimeConfig.isLanClient;
@@ -269,7 +396,47 @@ function getTargetBaseUrl() {
   return `http://127.0.0.1:${WEB_PORT}`;
 }
 
-const updateService = require('./services/updateService');
+let _updateServiceInstance = null;
+let _updateServiceInitialized = false;
+
+function getUpdateService() {
+  if (!_updateServiceInstance) {
+    _updateServiceInstance = require('./services/updateService');
+  }
+  return _updateServiceInstance;
+}
+
+function initializeUpdateService(targetWindow = mainWindow) {
+  const updateService = getUpdateService();
+  if (_updateServiceInitialized) {
+    if (targetWindow && !targetWindow.isDestroyed()) {
+      updateService.mainWindow = targetWindow;
+    }
+    return updateService;
+  }
+  _updateServiceInitialized = true;
+  updateService.setWebPortProvider(() => WEB_PORT);
+  updateService.setBeforeInstallHandler(() => {
+    isUpdateInstallQuit = true;
+    isQuitting = true;
+    return killBackendProcess();
+  });
+  if (typeof updateService.setBackupFailureRecoveryHandler === 'function') {
+    updateService.setBackupFailureRecoveryHandler(async () => {
+      isUpdateInstallQuit = false;
+      isQuitting = false;
+      backendShutdownCompleted = false;
+      shutdownPromise = null;
+      if (!isLanClientMode) {
+        await ensureServerStarted({ disableCompileCache: true });
+        startMainProcessRecoveryLoop();
+      }
+    });
+  }
+  updateService.init(targetWindow && !targetWindow.isDestroyed() ? targetWindow : null);
+  return updateService;
+}
+
 const displayScaleHelper = require('./services/displayScaleHelper');
 let deviceBridgeService = null;
 try {
@@ -531,8 +698,11 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
       if (!fs.existsSync(compileCacheDir)) fs.mkdirSync(compileCacheDir, { recursive: true });
     } catch (e) {}
 
+    const deviceSealSecret = ensureDeviceSealSecret(userDataDir);
+
     const extraEnv = {
       LABRYO_DATA_DIR: userDataDir,
+      LABRYO_DEVICE_SECRET: deviceSealSecret,
       DATABASE_URL: normalizedDbUrl,
       HOSTNAME: '0.0.0.0',
       PORT: String(portToUse),
@@ -559,14 +729,17 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
 
   // 2. Development / local monorepo mode
   const isDevMode = process.env.LABRYO_DEV === '1' || process.argv.includes('--dev');
+  const devDataDir = process.env.LABRYO_DATA_DIR || path.join(projectRoot, 'apps', 'web', 'data');
   if (isDevMode) {
     console.log('[Desktop] Live Development Mode enabled (Next.js Fast Refresh HMR active)');
     const isWin = process.platform === 'win32';
+    const deviceSealSecret = ensureDeviceSealSecret(devDataDir);
     return {
       cmd: isWin ? 'npm.cmd' : 'npm',
       args: ['run', 'dev:web'],
       cwd: projectRoot,
       extraEnv: {
+        LABRYO_DEVICE_SECRET: deviceSealSecret,
         PORT: String(portToUse),
         NODE_ENV: 'development',
         LABRYO_APP_VERSION: app.getVersion(),
@@ -596,12 +769,15 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
       if (!fs.existsSync(compileCacheDir)) fs.mkdirSync(compileCacheDir, { recursive: true });
     } catch (e) {}
 
+    const deviceSealSecret = ensureDeviceSealSecret(standalone.dataDir);
+
     return {
       cmd: nodeCmd,
       args: [standalone.script],
       cwd: standalone.cwd,
       extraEnv: {
         LABRYO_DATA_DIR: standalone.dataDir,
+        LABRYO_DEVICE_SECRET: deviceSealSecret,
         HOSTNAME: '0.0.0.0',
         PORT: String(portToUse),
         NODE_ENV: 'production',
@@ -618,6 +794,8 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     path.join(projectRoot, 'apps', 'web', 'node_modules', 'next', 'dist', 'bin', 'next'),
   ];
 
+  const fallbackDeviceSealSecret = ensureDeviceSealSecret(devDataDir);
+
   for (const bin of nextBinCandidates) {
     if (fs.existsSync(bin)) {
       return {
@@ -625,6 +803,7 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
         args: [bin, 'start', '-H', '0.0.0.0', '-p', String(portToUse)],
         cwd: path.join(projectRoot, 'apps', 'web'),
         extraEnv: {
+          LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
           NODE_SKIP_PLATFORM_CHECK: '1',
           ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
         },
@@ -638,6 +817,7 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     args: ['run', 'start:web'],
     cwd: projectRoot,
     extraEnv: {
+      LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
       PORT: String(portToUse),
       NODE_SKIP_PLATFORM_CHECK: '1',
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
@@ -790,37 +970,76 @@ function freePortIfOccupied(port) {
   } catch (e) {}
 }
 
+// Sub-millisecond local TCP bind probe (avoids ~1,050ms Windows Winsock connect-timeout stall on free ports)
+function tryBindPort(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    let settled = false;
+    const finish = (available) => {
+      if (settled) return;
+      settled = true;
+      resolve(available);
+    };
+    srv.unref();
+    srv.once('error', (err) => {
+      if (err && err.code === 'EADDRNOTAVAIL') {
+        finish(true);
+      } else {
+        finish(false);
+      }
+    });
+    srv.once('listening', () => {
+      srv.close(() => finish(true));
+    });
+    try {
+      srv.listen({ port, host, exclusive: true });
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+// Verify both loopback (127.0.0.1) and wildcard (0.0.0.0) are free in <2ms on Windows
+async function isPortFreeFast(port) {
+  const loopbackFree = await tryBindPort(port, '127.0.0.1');
+  if (!loopbackFree) return false;
+  const wildcardFree = await tryBindPort(port, '0.0.0.0');
+  return wildcardFree;
+}
+
 // Find an available port if 8080 is locked by an unkillable third-party service (e.g. XAMPP/Oracle/System)
 async function resolveAvailablePort(preferredPort = 8080) {
-  // 1. If our Labryo server is already running on preferredPort, reuse it
-  if (await isServerReady(preferredPort)) {
-    return { port: preferredPort, alreadyRunning: true };
-  }
-
-  // 2. If preferredPort is occupied by something else, try to liberate it first
-  const isOccupied = await checkTcpPort(preferredPort, '127.0.0.1', 250);
-  if (isOccupied) {
-    freePortIfOccupied(preferredPort);
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  // 3. Check if preferredPort is now free (or became ready)
-  if (await isServerReady(preferredPort)) {
-    return { port: preferredPort, alreadyRunning: true };
-  }
-  if (!(await checkTcpPort(preferredPort, '127.0.0.1', 200))) {
+  // 0. Fast path (<2ms): if preferredPort is completely free on loopback & wildcard, spawn immediately!
+  if (await isPortFreeFast(preferredPort)) {
     return { port: preferredPort, alreadyRunning: false };
   }
 
-  // 4. Preferred port is still occupied by an external process we cannot kill -> pick first free fallback port
+  // 1. Port is occupied: check if our Labryo server is already running and healthy on preferredPort
+  if (await checkHttpHealth(preferredPort, 1000)) {
+    return { port: preferredPort, alreadyRunning: true };
+  }
+
+  // 2. Occupied by a stale/external process: attempt safe port liberation once
+  freePortIfOccupied(preferredPort);
+  await new Promise((r) => setTimeout(r, 200));
+
+  // 3. Fast re-check after liberation
+  if (await isPortFreeFast(preferredPort)) {
+    return { port: preferredPort, alreadyRunning: false };
+  }
+  if (await checkHttpHealth(preferredPort, 1000)) {
+    return { port: preferredPort, alreadyRunning: true };
+  }
+
+  // 4. Preferred port is still occupied by an unkillable external app -> pick first free fallback port
   for (const candidate of FALLBACK_PORTS) {
     if (candidate === preferredPort) continue;
-    if (await isServerReady(candidate)) {
-      return { port: candidate, alreadyRunning: true };
-    }
-    if (!(await checkTcpPort(candidate, '127.0.0.1', 150))) {
+    if (await isPortFreeFast(candidate)) {
       console.log(`[Desktop] Port ${preferredPort} busy by external app; falling back to free port ${candidate}`);
       return { port: candidate, alreadyRunning: false };
+    }
+    if (await checkHttpHealth(candidate, 800)) {
+      return { port: candidate, alreadyRunning: true };
     }
   }
 
@@ -2161,6 +2380,9 @@ async function startAndLoadApp(serverStartPromise = null) {
         createMainWindow();
       }
 
+      // Lazy-load updateService & register updater IPC handlers BEFORE renderer loads
+      initializeUpdateService(mainWindow);
+
       tracer.mark('Navigating Main Window to LAN Server URL (T4)');
       mainWindow.loadURL(lanServerUrl);
 
@@ -2279,6 +2501,9 @@ async function startAndLoadApp(serverStartPromise = null) {
       createMainWindow();
     }
 
+    // Lazy-load updateService & register updater IPC handlers BEFORE renderer loads
+    initializeUpdateService(mainWindow);
+
     tracer.mark('Navigating Main Window to App URL (T4)');
     mainWindow.loadURL(appUrl);
 
@@ -2324,11 +2549,16 @@ async function startAndLoadApp(serverStartPromise = null) {
       if (deviceBridgeService) {
         setTimeout(() => {
           try {
+            const bridgeDataDir = resolveDesktopDataDir();
+            if (bridgeDataDir) {
+              process.env.LABRYO_DATA_DIR = bridgeDataDir;
+            }
             deviceBridgeService
               .start({
                 port: Number(process.env.DEVICE_TCP_PORT) || 5000,
                 host: '0.0.0.0',
                 webPort: WEB_PORT,
+                dataDir: bridgeDataDir,
               })
               .catch((err) => {
                 console.warn('[Desktop] Device Bridge daemon notice:', err.message);
@@ -2493,7 +2723,7 @@ function createTray() {
         {
           label: '☁️ التحقق من وجود تحديثات...',
           click: () => {
-            updateService.checkForUpdates(true);
+            initializeUpdateService(mainWindow).checkForUpdates(true);
           },
         },
         { type: 'separator' },
@@ -2707,7 +2937,7 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
       spellcheck: false,
     },
@@ -2789,16 +3019,24 @@ function createMainWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
+      const isHttpProtocol = parsed.protocol === 'http:' || parsed.protocol === 'https:';
       const isAllowedOrigin =
-        parsed.hostname === '127.0.0.1' ||
-        parsed.hostname === 'localhost' ||
-        (isLanClientMode && lanServerOrigin && parsed.origin === lanServerOrigin);
+        isHttpProtocol &&
+        (parsed.hostname === '127.0.0.1' ||
+          parsed.hostname === 'localhost' ||
+          (isLanClientMode && lanServerOrigin && parsed.origin === lanServerOrigin));
       if (isAllowedOrigin && (parsed.pathname.includes('/print') || parsed.pathname.includes('/receipt') || parsed.pathname.includes('/barcode'))) {
         executeSilentPrint(url, { silent: true }).catch(() => {});
         return { action: 'deny' };
       }
     } catch (e) {}
-    shell.openExternal(url);
+
+    const safeExternalUrl = parseAllowedExternalUrl(url);
+    if (safeExternalUrl) {
+      shell.openExternal(safeExternalUrl);
+    } else {
+      console.warn('[Desktop Security] Blocked disallowed window.open URL:', String(url || '').slice(0, 120));
+    }
     return { action: 'deny' };
   });
 
@@ -2862,7 +3100,11 @@ function createMainWindow() {
       if (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r')) {
         mainWindow.reload();
       } else if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
-        mainWindow.webContents.toggleDevTools();
+        if (!app.isPackaged || process.env.LABRYO_ALLOW_DEVTOOLS === '1') {
+          mainWindow.webContents.toggleDevTools();
+        } else {
+          event.preventDefault();
+        }
       } else if (input.control && !input.alt) {
         const k = input.key;
         const c = input.code;
@@ -3050,16 +3292,11 @@ ipcMain.on('app-exit', () => {
 });
 
 ipcMain.on('open-external', (event, url) => {
-  if (!url || typeof url !== 'string') return;
-  try {
-    const parsed = new URL(url);
-    if (['http:', 'https:'].includes(parsed.protocol)) {
-      shell.openExternal(parsed.href);
-    } else {
-      console.warn('[Desktop Security] Blocked non-http/https external protocol navigation:', parsed.protocol);
-    }
-  } catch (err) {
-    console.warn('[Desktop Security] Invalid external URL rejected:', err?.message);
+  const safeExternalUrl = parseAllowedExternalUrl(url);
+  if (safeExternalUrl) {
+    shell.openExternal(safeExternalUrl);
+  } else {
+    console.warn('[Desktop Security] Blocked disallowed external protocol navigation:', String(url || '').slice(0, 120));
   }
 });
 
@@ -3112,16 +3349,21 @@ ipcMain.handle('print-document', async (event, { url, printOptions }) => {
 });
 
 ipcMain.handle('report:generate-image', async (_event, { sampleId, section }) => {
+  const rawSampleId = String(sampleId ?? '').trim();
+  if (!rawSampleId) {
+    return { success: false, error: 'Missing sampleId' };
+  }
+  const safeSampleId = encodeURIComponent(rawSampleId);
   const hiddenWin = new BrowserWindow({
     show: false,
     width: 840,
     height: 1122,
     backgroundColor: '#ffffff',
-    webPreferences: { nodeIntegration: false, contextIsolation: true },
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   try {
-    const qs = section ? `section=${encodeURIComponent(section)}&mode=single&force=true` : 'mode=single&force=true';
-    const reportUrl = `${getTargetBaseUrl()}/api/samples/${sampleId}/print?${qs}`;
+    const qs = section ? `section=${encodeURIComponent(String(section))}&mode=single&force=true` : 'mode=single&force=true';
+    const reportUrl = `${getTargetBaseUrl()}/api/samples/${safeSampleId}/print?${qs}`;
     await hiddenWin.loadURL(reportUrl);
     await hiddenWin.webContents.executeJavaScript('document.fonts.ready').catch(() => {});
 
@@ -3221,14 +3463,15 @@ function resolveWhatsAppAutoPasteScript() {
 }
 
 ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, imagesBase64, caption }) => {
-  const trace = (m) => {
+  const waDebugEnabled = process.env.LABRYO_WA_DEBUG === '1';
+  const trace = (statusCode) => {
+    if (!waDebugEnabled) return;
     try {
-      fs.appendFileSync(
-        path.join(require('os').tmpdir(), 'labryo-wa-share.log'),
-        '[' + new Date().toISOString() + '] ' + m + '\n'
-      );
+      appendDesktopLog(`[WhatsApp Direct] ${statusCode}`);
     } catch {}
   };
+  const tempPaths = [];
+  let captionFile = null;
   try {
     const allImages =
       Array.isArray(imagesBase64) && imagesBase64.length > 0
@@ -3237,17 +3480,10 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
           ? [imageBase64]
           : [];
 
-    trace(
-      'share-direct invoked phone=' +
-        String(phone || '').slice(0, 6) +
-        '*** imageCount=' +
-        allImages.length +
-        ' captionLen=' +
-        String(caption || '').length
-    );
+    trace(`share-direct invoked imageCount=${allImages.length}`);
     const { clipboard, nativeImage } = require('electron');
-    const tempPaths = [];
     const ts = Date.now();
+    const randSuffix = crypto.randomBytes(4).toString('hex');
 
     for (let idx = 0; idx < allImages.length; idx++) {
       const rawB64 = allImages[idx];
@@ -3258,16 +3494,15 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
 
       if (idx === 0) {
         clipboard.writeImage(img);
-        trace('first image written to clipboard ' + JSON.stringify(img.getSize()));
+        trace('clipboard-image-ready');
       }
 
       try {
-        const tempImg = path.join(require('os').tmpdir(), `labryo-wa-${ts}-${idx + 1}.png`);
-        fs.writeFileSync(tempImg, img.toPNG());
+        const tempImg = path.join(os.tmpdir(), `labryo_wa_${ts}_${randSuffix}_${idx + 1}.png`);
+        fs.writeFileSync(tempImg, img.toPNG(), { mode: 0o600 });
         tempPaths.push(tempImg);
-        trace(`temp image #${idx + 1} written for automator: ` + tempImg);
-      } catch (fErr) {
-        trace('temp image write error: ' + (fErr && fErr.message));
+      } catch {
+        trace('temp-image-write-error');
       }
     }
 
@@ -3280,47 +3515,32 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
     const targetUrl = 'whatsapp://send?phone=' + cleanPhone + (encodedText ? '&text=' + encodedText : '');
 
     let opened = false;
-    let openError = '';
     try {
       await shell.openExternal(targetUrl);
       opened = true;
-      trace('openExternal(whatsapp://) ok');
-    } catch (e) {
-      openError = e && e.message ? e.message : String(e);
-      trace('openExternal failed: ' + openError + ' -> trying cmd start');
-      try {
-        const { execFile } = require('child_process');
-        await new Promise((resolve, reject) =>
-          execFile('cmd.exe', ['/c', 'start', '', targetUrl], { windowsHide: true }, (err) =>
-            err ? reject(err) : resolve()
-          )
-        );
-        opened = true;
-        trace('cmd start ok');
-      } catch (e2) {
-        openError = e2 && e2.message ? e2.message : openError;
-        trace('cmd start failed: ' + openError);
-      }
+      trace('protocol-open-ok');
+    } catch {
+      trace('protocol-open-failed');
     }
     if (!opened) return { success: false, error: 'تطبيق واتساب لسطح المكتب غير مثبت أو لا يستجيب' };
 
     if (allImages.length > 0 && tempPaths.length === 0) {
-      trace('no valid report images could be decoded');
+      trace('decode-images-empty');
       return { success: false, error: 'تعذر تجهيز صور التقرير الطبي للإرسال. أعد المحاولة.' };
     }
 
     if (tempPaths.length > 0) {
       const autoPasteScript = resolveWhatsAppAutoPasteScript();
-      trace('auto-paste script resolved: ' + (autoPasteScript || 'NOT FOUND'));
       if (!autoPasteScript) {
+        trace('automator-missing');
         return {
           success: false,
           error: 'تعذر العثور على ملف أتمتة اللصق (whatsappAutoPaste.ps1). يرجى تحديث التطبيق.',
         };
       }
 
-      const captionFile = path.join(require('os').tmpdir(), 'labryo-wa-caption-' + ts + '.txt');
-      if (caption) fs.writeFileSync(captionFile, caption, 'utf8');
+      captionFile = path.join(os.tmpdir(), `labryo_wa_caption_${ts}_${randSuffix}.txt`);
+      if (caption) fs.writeFileSync(captionFile, caption, { encoding: 'utf8', mode: 0o600 });
 
       const pasteArgs = [
         '-STA',
@@ -3346,15 +3566,15 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
           'powershell.exe',
           pasteArgs,
           { windowsHide: true, timeout: 60000 },
-          (err, _stdout, stderr) => {
+          (err) => {
             if (err) {
-              trace('auto-paste failed: ' + (stderr || err.message) + ' (code=' + (err.code || '?') + ')');
+              trace(`auto-paste-failed code=${err.code || '?'}`);
               resolve({
                 success: false,
                 error: 'تم فتح واتساب لكن تعذر لصق صور التقرير تلقائياً. أعد المحاولة أو أرفق الصور يدوياً.',
               });
             } else {
-              trace('auto-paste completed successfully');
+              trace('auto-paste-ok');
               resolve({ success: true });
             }
           }
@@ -3368,9 +3588,28 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
 
     return { success: true, mode: 'desktop' };
   } catch (err) {
-    trace('EXCEPTION ' + (err && err.message));
+    trace('share-direct-exception');
     return { success: false, error: err && err.message };
   } finally {
+    // Immediately remove temp caption file (never needed after paste script completes)
+    if (captionFile) {
+      try {
+        if (fs.existsSync(captionFile)) fs.unlinkSync(captionFile);
+      } catch {}
+    }
+    // Schedule deferred temp PNG cleanup after clipboard grace window (also purged immediately on quit)
+    const filesToPurge = tempPaths.slice();
+    const cleanupTimer = setTimeout(() => {
+      for (const filePath of filesToPurge) {
+        try {
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } catch {}
+      }
+      purgeLabryoTempReports();
+    }, 60000);
+    if (typeof cleanupTimer.unref === 'function') {
+      cleanupTimer.unref();
+    }
     restoreMainWindowFocus();
   }
 });
@@ -3478,11 +3717,14 @@ function startBackgroundHealthWatchdog() {
   const MAX_CONSECUTIVE_FAILURES = 3;
 
   watchdogInterval = setInterval(async () => {
-    if (isQuitting || isShuttingDown || recoveryInterval || serverStartPromise || watchdogBusy) {
+    if (watchdogBusy) {
       return;
     }
     watchdogBusy = true;
     try {
+      if (isQuitting || isShuttingDown || recoveryInterval || activeServerStartPromise) {
+        return;
+      }
       const healthy = await isServerReady(WEB_PORT, true);
       if (healthy) {
         consecutiveWatchdogFailures = 0;
@@ -3508,6 +3750,8 @@ function startBackgroundHealthWatchdog() {
         startMainProcessRecoveryLoop();
       }
     } catch (e) {
+      console.warn('[Desktop Watchdog] Health check warning:', e?.message || e);
+      appendDesktopLog(`[Desktop Watchdog] WARN: ${e?.message || e}`);
     } finally {
       watchdogBusy = false;
     }
@@ -3521,7 +3765,20 @@ function startBackgroundHealthWatchdog() {
 // App Lifecycle
 app.whenReady().then(() => {
   tracer.mark('Electron Ready (T1)');
+  // Wipe any leftover temporary patient report images/captions from prior sessions
+  purgeLabryoTempReports();
   applyDesktopRuntimeConfig();
+
+  // Ensure writable LABRYO_DATA_DIR & persistent per-install LABRYO_DEVICE_SECRET are initialized in main process (shared with deviceBridgeService & backend)
+  try {
+    const initialDataDir = resolveDesktopDataDir();
+    if (initialDataDir) {
+      process.env.LABRYO_DATA_DIR = initialDataDir;
+    }
+    if (!isLanClientMode) {
+      ensureDeviceSealSecret(initialDataDir);
+    }
+  } catch {}
 
   if (powerMonitor && typeof powerMonitor.on === 'function') {
     powerMonitor.on('resume', () => {
@@ -3552,6 +3809,13 @@ app.whenReady().then(() => {
 
   // In LAN Client Mode (e.g. ia32 thin client), never spawn local Next.js server or DB writer
   const serverStartPromise = isLanClientMode ? Promise.resolve(true) : ensureServerStarted();
+  const trackedStartPromise = Promise.resolve(serverStartPromise).finally(() => {
+    if (activeServerStartPromise === trackedStartPromise) {
+      activeServerStartPromise = null;
+    }
+  });
+  activeServerStartPromise = trackedStartPromise;
+
   if (!isLanClientMode) {
     startLanDiscoveryResponder();
   }
@@ -3563,17 +3827,9 @@ app.whenReady().then(() => {
   createSplashWindow();
   tracer.mark('Splash Window Created');
 
-  startAndLoadApp(serverStartPromise).then(() => {
+  startAndLoadApp(trackedStartPromise).then(() => {
     startBackgroundHealthWatchdog();
-    updateService.setWebPortProvider(() => WEB_PORT);
-    updateService.setBeforeInstallHandler(() => {
-      isUpdateInstallQuit = true;
-      isQuitting = true;
-      return killBackendProcess();
-    });
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      updateService.init(mainWindow);
-    }
+    initializeUpdateService(mainWindow);
   });
 
   app.on('activate', () => {
@@ -3586,6 +3842,7 @@ app.on('second-instance', () => {
 });
 
 app.on('before-quit', (event) => {
+  purgeLabryoTempReports();
   if (watchdogInterval) {
     clearInterval(watchdogInterval);
     watchdogInterval = null;
@@ -3617,6 +3874,7 @@ app.on('before-quit', (event) => {
 });
 
 app.on('will-quit', () => {
+  purgeLabryoTempReports();
   stopLanDiscoveryResponder();
   if (watchdogInterval) {
     clearInterval(watchdogInterval);
@@ -3645,3 +3903,16 @@ app.on('window-all-closed', () => {
   }
   app.quit();
 });
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    resolveDesktopDataDir,
+    ensureDeviceSealSecret,
+    tryBindPort,
+    isPortFreeFast,
+    resolveAvailablePort,
+    parseAllowedExternalUrl,
+    purgeLabryoTempReports,
+    getStartCommand,
+  };
+}

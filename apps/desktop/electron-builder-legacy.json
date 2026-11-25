@@ -41,6 +41,9 @@
     "services/**/*",
     "assets/**/*"
   ],
+  "asarUnpack": [
+    "services/**/*"
+  ],
   "compression": "maximum",
   "electronLanguages": [
     "ar",
@@ -56,6 +59,13 @@
         "!**/*.md",
         "!**/*.tsbuildinfo",
         "!**/*.so.node",
+        "!**/*.d.ts",
+        "!**/node_modules/@types/**",
+        "!**/.env*",
+        "!**/secrets/**",
+        "!**/*.key",
+        "!**/backups/**",
+        "!**/whatsapp_auth/**",
         "!**/.cache/**",
         "!**/*.bak",
         "!**/auto_snapshot_*"

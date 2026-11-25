@@ -138,7 +138,14 @@ export default function LoginPage() {
             className="btn-primary"
             style={{ width: '100%', marginTop: '6px', minHeight: '38px', fontSize: '13px' }}
           >
-            {loading ? 'جارٍ التحقق...' : 'تسجيل الدخول <Check size={12} />'}
+            {loading ? (
+              'جارٍ التحقق...'
+            ) : (
+              <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                <span>تسجيل الدخول</span>
+                <Check size={12} />
+              </span>
+            )}
           </button>
         </form>
 

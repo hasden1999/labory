@@ -112,6 +112,9 @@ export interface WhatsAppServiceStatus {
   authDir: string;
   hasSavedSession?: boolean;
   lastError?: string;
+  directShareFallbackHint?: string;
+  conflictBlocked?: boolean;
+  slowRecoveryScheduled?: boolean;
 }
 
 export interface SendMediaParams {
@@ -169,6 +172,18 @@ const SENT_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_RETRY_CACHE_ENTRIES = 1000;
 const RETRY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+export const WHATSAPP_MAX_CONFLICT_RETRIES = 3;
+export const WHATSAPP_CONFLICT_BASE_DELAY_MS = 8000;
+export const WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS = 8;
+export const WHATSAPP_SLOW_RECOVERY_MS = 5 * 60 * 1000; // 5 minutes
+export const WHATSAPP_DIRECT_SHARE_HINT =
+  'المشاركة المباشرة (Direct Share) متاحة وتعمل فوراً كبديل لإرسال التقارير للمرضى.';
+
+export function computeConflictBackoffMs(attempt: number): number {
+  const safeAttempt = Math.max(1, Math.trunc(attempt));
+  return Math.min(64000, WHATSAPP_CONFLICT_BASE_DELAY_MS * Math.pow(2, safeAttempt - 1));
+}
+
 export class BaileysMemoryCache {
   private store = new Map<string, { value: any; expiresAt: number }>();
 
@@ -212,7 +227,9 @@ class WhatsAppWebEngine {
   private initialQrResolvers: Array<() => void> = [];
   private reconnectTimer: NodeJS.Timeout | null = null;
   private stableOpenTimer: NodeJS.Timeout | null = null;
+  private slowRecoveryTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts: number = 0;
+  private conflictAttempts: number = 0;
   private hasCheckedSession: boolean = false;
   private lastInitError: string | null = null;
   private lastError: string | null = null;
@@ -346,13 +363,57 @@ class WhatsAppWebEngine {
     }
   }
 
-  public async initSocket(forceRestart = false): Promise<WhatsAppServiceStatus> {
+  private clearSlowRecoveryTimer() {
+    if (this.slowRecoveryTimer) {
+      clearTimeout(this.slowRecoveryTimer);
+      this.slowRecoveryTimer = null;
+    }
+  }
+
+  private scheduleSlowRecoveryProbe() {
+    this.clearSlowRecoveryTimer();
+    if (!this.hasSavedCredentials() || this.conflictAttempts > WHATSAPP_MAX_CONFLICT_RETRIES) {
+      return;
+    }
+    this.slowRecoveryTimer = setTimeout(() => {
+      this.slowRecoveryTimer = null;
+      if (
+        this.sock ||
+        this.status === 'CONNECTED' ||
+        this.isInitializing ||
+        this.conflictAttempts > WHATSAPP_MAX_CONFLICT_RETRIES ||
+        !this.hasSavedCredentials()
+      ) {
+        return;
+      }
+      console.log('[WhatsAppWebEngine] Running gentle 5-minute slow recovery probe...');
+      this.initSocket(false, true).catch((err) => {
+        console.warn('[WhatsAppWebEngine] Slow recovery probe failed:', err?.message || err);
+        if (!this.sock && this.status !== 'CONNECTED' && this.hasSavedCredentials()) {
+          this.scheduleSlowRecoveryProbe();
+        }
+      });
+    }, WHATSAPP_SLOW_RECOVERY_MS);
+    if (typeof this.slowRecoveryTimer?.unref === 'function') {
+      this.slowRecoveryTimer.unref();
+    }
+  }
+
+  public async initSocket(forceRestart = false, fromSlowProbe = false): Promise<WhatsAppServiceStatus> {
     if (forceRestart) {
       this.reconnectAttempts = 0;
+      this.conflictAttempts = 0;
+      this.clearSlowRecoveryTimer();
       this.lastError = null;
       this.lastInitError = null;
     } else {
-      if (this.reconnectAttempts >= 8) {
+      if (this.conflictAttempts > WHATSAPP_MAX_CONFLICT_RETRIES) {
+        return this.getStatus();
+      }
+      if (!fromSlowProbe && this.reconnectAttempts >= WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS) {
+        if (this.hasSavedCredentials() && !this.slowRecoveryTimer) {
+          this.scheduleSlowRecoveryProbe();
+        }
         return this.getStatus();
       }
       if (this.sock && this.status === 'CONNECTED') {
@@ -372,8 +433,10 @@ class WhatsAppWebEngine {
       if (this.status !== 'CONNECTED') {
         this.status = 'PAIRING';
       }
-      this.lastInitError = null;
-      this.lastError = null;
+      if (!fromSlowProbe) {
+        this.lastInitError = null;
+        this.lastError = null;
+      }
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
@@ -382,6 +445,7 @@ class WhatsAppWebEngine {
         clearTimeout(this.stableOpenTimer);
         this.stableOpenTimer = null;
       }
+      this.clearSlowRecoveryTimer();
 
       if (this.sock) {
         this.cleanupSocket(this.sock);
@@ -520,13 +584,18 @@ class WhatsAppWebEngine {
             this.qrDataUrl = null;
             this.lastError = null;
             this.lastInitError = null;
+            this.clearSlowRecoveryTimer();
             if (this.stableOpenTimer) {
               clearTimeout(this.stableOpenTimer);
             }
             this.stableOpenTimer = setTimeout(() => {
               this.reconnectAttempts = 0;
+              this.conflictAttempts = 0;
               this.stableOpenTimer = null;
             }, 15000);
+            if (typeof this.stableOpenTimer?.unref === 'function') {
+              this.stableOpenTimer.unref();
+            }
             const rawId = sock.user?.id || '';
             const cleanId = rawId.split(':')[0].split('@')[0];
             this.connectedUser = {
@@ -562,16 +631,44 @@ class WhatsAppWebEngine {
             if (isLoggedOut || isBadMac) {
               console.warn('[WhatsAppWebEngine] Session corrupted or logged out, resetting session credentials.');
               this.reconnectAttempts = 0;
+              this.conflictAttempts = 0;
+              this.clearSlowRecoveryTimer();
               await this.logout();
             } else if (isConflict) {
-              // Avoid aggressive conflict ping-pong; wait calmly before checking if session needs recovery
-              if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-              this.reconnectTimer = setTimeout(() => {
-                if (!this.sock && this.hasSavedCredentials()) {
-                  this.initSocket(false).catch(() => {});
+              this.conflictAttempts++;
+              if (this.reconnectTimer) {
+                clearTimeout(this.reconnectTimer);
+                this.reconnectTimer = null;
+              }
+              this.clearSlowRecoveryTimer();
+              this.status = 'DISCONNECTED';
+
+              if (this.conflictAttempts <= WHATSAPP_MAX_CONFLICT_RETRIES && this.hasSavedCredentials()) {
+                const conflictDelay = computeConflictBackoffMs(this.conflictAttempts);
+                this.lastError = `تعارض مؤقت في جلسة واتساب ويب (440) — محاولة استعادة ${this.conflictAttempts}/${WHATSAPP_MAX_CONFLICT_RETRIES}. يمكنك استخدام «المشاركة المباشرة» فوراً كبديل.`;
+                this.lastInitError = this.lastError;
+                console.warn(
+                  `[WhatsAppWebEngine] Session conflict (440), backoff retry ${this.conflictAttempts}/${WHATSAPP_MAX_CONFLICT_RETRIES} in ${conflictDelay}ms`
+                );
+                this.reconnectTimer = setTimeout(() => {
+                  this.reconnectTimer = null;
+                  if (!this.sock && this.hasSavedCredentials()) {
+                    this.initSocket(false).catch(() => {});
+                  }
+                }, conflictDelay);
+                if (typeof this.reconnectTimer?.unref === 'function') {
+                  this.reconnectTimer.unref();
                 }
-              }, 8000);
-            } else if (this.hasSavedCredentials() && this.reconnectAttempts < 8) {
+              } else {
+                this.connectedUser = null;
+                this.lastError =
+                  'تعارض في جلسة واتساب ويب (440): توجد جلسة واتساب ويب أخرى نشطة على جهاز أو متصفح آخر. تم إيقاف إعادة الاتصال التلقائي؛ يمكنك استخدام «المشاركة المباشرة» فوراً كبديل، أو إغلاق الجلسة الأخرى وإعادة الربط من الإعدادات.';
+                this.lastInitError = this.lastError;
+                console.warn(
+                  '[WhatsAppWebEngine] Conflict retry limit reached (3). Auto-reconnect halted; Direct Share fallback advised.'
+                );
+              }
+            } else if (this.hasSavedCredentials() && this.reconnectAttempts < WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS) {
               // Keep status as CONNECTED if we already had a verified user and are doing a fast background reconnect (e.g. 515 restartRequired)
               const isFastRestart = statusCode === DisconnectReason?.restartRequired || statusCode === 515 || this.reconnectAttempts < 2;
               if (!isFastRestart || !this.connectedUser) {
@@ -583,16 +680,24 @@ class WhatsAppWebEngine {
                 : Math.min(60000, Math.round(3000 * Math.pow(1.8, this.reconnectAttempts)));
               if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
               this.reconnectTimer = setTimeout(() => {
+                this.reconnectTimer = null;
                 this.initSocket(false).catch((e) => {
                   console.warn('[WhatsAppWebEngine] Reconnect attempt failed:', e?.message);
                 });
               }, delay);
+              if (typeof this.reconnectTimer?.unref === 'function') {
+                this.reconnectTimer.unref();
+              }
             } else {
               this.status = 'DISCONNECTED';
               this.connectedUser = null;
-              if (this.reconnectAttempts >= 8) {
-                this.lastError = 'تعذر استقرار اتصال واتساب ويب تلقائياً (428). يرجى فتح إعدادات الواتساب لإعادةالاتصال.';
+              if (this.reconnectAttempts >= WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS) {
+                this.lastError =
+                  'تعذر استقرار اتصال واتساب ويب حالياً بعد عدة محاولات. سيتم فحص الاستعادة تلقائياً كل 5 دقائق، ويمكنك استخدام «المشاركة المباشرة» فوراً كبديل أو إعادة الاتصال من إعدادات الواتساب.';
                 this.lastInitError = this.lastError;
+                if (this.hasSavedCredentials()) {
+                  this.scheduleSlowRecoveryProbe();
+                }
               }
             }
             this.notifyInitialQrOrOpen();
@@ -646,7 +751,14 @@ class WhatsAppWebEngine {
       this.checkExistingSession();
     }
     const isEffectivelyConnected =
-      this.status === 'CONNECTED' || Boolean(this.connectedUser && this.hasSavedCredentials() && !this.qrDataUrl && this.reconnectAttempts < 8);
+      this.status === 'CONNECTED' ||
+      Boolean(
+        this.connectedUser &&
+          this.hasSavedCredentials() &&
+          !this.qrDataUrl &&
+          this.conflictAttempts === 0 &&
+          this.reconnectAttempts < WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS
+      );
     const effectiveStatus: WhatsAppConnectionStatus =
       isEffectivelyConnected
         ? 'CONNECTED'
@@ -663,7 +775,28 @@ class WhatsAppWebEngine {
       authDir: getWhatsAppAuthDir(),
       hasSavedSession: this.hasSavedCredentials(),
       lastError: this.lastError || this.lastInitError || undefined,
+      directShareFallbackHint: !isEffectivelyConnected ? WHATSAPP_DIRECT_SHARE_HINT : undefined,
+      conflictBlocked: this.conflictAttempts > WHATSAPP_MAX_CONFLICT_RETRIES,
+      slowRecoveryScheduled: Boolean(this.slowRecoveryTimer),
     };
+  }
+
+  public shutdown(): void {
+    this.socketGeneration++;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.stableOpenTimer) {
+      clearTimeout(this.stableOpenTimer);
+      this.stableOpenTimer = null;
+    }
+    this.clearSlowRecoveryTimer();
+    if (this.sock) {
+      this.cleanupSocket(this.sock);
+      this.sock = null;
+    }
+    this.status = 'DISCONNECTED';
   }
 
   public async logout(): Promise<{ success: boolean; message: string }> {
@@ -676,6 +809,7 @@ class WhatsAppWebEngine {
       clearTimeout(this.stableOpenTimer);
       this.stableOpenTimer = null;
     }
+    this.clearSlowRecoveryTimer();
 
     try {
       if (this.sock) {
@@ -689,6 +823,7 @@ class WhatsAppWebEngine {
     this.qrDataUrl = null;
     this.connectedUser = null;
     this.reconnectAttempts = 0;
+    this.conflictAttempts = 0;
     this.lastInitError = null;
     this.lastError = null;
     this.msgRetryCounterCache.flushAll();
@@ -802,11 +937,24 @@ class WhatsAppWebEngine {
 
 const globalForWhatsApp = globalThis as unknown as {
   __labryoWhatsAppWebEngine?: WhatsAppWebEngine;
+  __labryoWhatsAppShutdownBound?: boolean;
 };
 
 export const whatsappWebEngine: WhatsAppWebEngine =
   globalForWhatsApp.__labryoWhatsAppWebEngine ||
   (globalForWhatsApp.__labryoWhatsAppWebEngine = new WhatsAppWebEngine());
+
+if (typeof process !== 'undefined' && !globalForWhatsApp.__labryoWhatsAppShutdownBound) {
+  globalForWhatsApp.__labryoWhatsAppShutdownBound = true;
+  const cleanup = () => {
+    try {
+      whatsappWebEngine.shutdown();
+    } catch {}
+  };
+  process.once('beforeExit', cleanup);
+  process.once('SIGINT', cleanup);
+  process.once('SIGTERM', cleanup);
+}
 
 // Trigger non-blocking session check on module load so existing sessions auto-connect
 whatsappWebEngine.checkExistingSession();

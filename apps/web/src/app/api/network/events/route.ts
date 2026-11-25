@@ -3,49 +3,59 @@ import {
   registerSSEClient,
   getEventsSince,
   recordDevicePing,
-  verifyDeviceToken,
+  isDeviceTokenActive,
   NetworkEvent,
+  PairedDevice,
 } from '@/lib/networkDeviceManager';
+import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
 
 export const dynamic = 'force-dynamic';
 
-function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp) return realIp.trim();
-  return (req as any).ip || '127.0.0.1';
-}
+const STRICT_SPOOFED_PROXY_HEADERS = [
+  'x-real-ip',
+  'forwarded',
+  'cf-connecting-ip',
+  'true-client-ip',
+] as const;
 
-function isLocalLanOrLoopback(ip: string): boolean {
-  const clean = (ip || '').replace(/^::ffff:/i, '').trim();
-  return (
-    !clean ||
-    clean === '127.0.0.1' ||
-    clean === '::1' ||
-    clean === 'localhost' ||
-    clean.startsWith('192.168.') ||
-    clean.startsWith('10.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)
-  );
+function hasSpoofedProxyHeader(req: NextRequest): boolean {
+  for (const name of STRICT_SPOOFED_PROXY_HEADERS) {
+    const val = req.headers.get(name);
+    if (val && val.trim().length > 0) return true;
+  }
+  return false;
 }
 
 export async function GET(req: NextRequest) {
-  const clientIp = getClientIp(req);
-  const token =
-    req.nextUrl.searchParams.get('token') ||
-    req.headers.get('x-device-token') ||
-    req.cookies.get('labryo_device_token')?.value;
-  const auth = verifyDeviceToken(token, clientIp);
-
-  if (!auth.valid && !isLocalLanOrLoopback(clientIp)) {
+  // Reject spoofed reverse-proxy headers immediately
+  if (hasSpoofedProxyHeader(req)) {
     return new Response(JSON.stringify({ success: false, error: 'غير مصرح للوصول للبث المباشر' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
     });
   }
 
-  const clientId = `${auth.device ? auth.device.id : 'loopback'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const token =
+    req.headers.get('x-device-token') ||
+    req.cookies.get('labryo_device_token')?.value ||
+    req.nextUrl.searchParams.get('token') ||
+    null;
+
+  const isLoopback = !token && isStrictLoopbackAccessRequest(req);
+  let activeDevice: PairedDevice | undefined;
+
+  if (!isLoopback) {
+    const check = isDeviceTokenActive(token);
+    if (!check.active || !check.device) {
+      return new Response(JSON.stringify({ success: false, error: 'غير مصرح للوصول للبث المباشر' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    activeDevice = check.device;
+  }
+
+  const clientId = `${activeDevice ? activeDevice.id : 'loopback'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const lastEventIdHeader = req.headers.get('Last-Event-ID') || req.nextUrl.searchParams.get('lastEventId');
   const lastEventId = lastEventIdHeader ? parseInt(lastEventIdHeader, 10) : 0;
 
@@ -53,12 +63,36 @@ export async function GET(req: NextRequest) {
 
   const stream = new ReadableStream({
     start(controller) {
+      let closed = false;
+      let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+      let unregister: (() => void) | null = null;
+
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeatInterval) {
+          clearInterval(heartbeatInterval);
+          heartbeatInterval = null;
+        }
+        if (unregister) {
+          const fn = unregister;
+          unregister = null;
+          fn();
+        }
+        try {
+          controller.close();
+        } catch {}
+      };
+
       // 1. Helper to push SSE message
       const pushEvent = (event: NetworkEvent) => {
+        if (closed) return;
         try {
           const payload = `id: ${event.eventId}\nevent: message\ndata: ${JSON.stringify(event)}\n\n`;
           controller.enqueue(encoder.encode(payload));
-        } catch {}
+        } catch {
+          closeStream();
+        }
       };
 
       // 2. Initial Connected Message
@@ -77,31 +111,37 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      // 4. Register client in manager
-      const unregister = registerSSEClient(clientId, (ev) => {
-        pushEvent(ev);
-      });
+      // 4. Register client in manager (with active close callback for instant revocation disconnect)
+      unregister = registerSSEClient(
+        clientId,
+        (ev) => {
+          pushEvent(ev);
+        },
+        closeStream
+      );
 
-      // 5. Periodic Heartbeat (every 15 seconds) to keep router/proxy connection alive
-      const heartbeatInterval = setInterval(() => {
+      // 5. Periodic Heartbeat (every 15 seconds) + live revocation re-check
+      heartbeatInterval = setInterval(() => {
+        if (closed) return;
         try {
-          if (auth.device) {
-            recordDevicePing(auth.device.id);
+          if (activeDevice && token) {
+            const recheck = isDeviceTokenActive(token);
+            if (!recheck.active) {
+              closeStream();
+              return;
+            }
+            recordDevicePing(activeDevice.id);
           }
           const pingPayload = `: heartbeat ${Date.now()}\n\n`;
           controller.enqueue(encoder.encode(pingPayload));
         } catch {
-          clearInterval(heartbeatInterval);
+          closeStream();
         }
       }, 15000);
 
       // 6. Handle abort/close
       req.signal.addEventListener('abort', () => {
-        clearInterval(heartbeatInterval);
-        unregister();
-        try {
-          controller.close();
-        } catch {}
+        closeStream();
       });
     },
   });

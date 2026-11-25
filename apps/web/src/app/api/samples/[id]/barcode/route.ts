@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   getPatientDetailSql,
@@ -9,6 +10,16 @@ import { INITIAL_TESTS_CATALOG, TestItem } from '../../../../../lib/catalogData'
 import { generateRealCode128Svg } from '../../../../../lib/barcodeQr';
 
 const generateCode128Svg = generateRealCode128Svg;
+
+function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
 
 interface TestPartitionItem {
   code: string;
@@ -269,7 +280,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
   if (!sample) {
     return new Response('<h2>Sample Not Found (العينة غير موجودة)</h2>', {
       status: 404,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
+      },
     });
   }
 
@@ -284,35 +298,48 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const barcodeValue = `S${sample.sampleNumber}`;
   const barcodeSvg = generateCode128Svg(barcodeValue, 26);
 
+  const safeLabName = escapeHtml(settings.labName || 'Labryo Clinical LIS');
+  const safeSampleNumber = escapeHtml(sample.sampleNumber);
+  const safePatientName = escapeHtml(patient.name || 'مريض غير محدد');
+  const safePatientIdShort = escapeHtml(patientIdShort);
+  const safePatientAge = patient.age !== null && patient.age !== undefined && String(patient.age).trim() !== ''
+    ? `${escapeHtml(patient.age)}y`
+    : '-';
+  const safePatientGender = patient.gender === 'FEMALE' ? 'F' : 'M';
+  const safeBarcodeValue = escapeHtml(barcodeValue);
+
   const catalogTests: TestItem[] = (dbTests && dbTests.length > 0) ? (dbTests as TestItem[]) : INITIAL_TESTS_CATALOG;
   const partitions = partitionSampleTests(sample.tests || [], catalogTests);
   const totalTubes = partitions.length;
 
-  const dateStr = new Date(sample.createdAt).toLocaleDateString('en-GB', {
+  const dateStr = escapeHtml(new Date(sample.createdAt).toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric'
-  });
-  const timeStr = new Date(sample.createdAt).toLocaleTimeString('en-GB', {
+  }));
+  const timeStr = escapeHtml(new Date(sample.createdAt).toLocaleTimeString('en-GB', {
     hour: '2-digit',
     minute: '2-digit'
-  });
+  }));
 
   const labelPagesHtml = partitions.map((part, index) => {
-    const tubeSeqText = `أنبوب ${index + 1}/${totalTubes}`;
+    const tubeSeqText = escapeHtml(`أنبوب ${index + 1}/${totalTubes}`);
     const testCodesText = part.tests.map(t => t.code).join(', ');
+    const safeTestCodesText = escapeHtml(testCodesText);
     const isContainer = ['إدرار', 'خروج', 'منوي'].includes(part.tubeColorArabic);
     const tubePrefix = isContainer ? 'عبوة' : 'أنبوب';
-    const tubeColorBadgeText = `${tubePrefix} ${part.tubeColorArabic}`;
+    const safeTubeColorBadgeText = escapeHtml(`${tubePrefix} ${part.tubeColorArabic}`);
+    const safeDeptName = escapeHtml(part.deptName);
+    const safeTubeType = escapeHtml(part.tubeType);
 
     return `
     <div class="label-wrapper" id="tube-wrapper-${index + 1}" data-tube-index="${index + 1}">
       <div class="screen-tube-header no-print">
         <div class="tube-title-badge" style="background: ${part.badgeBg};">
-          <span>${tubeSeqText}: ${part.deptName}</span>
-          <small>(${part.tubeType} - ${tubeColorBadgeText})</small>
+          <span>${tubeSeqText}: ${safeDeptName}</span>
+          <small>(${safeTubeType} - ${safeTubeColorBadgeText})</small>
         </div>
-        <button type="button" class="btn-single-print" onclick="printSingleTube(${index + 1})">
+        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${index + 1}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:middle; margin-left:3px;"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
           طباعة هذا الملصق فقط (Print #${index + 1})
         </button>
@@ -320,37 +347,37 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
       <div class="label-page" id="label-page-${index + 1}">
         <div class="header-row">
-          <div class="lab-title">${settings.labName || 'Labryo Clinical LIS'}</div>
+          <div class="lab-title">${safeLabName}</div>
           <div class="sample-meta-group">
             ${sample.isUrgent ? '<span class="stat-badge">STAT</span>' : ''}
-            <span class="sample-num">#${sample.sampleNumber}</span>
+            <span class="sample-num">#${safeSampleNumber}</span>
             <span class="tube-seq">[${index + 1}/${totalTubes}]</span>
           </div>
         </div>
 
         <div class="tube-color-row">
           <div class="tube-badge-wrap">
-            <span class="tube-color-tag">${tubeColorBadgeText}</span>
-            <span class="dept-badge">${part.deptName}</span>
+            <span class="tube-color-tag">${safeTubeColorBadgeText}</span>
+            <span class="dept-badge">${safeDeptName}</span>
           </div>
-          <span class="patient-id-tag">PID: #${patientIdShort}</span>
+          <span class="patient-id-tag">PID: #${safePatientIdShort}</span>
         </div>
 
         <div class="patient-row">
-          <div class="patient-name">${patient.name}</div>
-          <div class="patient-meta">${patient.age ? patient.age + 'y' : '-'} / ${patient.gender === 'FEMALE' ? 'F' : 'M'}</div>
+          <div class="patient-name">${safePatientName}</div>
+          <div class="patient-meta">${safePatientAge} / ${safePatientGender}</div>
         </div>
 
         <div class="barcode-container">
           <div class="barcode-svg-wrap">
             ${barcodeSvg}
           </div>
-          <div class="barcode-text">*${barcodeValue}*</div>
+          <div class="barcode-text">*${safeBarcodeValue}*</div>
         </div>
 
         <div class="footer-row">
-          <div class="tests-summary" title="${testCodesText}">
-            ${testCodesText || 'Routine Lab Tests'}
+          <div class="tests-summary" title="${safeTestCodesText}">
+            ${safeTestCodesText || 'Routine Lab Tests'}
           </div>
           <div class="timestamp">
             ${dateStr} ${timeStr}
@@ -364,20 +391,23 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const filterTabsHtml = partitions.map((part, index) => {
     const isContainer = ['إدرار', 'خروج', 'منوي'].includes(part.tubeColorArabic);
     const labelPrefix = isContainer ? 'عبوة' : 'أنبوب';
+    const safeTabLabel = escapeHtml(`${labelPrefix} ${index + 1}: ${part.tubeColorArabic} (${part.deptName.split(' ')[0]})`);
     return `
-    <button type="button" class="filter-tab" id="tab-btn-${index + 1}" onclick="showTube(${index + 1})">
+    <button type="button" class="filter-tab" id="tab-btn-${index + 1}" data-action="show-tube" data-tube-index="${index + 1}">
       <span class="tab-dot" style="background: ${part.badgeBg};"></span>
-      <span>${labelPrefix} ${index + 1}: ${part.tubeColorArabic} (${part.deptName.split(' ')[0]})</span>
+      <span>${safeTabLabel}</span>
       <small>(${part.tests.length})</small>
     </button>
   `;
   }).join('\n');
 
+  const cspNonce = crypto.randomBytes(16).toString('base64');
+
   const html = `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <title>ملصقات باركود الأنابيب #${sample.sampleNumber} (${totalTubes} ملصق حراري 50x25mm) - ${patient.name}</title>
+  <title>ملصقات باركود الأنابيب #${safeSampleNumber} (${totalTubes} ملصق حراري 50x25mm) - ${safePatientName}</title>
   <style>
     @page {
       size: 50mm 25mm;
@@ -923,18 +953,18 @@ export async function GET(request: Request, { params }: { params: { id: string }
   <div class="top-toolbar no-print">
     <div class="toolbar-left">
       <div class="sample-title-tag">
-        <span>ملصقات أنابيب العينة #${sample.sampleNumber}</span>
+        <span>ملصقات أنابيب العينة #${safeSampleNumber}</span>
         <span class="tubes-count-badge">${totalTubes} ملصقات حرارية</span>
       </div>
       <div class="tabs-group">
-        <button type="button" class="filter-tab active" id="tab-all" onclick="showAllTubes()">
+        <button type="button" class="filter-tab active" id="tab-all" data-action="show-all">
           <span>كافة الأنابيب (${totalTubes})</span>
         </button>
         ${filterTabsHtml}
       </div>
     </div>
     <div class="toolbar-actions">
-      <button type="button" class="btn-print-all" onclick="printAllTubes()">
+      <button type="button" class="btn-print-all" id="btn-print-all" data-action="print-all">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
         <span>طباعة كافة الملصقات (${totalTubes})</span>
       </button>
@@ -987,66 +1017,85 @@ export async function GET(request: Request, { params }: { params: { id: string }
     ${labelPagesHtml}
   </div>
 
-  <script>
-    function showAllTubes() {
-      document.querySelectorAll('.filter-tab').forEach(b => b.classList.remove('active'));
-      const allBtn = document.getElementById('tab-all');
-      if (allBtn) allBtn.classList.add('active');
+  <script nonce="${cspNonce}">
+    (function() {
+      function showAllTubes() {
+        document.querySelectorAll('.filter-tab').forEach(b => b.classList.remove('active'));
+        const allBtn = document.getElementById('tab-all');
+        if (allBtn) allBtn.classList.add('active');
 
-      document.querySelectorAll('.label-wrapper').forEach(w => {
-        w.style.display = 'flex';
-      });
-    }
-
-    function showTube(index) {
-      document.querySelectorAll('.filter-tab').forEach(b => b.classList.remove('active'));
-      const activeBtn = document.getElementById('tab-btn-' + index);
-      if (activeBtn) activeBtn.classList.add('active');
-
-      document.querySelectorAll('.label-wrapper').forEach(w => {
-        const tubeIdx = parseInt(w.getAttribute('data-tube-index'), 10);
-        if (tubeIdx === index) {
+        document.querySelectorAll('.label-wrapper').forEach(w => {
           w.style.display = 'flex';
-        } else {
-          w.style.display = 'none';
-        }
-      });
-    }
+        });
+      }
 
-    function printAllTubes() {
-      document.body.classList.remove('print-single-mode');
-      document.querySelectorAll('.label-wrapper').forEach(w => w.classList.remove('print-active'));
-      showAllTubes();
-      setTimeout(() => {
-        window.print();
-      }, 50);
-    }
+      function showTube(index) {
+        document.querySelectorAll('.filter-tab').forEach(b => b.classList.remove('active'));
+        const activeBtn = document.getElementById('tab-btn-' + index);
+        if (activeBtn) activeBtn.classList.add('active');
 
-    function printSingleTube(index) {
-      document.body.classList.add('print-single-mode');
-      document.querySelectorAll('.label-wrapper').forEach(w => {
-        const tubeIdx = parseInt(w.getAttribute('data-tube-index'), 10);
-        if (tubeIdx === index) {
-          w.classList.add('print-active');
-        } else {
-          w.classList.remove('print-active');
-        }
-      });
-      setTimeout(() => {
-        window.print();
+        document.querySelectorAll('.label-wrapper').forEach(w => {
+          const tubeIdx = parseInt(w.getAttribute('data-tube-index'), 10);
+          if (tubeIdx === index) {
+            w.style.display = 'flex';
+          } else {
+            w.style.display = 'none';
+          }
+        });
+      }
+
+      function printAllTubes() {
+        document.body.classList.remove('print-single-mode');
+        document.querySelectorAll('.label-wrapper').forEach(w => w.classList.remove('print-active'));
+        showAllTubes();
         setTimeout(() => {
-          document.body.classList.remove('print-single-mode');
-          document.querySelectorAll('.label-wrapper').forEach(w => w.classList.remove('print-active'));
-        }, 500);
-      }, 50);
-    }
-    ${autoprint ? `
-    window.addEventListener('load', function() {
-      setTimeout(function() {
-        window.print();
-      }, 250);
-    });
-    ` : ''}
+          window.print();
+        }, 50);
+      }
+
+      function printSingleTube(index) {
+        document.body.classList.add('print-single-mode');
+        document.querySelectorAll('.label-wrapper').forEach(w => {
+          const tubeIdx = parseInt(w.getAttribute('data-tube-index'), 10);
+          if (tubeIdx === index) {
+            w.classList.add('print-active');
+          } else {
+            w.classList.remove('print-active');
+          }
+        });
+        setTimeout(() => {
+          window.print();
+          setTimeout(() => {
+            document.body.classList.remove('print-single-mode');
+            document.querySelectorAll('.label-wrapper').forEach(w => w.classList.remove('print-active'));
+          }, 500);
+        }, 50);
+      }
+
+      document.addEventListener('click', function(e) {
+        const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+        if (!target) return;
+        const action = target.getAttribute('data-action');
+        if (action === 'show-all') {
+          showAllTubes();
+        } else if (action === 'show-tube') {
+          const idx = parseInt(target.getAttribute('data-tube-index') || '', 10);
+          if (!isNaN(idx)) showTube(idx);
+        } else if (action === 'print-all') {
+          printAllTubes();
+        } else if (action === 'print-single') {
+          const idx = parseInt(target.getAttribute('data-tube-index') || '', 10);
+          if (!isNaN(idx)) printSingleTube(idx);
+        }
+      });
+      ${autoprint ? `
+      window.addEventListener('load', function() {
+        setTimeout(function() {
+          window.print();
+        }, 250);
+      });
+      ` : ''}
+    })();
   </script>
 
 </body>
@@ -1056,6 +1105,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:`,
     },
   });
 }

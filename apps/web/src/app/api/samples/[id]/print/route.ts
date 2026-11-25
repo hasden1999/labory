@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   findDoctorSql,
@@ -24,7 +25,7 @@ import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normal
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
-import { renderPrintHeader, renderPatientMetaBox, getA5CompactHeaderCss, generateBarcodePatternSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from './PrintHeader';
+import { renderPrintHeader, renderPatientMetaBox, getA5CompactHeaderCss, generateBarcodePatternSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, sanitizeCssColor, renderReportWatermarkLayer, getReportWatermarkCss } from './PrintHeader';
 import { resolveLabSupervisors } from '../../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../../lib/barcodeQr';
 
@@ -36,6 +37,20 @@ function escapeHtml(str: any): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+function sanitizeCssUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\r\n"'()<>\\]/.test(trimmed)) return '';
+  if (
+    /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ||
+    /^https?:\/\/[^\s"'()<>\\]+$/i.test(trimmed) ||
+    /^\/[^\s"'()<>\\]+$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
 }
 
 function getReportEnglishTestName(test: any): string {
@@ -707,6 +722,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'X-Report-Blocked': blockNoCompleted ? 'no_completed_results' : 'incomplete_tests',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
       },
     });
   }
@@ -774,7 +790,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
     settings.headerStyle = activeHeaderStyle;
   }
 
-  const hasLetterheadBg = Boolean(settings.useLetterheadBackground && settings.customLetterheadUrl);
+  const safeLetterheadUrl = sanitizeCssUrl(settings.customLetterheadUrl);
+  const hasLetterheadBg = Boolean(settings.useLetterheadBackground && safeLetterheadUrl);
   const isPreprinted = Boolean(
     !hasLetterheadBg && (
       settings.headerMode === 'PREPRINTED' ||
@@ -793,7 +810,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const bottomMm = clampMargin(rawBottom, 0, 100, defaultBottom);
   const leftMm = clampMargin(rawLeft, 0, 50, 12);
   const rightMm = clampMargin(rawRight, 0, 50, 12);
-  const primaryCol = settings.primaryColor || '#0284c7';
+  const primaryCol = sanitizeCssColor(settings.primaryColor, '#0284c7');
   const qrEnabled = settings.enableQrCode !== false;
   const qrPosition = settings.qrCodePosition || 'HEADER';
   const showBarcode = settings.showBarcode !== false;
@@ -802,7 +819,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   // Advanced Sheet & Element Visibility Settings
   const showLabName = settings.showLabName !== false;
   const labNameFontSize = settings.labNameFontSize || 20;
-  const labNameColor = settings.labNameColor || primaryCol;
+  const labNameColor = sanitizeCssColor(settings.labNameColor, primaryCol);
   const labNameAlignment = settings.labNameAlignment || 'RIGHT';
   const labNameStyle = settings.labNameStyle || 'DEFAULT';
   const showLabSubtitle = settings.showLabSubtitle !== false;
@@ -843,12 +860,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
     tableCellPadding = '9px 12px';
   }
 
-  // Two-Tab Form Design System Settings
-  const formBgColor = settings.formBgColor || '#ffffff';
-  const headerBgColor = settings.headerBgColor || primaryCol;
-  const headerTextColor = settings.headerTextColor || '#ffffff';
-  const textColor = settings.textColor || '#0f172a';
-  const borderColor = settings.borderColor || (template === 'BLACK_WHITE' ? '#000000' : '#e2e8f0');
+  // Two-Tab Form Design System Settings (strictly sanitized before CSS interpolation)
+  const formBgColor = sanitizeCssColor(settings.formBgColor, '#ffffff');
+  const headerBgColor = sanitizeCssColor(settings.headerBgColor, primaryCol);
+  const headerTextColor = sanitizeCssColor(settings.headerTextColor, '#ffffff');
+  const textColor = sanitizeCssColor(settings.textColor, '#0f172a');
+  const borderColor = sanitizeCssColor(
+    settings.borderColor,
+    template === 'BLACK_WHITE' ? '#000000' : '#e2e8f0'
+  );
 
   const testNameFontSize = settings.testNameFontSize || (fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12);
   const resultValueFontSize = settings.resultValueFontSize || (fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12);
@@ -1111,14 +1131,14 @@ export async function GET(request: Request, { params }: { params: { id: string }
       .table-header { background: #0b132b !important; color: #fde68a !important; }
     `;
   } else if (template === 'COMPACT_COLORFUL_A5') {
-    const secCol = settings.secondaryColor || '#06b6d4';
+    const secCol = sanitizeCssColor(settings.secondaryColor, '#06b6d4');
     templateCss = `
       .report-card { border: 1px solid ${primaryCol}50; border-radius: 8px; }
       .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }
       table td, table th { padding: 5px 7px !important; }
     `;
   } else if (isModernCuratedTemplate(template)) {
-    const secCol = settings.secondaryColor || '#06b6d4';
+    const secCol = sanitizeCssColor(settings.secondaryColor, '#06b6d4');
     templateCss = `
       .report-card { border: 1.5px solid ${primaryCol}40; border-radius: 12px; }
       .header-border { border-bottom: 2px solid ${primaryCol} !important; }
@@ -1259,6 +1279,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const effectiveBottomMm = bottomMm;
   const effectiveLeftMm = leftMm;
   const effectiveRightMm = rightMm;
+  const cspNonce = crypto.randomBytes(16).toString('base64');
 
   const html = `<!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -1336,7 +1357,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       position: relative;
       background: ${formBgColor};
       ${hasLetterheadBg ? `
-        background-image: url('${escapeHtml(settings.customLetterheadUrl)}') !important;
+        background-image: url('${escapeHtml(safeLetterheadUrl)}') !important;
         background-size: 100% 100% !important;
         background-repeat: no-repeat !important;
         background-position: center top !important;
@@ -1443,7 +1464,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
         print-color-adjust: exact !important; 
         color-adjust: exact !important; 
         ${hasLetterheadBg ? `
-          background-image: url('${escapeHtml(settings.customLetterheadUrl)}') !important;
+          background-image: url('${escapeHtml(safeLetterheadUrl)}') !important;
           background-size: 100% 100% !important;
           background-repeat: no-repeat !important;
           background-position: center top !important;
@@ -1484,13 +1505,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
 <body>
   ${!isSingleMode && !isEmbedded ? `
     <div class="print-btn-bar">
-      <button type="button" class="btn-print" id="btnPrintReport" onclick="window.print()">Print Report (${paperSize})</button>
+      <button type="button" class="btn-print" id="btnPrintReport">Print Report (${paperSize})</button>
     </div>
   ` : ''}
 
   ${renderedPages.join('\n')}
 
-  <script>
+  <script nonce="${cspNonce}">
     (function() {
       var btn = document.getElementById('btnPrintReport');
       if (btn) {
@@ -1534,7 +1555,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     status: 200,
     headers: { 
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: http:;"
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: http:;`
     },
   });
 }

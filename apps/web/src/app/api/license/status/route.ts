@@ -76,6 +76,7 @@ export async function GET() {
         isExpired: true,
         isClockTampered: true,
         daysLeft: 0,
+        hoursLeft: 0,
         developerPhone: DEVELOPER_PHONE,
         developerWhatsApp: DEVELOPER_WHATSAPP,
         message: 'تم اكتشاف تلاعب في ساعة النظام (تأخير التاريخ والوقت)! يرجى ضبط تاريخ ووقت الكمبيوتر بشكل دقيق لإعادة تنشيط البرنامج.',
@@ -366,9 +367,14 @@ export async function GET() {
 
     const trialExpDate = new Date(trialExpiresAt || now.toISOString());
     const trialDiffMs = trialExpDate.getTime() - nowMs;
-    const trialDaysLeft = Math.max(0, Math.ceil(trialDiffMs / (1000 * 60 * 60 * 24)));
-    const trialHoursLeft = Math.max(0, Math.ceil(trialDiffMs / (1000 * 60 * 60)));
+    const maxTrialHours = TRIAL_DAYS * 24;
     const isTrialExpired = trialFinished || now > trialExpDate || trialDiffMs <= 0;
+    const trialDaysLeft = isTrialExpired
+      ? 0
+      : Math.min(TRIAL_DAYS, Math.max(1, Math.ceil(trialDiffMs / (1000 * 60 * 60 * 24))));
+    const trialHoursLeft = isTrialExpired
+      ? 0
+      : Math.min(maxTrialHours, Math.max(1, Math.ceil(trialDiffMs / (1000 * 60 * 60))));
 
     if (isTrialExpired) {
       if (!currentLicense?.trialFinished) {
@@ -383,6 +389,7 @@ export async function GET() {
         isExpired: true,
         isClockTampered: false,
         daysLeft: 0,
+        hoursLeft: 0,
         expiryDate: trialExpiresAt,
         developerPhone: DEVELOPER_PHONE,
         developerWhatsApp: DEVELOPER_WHATSAPP,
@@ -390,10 +397,8 @@ export async function GET() {
       });
     }
 
-    // Trial is ACTIVE! (Within 48 hours)
-    const timeRemainingMsg = trialHoursLeft > 24 
-      ? 'فترة تجريبية مجانية (متبقي يومان - 48 ساعة)'
-      : `فترة تجريبية مجانية (متبقي ${trialHoursLeft} ساعة على الانتهاء)`;
+    // Trial is ACTIVE! (Exact 48-hour free trial window: 1..48 hours)
+    const timeRemainingMsg = `فترتك التجريبية المجانية نشطة — متبقي ${trialHoursLeft} ساعة`;
 
     return NextResponse.json({
       status: 'TRIAL',

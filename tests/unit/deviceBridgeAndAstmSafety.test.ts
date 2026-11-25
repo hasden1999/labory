@@ -1,0 +1,697 @@
+import { describe, it, after } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+import {
+  parseDeviceMessage,
+  parseDeviceMessages,
+  parseAstm1394Messages,
+  parseHl7V2Messages,
+} from '../../apps/web/src/lib/deviceEngine';
+import {
+  computeConflictBackoffMs,
+  WHATSAPP_MAX_CONFLICT_RETRIES,
+  WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS,
+  WHATSAPP_SLOW_RECOVERY_MS,
+  WHATSAPP_DIRECT_SHARE_HINT,
+} from '../../apps/web/src/lib/whatsappWebEngine';
+
+const require = createRequire(import.meta.url);
+const deviceBridgeSingleton = require('../../apps/desktop/services/deviceBridgeService');
+const { DeviceBridgeService } = deviceBridgeSingleton;
+
+const STX = 0x02;
+const ETX = 0x03;
+const ETB = 0x17;
+const ENQ = 0x05;
+const ACK = 0x06;
+const NAK = 0x15;
+const EOT = 0x04;
+const CR = 0x0d;
+const LF = 0x0a;
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-phase1-devices-'));
+const tmpDataDir = path.join(tmpRoot, 'data');
+const tmpDbPath = path.join(tmpRoot, 'test_devices.db');
+fs.mkdirSync(tmpDataDir, { recursive: true });
+
+// Provision an isolated SQLite DB before loading Prisma-backed repos/routes
+const prevDbUrl = process.env.DATABASE_URL;
+const prevDataDir = process.env.LABRYO_DATA_DIR;
+const prevBridgeSecret = process.env.LABRYO_DEVICE_SECRET;
+
+function provisionIsolatedDb(): void {
+  const prismaCli = require.resolve('prisma/build/index.js', { paths: [process.cwd()] });
+  const schemaPath = path.resolve(process.cwd(), 'apps', 'server', 'prisma', 'schema.prisma');
+  const dbUrl = `file:${tmpDbPath.replace(/\\/g, '/')}`;
+  const res = spawnSync(
+    process.execPath,
+    [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: dbUrl },
+      encoding: 'utf8',
+      windowsHide: true,
+    }
+  );
+  if (res.status !== 0) {
+    throw new Error(`Prisma db push failed:\n${res.stdout}\n${res.stderr}`);
+  }
+  process.env.DATABASE_URL = dbUrl;
+  process.env.LABRYO_DATA_DIR = tmpDataDir;
+}
+
+function buildAstmWireFrame(payloadStr: string, endByte: number): Buffer {
+  const body = Buffer.concat([Buffer.from(payloadStr, 'utf8'), Buffer.from([endByte])]);
+  let sum = 0;
+  for (let i = 0; i < body.length; i++) sum = (sum + body[i]) & 0xff;
+  const cs = sum.toString(16).toUpperCase().padStart(2, '0');
+  return Buffer.concat([Buffer.from([STX]), body, Buffer.from(cs, 'ascii'), Buffer.from([CR, LF])]);
+}
+
+after(async () => {
+  try {
+    if ((global as any).__webTcpClientTimer) {
+      clearInterval((global as any).__webTcpClientTimer);
+      (global as any).__webTcpClientTimer = null;
+    }
+  } catch {}
+  try {
+    const prismaMod = await import('../../apps/web/src/lib/prisma');
+    await prismaMod.prisma.$disconnect().catch(() => {});
+  } catch {}
+  try {
+    const waMod = await import('../../apps/web/src/lib/whatsappWebEngine');
+    waMod.whatsappWebEngine.shutdown();
+  } catch {}
+  if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = prevDbUrl;
+  if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;
+  else process.env.LABRYO_DATA_DIR = prevDataDir;
+  if (prevBridgeSecret === undefined) delete process.env.LABRYO_DEVICE_SECRET;
+  else process.env.LABRYO_DEVICE_SECRET = prevBridgeSecret;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      break;
+    } catch {
+      const end = Date.now() + 100;
+      while (Date.now() < end) {}
+    }
+  }
+});
+
+describe('1. Multi-Patient ASTM & HL7 Clinical Safety (deviceEngine.ts)', () => {
+  it('splits multi-patient ASTM batch into separate messages with zero cross-patient contamination', () => {
+    const multiPatientAstm = [
+      'H|\\^&|||Roche^Cobas_c311|||||||P|1394-97|20261125',
+      'P|1||PAT-A||Ali^Hasan|||M',
+      'O|1|1001||^^^GLU^UREA',
+      'R|1|^^^GLU^Glucose|95|mg/dL||N||F',
+      'R|2|^^^UREA^Urea|30|mg/dL||N||F',
+      'P|2||PAT-B||Sara^Ahmed|||F',
+      'O|1|1002||^^^GLU^CREA',
+      'R|1|^^^GLU^Glucose|245|mg/dL||H||F',
+      'R|2|^^^CREA^Creatinine|2.4|mg/dL||HH||F',
+      'L|1|N',
+    ].join('\r\n');
+
+    const messages = parseDeviceMessages('ASTM_1394', multiPatientAstm);
+    assert.strictEqual(messages.length, 2, 'Must emit 2 distinct patient messages');
+
+    assert.strictEqual(messages[0].sampleNumber, 1001);
+    assert.strictEqual(messages[0].patientName, 'Ali Hasan');
+    assert.deepStrictEqual(
+      messages[0].items.map((i) => `${i.testCode}=${i.value}`),
+      ['GLU=95', 'UREA=30']
+    );
+
+    assert.strictEqual(messages[1].sampleNumber, 1002);
+    assert.strictEqual(messages[1].patientName, 'Sara Ahmed');
+    assert.deepStrictEqual(
+      messages[1].items.map((i) => `${i.testCode}=${i.value}`),
+      ['GLU=245', 'CREA=2.4']
+    );
+
+    // Backward-compatible single-message parser must NOT mix Patient A results onto Patient B's sampleNumber
+    const single = parseDeviceMessage('ASTM_1394', multiPatientAstm);
+    assert.strictEqual(single.sampleNumber, 1001);
+    assert.strictEqual(single.items.length, 2);
+  });
+
+  it('splits multi-order ASTM batch with distinct O| sample numbers under one P|', () => {
+    const multiOrderAstm = [
+      'H|\\^&|||Analyzer^Chem',
+      'P|1||PAT-X||Zaid',
+      'O|1|2001||^^^ALT',
+      'R|1|^^^ALT|22|U/L||N||F',
+      'O|2|2002||^^^AST',
+      'R|1|^^^AST|88|U/L||H||F',
+      'L|1|N',
+    ].join('\n');
+
+    const messages = parseAstm1394Messages(multiOrderAstm);
+    assert.strictEqual(messages.length, 2);
+    assert.strictEqual(messages[0].sampleNumber, 2001);
+    assert.deepStrictEqual(messages[0].items.map((i) => i.testCode), ['ALT']);
+    assert.strictEqual(messages[1].sampleNumber, 2002);
+    assert.deepStrictEqual(messages[1].items.map((i) => i.testCode), ['AST']);
+  });
+
+  it('splits multi-patient / multi-OBR HL7 v2 transmissions cleanly without mixups', () => {
+    const multiPatientHl7 = [
+      'MSH|^~\\&|CHEM|LAB|LIS|LAB|20261125100000||ORU^R01|MSG77|P|2.3.1',
+      'PID|1||3001||Patient^One',
+      'OBR|1|3001|3001|CHEM',
+      'OBX|1|NM|GLU^Glucose||92|mg/dL||N|||F',
+      'PID|2||3002||Patient^Two',
+      'OBR|1|3002|3002|CHEM',
+      'OBX|1|NM|GLU^Glucose||310|mg/dL||HH|||F',
+      'OBX|2|NM|K^Potassium||5.8|mmol/L||H|||F',
+    ].join('\r');
+
+    const messages = parseHl7V2Messages(multiPatientHl7);
+    assert.strictEqual(messages.length, 2);
+    assert.strictEqual(messages[0].sampleNumber, 3001);
+    assert.strictEqual(messages[0].patientName, 'Patient One');
+    assert.deepStrictEqual(messages[0].items.map((i) => `${i.testCode}=${i.value}`), ['GLU=92']);
+
+    assert.strictEqual(messages[1].sampleNumber, 3002);
+    assert.strictEqual(messages[1].patientName, 'Patient Two');
+    assert.deepStrictEqual(messages[1].items.map((i) => `${i.testCode}=${i.value}`), ['GLU=310', 'K=5.8']);
+  });
+});
+
+describe('2. Device Bridge ETB Continuation, DoS Caps, Polling & Local Disk Spool', () => {
+  it('reassembles ASTM ETB (0x17) continuation frames directly without \\r\\n splitting or stray frame numbers', async () => {
+    const bridge = new DeviceBridgeService();
+    bridge.dataDir = path.join(tmpRoot, 'bridge-etb');
+
+    const forwarded: Array<{ rawPayload: string; protocol: string; mode?: string }> = [];
+    bridge.forwardToLis = async (rawPayload: string, protocol: string, _apiKey: string, extra: any = {}) => {
+      forwarded.push({ rawPayload, protocol, mode: extra.mode });
+      return {
+        ok: true,
+        statusCode: extra.mode === 'inbox' ? 201 : 200,
+        data: { success: true, inboxLogId: 'inbox-etb-1', duplicate: false },
+      };
+    };
+
+    const writtenBytes: number[] = [];
+    const mockSocket = {
+      remoteAddress: '127.0.0.1',
+      write: (buf: Buffer) => writtenBytes.push(buf[0]),
+      destroy: () => {},
+    };
+    const session = bridge.createSession('127.0.0.1:9999', 'dev-cobas', 'key-cobas', true);
+
+    const wireStream = Buffer.concat([
+      Buffer.from([ENQ]),
+      buildAstmWireFrame('1H|\\^&|||Roche^Cobas_c311|||||||P|1394-97\r', ETX),
+      buildAstmWireFrame('2P|1||PAT-5001||Noor^Ali\r', ETX),
+      buildAstmWireFrame('3O|1|5001||^^^GLUCOSE\r', ETX),
+      // Split a single long R| record across 3 frames using ETB -> ETB -> ETX
+      buildAstmWireFrame('4R|1|^^^GLUCOSE^Fasting Blood ', ETB),
+      buildAstmWireFrame('5Sugar|14', ETB),
+      buildAstmWireFrame('62.5|mg/dL|70-110|H||F\r', ETX),
+      buildAstmWireFrame('7L|1|N\r', ETX),
+      Buffer.from([EOT]),
+    ]);
+
+    session.buffer = wireStream;
+    await bridge.processSessionBuffer(mockSocket, session);
+
+    assert.ok(writtenBytes.every((b) => b === ACK), 'All valid frames including ETB continuations must receive ACK');
+    const inboxCall = forwarded.find((f) => f.mode === 'inbox');
+    assert.ok(inboxCall, 'Must forward assembled ASTM payload to LIS inbox');
+    assert.ok(
+      inboxCall.rawPayload.includes('4R|1|^^^GLUCOSE^Fasting Blood Sugar|142.5|mg/dL|70-110|H||F'),
+      `ETB continuation must reassemble intact single line; got:\n${inboxCall.rawPayload}`
+    );
+
+    const parsed = parseDeviceMessage('ASTM_1394', inboxCall.rawPayload);
+    assert.strictEqual(parsed.sampleNumber, 5001);
+    assert.strictEqual(parsed.items.length, 1);
+    assert.strictEqual(parsed.items[0].testCode, 'GLUCOSE');
+    assert.strictEqual(parsed.items[0].value, '142.5');
+    assert.strictEqual(parsed.items[0].unit, 'mg/dL');
+    assert.strictEqual(parsed.items[0].isAbnormal, true);
+  });
+
+  it('respects DEVICE_BRIDGE_ALLOW_LAN, backs off idle polling to 60s, and enforces session frame caps', async () => {
+    const bridge = new DeviceBridgeService();
+    const prevAllow = process.env.DEVICE_BRIDGE_ALLOW_LAN;
+    const prevHost = process.env.DEVICE_BRIDGE_HOST;
+    try {
+      delete process.env.DEVICE_BRIDGE_ALLOW_LAN;
+      delete process.env.DEVICE_BRIDGE_HOST;
+      bridge.host = '127.0.0.1';
+      assert.strictEqual(bridge.resolveListenHost({}), '127.0.0.1', 'Defaults to 127.0.0.1 when LAN opt-in unset');
+      assert.strictEqual(
+        bridge.resolveListenHost({ host: '0.0.0.0' }),
+        '0.0.0.0',
+        'Preserves explicit host: 0.0.0.0 passed by main.js for LAN analyzers'
+      );
+
+      process.env.DEVICE_BRIDGE_ALLOW_LAN = '0';
+      assert.strictEqual(
+        bridge.resolveListenHost({ host: '0.0.0.0' }),
+        '127.0.0.1',
+        'DEVICE_BRIDGE_ALLOW_LAN=0 strictly forces loopback binding'
+      );
+    } finally {
+      if (prevAllow === undefined) delete process.env.DEVICE_BRIDGE_ALLOW_LAN;
+      else process.env.DEVICE_BRIDGE_ALLOW_LAN = prevAllow;
+      if (prevHost === undefined) delete process.env.DEVICE_BRIDGE_HOST;
+      else process.env.DEVICE_BRIDGE_HOST = prevHost;
+    }
+
+    bridge.hasConfiguredTcpClients = false;
+    assert.strictEqual(bridge.getNextClientPollDelayMs(), 60000, 'Idle polling must back off to 60s');
+    bridge.hasConfiguredTcpClients = true;
+    assert.strictEqual(bridge.getNextClientPollDelayMs(), 4000, 'Active TCP_CLIENT polling stays 4s');
+
+    // Enforce frame cap DoS protection
+    bridge.maxSessionFrames = 3;
+    let destroyed = false;
+    let lastByte = 0;
+    const mockSock = {
+      write: (b: Buffer) => { lastByte = b[0]; },
+      destroy: () => { destroyed = true; },
+    };
+    const sess = bridge.createSession('10.0.0.9:1234', null, null, true);
+    sess.buffer = Buffer.concat([
+      buildAstmWireFrame('1H|\\^&|||Flood\r', ETX),
+      buildAstmWireFrame('2R|1|^^^A|1\r', ETX),
+      buildAstmWireFrame('3R|2|^^^B|2\r', ETX),
+      buildAstmWireFrame('4R|3|^^^C|3\r', ETX),
+    ]);
+    await bridge.processSessionBuffer(mockSock, sess);
+    assert.strictEqual(lastByte, NAK, 'Exceeding frame cap must respond with NAK');
+    assert.strictEqual(destroyed, true, 'Exceeding frame cap on inbound socket must close connection');
+  });
+
+  it('spools failed packets to bounded local NDJSON file, sends x-labryo-bridge-secret, and replays when LIS recovers', async () => {
+    const spoolDataDir = path.join(tmpRoot, 'bridge-spool');
+    const bridge = new DeviceBridgeService();
+    bridge.dataDir = spoolDataDir;
+    bridge.maxSpoolEntries = 5;
+
+    // 1. Verify bounded spool cap (enqueue 8 -> only newest 5 retained on disk)
+    for (let i = 1; i <= 8; i++) {
+      bridge.enqueueSpool({
+        rawPayload: `H|\\^&|||Test\nO|1|${8000 + i}\nR|1|^^^GLU|${90 + i}\nL|1|N`,
+        protocol: 'ASTM_1394',
+        apiKey: 'k-test',
+        deviceId: 'dev-test',
+        mode: 'apply',
+        inboxLogId: `log-${i}`,
+      });
+    }
+    bridge.stopSpoolReplayLoop();
+
+    const spooled = bridge.readSpoolEntries();
+    assert.strictEqual(spooled.length, 5, 'Spool file must be capped at maxSpoolEntries');
+    assert.strictEqual(spooled[0].inboxLogId, 'log-4', 'Oldest entries must be evicted first');
+    assert.strictEqual(spooled[4].inboxLogId, 'log-8');
+
+    // 2. Spin up local mock HTTP server to verify x-labryo-bridge-secret header + replay drain
+    const receivedHeaders: Array<string | undefined> = [];
+    const receivedBodies: any[] = [];
+    const mockServer = http.createServer((req, res) => {
+      receivedHeaders.push(req.headers['x-labryo-bridge-secret'] as string | undefined);
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        receivedBodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, appliedItems: 1, sampleNumber: 8008 }));
+      });
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockServer.address() as any;
+    bridge.webPort = addr.port;
+    process.env.LABRYO_DEVICE_SECRET = 'test-bridge-secret-xyz-999';
+
+    try {
+      const outcome = await bridge.flushSpoolQueue();
+      assert.strictEqual(outcome.replayed, 5, 'All 5 spooled packets must replay on LIS recovery');
+      assert.strictEqual(outcome.remaining, 0, 'Spool queue must be empty after full replay');
+      assert.strictEqual(fs.existsSync(bridge.getSpoolFilePath()), false, 'Empty spool file must be cleaned up');
+      assert.ok(
+        receivedHeaders.every((h) => h === 'test-bridge-secret-xyz-999'),
+        'Every local bridge HTTP call must send x-labryo-bridge-secret'
+      );
+      assert.strictEqual(receivedBodies[0].mode, 'apply');
+      assert.strictEqual(receivedBodies[0].inboxLogId, 'log-4');
+    } finally {
+      bridge.stop();
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
+});
+
+describe('3. Ingest Auth Hardening & Verified-Result Overwrite Protection (SQLite)', () => {
+  it('refuses to overwrite VERIFIED/DELIVERED results, rejects unauthenticated payloads, and ingests multi-patient batches cleanly', async () => {
+    provisionIsolatedDb();
+
+    const { ensureDbReady } = await import('../../apps/web/src/lib/repos/dbMode');
+    const { processDeviceIngestSql } = await import('../../apps/web/src/lib/repos/deviceRepo');
+    const { POST: ingestPost } = await import('../../apps/web/src/app/api/devices/ingest/route');
+
+    const client = await ensureDbReady();
+    const realApiKey = crypto.randomBytes(24).toString('hex');
+
+    // Seed catalog, device, patient, and samples
+    await client.testCatalog.createMany({
+      data: [
+        { id: 'cat-glu', code: 'GLU', name: 'Glucose', category: 'Chemistry', price: 5000, unit: 'mg/dL' },
+        { id: 'cat-crea', code: 'CREA', name: 'Creatinine', category: 'Chemistry', price: 6000, unit: 'mg/dL' },
+      ],
+    });
+
+    await client.labDevice.create({
+      data: {
+        id: 'dev-mindray-bc30',
+        name: 'Mindray Chem/CBC Analyzer',
+        brand: 'Mindray',
+        model: 'BC-30s',
+        category: 'CHEMISTRY',
+        connectionType: 'TCP_IP',
+        protocol: 'ASTM_1394',
+        apiKey: realApiKey,
+        isActive: true,
+        autoMatchSample: true,
+        status: 'ONLINE',
+      },
+    });
+
+    await client.deviceTestMapping.createMany({
+      data: [
+        {
+          id: 'map-glu',
+          deviceId: 'dev-mindray-bc30',
+          deviceTestCode: 'GLU',
+          deviceTestName: 'Glucose',
+          testCatalogId: 'cat-glu',
+          unit: 'mg/dL',
+          multiplier: 1,
+        },
+        {
+          id: 'map-crea',
+          deviceId: 'dev-mindray-bc30',
+          deviceTestCode: 'CREA',
+          deviceTestName: 'Creatinine',
+          testCatalogId: 'cat-crea',
+          unit: 'mg/dL',
+          multiplier: 1,
+        },
+      ],
+    });
+
+    await client.patient.createMany({
+      data: [
+        { id: 'pat-1', name: 'Patient Alpha', gender: 'MALE', age: 35 },
+        { id: 'pat-2', name: 'Patient Beta', gender: 'FEMALE', age: 29 },
+      ],
+    });
+
+    await client.sample.createMany({
+      data: [
+        { id: 'smp-7001', sampleNumber: 7001, patientId: 'pat-1', status: 'IN_PROGRESS' },
+        { id: 'smp-7002', sampleNumber: 7002, patientId: 'pat-2', status: 'IN_PROGRESS' },
+        { id: 'smp-7003', sampleNumber: 7003, patientId: 'pat-1', status: 'VERIFIED' },
+        { id: 'smp-7004', sampleNumber: 7004, patientId: 'pat-2', status: 'DELIVERED' },
+        { id: 'smp-7005', sampleNumber: 7005, patientId: 'pat-1', status: 'IN_PROGRESS' },
+      ],
+    });
+
+    await client.sampleTest.createMany({
+      data: [
+        { id: 'st-7001-glu', sampleId: 'smp-7001', testId: 'cat-glu', status: 'PENDING', priceAtTime: 5000 },
+        { id: 'st-7002-glu', sampleId: 'smp-7002', testId: 'cat-glu', status: 'PENDING', priceAtTime: 5000 },
+        { id: 'st-7002-crea', sampleId: 'smp-7002', testId: 'cat-crea', status: 'PENDING', priceAtTime: 6000 },
+        { id: 'st-7003-glu', sampleId: 'smp-7003', testId: 'cat-glu', status: 'COMPLETED', resultValue: '88', priceAtTime: 5000 },
+        { id: 'st-7004-glu', sampleId: 'smp-7004', testId: 'cat-glu', status: 'COMPLETED', resultValue: '91', priceAtTime: 5000 },
+        { id: 'st-7005-glu', sampleId: 'smp-7005', testId: 'cat-glu', status: 'VERIFIED', resultValue: '95', priceAtTime: 5000 },
+      ],
+    });
+
+    // A. Verified / Delivered overwrite protection in deviceRepo.ts
+    for (const [sampleNum, stId, expectedVal, expectedSampleStatus] of [
+      [7003, 'st-7003-glu', '88', 'VERIFIED'],
+      [7004, 'st-7004-glu', '91', 'DELIVERED'],
+      [7005, 'st-7005-glu', '95', 'IN_PROGRESS'],
+    ] as const) {
+      const astm = [
+        'H|\\^&|||Roche^Cobas',
+        `P|1||P-${sampleNum}||Locked Patient`,
+        `O|1|${sampleNum}||^^^GLU`,
+        'R|1|^^^GLU|399|mg/dL||HH||F',
+        'L|1|N',
+      ].join('\n');
+
+      const res = await processDeviceIngestSql({
+        deviceId: 'dev-mindray-bc30',
+        protocol: 'ASTM_1394',
+        rawPayload: astm,
+      });
+
+      assert.strictEqual(res.appliedItems, 0, `Sample #${sampleNum} must NOT apply overwrite`);
+      assert.strictEqual(res.skippedVerifiedItems, 1, `Sample #${sampleNum} must count 1 verified conflict`);
+
+      const stRow = await client.sampleTest.findUniqueOrThrow({ where: { id: stId } });
+      assert.strictEqual(stRow.resultValue, expectedVal, `Sample #${sampleNum} resultValue must remain untouched`);
+
+      const smpRow = await client.sample.findUniqueOrThrow({ where: { sampleNumber: sampleNum } });
+      assert.strictEqual(smpRow.status, expectedSampleStatus, `Sample #${sampleNum} status must NOT be downgraded`);
+
+      const pendingRow = await client.incomingResult.findFirst({
+        where: { sampleNumber: sampleNum, testCode: 'GLU' },
+        orderBy: { receivedAt: 'desc' },
+      });
+      assert.ok(pendingRow, `Sample #${sampleNum} incoming reading must be preserved for review`);
+      assert.strictEqual(pendingRow.status, 'PENDING');
+      assert.strictEqual(pendingRow.resultValue, '399');
+      assert.ok(String(pendingRow.flags || '').includes('CONFLICT_VERIFIED'), 'Conflict note must be recorded');
+    }
+
+    // B. Ingest Auth Hardening (ingest/route.ts)
+    process.env.LABRYO_DEVICE_SECRET = 'super-secret-desktop-bridge-token-123';
+    const spoofPayload = [
+      'H|\\^&|||MINDRAY^BC-30s^DYMIND',
+      'P|1||7001||Spoofed',
+      'O|1|7001||^^^GLU',
+      'R|1|^^^GLU|666|mg/dL||HH||F',
+      'L|1|N',
+    ].join('\n');
+
+    // B1: Non-loopback without apiKey/deviceId (even with MINDRAY/DYMIND in rawPayload) -> 401
+    const r1 = await ingestPost(
+      new Request('http://192.168.1.50:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: '192.168.1.50:8080' },
+        body: JSON.stringify({ rawPayload: spoofPayload, protocol: 'ASTM_1394' }),
+      })
+    );
+    assert.strictEqual(r1.status, 401, 'Non-loopback unauthenticated MINDRAY/DYMIND payload must return 401');
+
+    // B2: Non-loopback guessing device.id instead of real device.apiKey -> 401
+    const r2 = await ingestPost(
+      new Request('http://192.168.1.50:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: '192.168.1.50:8080' },
+        body: JSON.stringify({ apiKey: 'dev-mindray-bc30', deviceId: 'dev-mindray-bc30', rawPayload: spoofPayload }),
+      })
+    );
+    assert.strictEqual(r2.status, 401, 'Non-loopback predictable deviceId must NOT bypass real apiKey check');
+
+    // B3: Non-loopback spoofing X-Real-IP: 127.0.0.1 -> 401
+    const r3 = await ingestPost(
+      new Request('http://127.0.0.1:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '127.0.0.1:8080',
+          'x-real-ip': '127.0.0.1',
+          'x-labryo-bridge-secret': 'super-secret-desktop-bridge-token-123',
+        },
+        body: JSON.stringify({ deviceId: 'dev-mindray-bc30', rawPayload: spoofPayload }),
+      })
+    );
+    assert.strictEqual(r3.status, 401, 'Spoofed x-real-ip proxy header must be rejected with 401');
+
+    // B4: Loopback omitting apiKey/deviceId and bridge secret (even with MINDRAY in payload) -> 401
+    const r4 = await ingestPost(
+      new Request('http://127.0.0.1:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: '127.0.0.1:8080' },
+        body: JSON.stringify({ rawPayload: spoofPayload }),
+      })
+    );
+    assert.strictEqual(r4.status, 401, 'Loopback request omitting auth + bridge secret must return 401');
+
+    // B5: Loopback with WRONG x-labryo-bridge-secret -> 401
+    const r5 = await ingestPost(
+      new Request('http://127.0.0.1:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '127.0.0.1:8080',
+          'x-labryo-bridge-secret': 'wrong-secret',
+        },
+        body: JSON.stringify({ deviceId: 'dev-mindray-bc30', rawPayload: spoofPayload }),
+      })
+    );
+    assert.strictEqual(r5.status, 401, 'Wrong x-labryo-bridge-secret must return 401');
+
+    // Verify sample 7001 was NEVER touched by any of the 5 unauthorized requests!
+    const untouched7001 = await client.sampleTest.findUniqueOrThrow({ where: { id: 'st-7001-glu' } });
+    assert.strictEqual(untouched7001.resultValue, null, 'Unauthorized requests must never write to SampleTest');
+
+    // B6: Trusted local desktop bridge call on genuine loopback with matching x-labryo-bridge-secret -> 201 (inbox)
+    const rBridgeInbox = await ingestPost(
+      new Request('http://127.0.0.1:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '127.0.0.1:8080',
+          'x-labryo-bridge-secret': 'super-secret-desktop-bridge-token-123',
+        },
+        body: JSON.stringify({
+          deviceId: 'dev-mindray-bc30',
+          mode: 'inbox',
+          rawPayload: [
+            'H|\\^&|||Mindray^BC-30s',
+            'P|1||pat-1||Patient^Alpha',
+            'O|1|7001||^^^GLU',
+            'R|1|^^^GLU|99|mg/dL||N||F',
+            'L|1|N',
+          ].join('\n'),
+          protocol: 'ASTM_1394',
+        }),
+      })
+    );
+    assert.strictEqual(rBridgeInbox.status, 201, 'Trusted local bridge call with matching secret must succeed');
+    const bridgeInboxJson = await rBridgeInbox.json();
+    assert.strictEqual(bridgeInboxJson.success, true);
+    assert.strictEqual(bridgeInboxJson.status, 'PENDING');
+    assert.ok(bridgeInboxJson.inboxLogId, 'Inbox mode must return inboxLogId');
+
+    // C. Authenticated Multi-Patient Batch Ingestion via real device.apiKey (non-loopback LAN analyzer)
+    const batchPayload = [
+      'H|\\^&|||Roche^Cobas',
+      'P|1||pat-1||Patient^Alpha',
+      'O|1|7001||^^^GLU',
+      'R|1|^^^GLU|104|mg/dL||N||F',
+      'P|2||pat-2||Patient^Beta',
+      'O|1|7002||^^^GLU^CREA',
+      'R|1|^^^GLU|265|mg/dL||H||F',
+      'R|2|^^^CREA|2.1|mg/dL||H||F',
+      'L|1|N',
+    ].join('\n');
+
+    const rAuth = await ingestPost(
+      new Request('http://192.168.1.50:8080/api/devices/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '192.168.1.50:8080',
+          'x-api-key': realApiKey,
+        },
+        body: JSON.stringify({ rawPayload: batchPayload, protocol: 'ASTM_1394' }),
+      })
+    );
+    assert.strictEqual(rAuth.status, 200, 'Authenticated request with real device.apiKey must succeed');
+    const authJson = await rAuth.json();
+    assert.strictEqual(authJson.success, true);
+    assert.strictEqual(authJson.batchCount, 2);
+    assert.strictEqual(authJson.appliedItems, 3);
+
+    const st7001Glu = await client.sampleTest.findUniqueOrThrow({ where: { id: 'st-7001-glu' } });
+    const st7002Glu = await client.sampleTest.findUniqueOrThrow({ where: { id: 'st-7002-glu' } });
+    const st7002Crea = await client.sampleTest.findUniqueOrThrow({ where: { id: 'st-7002-crea' } });
+    assert.strictEqual(st7001Glu.resultValue, '104', 'Patient Alpha (#7001) must receive ONLY GLU=104');
+    assert.strictEqual(st7002Glu.resultValue, '265', 'Patient Beta (#7002) must receive GLU=265');
+    assert.strictEqual(st7002Crea.resultValue, '2.1', 'Patient Beta (#7002) must receive CREA=2.1');
+  });
+});
+
+describe('4. 32-bit Long-Term Store Stability (serverStore.ts)', () => {
+  it('caps incomingResults at 500, prunes auto_snapshot_*.json to newest 14, and writes atomically with fsync+rename', async () => {
+    const serverStoreMod = await import('../../apps/web/src/lib/serverStore');
+
+    // A. incomingResults cap at 500
+    const fakeStore: any = {
+      incomingResults: Array.from({ length: 850 }, (_, i) => ({ id: `inc-${i}`, testCode: 'WBC', value: String(i) })),
+      deviceRawLogs: Array.from({ length: 300 }, (_, i) => ({ id: `log-${i}` })),
+      auditLogs: Array.from({ length: 1200 }, (_, i) => ({ id: `aud-${i}` })),
+    };
+    serverStoreMod.pruneTransientCollections(fakeStore);
+    assert.strictEqual(fakeStore.incomingResults.length, 500, 'incomingResults must be capped at 500');
+    assert.strictEqual(fakeStore.deviceRawLogs.length, 200, 'deviceRawLogs must remain capped at 200');
+    assert.strictEqual(fakeStore.auditLogs.length, 1000, 'auditLogs must remain capped at 1000');
+
+    // B. auto_snapshot_*.json retention rotation keeping newest 14 without touching manual backups
+    const snapDir = path.join(tmpRoot, 'snapshots-test');
+    fs.mkdirSync(snapDir, { recursive: true });
+    const baseTime = Date.now() - 30 * 86400 * 1000;
+    for (let day = 1; day <= 20; day++) {
+      const dd = String(day).padStart(2, '0');
+      const p = path.join(snapDir, `auto_snapshot_2026-10-${dd}.json`);
+      fs.writeFileSync(p, JSON.stringify({ day }), 'utf8');
+      const t = new Date(baseTime + day * 86400 * 1000);
+      fs.utimesSync(p, t, t);
+    }
+    const manualPath = path.join(snapDir, 'manual_backup_important.json');
+    fs.writeFileSync(manualPath, JSON.stringify({ manual: true }), 'utf8');
+
+    const deletedCount = serverStoreMod.pruneAutoDailySnapshots(snapDir, 14);
+    assert.strictEqual(deletedCount, 6, 'Must delete 6 oldest auto snapshots out of 20');
+    const remainingAuto = fs.readdirSync(snapDir).filter((f) => f.startsWith('auto_snapshot_')).sort();
+    assert.strictEqual(remainingAuto.length, 14, 'Must retain exactly 14 newest auto_snapshot_*.json files');
+    assert.strictEqual(remainingAuto[0], 'auto_snapshot_2026-10-07.json', 'Oldest 6 (01..06) must be pruned');
+    assert.strictEqual(remainingAuto[13], 'auto_snapshot_2026-10-20.json', 'Newest snapshot must be retained');
+    assert.strictEqual(fs.existsSync(manualPath), true, 'Manual backup JSON files must never be deleted');
+
+    // C. Atomic write-to-temp + fs.fsyncSync + fs.renameSync verification
+    const atomicTarget = path.join(tmpRoot, 'atomic_store_test.json');
+    serverStoreMod.atomicWriteFileSync(atomicTarget, JSON.stringify({ ok: true, count: 42 }));
+    const parsedTarget = JSON.parse(fs.readFileSync(atomicTarget, 'utf8'));
+    assert.strictEqual(parsedTarget.ok, true);
+    assert.strictEqual(parsedTarget.count, 42);
+    const leftoverTmps = fs.readdirSync(tmpRoot).filter((f) => f.startsWith('atomic_store_test.json.') && f.endsWith('.tmp'));
+    assert.strictEqual(leftoverTmps.length, 0, 'No stray temp files may remain after atomic write');
+
+    const storeSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/web/src/lib/serverStore.ts'), 'utf8');
+    assert.ok(storeSrc.includes('fs.fsyncSync(fd)'), 'Atomic snapshot writer must call fs.fsyncSync(fd)');
+    assert.ok(storeSrc.includes('fs.renameSync(tempFile, targetFile)'), 'Atomic snapshot writer must call fs.renameSync');
+  });
+});
+
+describe('5. WhatsApp Conflict Backoff & Slow Recovery Resilience (whatsappWebEngine.ts)', () => {
+  it('caps 440 conflict retries with exponential backoff and schedules 5-minute unref slow recovery after 8 failures', () => {
+    assert.strictEqual(WHATSAPP_MAX_CONFLICT_RETRIES, 3);
+    assert.strictEqual(WHATSAPP_MAX_FAST_RECONNECT_ATTEMPTS, 8);
+    assert.strictEqual(WHATSAPP_SLOW_RECOVERY_MS, 5 * 60 * 1000);
+    assert.strictEqual(computeConflictBackoffMs(1), 8000);
+    assert.strictEqual(computeConflictBackoffMs(2), 16000);
+    assert.strictEqual(computeConflictBackoffMs(3), 32000);
+    assert.ok(WHATSAPP_DIRECT_SHARE_HINT.includes('المشاركة المباشرة'));
+
+    const waSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/web/src/lib/whatsappWebEngine.ts'), 'utf8');
+    assert.ok(waSrc.includes('computeConflictBackoffMs(this.conflictAttempts)'), 'Conflict 440 must use exponential backoff');
+    assert.ok(waSrc.includes('this.conflictAttempts <= WHATSAPP_MAX_CONFLICT_RETRIES'), 'Conflict 440 must cap retries');
+    assert.ok(waSrc.includes('scheduleSlowRecoveryProbe()'), 'Must schedule gentle 5-minute slow recovery probe after 8 failures');
+    assert.ok(waSrc.includes('this.slowRecoveryTimer?.unref'), 'Slow recovery timer must call .unref()');
+    assert.ok(waSrc.includes('المشاركة المباشرة'), 'Status message must advise Direct Share fallback in Arabic');
+  });
+});

@@ -240,20 +240,48 @@ export function cleanAstmControlChars(raw: string): string {
 }
 
 /**
- * Parses ASTM E1381 / E1394 records
+ * Parses ASTM E1381 / E1394 transmissions into isolated per-patient / per-order messages
+ * so multi-patient batch transmissions NEVER cross-contaminate results between patients.
  */
-export function parseAstm1394(raw: string): ParsedAnalyzerMessage {
+export function parseAstm1394Messages(raw: string): ParsedAnalyzerMessage[] {
   const cleaned = cleanAstmControlChars(raw);
   const lines = cleaned.split('\n').map((l) => l.trim()).filter(Boolean);
 
-  let sampleNumber: number | undefined = undefined;
-  let sampleBarcode: string | undefined = undefined;
-  let patientName: string | undefined = undefined;
-  let patientId: string | undefined = undefined;
-  const items: ParsedItem[] = [];
+  interface AstmBlock {
+    sampleNumber?: number;
+    sampleBarcode?: string;
+    patientName?: string;
+    patientId?: string;
+    items: ParsedItem[];
+    lines: string[];
+    hasOrder: boolean;
+    hasPatient: boolean;
+  }
+
+  let headerLine = '';
+  let currentPatient: { patientId?: string; patientName?: string } = {};
+  let currentBlock: AstmBlock | null = null;
+  const blocks: AstmBlock[] = [];
+
+  const hasBlockContent = (b: AstmBlock | null): boolean =>
+    Boolean(
+      b &&
+        (b.items.length > 0 ||
+          b.hasOrder ||
+          b.sampleNumber !== undefined ||
+          b.sampleBarcode ||
+          b.hasPatient)
+    );
+
+  const flushCurrentBlock = () => {
+    if (currentBlock && (currentBlock.items.length > 0 || currentBlock.hasOrder || currentBlock.sampleNumber !== undefined || currentBlock.sampleBarcode)) {
+      blocks.push(currentBlock);
+    }
+    currentBlock = null;
+  };
 
   for (const line of lines) {
-    const matchFrame = line.match(/^(\d?)([HPORCL])\|(.*)$/i);
+    const matchFrame = line.match(/^(\d*)([HPORCL])\|(.*)$/i);
     if (!matchFrame) continue;
 
     const recordType = matchFrame[2].toUpperCase();
@@ -261,24 +289,76 @@ export function parseAstm1394(raw: string): ParsedAnalyzerMessage {
     const fields = rest.split('|');
 
     switch (recordType) {
+      case 'H': {
+        if (hasBlockContent(currentBlock)) {
+          flushCurrentBlock();
+        }
+        currentPatient = {};
+        headerLine = line;
+        break;
+      }
       case 'P': {
+        if (hasBlockContent(currentBlock)) {
+          flushCurrentBlock();
+        }
+        let patientId: string | undefined = undefined;
+        let patientName: string | undefined = undefined;
         if (fields.length > 2 && fields[2]) patientId = fields[2].trim();
         if (fields.length > 3 && fields[3] && !patientId) patientId = fields[3].trim();
         if (fields.length > 4 && fields[4]) {
           const nameParts = fields[4].split('^').filter(Boolean);
           patientName = nameParts.join(' ').trim();
         }
+        currentPatient = { patientId, patientName };
+        currentBlock = {
+          patientId,
+          patientName,
+          items: [],
+          lines: [line],
+          hasOrder: false,
+          hasPatient: true,
+        };
         break;
       }
       case 'O': {
         const rawSampleId = fields[1]?.trim() || fields[2]?.trim() || '';
-        if (rawSampleId) {
-          sampleBarcode = rawSampleId;
-          const numericMatch = rawSampleId.match(/\d+/);
-          if (numericMatch) {
-            sampleNumber = parseInt(numericMatch[0], 10);
+        const numericMatch = rawSampleId ? rawSampleId.match(/\d+/) : null;
+        const parsedSampleNumber = numericMatch ? parseInt(numericMatch[0], 10) : undefined;
+
+        if (currentBlock && currentBlock.hasOrder) {
+          const isDifferentSample =
+            Boolean(rawSampleId && currentBlock.sampleBarcode && rawSampleId !== currentBlock.sampleBarcode) ||
+            Boolean(
+              parsedSampleNumber !== undefined &&
+                currentBlock.sampleNumber !== undefined &&
+                parsedSampleNumber !== currentBlock.sampleNumber
+            ) ||
+            Boolean(rawSampleId && !currentBlock.sampleBarcode && currentBlock.items.length > 0);
+
+          if (isDifferentSample) {
+            flushCurrentBlock();
           }
         }
+
+        if (!currentBlock) {
+          currentBlock = {
+            patientId: currentPatient.patientId,
+            patientName: currentPatient.patientName,
+            items: [],
+            lines: [],
+            hasOrder: false,
+            hasPatient: Boolean(currentPatient.patientId || currentPatient.patientName),
+          };
+        }
+
+        if (rawSampleId) {
+          currentBlock.sampleBarcode = rawSampleId;
+          if (parsedSampleNumber !== undefined) {
+            currentBlock.sampleNumber = parsedSampleNumber;
+          }
+        }
+        currentBlock.hasOrder = true;
+        currentBlock.lines.push(line);
         break;
       }
       case 'R': {
@@ -305,12 +385,23 @@ export function parseAstm1394(raw: string): ParsedAnalyzerMessage {
         let flag = fields[5]?.trim() || '';
         flag = flag.replace(/^[0-9A-Fa-f]{2}$/, '');
 
+        if (!currentBlock) {
+          currentBlock = {
+            patientId: currentPatient.patientId,
+            patientName: currentPatient.patientName,
+            items: [],
+            lines: [],
+            hasOrder: false,
+            hasPatient: Boolean(currentPatient.patientId || currentPatient.patientName),
+          };
+        }
+
         if (testCode && value) {
           const cleanFlag = flag.toUpperCase();
           const isAbnormal = ['H', 'L', 'A', 'AA', 'HH', 'LL', '+', '-', 'POS', 'POSITIVE'].includes(cleanFlag);
           const isCritical = ['HH', 'LL', 'CRIT', 'PANIC', 'C'].includes(cleanFlag);
 
-          items.push({
+          currentBlock.items.push({
             testCode: testCode.toUpperCase(),
             testName,
             value,
@@ -320,27 +411,78 @@ export function parseAstm1394(raw: string): ParsedAnalyzerMessage {
             isCritical,
           });
         }
+        currentBlock.lines.push(line);
+        break;
+      }
+      case 'L': {
+        if (hasBlockContent(currentBlock)) {
+          flushCurrentBlock();
+        }
+        currentPatient = {};
         break;
       }
     }
   }
 
-  return {
-    protocol: 'ASTM_1394',
-    sampleNumber,
-    sampleBarcode,
-    patientName,
-    patientId,
-    timestamp: new Date(),
-    items,
-    rawMessage: raw,
-  };
+  flushCurrentBlock();
+
+  if (blocks.length === 0) {
+    return [
+      {
+        protocol: 'ASTM_1394',
+        sampleNumber: undefined,
+        sampleBarcode: undefined,
+        patientName: currentPatient.patientName,
+        patientId: currentPatient.patientId,
+        timestamp: new Date(),
+        items: [],
+        rawMessage: raw,
+      },
+    ];
+  }
+
+  const now = new Date();
+  if (blocks.length === 1) {
+    const b = blocks[0];
+    return [
+      {
+        protocol: 'ASTM_1394',
+        sampleNumber: b.sampleNumber,
+        sampleBarcode: b.sampleBarcode,
+        patientName: b.patientName,
+        patientId: b.patientId,
+        timestamp: now,
+        items: b.items,
+        rawMessage: raw,
+      },
+    ];
+  }
+
+  return blocks.map((b) => ({
+    protocol: 'ASTM_1394' as const,
+    sampleNumber: b.sampleNumber,
+    sampleBarcode: b.sampleBarcode,
+    patientName: b.patientName,
+    patientId: b.patientId,
+    timestamp: now,
+    items: b.items,
+    rawMessage: [headerLine, ...b.lines, 'L|1|N'].filter(Boolean).join('\n'),
+  }));
 }
 
 /**
- * Parses HL7 v2.x (ORU^R01)
+ * Parses ASTM E1381 / E1394 records (backward-compatible single-message entrypoint).
+ * For multi-patient batches, returns ONLY the first patient/order block without mixing subsequent patients.
  */
-export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
+export function parseAstm1394(raw: string): ParsedAnalyzerMessage {
+  return parseAstm1394Messages(raw)[0];
+}
+
+/**
+ * Parses HL7 v2.x (ORU^R01) transmissions into isolated per-patient / per-order messages
+ * so transmissions containing multiple PID or OBR blocks NEVER mix results across patients.
+ */
+export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
   const cleaned = raw
     .replace(/^[\x0B\x00-\x09]+/, '')
     .replace(/[\x1C\x0D\x0B]+$/, '')
@@ -353,13 +495,48 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  let sampleNumber: number | undefined = undefined;
-  let sampleBarcode: string | undefined = undefined;
-  let pidSampleCandidate: string | undefined = undefined;
-  let patientName: string | undefined = undefined;
-  let patientId: string | undefined = undefined;
+  interface Hl7Block {
+    sampleNumber?: number;
+    sampleBarcode?: string;
+    pidSampleCandidate?: string;
+    patientName?: string;
+    patientId?: string;
+    messageType: string;
+    items: ParsedItem[];
+    lines: string[];
+    hasObr: boolean;
+    hasPid: boolean;
+  }
+
+  let mshLine = '';
   let messageType = 'ORU^R01';
-  const items: ParsedItem[] = [];
+  let currentPatient: { patientId?: string; patientName?: string; pidSampleCandidate?: string } = {};
+  let currentBlock: Hl7Block | null = null;
+  const blocks: Hl7Block[] = [];
+
+  const hasBlockContent = (b: Hl7Block | null): boolean =>
+    Boolean(
+      b &&
+        (b.items.length > 0 ||
+          b.hasObr ||
+          b.hasPid ||
+          b.sampleNumber !== undefined ||
+          b.sampleBarcode)
+    );
+
+  const flushCurrentBlock = () => {
+    if (
+      currentBlock &&
+      (currentBlock.items.length > 0 ||
+        currentBlock.hasObr ||
+        currentBlock.sampleNumber !== undefined ||
+        currentBlock.sampleBarcode ||
+        currentBlock.pidSampleCandidate)
+    ) {
+      blocks.push(currentBlock);
+    }
+    currentBlock = null;
+  };
 
   const CODE_ALIAS_MAP: Record<string, string> = {
     'LYMPH#': 'LYM#',
@@ -385,31 +562,88 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
 
     switch (segment) {
       case 'MSH': {
+        if (hasBlockContent(currentBlock)) {
+          flushCurrentBlock();
+        }
+        currentPatient = {};
+        mshLine = line;
         if (fields.length > 8 && fields[8]) {
           messageType = fields[8].trim();
         }
         break;
       }
       case 'PID': {
+        if (hasBlockContent(currentBlock)) {
+          flushCurrentBlock();
+        }
+        let patientId: string | undefined = undefined;
+        let pidSampleCandidate: string | undefined = undefined;
+        let patientName: string | undefined = undefined;
         if (fields.length > 3 && fields[3]) patientId = fields[3].trim();
         const rawPidSample = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
-        if (rawPidSample && !pidSampleCandidate) {
+        if (rawPidSample) {
           pidSampleCandidate = rawPidSample;
         }
         if (fields.length > 5 && fields[5]) {
           const parts = fields[5].split('^').filter(Boolean);
           patientName = parts.join(' ').trim();
         }
+        currentPatient = { patientId, patientName, pidSampleCandidate };
+        currentBlock = {
+          patientId,
+          patientName,
+          pidSampleCandidate,
+          messageType,
+          items: [],
+          lines: [line],
+          hasObr: false,
+          hasPid: true,
+        };
         break;
       }
       case 'OBR': {
         // Mindray / Dymind places Sample ID in OBR-3 (Filler Order Number) or OBR-2 (Placer Order Number)
-        const rawOrder = (fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '');
-        if (rawOrder && !sampleBarcode) {
-          sampleBarcode = rawOrder;
-          const num = rawOrder.match(/\d+/);
-          if (num) sampleNumber = parseInt(num[0], 10);
+        const rawOrder = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
+        const orderNumMatch = rawOrder ? rawOrder.match(/\d+/) : null;
+        const parsedOrderNumber = orderNumMatch ? parseInt(orderNumMatch[0], 10) : undefined;
+
+        if (currentBlock && currentBlock.hasObr) {
+          const existingSample = currentBlock.sampleBarcode || currentBlock.pidSampleCandidate;
+          const isDifferentOrder =
+            Boolean(rawOrder && existingSample && rawOrder !== existingSample) ||
+            Boolean(
+              parsedOrderNumber !== undefined &&
+                currentBlock.sampleNumber !== undefined &&
+                parsedOrderNumber !== currentBlock.sampleNumber
+            ) ||
+            Boolean(rawOrder && !currentBlock.sampleBarcode && currentBlock.items.length > 0);
+
+          if (isDifferentOrder) {
+            flushCurrentBlock();
+          }
         }
+
+        if (!currentBlock) {
+          currentBlock = {
+            patientId: currentPatient.patientId,
+            patientName: currentPatient.patientName,
+            pidSampleCandidate: currentPatient.pidSampleCandidate,
+            messageType,
+            items: [],
+            lines: [],
+            hasObr: false,
+            hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
+          };
+        }
+
+        if (rawOrder && !currentBlock.sampleBarcode) {
+          currentBlock.sampleBarcode = rawOrder;
+          if (parsedOrderNumber !== undefined) {
+            currentBlock.sampleNumber = parsedOrderNumber;
+          }
+        }
+        currentBlock.hasObr = true;
+        currentBlock.lines.push(line);
         break;
       }
       case 'OBX': {
@@ -463,12 +697,25 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
           continue;
         }
 
+        if (!currentBlock) {
+          currentBlock = {
+            patientId: currentPatient.patientId,
+            patientName: currentPatient.patientName,
+            pidSampleCandidate: currentPatient.pidSampleCandidate,
+            messageType,
+            items: [],
+            lines: [],
+            hasObr: false,
+            hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
+          };
+        }
+
         if (normalizedCode && value) {
           const cleanFlag = flag.toUpperCase();
           const isAbnormal = ['H', 'L', 'A', 'AA', 'HH', 'LL', 'POS', 'POSITIVE', '+', '-'].includes(cleanFlag);
           const isCritical = ['HH', 'LL', 'CRIT', 'PANIC', 'C'].includes(cleanFlag);
 
-          items.push({
+          currentBlock.items.push({
             testCode: normalizedCode,
             testName,
             value,
@@ -478,39 +725,88 @@ export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
             isCritical,
           });
         }
+        currentBlock.lines.push(line);
+        break;
+      }
+      default: {
+        if (currentBlock) {
+          currentBlock.lines.push(line);
+        }
         break;
       }
     }
   }
 
-  // Fallback for analyzers (like Dymind DH33) that send Sample ID in PID-3 with empty OBR-2/OBR-3
-  if (!sampleBarcode && pidSampleCandidate) {
-    sampleBarcode = pidSampleCandidate;
-    const num = pidSampleCandidate.match(/\d+/);
-    if (num) sampleNumber = parseInt(num[0], 10);
+  flushCurrentBlock();
+
+  const now = new Date();
+  if (blocks.length === 0) {
+    return [
+      {
+        protocol: 'HL7_V2',
+        sampleNumber: undefined,
+        sampleBarcode: undefined,
+        patientName: currentPatient.patientName,
+        patientId: currentPatient.patientId,
+        messageType,
+        timestamp: now,
+        items: [],
+        rawMessage: raw,
+      },
+    ];
   }
 
-  return {
-    protocol: 'HL7_V2',
-    sampleNumber,
-    sampleBarcode,
-    patientName,
-    patientId,
-    messageType,
-    timestamp: new Date(),
-    items,
-    rawMessage: raw,
+  const finalizeBlock = (b: Hl7Block, useOriginalRaw: boolean): ParsedAnalyzerMessage => {
+    let sampleBarcode = b.sampleBarcode;
+    let sampleNumber = b.sampleNumber;
+    // Fallback for analyzers (like Dymind DH33) that send Sample ID in PID-3 with empty OBR-2/OBR-3
+    if (!sampleBarcode && b.pidSampleCandidate) {
+      sampleBarcode = b.pidSampleCandidate;
+      const num = b.pidSampleCandidate.match(/\d+/);
+      if (num) sampleNumber = parseInt(num[0], 10);
+    }
+    return {
+      protocol: 'HL7_V2',
+      sampleNumber,
+      sampleBarcode,
+      patientName: b.patientName,
+      patientId: b.patientId,
+      messageType: b.messageType,
+      timestamp: now,
+      items: b.items,
+      rawMessage: useOriginalRaw ? raw : [mshLine, ...b.lines].filter(Boolean).join('\r'),
+    };
   };
+
+  if (blocks.length === 1) {
+    return [finalizeBlock(blocks[0], true)];
+  }
+
+  return blocks.map((b) => finalizeBlock(b, false));
 }
 
 /**
- * Universal dispatcher
+ * Parses HL7 v2.x (ORU^R01) (backward-compatible single-message entrypoint).
+ */
+export function parseHl7V2(raw: string): ParsedAnalyzerMessage {
+  return parseHl7V2Messages(raw)[0];
+}
+
+/**
+ * Universal multi-patient / multi-order dispatcher
+ */
+export function parseDeviceMessages(protocol: string, raw: string): ParsedAnalyzerMessage[] {
+  if (protocol === 'HL7_V2' || raw.includes('MSH|^~\\&') || raw.startsWith('\x0BMSH')) {
+    return parseHl7V2Messages(raw);
+  }
+  return parseAstm1394Messages(raw);
+}
+
+/**
+ * Universal dispatcher (backward-compatible single-message entrypoint)
  */
 export function parseDeviceMessage(protocol: string, raw: string): ParsedAnalyzerMessage {
-  if (protocol === 'HL7_V2' || raw.includes('MSH|^~\\&') || raw.startsWith('\x0BMSH')) {
-    return parseHl7V2(raw);
-  }
-  return parseAstm1394(raw);
+  return parseDeviceMessages(protocol, raw)[0];
 }
 
 /**

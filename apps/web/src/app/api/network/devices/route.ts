@@ -7,31 +7,88 @@ import {
   revokeDevice,
   setDeviceBlocked,
   recordDevicePing,
-  verifyDeviceToken,
+  isDeviceTokenActive,
+  verifyInternalTokenCheckProof,
+  sanitizePairedDevice,
+  PairedDevice,
 } from '@/lib/networkDeviceManager';
+import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
 
 export const dynamic = 'force-dynamic';
 
-function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp) return realIp.trim();
-  return (req as any).ip || '127.0.0.1';
+const STRICT_SPOOFED_PROXY_HEADERS = [
+  'x-real-ip',
+  'forwarded',
+  'cf-connecting-ip',
+  'true-client-ip',
+] as const;
+
+function hasSpoofedProxyHeader(req: NextRequest): boolean {
+  for (const name of STRICT_SPOOFED_PROXY_HEADERS) {
+    const val = req.headers.get(name);
+    if (val && val.trim().length > 0) return true;
+  }
+  return false;
+}
+
+function resolveDevicesAuth(req: NextRequest): {
+  valid: boolean;
+  isLoopback: boolean;
+  isAdmin: boolean;
+  device?: PairedDevice;
+} {
+  // Check BOTH x-device-token header AND labryo_device_token cookie
+  const token =
+    req.headers.get('x-device-token') ||
+    req.cookies.get('labryo_device_token')?.value ||
+    null;
+
+  // Never trust x-real-ip or x-forwarded-for to grant loopback authority
+  if (token) {
+    const activeCheck = isDeviceTokenActive(token);
+    if (!activeCheck.active || !activeCheck.device) {
+      return { valid: false, isLoopback: false, isAdmin: false };
+    }
+    return {
+      valid: true,
+      isLoopback: false,
+      isAdmin: activeCheck.device.role === 'ADMIN',
+      device: activeCheck.device,
+    };
+  }
+
+  if (!hasSpoofedProxyHeader(req) && isStrictLoopbackAccessRequest(req)) {
+    return { valid: true, isLoopback: true, isAdmin: true };
+  }
+
+  return { valid: false, isLoopback: false, isAdmin: false };
 }
 
 export async function GET(req: NextRequest) {
   try {
-    const clientIp = getClientIp(req);
-    const authHeader = req.headers.get('x-device-token');
-    const auth = verifyDeviceToken(authHeader, clientIp);
+    // Internal Edge-middleware real-time revocation probe (strict loopback + HMAC proof only)
+    const checkToken = req.nextUrl.searchParams.get('checkToken');
+    if (checkToken !== null) {
+      if (hasSpoofedProxyHeader(req) || !isStrictLoopbackAccessRequest(req)) {
+        return NextResponse.json({ success: false, error: 'غير مصرح للوصول' }, { status: 403 });
+      }
+      const proof = req.headers.get('x-labryo-internal-check');
+      if (!verifyInternalTokenCheckProof(checkToken, proof)) {
+        return NextResponse.json({ success: false, error: 'غير مصرح للوصول' }, { status: 403 });
+      }
+      const status = isDeviceTokenActive(checkToken);
+      return NextResponse.json({ active: status.active }, { status: 200 });
+    }
+
+    const auth = resolveDevicesAuth(req);
 
     if (!auth.valid) {
       return NextResponse.json({ success: false, error: 'غير مصرح للوصول' }, { status: 401 });
     }
 
-    const paired = getPairedDevices();
-    const pending = getPendingRequests();
+    // Never leak plaintext device tokens in GET responses
+    const paired = getPairedDevices().map(sanitizePairedDevice);
+    const pending = auth.isLoopback || auth.isAdmin ? getPendingRequests() : [];
 
     return NextResponse.json({
       success: true,
@@ -45,14 +102,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const clientIp = getClientIp(req);
-    const authHeader = req.headers.get('x-device-token');
-    const auth = verifyDeviceToken(authHeader, clientIp);
+    const auth = resolveDevicesAuth(req);
+    if (!auth.valid) {
+      return NextResponse.json({ success: false, error: 'غير مصرح للوصول' }, { status: 401 });
+    }
 
     const body = await req.json().catch(() => ({}));
     const { action, requestId, deviceId, role, latencyMs } = body;
 
-    // Ping can be called by any valid client device
+    // Ping can be called by any valid active client device or loopback server
     if (action === 'ping') {
       if (auth.device) {
         recordDevicePing(auth.device.id, latencyMs);
@@ -60,16 +118,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, timestamp: Date.now() });
     }
 
-    // Administrative actions require loopback (the Central Server) or OWNER/OPERATOR role
-    if (!auth.isLoopback && auth.device?.role !== 'OPERATOR') {
+    // Administrative actions strictly require true loopback (Central Server) or an ADMIN device
+    if (!auth.isLoopback && !auth.isAdmin) {
       return NextResponse.json({ success: false, error: 'يتطلب صلاحية إدارة السيرفر' }, { status: 403 });
     }
 
     if (action === 'approve') {
       if (!requestId) return NextResponse.json({ success: false, error: 'requestId مطلوب' }, { status: 400 });
-      const device = approvePairingRequest(requestId, role || 'OPERATOR');
+      const allowedRoles = new Set(['ADMIN', 'OPERATOR', 'RECEPTION', 'TECHNICIAN', 'VIEWER']);
+      const safeRole: PairedDevice['role'] = allowedRoles.has(role) ? role : 'OPERATOR';
+      const device = approvePairingRequest(requestId, safeRole);
       if (!device) return NextResponse.json({ success: false, error: 'تعذر العثور على الطلب أو انتهت صلاحيته' }, { status: 404 });
-      return NextResponse.json({ success: true, device });
+      return NextResponse.json({ success: true, device: sanitizePairedDevice(device) });
     }
 
     if (action === 'reject') {

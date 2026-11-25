@@ -1,12 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-try {
-  const fs = require('fs');
-  const path = require('path');
-  const os = require('os');
-  fs.appendFileSync(path.join(os.tmpdir(), 'labryo-preload.log'), `[${new Date().toISOString()}] Preload running on: ${window.location.href}\n`);
-} catch (e) {}
-
 contextBridge.exposeInMainWorld('electronDesktop', {
   isDesktop: true,
   minimize: () => ipcRenderer.send('window-minimize'),
@@ -27,6 +20,7 @@ contextBridge.exposeInMainWorld('electronDesktop', {
     check: () => ipcRenderer.invoke('updater:check'),
     download: () => ipcRenderer.invoke('updater:download'),
     quitAndInstall: () => ipcRenderer.invoke('updater:quit-and-install'),
+    resetLoopLock: () => ipcRenderer.invoke('updater:reset-loop-lock'),
     getChannel: () => ipcRenderer.invoke('updater:get-channel'),
     setChannel: (channel) => ipcRenderer.invoke('updater:set-channel', channel),
     onStateChange: (callback) => {

@@ -7,20 +7,77 @@ import {
   isValidBackupSessionTokenFormat,
 } from './lib/backupTokenUtils';
 
-async function isDeviceTokenSignatureValid(token: string): Promise<boolean> {
-  if (!token || !token.startsWith('lab_') || token.length !== 52) return false;
+function getEdgeDeviceTokenSecret(): string {
+  // IMPORTANT: Do NOT read BACKUP_ADMIN_SECRET here; backupAuth.ts mutates process.env.BACKUP_ADMIN_SECRET
+  // lazily at runtime inside the Node.js runtime only, which Edge middleware cannot observe.
+  // Never fall back to a hardcoded static secret: if neither LABRYO_DEVICE_SECRET nor JWT_SECRET
+  // is injected into Edge runtime, fail closed and reject non-loopback device tokens.
+  return (process.env.LABRYO_DEVICE_SECRET || process.env.JWT_SECRET || '').trim();
+}
+
+async function isDeviceTokenSignatureValid(token: string, secret: string): Promise<boolean> {
+  if (!secret || !token || !token.startsWith('lab_') || token.length !== 52) return false;
   const hex = token.slice(4);
   if (!/^[0-9a-f]{48}$/.test(hex)) return false;
   const nonce = hex.slice(0, 32);
   const sig = hex.slice(32);
-  // IMPORTANT: Do NOT read BACKUP_ADMIN_SECRET here; backupAuth.ts mutates process.env.BACKUP_ADMIN_SECRET
-  // lazily at runtime inside the Node.js runtime only, which Edge middleware cannot observe.
-  const secret = process.env.JWT_SECRET || process.env.LABRYO_DEVICE_SECRET || 'labryo_device_seal';
   try {
     const fullSig = await signHmacHex(`device:${nonce}`, secret);
     return timingSafeEqualStr(sig, fullSig.slice(0, 16));
   } catch {
     return false;
+  }
+}
+
+const DEVICE_STATUS_CACHE_TTL_MS = 5_000;
+const DEVICE_STATUS_CACHE_MAX_SIZE = 500;
+const deviceStatusCache = new Map<string, { active: boolean; expiresAt: number }>();
+
+async function verifyDeviceTokenActiveViaLoopback(
+  token: string,
+  request: NextRequest,
+  secret: string
+): Promise<boolean> {
+  const now = Date.now();
+  const cached = deviceStatusCache.get(token);
+  if (cached && now < cached.expiresAt) {
+    return cached.active;
+  }
+
+  const rawPort = request.nextUrl.port || process.env.PORT || '8080';
+  const port = /^\d{1,5}$/.test(rawPort) ? rawPort : '8080';
+  const probeUrl = `http://127.0.0.1:${port}/api/network/devices?checkToken=${encodeURIComponent(token)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
+
+  try {
+    const proof = await signHmacHex(`check:${token}`, secret);
+    const res = await fetch(probeUrl, {
+      method: 'GET',
+      headers: {
+        'x-labryo-internal-check': proof,
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return false;
+    }
+    const payload = (await res.json()) as { active?: boolean };
+    const active = payload?.active === true;
+    if (deviceStatusCache.size >= DEVICE_STATUS_CACHE_MAX_SIZE) {
+      deviceStatusCache.clear();
+    }
+    deviceStatusCache.set(token, {
+      active,
+      expiresAt: now + DEVICE_STATUS_CACHE_TTL_MS,
+    });
+    return active;
+  } catch {
+    // Fail closed if live device revocation status cannot be confirmed
+    return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -184,6 +241,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Invalidate live device revocation cache immediately on device management mutations
+  if (pathname === '/api/network/devices' && request.method === 'POST') {
+    deviceStatusCache.clear();
+  }
+
   // 2. Allow Central Server (loopback) full access to all pages and APIs
   if (isLoopback(request)) {
     return NextResponse.next();
@@ -199,7 +261,6 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/network/pair') ||
     pathname.startsWith('/api/network/status') ||
     pathname.startsWith('/api/network/shortcut') ||
-    pathname.startsWith('/api/network/events') ||
     pathname.startsWith('/api/network/diagnostics') ||
     pathname.startsWith('/api/version') ||
     (pathname.startsWith('/api/settings') && request.method === 'GET') ||
@@ -217,18 +278,23 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 4. Check device token from header or cookie for client devices
+  // 4. Check device token from header or cookie (or query param for SSE events) for client devices
   const rawToken =
     request.headers.get('x-device-token') ||
-    request.cookies.get('labryo_device_token')?.value;
+    request.cookies.get('labryo_device_token')?.value ||
+    (pathname.startsWith('/api/network/events') ? request.nextUrl.searchParams.get('token') : null);
 
-  // Enforce strict token structure: lab_ followed by 48 hex characters
+  // Enforce strict token structure: lab_ followed by 48 hex characters, HMAC signature, and live non-revoked status
   const DEVICE_TOKEN_PATTERN = /^lab_[0-9a-f]{48}$/;
+  const edgeSecret = getEdgeDeviceTokenSecret();
   let deviceToken: string | null = null;
-  if (rawToken && DEVICE_TOKEN_PATTERN.test(rawToken)) {
-    const isSigValid = await isDeviceTokenSignatureValid(rawToken);
-    if (isSigValid || process.env.NODE_ENV !== 'production' || process.env.LABRYO_ALLOW_LEGACY_TOKENS === '1') {
-      deviceToken = rawToken;
+  if (rawToken && edgeSecret && DEVICE_TOKEN_PATTERN.test(rawToken)) {
+    const isSigValid = await isDeviceTokenSignatureValid(rawToken, edgeSecret);
+    if (isSigValid) {
+      const isActive = await verifyDeviceTokenActiveViaLoopback(rawToken, request, edgeSecret);
+      if (isActive) {
+        deviceToken = rawToken;
+      }
     }
   }
 
@@ -238,15 +304,19 @@ export async function middleware(request: NextRequest) {
         {
           success: false,
           error: 'UNAUTHORIZED_DEVICE',
-          message: 'الجهاز غير مقترن بالسيرفر المركزي. يرجى إتمام الاقتران من صفحة /connect أولاً.',
+          message: 'الجهاز غير مقترن أو تم إلغاء/حظر صلاحيته من السيرفر المركزي. يرجى إتمام الاقتران من صفحة /connect أولاً.',
         },
         { status: 401 }
       );
     }
 
-    // Redirect browser to connect page
+    // Redirect browser to connect page and clear stale/revoked device cookie
     const connectUrl = new URL('/connect', request.url);
-    return NextResponse.redirect(connectUrl);
+    const redirectRes = NextResponse.redirect(connectUrl);
+    if (request.cookies.get('labryo_device_token')?.value) {
+      redirectRes.cookies.delete('labryo_device_token');
+    }
+    return redirectRes;
   }
 
   return NextResponse.next();

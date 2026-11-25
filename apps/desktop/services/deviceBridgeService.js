@@ -29,30 +29,88 @@ const LF  = 0x0a;
 const VT  = 0x0b;
 const FS  = 0x1c;
 
+// DoS protection, adaptive polling & local disk spool limits
+const MAX_CONCURRENT_SOCKETS = 32;
+const SOCKET_IDLE_TIMEOUT_MS = 60000;
+const MAX_SESSION_FRAMES = 2000;
+const MAX_SESSION_BYTES = 5 * 1024 * 1024;
+const ACTIVE_CLIENT_POLL_MS = 4000;
+const IDLE_CLIENT_POLL_MS = 60000;
+const SPOOL_RETRY_INTERVAL_MS = 15000;
+const MAX_SPOOL_ENTRIES = 1000;
+const DISK_FALLBACK_MIN_INTERVAL_MS = 5 * 60 * 1000;
+
 class DeviceBridgeService {
   constructor() {
     this.server = null;
     this.activeSockets = new Set();
     this.clientConnections = new Map(); // deviceId -> { socket, host, port, connecting, apiKey, name }
+    this.initialSyncTimer = null;
     this.syncTimer = null;
+    this.spoolTimer = null;
     this.webPort = 8080;
     this.tcpPort = 5000;
     this.host = process.env.DEVICE_BRIDGE_HOST || (process.env.DEVICE_BRIDGE_ALLOW_LAN === '1' ? '0.0.0.0' : '127.0.0.1');
     this.isRunning = false;
     this.deviceApiKey = null;
     this.cachedWebDevices = [];
+    this.maxConcurrentSockets = MAX_CONCURRENT_SOCKETS;
+    this.socketIdleTimeoutMs = SOCKET_IDLE_TIMEOUT_MS;
+    this.maxSessionFrames = MAX_SESSION_FRAMES;
+    this.maxSessionBytes = MAX_SESSION_BYTES;
+    this.activeSyncIntervalMs = ACTIVE_CLIENT_POLL_MS;
+    this.idleSyncIntervalMs = IDLE_CLIENT_POLL_MS;
+    this.spoolRetryIntervalMs = SPOOL_RETRY_INTERVAL_MS;
+    this.maxSpoolEntries = MAX_SPOOL_ENTRIES;
+    this.dataDir = null;
+    this.hasConfiguredTcpClients = false;
+    this._flushingSpool = false;
+    this._lastDiskReadAt = 0;
   }
 
-  readStoreDevicesFromDisk() {
+  getDataDir() {
+    if (this.dataDir) return path.resolve(this.dataDir);
+    if (process.env.LABRYO_DATA_DIR) return path.resolve(process.env.LABRYO_DATA_DIR);
+    return path.resolve(__dirname, '../../web/data');
+  }
+
+  getSpoolFilePath() {
+    return path.join(this.getDataDir(), 'device_bridge_spool.ndjson');
+  }
+
+  resolveListenHost(options = {}) {
+    const allowLanEnv = process.env.DEVICE_BRIDGE_ALLOW_LAN;
+    if (allowLanEnv === '0' || options.allowLan === false) {
+      return '127.0.0.1';
+    }
+    if (options.host) {
+      return options.host;
+    }
+    if (process.env.DEVICE_BRIDGE_HOST) {
+      return process.env.DEVICE_BRIDGE_HOST;
+    }
+    if (allowLanEnv === '1' || options.allowLan === true) {
+      return '0.0.0.0';
+    }
+    return this.host || '127.0.0.1';
+  }
+
+  readStoreDevicesFromDisk(force = false) {
+    const now = Date.now();
+    if (!force && this._lastDiskReadAt && now - this._lastDiskReadAt < DISK_FALLBACK_MIN_INTERVAL_MS) {
+      return Array.isArray(this.cachedWebDevices) ? this.cachedWebDevices : [];
+    }
+    this._lastDiskReadAt = now;
     try {
       const candidates = [
-        path.resolve(process.env.LABRYO_DATA_DIR || '', 'lab_store.json'),
+        process.env.LABRYO_DATA_DIR ? path.resolve(process.env.LABRYO_DATA_DIR, 'lab_store.json') : null,
+        this.dataDir ? path.resolve(this.dataDir, 'lab_store.json') : null,
         path.resolve(__dirname, '../../web/data/lab_store.json'),
         path.resolve(process.cwd(), 'apps/web/data/lab_store.json'),
         path.resolve(process.cwd(), 'data/lab_store.json'),
-      ];
+      ].filter(Boolean);
       for (const p of candidates) {
-        if (p && fs.existsSync(p)) {
+        if (fs.existsSync(p)) {
           const store = JSON.parse(fs.readFileSync(p, 'utf8'));
           if (Array.isArray(store.devices)) {
             return store.devices;
@@ -123,42 +181,62 @@ class DeviceBridgeService {
     }
 
     this.webPort = options.webPort || Number(process.env.WEB_PORT) || 8080;
-    this.tcpPort = options.port || Number(process.env.DEVICE_TCP_PORT) || 5000;
-    this.host = options.host || '0.0.0.0';
+    this.tcpPort = options.port !== undefined ? options.port : Number(process.env.DEVICE_TCP_PORT) || 5000;
+    this.host = this.resolveListenHost(options);
     if (options.apiKey) this.deviceApiKey = options.apiKey;
+    if (options.dataDir) this.dataDir = options.dataDir;
+    if (options.maxConcurrentSockets) this.maxConcurrentSockets = Number(options.maxConcurrentSockets);
+    if (options.socketIdleTimeoutMs) this.socketIdleTimeoutMs = Number(options.socketIdleTimeoutMs);
+    if (options.maxSessionFrames) this.maxSessionFrames = Number(options.maxSessionFrames);
+    if (options.maxSessionBytes) this.maxSessionBytes = Number(options.maxSessionBytes);
 
-    // Start periodic sync for TCP_CLIENT devices (e.g. Mindray BC-30s on 192.168.1.101:5100)
+    this.isRunning = true;
+
+    // Start adaptive sync for TCP_CLIENT devices (4s when active, 60s when idle)
     this.startClientSyncLoop();
+
+    // Resume local disk spool replay if any failed packets survived a restart
+    if (this.readSpoolEntries().length > 0) {
+      this.startSpoolReplayLoop();
+    }
 
     return new Promise((resolve) => {
       this.server = net.createServer((socket) => {
         const clientInfo = `${socket.remoteAddress}:${socket.remotePort}`;
+        if (this.activeSockets.size >= this.maxConcurrentSockets) {
+          console.warn(
+            `🚫 [Device Bridge] Max concurrent sockets (${this.maxConcurrentSockets}) reached — rejecting ${clientInfo}`
+          );
+          try { socket.destroy(); } catch (e) {}
+          return;
+        }
+
         console.log(`🔌 [Device Bridge] Analyzer connected from ${clientInfo}`);
         this.activeSockets.add(socket);
 
         socket.setKeepAlive(true, 15000);
         socket.setNoDelay(true);
+        socket.setTimeout(this.socketIdleTimeoutMs);
 
-        const session = {
-          buffer: Buffer.alloc(0),
-          frames: [],
-          hasChecksumError: false,
-          errorReason: null,
-          inboxWriteFailed: false,
-          pendingInbox: null,
-          clientInfo,
-          deviceId: null,
-          deviceApiKey: null,
-          processingPromise: Promise.resolve(),
-        };
+        const session = this.createSession(clientInfo, null, null, true);
+
+        socket.on('timeout', () => {
+          console.warn(
+            `⏱️ [Device Bridge] Closing idle analyzer socket after ${this.socketIdleTimeoutMs}ms: ${clientInfo}`
+          );
+          this.activeSockets.delete(socket);
+          try { socket.destroy(); } catch (e) {}
+        });
 
         socket.on('data', (chunk) => {
           session.processingPromise = session.processingPromise
             .then(async () => {
               if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
-                console.warn(`⚠️ [Device Bridge] Buffer overflow from ${clientInfo}, resetting.`);
+                console.warn(`⚠️ [Device Bridge] Buffer overflow from ${clientInfo}, closing socket.`);
+                this.resetSessionState(session);
                 session.buffer = Buffer.alloc(0);
-                session.frames = [];
+                this.activeSockets.delete(socket);
+                try { socket.destroy(); } catch (e) {}
                 return;
               }
               session.buffer = Buffer.concat([session.buffer, chunk]);
@@ -181,6 +259,8 @@ class DeviceBridgeService {
         });
       });
 
+      this.server.maxConnections = this.maxConcurrentSockets;
+
       this.server.on('error', (err) => {
         if (err.code === 'EADDRINUSE') {
           console.warn(`⚠️ [Device Bridge] Port ${this.tcpPort} in use. Outbound TCP Client mode remains active.`);
@@ -193,59 +273,136 @@ class DeviceBridgeService {
 
       this.server.listen(this.tcpPort, this.host, () => {
         this.isRunning = true;
+        const addr = this.server?.address?.();
+        if (addr && typeof addr === 'object' && addr.port) {
+          this.tcpPort = addr.port;
+        }
         console.log(`📡 [Device Bridge] Medical Analyzer Listener ACTIVE on ${this.host}:${this.tcpPort} (ASTM E1381/HL7)`);
         resolve();
       });
     });
   }
 
+  createSession(clientInfo, deviceId = null, deviceApiKey = null, isInbound = false) {
+    return {
+      buffer: Buffer.alloc(0),
+      frames: [],
+      continuationBuffer: null,
+      totalFrameCount: 0,
+      totalBytes: 0,
+      hasChecksumError: false,
+      errorReason: null,
+      inboxWriteFailed: false,
+      pendingInbox: null,
+      clientInfo,
+      deviceId,
+      deviceApiKey,
+      isInbound,
+      processingPromise: Promise.resolve(),
+    };
+  }
+
+  resetSessionState(session) {
+    session.frames = [];
+    session.continuationBuffer = null;
+    session.totalFrameCount = 0;
+    session.totalBytes = 0;
+    session.hasChecksumError = false;
+    session.errorReason = null;
+    session.inboxWriteFailed = false;
+    session.pendingInbox = null;
+  }
+
   /**
-   * Polls configured devices and maintains outbound TCP Client connections
-   * for analyzers operating as TCP Servers (e.g., Mindray BC-30s on port 5100).
+   * Adaptive polling for configured TCP_CLIENT devices:
+   * - 4s when >= 1 TCP_CLIENT device is configured (fast reconnect for Mindray BC-30s)
+   * - 60s when 0 TCP_CLIENT devices are configured (zero idle CPU waste on Win7)
    */
   startClientSyncLoop() {
     if (this.initialSyncTimer) clearTimeout(this.initialSyncTimer);
-    if (this.syncTimer) clearInterval(this.syncTimer);
-    this.initialSyncTimer = setTimeout(() => this.syncClientDevices(), 200);
-    this.syncTimer = setInterval(() => this.syncClientDevices(), 4000);
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.initialSyncTimer = setTimeout(() => {
+      this.initialSyncTimer = null;
+      this.runClientSyncCycle();
+    }, 200);
+    if (typeof this.initialSyncTimer?.unref === 'function') {
+      this.initialSyncTimer.unref();
+    }
+  }
+
+  async runClientSyncCycle() {
+    if (!this.isRunning) return;
+    await this.syncClientDevices();
+    if (!this.isRunning) return;
+    const nextDelay = this.getNextClientPollDelayMs();
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      this.runClientSyncCycle();
+    }, nextDelay);
+    if (typeof this.syncTimer?.unref === 'function') {
+      this.syncTimer.unref();
+    }
+  }
+
+  getNextClientPollDelayMs() {
+    return this.hasConfiguredTcpClients ? this.activeSyncIntervalMs : this.idleSyncIntervalMs;
   }
 
   fetchDevicesFromWeb() {
     return new Promise((resolve) => {
+      const headers = {};
+      if (process.env.LABRYO_DEVICE_SECRET) {
+        headers['x-labryo-bridge-secret'] = process.env.LABRYO_DEVICE_SECRET;
+      }
       const req = http.get(
         {
           hostname: '127.0.0.1',
           port: this.webPort,
           path: '/api/devices?bridge=1',
           timeout: 3000,
+          headers,
         },
         (res) => {
           let body = '';
           res.on('data', (d) => { body += d; });
           res.on('end', () => {
-            try {
-              const parsed = JSON.parse(body);
-              if (Array.isArray(parsed)) {
-                this.cachedWebDevices = parsed;
-                return resolve(parsed);
-              }
-              if (parsed && Array.isArray(parsed.devices)) {
-                this.cachedWebDevices = parsed.devices;
-                return resolve(parsed.devices);
-              }
-            } catch (e) {}
-            const diskDevices = this.readStoreDevicesFromDisk();
-            if (diskDevices.length > 0 && this.cachedWebDevices.length === 0) {
+            if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+              try {
+                const parsed = JSON.parse(body);
+                if (Array.isArray(parsed)) {
+                  this.cachedWebDevices = parsed;
+                  return resolve(parsed);
+                }
+                if (parsed && Array.isArray(parsed.devices)) {
+                  this.cachedWebDevices = parsed.devices;
+                  return resolve(parsed.devices);
+                }
+              } catch (e) {}
+            }
+            if (this.cachedWebDevices.length > 0) {
+              return resolve(this.cachedWebDevices);
+            }
+            const diskDevices = this.readStoreDevicesFromDisk(false);
+            if (diskDevices.length > 0) {
               this.cachedWebDevices = diskDevices;
             }
             resolve(diskDevices);
           });
         }
       );
-      req.on('error', () => resolve(this.readStoreDevicesFromDisk()));
+      req.on('error', () => {
+        if (this.cachedWebDevices.length > 0) {
+          return resolve(this.cachedWebDevices);
+        }
+        resolve(this.readStoreDevicesFromDisk(false));
+      });
       req.on('timeout', () => {
         req.destroy();
-        resolve(this.readStoreDevicesFromDisk());
+        if (this.cachedWebDevices.length > 0) {
+          return resolve(this.cachedWebDevices);
+        }
+        resolve(this.readStoreDevicesFromDisk(false));
       });
     });
   }
@@ -253,15 +410,19 @@ class DeviceBridgeService {
   async syncClientDevices() {
     try {
       if (process.env.LAB_LAN_CLIENT_MODE === '1') {
+        this.hasConfiguredTcpClients = false;
         for (const conn of this.clientConnections.values()) {
           try { conn.socket.destroy(); } catch (e) {}
         }
         this.clientConnections.clear();
-        return;
+        return 0;
       }
 
       const devices = await this.fetchDevicesFromWeb();
-      if (!Array.isArray(devices)) return;
+      if (!Array.isArray(devices)) {
+        this.hasConfiguredTcpClients = this.clientConnections.size > 0;
+        return 0;
+      }
 
       const desiredMap = new Map();
       const seenEndpoints = new Set();
@@ -288,6 +449,8 @@ class DeviceBridgeService {
         }
       }
 
+      this.hasConfiguredTcpClients = desiredMap.size > 0;
+
       // Close removed or reconfigured client connections
       for (const [devId, conn] of this.clientConnections.entries()) {
         const target = desiredMap.get(devId);
@@ -303,7 +466,11 @@ class DeviceBridgeService {
           this.connectToAnalyzerServer(target);
         }
       }
-    } catch (e) {}
+
+      return desiredMap.size;
+    } catch (e) {
+      return 0;
+    }
   }
 
   connectToAnalyzerServer(target) {
@@ -318,18 +485,12 @@ class DeviceBridgeService {
     };
     this.clientConnections.set(target.id, state);
 
-    const session = {
-      buffer: Buffer.alloc(0),
-      frames: [],
-      hasChecksumError: false,
-      errorReason: null,
-      inboxWriteFailed: false,
-      pendingInbox: null,
-      clientInfo: `${target.host}:${target.port} (${target.name})`,
-      deviceId: target.id,
-      deviceApiKey: target.apiKey,
-      processingPromise: Promise.resolve(),
-    };
+    const session = this.createSession(
+      `${target.host}:${target.port} (${target.name})`,
+      target.id,
+      target.apiKey,
+      false
+    );
 
     socket.connect(target.port, target.host, () => {
       state.connecting = false;
@@ -342,8 +503,8 @@ class DeviceBridgeService {
       session.processingPromise = session.processingPromise
         .then(async () => {
           if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
+            this.resetSessionState(session);
             session.buffer = Buffer.alloc(0);
-            session.frames = [];
             return;
           }
           session.buffer = Buffer.concat([session.buffer, chunk]);
@@ -440,7 +601,213 @@ class DeviceBridgeService {
   }
 
   /**
-   * ASTM E1381 / E1394 and HL7 MLLP Parser State Machine (Inbox-Before-ACK + Dedup)
+   * Appends a verified ASTM E1381 frame into the session, reassembling ETB (0x17)
+   * continuation chunks directly without inserting line breaks or stray frame digits.
+   */
+  appendAstmFrame(session, frameContent, isIntermediateEtb) {
+    const chunkBytes = Buffer.byteLength(frameContent, 'utf8');
+    session.totalFrameCount = (session.totalFrameCount || 0) + 1;
+    session.totalBytes = (session.totalBytes || 0) + chunkBytes;
+
+    if (session.totalFrameCount > this.maxSessionFrames || session.totalBytes > this.maxSessionBytes) {
+      return { completedFrame: null, capExceeded: true };
+    }
+
+    if (isIntermediateEtb) {
+      if (session.continuationBuffer === null || session.continuationBuffer === undefined) {
+        session.continuationBuffer = frameContent;
+      } else {
+        session.continuationBuffer += frameContent.replace(/^\d/, '');
+      }
+      return { completedFrame: null, capExceeded: false };
+    }
+
+    const completedFrame =
+      session.continuationBuffer !== null && session.continuationBuffer !== undefined
+        ? session.continuationBuffer + frameContent.replace(/^\d/, '')
+        : frameContent;
+    session.continuationBuffer = null;
+    session.frames.push(completedFrame);
+    return { completedFrame, capExceeded: false };
+  }
+
+  buildSessionAstmMessage(session) {
+    if (session.continuationBuffer !== null && session.continuationBuffer !== undefined && session.continuationBuffer.length > 0) {
+      session.frames.push(session.continuationBuffer);
+      session.continuationBuffer = null;
+    }
+    return session.frames.join('\r\n');
+  }
+
+  isTransientForwardFailure(res) {
+    if (!res) return true;
+    if (res.ok) return false;
+    return res.statusCode === 0 || res.statusCode === 408 || res.statusCode === 429 || res.statusCode >= 500;
+  }
+
+  readSpoolEntries() {
+    const spoolPath = this.getSpoolFilePath();
+    try {
+      if (!fs.existsSync(spoolPath)) return [];
+      const content = fs.readFileSync(spoolPath, 'utf8');
+      if (!content || !content.trim()) return [];
+      const entries = [];
+      for (const line of content.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed.rawPayload === 'string' && parsed.rawPayload.length > 0) {
+            entries.push(parsed);
+          }
+        } catch {}
+      }
+      return entries;
+    } catch {
+      return [];
+    }
+  }
+
+  writeSpoolEntries(entries) {
+    const spoolPath = this.getSpoolFilePath();
+    try {
+      if (!entries || entries.length === 0) {
+        if (fs.existsSync(spoolPath)) {
+          fs.unlinkSync(spoolPath);
+        }
+        return true;
+      }
+      const dir = path.dirname(spoolPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const bounded = entries.slice(-this.maxSpoolEntries);
+      const payload = bounded.map((e) => JSON.stringify(e)).join('\n') + '\n';
+      const tmpPath = `${spoolPath}.${process.pid}.${Date.now()}.tmp`;
+      const fd = fs.openSync(tmpPath, 'w');
+      try {
+        fs.writeFileSync(fd, payload, 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmpPath, spoolPath);
+      return true;
+    } catch (err) {
+      console.error('❌ [Device Bridge] Failed writing local spool file:', err?.message || err);
+      return false;
+    }
+  }
+
+  enqueueSpool(entry) {
+    if (!entry || !entry.rawPayload) return false;
+    const existing = this.readSpoolEntries();
+    const record = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      rawPayload: entry.rawPayload,
+      protocol: entry.protocol || 'ASTM_1394',
+      apiKey: entry.apiKey || null,
+      deviceId: entry.deviceId || null,
+      mode: entry.mode || 'default',
+      inboxLogId: entry.inboxLogId || null,
+      enqueuedAt: new Date().toISOString(),
+      attempts: 0,
+    };
+    existing.push(record);
+    const ok = this.writeSpoolEntries(existing.slice(-this.maxSpoolEntries));
+    if (ok) {
+      console.warn(
+        `💾 [Device Bridge] Spooled failed ${record.protocol} packet (mode=${record.mode}) to disk for 15s replay (${Math.min(existing.length, this.maxSpoolEntries)} queued).`
+      );
+      this.startSpoolReplayLoop();
+    }
+    return ok;
+  }
+
+  startSpoolReplayLoop() {
+    if (this.spoolTimer) return;
+    this.spoolTimer = setInterval(() => {
+      this.flushSpoolQueue().catch((err) => {
+        console.warn('[Device Bridge] Spool replay error:', err?.message || err);
+      });
+    }, this.spoolRetryIntervalMs);
+    if (typeof this.spoolTimer?.unref === 'function') {
+      this.spoolTimer.unref();
+    }
+  }
+
+  stopSpoolReplayLoop() {
+    if (this.spoolTimer) {
+      clearInterval(this.spoolTimer);
+      this.spoolTimer = null;
+    }
+  }
+
+  async flushSpoolQueue() {
+    if (this._flushingSpool) return { replayed: 0, remaining: this.readSpoolEntries().length };
+    this._flushingSpool = true;
+    try {
+      const entries = this.readSpoolEntries();
+      if (entries.length === 0) {
+        this.stopSpoolReplayLoop();
+        return { replayed: 0, remaining: 0 };
+      }
+
+      const remaining = [];
+      let replayed = 0;
+
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const res = await this.forwardToLis(entry.rawPayload, entry.protocol, entry.apiKey, {
+          mode: entry.mode === 'apply' && entry.inboxLogId ? 'apply' : 'default',
+          inboxLogId: entry.inboxLogId || undefined,
+          deviceId: entry.deviceId || undefined,
+        });
+
+        if (res.ok) {
+          replayed++;
+          continue;
+        }
+
+        // Permanent client/validation rejections (400/422) are already logged or invalid; drop to prevent poison loops
+        if (res.statusCode === 400 || res.statusCode === 422) {
+          console.warn(
+            `⚠️ [Device Bridge] Dropping non-retryable spooled packet (HTTP ${res.statusCode}): ${res.data?.message || ''}`
+          );
+          continue;
+        }
+
+        const nextAttempts = Number(entry.attempts || 0) + 1;
+        if (nextAttempts < 120) {
+          remaining.push({ ...entry, attempts: nextAttempts });
+        } else {
+          console.error(`❌ [Device Bridge] Spooled packet exceeded 120 replay attempts and was evicted.`);
+        }
+
+        // If LIS engine is unreachable right now, keep the rest of the queue for the next 15s cycle
+        if (res.statusCode === 0) {
+          for (let j = i + 1; j < entries.length; j++) {
+            remaining.push(entries[j]);
+          }
+          break;
+        }
+      }
+
+      this.writeSpoolEntries(remaining);
+      if (remaining.length === 0) {
+        this.stopSpoolReplayLoop();
+      }
+      if (replayed > 0) {
+        console.log(`✅ [Device Bridge] Replayed ${replayed} spooled packet(s) to LIS (${remaining.length} remaining).`);
+      }
+      return { replayed, remaining: remaining.length };
+    } finally {
+      this._flushingSpool = false;
+    }
+  }
+
+  /**
+   * ASTM E1381 / E1394 and HL7 MLLP Parser State Machine (Inbox-Before-ACK + Dedup + Local Disk Spool)
    */
   async processSessionBuffer(socket, session) {
     let progress = true;
@@ -451,11 +818,7 @@ class DeviceBridgeService {
       // 1. Handshake: ENQ (0x05) -> ACK (0x06)
       if (session.buffer[0] === ENQ) {
         console.log(`🔬 [Device Bridge] <ENQ> received -> Responding <ACK>`);
-        session.frames = [];
-        session.hasChecksumError = false;
-        session.errorReason = null;
-        session.inboxWriteFailed = false;
-        session.pendingInbox = null;
+        this.resetSessionState(session);
         socket.write(Buffer.from([ACK]));
         session.buffer = session.buffer.subarray(1);
         progress = true;
@@ -469,12 +832,12 @@ class DeviceBridgeService {
 
         if (session.hasChecksumError || session.inboxWriteFailed) {
           console.warn(
-            `🚫 [Device Bridge] Transmission REJECTED: ${session.inboxWriteFailed ? 'Inbox persistence failure' : `corrupted frame (${session.errorReason})`}.`
+            `🚫 [Device Bridge] Transmission REJECTED: ${session.inboxWriteFailed ? 'Inbox persistence failure (spooled if transient)' : `corrupted frame (${session.errorReason})`}.`
           );
         } else if (session.pendingInbox && session.pendingInbox.duplicate) {
           console.log(`🔁 [Device Bridge] Duplicate ASTM transmission ignored within 15-min window.`);
-        } else if (session.frames.length > 0) {
-          const fullMessage = session.frames.join('\r\n');
+        } else if (session.frames.length > 0 || (session.continuationBuffer && session.continuationBuffer.length > 0)) {
+          const fullMessage = this.buildSessionAstmMessage(session);
           let pending = session.pendingInbox;
 
           if (!pending) {
@@ -495,24 +858,40 @@ class DeviceBridgeService {
                 deviceId: targetDeviceId,
                 deviceApiKey: targetApiKey,
               };
+            } else if (this.isTransientForwardFailure(inboxRes)) {
+              this.enqueueSpool({
+                rawPayload: fullMessage,
+                protocol: 'ASTM_1394',
+                apiKey: targetApiKey,
+                deviceId: targetDeviceId,
+                mode: 'default',
+              });
             }
           }
 
           if (pending && !pending.duplicate) {
             console.log(`✅ [Device Bridge] Transmission complete (${session.frames.length} frames). Applying to LIS...`);
-            await this.forwardToLis(pending.fullMessage, 'ASTM_1394', pending.deviceApiKey || session.deviceApiKey, {
+            const applyApiKey = pending.deviceApiKey || session.deviceApiKey;
+            const applyDeviceId = pending.deviceId || session.deviceId;
+            const applyRes = await this.forwardToLis(pending.fullMessage, 'ASTM_1394', applyApiKey, {
               mode: 'apply',
               inboxLogId: pending.inboxLogId,
-              deviceId: pending.deviceId || session.deviceId,
+              deviceId: applyDeviceId,
             });
+            if (this.isTransientForwardFailure(applyRes)) {
+              this.enqueueSpool({
+                rawPayload: pending.fullMessage,
+                protocol: 'ASTM_1394',
+                apiKey: applyApiKey,
+                deviceId: applyDeviceId,
+                mode: 'apply',
+                inboxLogId: pending.inboxLogId,
+              });
+            }
           }
         }
 
-        session.frames = [];
-        session.hasChecksumError = false;
-        session.errorReason = null;
-        session.inboxWriteFailed = false;
-        session.pendingInbox = null;
+        this.resetSessionState(session);
         progress = true;
         continue;
       }
@@ -534,6 +913,8 @@ class DeviceBridgeService {
 
         if (endCharIdx !== -1) {
           if (session.buffer.length >= endCharIdx + 3) {
+            const endByte = session.buffer[endCharIdx];
+            const isIntermediateEtb = endByte === ETB;
             const receivedChecksum = session.buffer
               .toString('ascii', endCharIdx + 1, endCharIdx + 3)
               .trim()
@@ -544,14 +925,35 @@ class DeviceBridgeService {
 
             if (receivedChecksum === expectedChecksum) {
               const frameContent = session.buffer.toString('utf8', 1, endCharIdx);
-              session.frames.push(frameContent);
+              const { completedFrame, capExceeded } = this.appendAstmFrame(
+                session,
+                frameContent,
+                isIntermediateEtb
+              );
 
-              const isTerminator = frameContent
-                .split(/\r\n|\r|\n/)
-                .some((line) => /^\d*L\|/i.test(line.trim()));
+              if (capExceeded) {
+                session.hasChecksumError = true;
+                session.errorReason = `Session cap exceeded (max ${this.maxSessionFrames} frames / ${this.maxSessionBytes} bytes)`;
+                console.warn(`🚫 [Device Bridge] ${session.errorReason} from ${session.clientInfo} -> Sending <NAK>`);
+                try { socket.write(Buffer.from([NAK])); } catch {}
+                this.resetSessionState(session);
+                session.buffer = Buffer.alloc(0);
+                if (session.isInbound) {
+                  this.activeSockets.delete(socket);
+                  try { socket.destroy(); } catch {}
+                }
+                return;
+              }
+
+              const isTerminator =
+                !isIntermediateEtb &&
+                Boolean(completedFrame) &&
+                completedFrame
+                  .split(/\r\n|\r|\n/)
+                  .some((line) => /^\d*L\|/i.test(line.trim()));
 
               if (isTerminator && !session.hasChecksumError) {
-                const fullMessage = session.frames.join('\r\n');
+                const fullMessage = this.buildSessionAstmMessage(session);
                 const matchedDev = session.deviceApiKey
                   ? null
                   : await this.resolveInboundDevice(fullMessage, 'ASTM_1394', socket);
@@ -563,6 +965,15 @@ class DeviceBridgeService {
                 });
                 if (!inboxRes.ok || inboxRes.statusCode >= 500 || !inboxRes.data?.success) {
                   session.inboxWriteFailed = true;
+                  if (this.isTransientForwardFailure(inboxRes)) {
+                    this.enqueueSpool({
+                      rawPayload: fullMessage,
+                      protocol: 'ASTM_1394',
+                      apiKey: targetApiKey,
+                      deviceId: targetDeviceId,
+                      mode: 'default',
+                    });
+                  }
                   console.error(`❌ [Device Bridge] Inbox-Before-ACK failed -> Sending <NAK>`);
                   socket.write(Buffer.from([NAK]));
                 } else {
@@ -596,11 +1007,21 @@ class DeviceBridgeService {
         }
       }
 
-      // 4. HL7 MLLP: VT (0x0B) ... FS (0x1C) [CR (0x0D)] -> Strict Inbox-Before-ACK
+      // 4. HL7 MLLP: VT (0x0B) ... FS (0x1C) [CR (0x0D)] -> Strict Inbox-Before-ACK + Local Spool
       const vtIdx = session.buffer.indexOf(VT);
       if (vtIdx !== -1) {
         const fsIdx = session.buffer.indexOf(FS, vtIdx + 1);
         if (fsIdx !== -1) {
+          const hl7ByteLen = fsIdx - (vtIdx + 1);
+          if (hl7ByteLen > this.maxSessionBytes) {
+            console.warn(`🚫 [Device Bridge] Oversized HL7 message (${hl7ByteLen} bytes) from ${session.clientInfo}, dropping.`);
+            session.buffer = Buffer.alloc(0);
+            if (session.isInbound) {
+              this.activeSockets.delete(socket);
+              try { socket.destroy(); } catch {}
+            }
+            return;
+          }
           const hl7Message = session.buffer.toString('utf8', vtIdx + 1, fsIdx);
           let advanceIdx = fsIdx + 1;
           while (
@@ -624,6 +1045,15 @@ class DeviceBridgeService {
           });
 
           if (!inboxRes.ok || inboxRes.statusCode >= 500 || !inboxRes.data?.success) {
+            if (this.isTransientForwardFailure(inboxRes)) {
+              this.enqueueSpool({
+                rawPayload: hl7Message,
+                protocol: 'HL7_V2',
+                apiKey: targetApiKey,
+                deviceId: targetDeviceId,
+                mode: 'default',
+              });
+            }
             console.error(`❌ [Device Bridge] HL7 Inbox-Before-ACK failed -> Sending MSA|AE`);
             try {
               socket.write(this.buildHl7Ack(hl7Message, 'AE'));
@@ -640,11 +1070,21 @@ class DeviceBridgeService {
               console.error(`⚠️ [Device Bridge] Failed to write HL7 ACK:`, ackErr.message);
             }
 
-            await this.forwardToLis(hl7Message, 'HL7_V2', targetApiKey, {
+            const applyRes = await this.forwardToLis(hl7Message, 'HL7_V2', targetApiKey, {
               mode: 'apply',
               inboxLogId: inboxRes.data?.inboxLogId,
               deviceId: targetDeviceId,
             });
+            if (this.isTransientForwardFailure(applyRes)) {
+              this.enqueueSpool({
+                rawPayload: hl7Message,
+                protocol: 'HL7_V2',
+                apiKey: targetApiKey,
+                deviceId: targetDeviceId,
+                mode: 'apply',
+                inboxLogId: inboxRes.data?.inboxLogId,
+              });
+            }
           }
 
           progress = true;
@@ -691,6 +1131,7 @@ class DeviceBridgeService {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': Buffer.byteLength(postData),
           'x-api-key': apiKey,
+          'x-labryo-bridge-secret': process.env.LABRYO_DEVICE_SECRET || '',
         },
       };
 
@@ -740,14 +1181,16 @@ class DeviceBridgeService {
    * Stop Service cleanly
    */
   stop() {
+    this.isRunning = false;
     if (this.initialSyncTimer) {
       clearTimeout(this.initialSyncTimer);
       this.initialSyncTimer = null;
     }
     if (this.syncTimer) {
-      clearInterval(this.syncTimer);
+      clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
+    this.stopSpoolReplayLoop();
 
     for (const conn of this.clientConnections.values()) {
       try { conn.socket.destroy(); } catch (e) {}
@@ -766,9 +1209,9 @@ class DeviceBridgeService {
       } catch (e) {}
       this.server = null;
     }
-    this.isRunning = false;
   }
 }
 
 const deviceBridgeService = new DeviceBridgeService();
+deviceBridgeService.DeviceBridgeService = DeviceBridgeService;
 module.exports = deviceBridgeService;

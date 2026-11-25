@@ -27,7 +27,7 @@ class UpdateService {
       releaseNotes: null,
       releaseDate: null,
       isCritical: false,
-      channel: (process.arch === 'ia32' || (process.versions.electron && process.versions.electron.startsWith('22.')) || process.env.LABRYO_LEGACY_EDITION === '1') ? 'legacy' : 'stable',
+      channel: this.isLegacyProfile() ? 'legacy' : 'stable',
       progress: {
         percent: 0,
         bytesPerSecond: 0,
@@ -46,13 +46,45 @@ class UpdateService {
     this.mainWindow = null;
     this.listeners = new Set();
     this.beforeInstallHandler = null;
+    this.backupFailureRecoveryHandler = null;
     this.webPortProvider = null;
     this.updateHistory = null;
     this.isLoopLocked = false;
   }
 
+  isLegacyProfile() {
+    let appName = '';
+    try {
+      appName = typeof app?.getName === 'function' ? String(app.getName() || '') : '';
+    } catch {}
+    return (
+      appName.toLowerCase().includes('legacy') ||
+      process.env.LABRYO_LEGACY_EDITION === '1' ||
+      process.arch === 'ia32' ||
+      Boolean(process.versions && process.versions.electron && process.versions.electron.startsWith('22.'))
+    );
+  }
+
+  buildManualDownloadUrl(targetVersion) {
+    const isValidTarget =
+      typeof targetVersion === 'string' && /^\d+\.\d+\.\d+$/.test(targetVersion.trim().replace(/^v/i, ''));
+    const safeTarget = isValidTarget ? targetVersion.trim().replace(/^v/i, '') : null;
+    if (!safeTarget) {
+      return 'https://github.com/hasden1999/lab-releases/releases/latest';
+    }
+    const useUniversalAsset = this.isLegacyProfile() || this.state.channel === 'legacy';
+    const assetName = useUniversalAsset
+      ? `Labryo.LIMS.Universal.Setup.${safeTarget}.exe`
+      : `Labryo.LIMS.Setup.${safeTarget}.exe`;
+    return `https://github.com/hasden1999/lab-releases/releases/latest/download/${assetName}`;
+  }
+
   setBeforeInstallHandler(fn) {
     this.beforeInstallHandler = fn;
+  }
+
+  setBackupFailureRecoveryHandler(fn) {
+    this.backupFailureRecoveryHandler = fn;
   }
 
   setWebPortProvider(fn) {
@@ -68,7 +100,24 @@ class UpdateService {
   }
 
   setChannel(newChannel) {
-    if (newChannel === 'stable' || newChannel === 'beta' || newChannel === 'legacy') {
+    if (this.isLegacyProfile()) {
+      if (newChannel !== 'legacy') {
+        this.log(`Blocked channel switch to '${newChannel}' on legacy profile (locked to 'legacy').`, 'WARN');
+        return {
+          success: false,
+          channel: 'legacy',
+          error: 'قناة التحديث مقفلة على قناة legacy للنسخة الشاملة (32-bit/Legacy) لحماية توافق النظام.',
+        };
+      }
+      this.state.channel = 'legacy';
+      autoUpdater.channel = 'legacy';
+      autoUpdater.allowPrerelease = false;
+      this.saveSettings();
+      this.broadcastState();
+      return { success: true, channel: 'legacy' };
+    }
+
+    if (newChannel === 'stable' || newChannel === 'beta') {
       this.state.channel = newChannel;
       autoUpdater.channel = newChannel;
       autoUpdater.allowPrerelease = newChannel === 'beta';
@@ -78,6 +127,20 @@ class UpdateService {
       return { success: true, channel: newChannel };
     }
     return { success: false, error: 'Invalid channel' };
+  }
+
+  resetLoopLock() {
+    this.isLoopLocked = false;
+    this.updateHistory = null;
+    this.saveSettings();
+    this.updateState({
+      status: 'idle',
+      loopDetected: false,
+      manualDownloadUrl: null,
+      error: null,
+    });
+    this.log('Update loop lock cleared; automatic update retries re-enabled.');
+    return { success: true };
   }
 
   onStateChange(listener) {
@@ -146,7 +209,7 @@ class UpdateService {
       if (fs.existsSync(settingsPath)) {
         const raw = fs.readFileSync(settingsPath, 'utf-8');
         const data = JSON.parse(raw);
-        const isLegacyMachine = process.arch === 'ia32' || (process.versions.electron && process.versions.electron.startsWith('22.')) || process.env.LABRYO_LEGACY_EDITION === '1';
+        const isLegacyMachine = this.isLegacyProfile();
         if (data.channel === 'beta' || data.channel === 'stable' || data.channel === 'legacy') {
           this.state.channel = isLegacyMachine ? 'legacy' : data.channel;
         }
@@ -192,25 +255,16 @@ class UpdateService {
         this.state.status = 'error';
         this.state.latestVersion = target;
         this.state.error = `تعذر استكمال التحديث التلقائي إلى الإصدار (${target}) لاحتمال وجود ملفات أو خدمات ويندوز قيد الاستخدام. يرجى تثبيت التحديث يدوياً عبر المثبت الكامل أدناه.`;
-        const isValidTarget = typeof target === 'string' && /^\d+\.\d+\.\d+$/.test(target.trim().replace(/^v/i, ''));
-        const safeTarget = isValidTarget ? target.trim().replace(/^v/i, '') : null;
-        this.state.manualDownloadUrl = safeTarget
-          ? `https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Setup.${safeTarget}.exe`
-          : 'https://github.com/hasden1999/lab-releases/releases/latest';
+        this.state.manualDownloadUrl = this.buildManualDownloadUrl(target);
         this.log(`[LOOP-PREVENTION] Update loop locked for ${target}. Auto-prompt suppressed.`, 'WARN');
       }
     }
   }
 
   configureAutoUpdater() {
-    const isLegacyProfile =
-      app.getName().toLowerCase().includes('legacy') ||
-      process.env.LABRYO_LEGACY_EDITION === '1' ||
-      process.arch === 'ia32' ||
-      (process.versions.electron && process.versions.electron.startsWith('22.'));
-    if (isLegacyProfile) {
+    if (this.isLegacyProfile()) {
       this.state.channel = 'legacy';
-      this.log('Legacy profile detected: auto-update channel set to legacy');
+      this.log('Legacy profile detected: auto-update channel locked to legacy');
     }
 
     autoUpdater.autoDownload = false;
@@ -238,17 +292,12 @@ class UpdateService {
       
       // If loop protection is active for this version, do not prompt user to install again!
       if (this.isLoopLocked && this.updateHistory?.targetVersion === info.version) {
-        const ver = info.version;
-        const isValidVer = typeof ver === 'string' && /^\d+\.\d+\.\d+$/.test(ver.trim().replace(/^v/i, ''));
-        const safeVer = isValidVer ? ver.trim().replace(/^v/i, '') : null;
         this.updateState({
           status: 'error',
           latestVersion: info.version,
           error: `تعذر التثبيت التلقائي للإصدار (${info.version}). يرجى تحميل المثبت الكامل وتثبيته يدوياً لحل التعارض.`,
           loopDetected: true,
-          manualDownloadUrl: safeVer
-            ? `https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Setup.${safeVer}.exe`
-            : 'https://github.com/hasden1999/lab-releases/releases/latest',
+          manualDownloadUrl: this.buildManualDownloadUrl(info.version),
         });
         return;
       }
@@ -397,8 +446,12 @@ class UpdateService {
       const msg = err?.message || String(err);
       this.log(`Failed checking for updates: ${msg}`, 'WARN');
       const isNetworkError = /net::ERR|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up|offline/i.test(msg);
+      const activeVersion =
+        this.state.currentVersion ||
+        (typeof app?.getVersion === 'function' ? app.getVersion() : '') ||
+        'current';
       const friendlyError = isNetworkError
-        ? 'تعذر الوصول لمستودع التحديثات الخارجي (انتهت مهلة الاتصال). النظام يعمل محلياً بكامل كفاءته بأحدث إصدار رسمي مستقر (1.5.9).'
+        ? `تعذر الوصول لمستودع التحديثات الخارجي (انتهت مهلة الاتصال). النظام يعمل محلياً بكامل كفاءته بالإصدار المثبت حالياً (${activeVersion}).`
         : msg;
       return { success: false, error: friendlyError, rawError: msg };
     }
@@ -580,10 +633,38 @@ class UpdateService {
     }
   }
 
+  verifyBackupDestinationWritable(baseDir) {
+    try {
+      const backupsDir = path.join(baseDir, 'backups');
+      if (!fs.existsSync(backupsDir)) {
+        fs.mkdirSync(backupsDir, { recursive: true });
+      }
+      const probePath = path.join(backupsDir, `.write_probe_${process.pid}_${Date.now()}`);
+      fs.writeFileSync(probePath, 'ok', 'utf8');
+      fs.unlinkSync(probePath);
+      return true;
+    } catch (e) {
+      this.log(`Pre-flight backup writability check failed: ${e.message}`, 'ERROR');
+      return false;
+    }
+  }
+
   async quitAndInstall() {
     this.log('Preparing to quit and install update...');
-    
-    // 1. Record update attempt in settings for loop detection
+    const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
+
+    // 0. Pre-flight check BEFORE stopping backend: ensure backup directory is writable so we abort cleanly while app stays running
+    if (!this.verifyBackupDestinationWritable(baseDir)) {
+      this.log('Aborting quitAndInstall before shutdown: backup destination is not writable!', 'ERROR');
+      this.updateState({
+        status: 'error',
+        error: 'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث (مجلد النسخ الاحتياطي غير قابل للكتابة). تم إلغاء التحديث وإبقاء النظام قيد العمل.',
+      });
+      return { success: false, error: 'Backup failed' };
+    }
+
+    // 1. Record update attempt in settings for loop detection (remember prior state for rollback on backup failure)
+    const previousHistory = this.updateHistory ? { ...this.updateHistory } : null;
     if (this.state.latestVersion) {
       const isSameVersion = this.updateHistory?.targetVersion === this.state.latestVersion;
       const currentAttempts = isSameVersion ? (this.updateHistory.attempts || 1) + 1 : 1;
@@ -595,42 +676,49 @@ class UpdateService {
       this.saveSettings();
     }
 
-    const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
-
-    // 2. Gracefully stop backend process FIRST so SQLite checkpoints WAL (TRUNCATE) and frees lab.db.lock
+    // 2. Gracefully quiesce backend FIRST so SQLite checkpoints WAL (TRUNCATE) and releases lab.db.lock
     if (typeof this.beforeInstallHandler === 'function') {
       try {
-        this.log('Calling beforeInstallHandler to gracefully terminate backend server before backup...');
+        this.log('Calling beforeInstallHandler to gracefully quiesce backend server before backup...');
         await Promise.resolve(this.beforeInstallHandler());
       } catch (e) {
         this.log('Warning in beforeInstallHandler: ' + e.message, 'WARN');
       }
     }
 
-    // Wait for graceful shutdown & WAL flush (lab.db.lock release) before touching SQLite files
+    // Wait for graceful shutdown & WAL flush (lab.db.lock release) before copying SQLite files
     const quiesced = await this.waitForDatabaseQuiescence(baseDir, 2500);
     if (!quiesced) {
-      this.log('Database lock remained after graceful shutdown window; stopping residual backend handles before backup.', 'WARN');
+      this.log('Database lock remained after graceful shutdown window; proceeding cautiously with pre-update backup.', 'WARN');
     }
 
-    // 3. Forcefully stop any locked engine node processes or services on Windows before copying files
+    // 3. Take atomic pre-update database backup BEFORE forcefully killing engine processes / Windows services!
+    const backupOk = this.createPreUpdateBackup();
+    if (!backupOk) {
+      this.log('Aborting quitAndInstall: Pre-update backup failed! Skipping forceful process kill and restoring backend.', 'ERROR');
+      this.updateHistory = previousHistory;
+      this.saveSettings();
+      if (typeof this.backupFailureRecoveryHandler === 'function') {
+        try {
+          await Promise.resolve(this.backupFailureRecoveryHandler());
+        } catch (recErr) {
+          this.log('Warning in backupFailureRecoveryHandler: ' + recErr.message, 'WARN');
+        }
+      }
+      this.updateState({
+        status: 'error',
+        error: 'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث. تم إلغاء العملية لحماية بيانات المختبر.',
+      });
+      return { success: false, error: 'Backup failed' };
+    }
+
+    // 4. ONLY AFTER backup succeeds: forcefully stop any residual locked engine node processes or services before NSIS launches
     if (process.platform === 'win32') {
       try {
         execSync('powershell -NoProfile -Command "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \'*\\resources\\engine\\*\' -or $_.Path -like \'*Labryo*\' } | Stop-Process -Force -ErrorAction SilentlyContinue"', { windowsHide: true, stdio: 'ignore' });
         execSync('net stop "LabryoLIMS"', { windowsHide: true, stdio: 'ignore' });
         execSync('net stop "LabryoService"', { windowsHide: true, stdio: 'ignore' });
       } catch (e) {}
-    }
-
-    // 4. Take atomic pre-update database backup ONLY AFTER backend shutdown & WAL flush
-    const backupOk = this.createPreUpdateBackup();
-    if (!backupOk) {
-      this.log('Aborting quitAndInstall: Pre-update backup failed!', 'ERROR');
-      this.updateState({
-        status: 'error',
-        error: 'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث. تم إلغاء العملية لحماية بيانات المختبر.',
-      });
-      return { success: false, error: 'Backup failed' };
     }
 
     // 5. Allow 800ms for windows and process handles to completely close before launching installer
@@ -662,18 +750,14 @@ class UpdateService {
       return await this.quitAndInstall();
     });
 
+    ipcMain.handle('updater:reset-loop-lock', () => {
+      return this.resetLoopLock();
+    });
+
     ipcMain.handle('updater:get-channel', () => this.state.channel);
 
-    ipcMain.handle('updater:set-channel', (event, newChannel) => {
-      if (newChannel === 'stable' || newChannel === 'beta') {
-        this.state.channel = newChannel;
-        autoUpdater.allowPrerelease = newChannel === 'beta';
-        this.saveSettings();
-        this.broadcastState();
-        this.log(`Update channel changed to: ${newChannel}`);
-        return { success: true, channel: newChannel };
-      }
-      return { success: false, error: 'Invalid channel' };
+    ipcMain.handle('updater:set-channel', (_event, newChannel) => {
+      return this.setChannel(newChannel);
     });
   }
 }

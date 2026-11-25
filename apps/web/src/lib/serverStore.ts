@@ -989,13 +989,21 @@ function appendMissedSampleChanges(): boolean {
   return entries.length > 0;
 }
 
-function pruneTransientCollections(): void {
-  if (!global.__labStore) return;
-  if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
-    global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
+export const MAX_INCOMING_RESULTS_STORE = 500;
+export const MAX_DEVICE_RAW_LOGS_STORE = 200;
+export const MAX_AUDIT_LOGS_STORE = 1000;
+export const MAX_AUTO_DAILY_SNAPSHOTS = 14;
+
+export function pruneTransientCollections(store: ServerStore | undefined = global.__labStore): void {
+  if (!store) return;
+  if (Array.isArray(store.incomingResults) && store.incomingResults.length > MAX_INCOMING_RESULTS_STORE) {
+    store.incomingResults = store.incomingResults.slice(0, MAX_INCOMING_RESULTS_STORE);
   }
-  if (Array.isArray((global.__labStore as any).auditLogs) && (global.__labStore as any).auditLogs.length > 1000) {
-    (global.__labStore as any).auditLogs = (global.__labStore as any).auditLogs.slice(0, 1000);
+  if (Array.isArray(store.deviceRawLogs) && store.deviceRawLogs.length > MAX_DEVICE_RAW_LOGS_STORE) {
+    store.deviceRawLogs = store.deviceRawLogs.slice(0, MAX_DEVICE_RAW_LOGS_STORE);
+  }
+  if (Array.isArray((store as any).auditLogs) && (store as any).auditLogs.length > MAX_AUDIT_LOGS_STORE) {
+    (store as any).auditLogs = (store as any).auditLogs.slice(0, MAX_AUDIT_LOGS_STORE);
   }
 }
 
@@ -1027,6 +1035,7 @@ function replayJournal(store: any): any {
   } catch (err: any) {
     console.warn('[ServerStore] Journal replay warning:', err?.message);
   }
+  pruneTransientCollections(store);
   return store;
 }
 
@@ -1075,17 +1084,16 @@ async function renameWithRetryAsync(tempFile: string, targetFile: string, maxRet
   }
 }
 
-function writeFullSnapshotSync(truncateJournalFirst = false): boolean {
-  const payload = buildSnapshotPayload();
-  if (!payload) return false;
-  if (truncateJournalFirst) getJournal().truncate();
-
-  let tempFile: string | null = null;
+/**
+ * Crash-safe atomic file writer: writes to a unique sibling temp file,
+ * flushes kernel buffers via fs.fsyncSync(fd), closes fd, and atomically replaces
+ * the target via fs.renameSync (with Windows EBUSY/EPERM retry).
+ */
+export function atomicWriteFileSync(targetFile: string, payload: string): void {
+  const dir = path.dirname(targetFile);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  let tempFile: string | null = `${targetFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   try {
-    ensureDataDir();
-    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
-
-    tempFile = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
     const fd = fs.openSync(tempFile, 'w');
     try {
       fs.writeFileSync(fd, payload, 'utf-8');
@@ -1093,6 +1101,23 @@ function writeFullSnapshotSync(truncateJournalFirst = false): boolean {
     } finally {
       fs.closeSync(fd);
     }
+    renameWithRetrySync(tempFile, targetFile);
+    tempFile = null;
+  } finally {
+    if (tempFile && fs.existsSync(tempFile)) {
+      try { fs.unlinkSync(tempFile); } catch {}
+    }
+  }
+}
+
+function writeFullSnapshotSync(truncateJournalFirst = false): boolean {
+  const payload = buildSnapshotPayload();
+  if (!payload) return false;
+  if (truncateJournalFirst) getJournal().truncate();
+
+  try {
+    ensureDataDir();
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
     const bakFile = `${DATA_FILE}.bak`;
     if (fs.existsSync(DATA_FILE)) {
@@ -1104,16 +1129,12 @@ function writeFullSnapshotSync(truncateJournalFirst = false): boolean {
         } catch {}
       }
     }
-    renameWithRetrySync(tempFile, DATA_FILE);
-    tempFile = null;
+    atomicWriteFileSync(DATA_FILE, payload);
     rotateDailySnapshot();
     finalizeSnapshot();
     return true;
   } catch (err) {
     console.error('[ServerStore] Synchronous snapshot error:', err);
-    if (tempFile && fs.existsSync(tempFile)) {
-      try { fs.unlinkSync(tempFile); } catch {}
-    }
     return false;
   }
 }
@@ -1261,14 +1282,7 @@ export function scheduleSaveStore(delayMs = 1000): void {
 // Backward-compatible saveStoreToFile: non-blocking debounced save
 export function saveStoreToFile(forceSync = false): void {
   if (shouldBypassJsonPersistence()) return;
-  if (global.__labStore) {
-    if (Array.isArray(global.__labStore.deviceRawLogs) && global.__labStore.deviceRawLogs.length > 200) {
-      global.__labStore.deviceRawLogs = global.__labStore.deviceRawLogs.slice(0, 200);
-    }
-    if (Array.isArray((global.__labStore as any).auditLogs) && (global.__labStore as any).auditLogs.length > 1000) {
-      (global.__labStore as any).auditLogs = (global.__labStore as any).auditLogs.slice(0, 1000);
-    }
-  }
+  pruneTransientCollections();
   if (forceSync) {
     flushStoreSync();
   } else {
@@ -1276,9 +1290,49 @@ export function saveStoreToFile(forceSync = false): void {
   }
 }
 
-// Helper: automatic daily snapshot rotation
+/**
+ * Retains only the newest `maxKeep` (default 14) auto_snapshot_*.json files in `backupDir`,
+ * safely deleting older daily snapshots inside try/catch without touching manual backups.
+ */
+export function pruneAutoDailySnapshots(
+  backupDir: string = BACKUP_DIR,
+  maxKeep: number = MAX_AUTO_DAILY_SNAPSHOTS
+): number {
+  let deleted = 0;
+  try {
+    if (!fs.existsSync(backupDir)) return 0;
+    const autoSnapshots = fs
+      .readdirSync(backupDir)
+      .filter((f) => /^auto_snapshot_.*\.json$/i.test(f))
+      .map((name) => {
+        const fullPath = path.join(backupDir, name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(fullPath).mtimeMs;
+        } catch {}
+        return { name, path: fullPath, mtimeMs };
+      })
+      .sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+
+    const keepCount = Math.max(1, Math.trunc(maxKeep));
+    if (autoSnapshots.length > keepCount) {
+      for (const oldSnap of autoSnapshots.slice(keepCount)) {
+        try {
+          fs.unlinkSync(oldSnap.path);
+          deleted++;
+        } catch {}
+      }
+    }
+  } catch (e) {
+    console.warn('[ServerStore] Auto-snapshot retention pruning warning:', e);
+  }
+  return deleted;
+}
+
+// Helper: automatic daily snapshot rotation (keeps newest 14 daily auto_snapshot_*.json files)
 function rotateDailySnapshot(): void {
   try {
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const todayStr = new Date().toISOString().split('T')[0];
     const todaySnapshot = path.join(BACKUP_DIR, `auto_snapshot_${todayStr}.json`);
 
@@ -1291,23 +1345,9 @@ function rotateDailySnapshot(): void {
         fs.copyFileSync(DATA_FILE, todaySnapshot);
       }
       console.log(`[ServerStore] Daily auto-snapshot created: ${todaySnapshot}`);
-
-      // Prune snapshots if count > 30
-      const files = fs.readdirSync(BACKUP_DIR)
-        .filter(f => f.endsWith('.json'))
-        .map(f => ({
-          name: f,
-          path: path.join(BACKUP_DIR, f),
-          time: fs.statSync(path.join(BACKUP_DIR, f)).mtime.getTime(),
-        }))
-        .sort((a, b) => b.time - a.time);
-
-      if (files.length > 30) {
-        files.slice(30).forEach(f => {
-          try { fs.unlinkSync(f.path); } catch {}
-        });
-      }
     }
+
+    pruneAutoDailySnapshots(BACKUP_DIR, MAX_AUTO_DAILY_SNAPSHOTS);
   } catch (e) {
     console.warn('[ServerStore] Snapshot rotation warning:', e);
   }
@@ -1345,7 +1385,7 @@ export function loadStoreFromFile(): ServerStore | null {
       const parsed = JSON.parse(bakContent);
       if (parsed && Array.isArray(parsed.patients) && Array.isArray(parsed.samples)) {
         if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
-        fs.writeFileSync(DATA_FILE, bakContent, 'utf-8');
+        atomicWriteFileSync(DATA_FILE, bakContent);
         console.log('[ServerStore] Successfully recovered database from .bak!');
         return replayJournal(parsed);
       }
@@ -1373,7 +1413,7 @@ export function loadStoreFromFile(): ServerStore | null {
               continue;
             }
             if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
-            fs.writeFileSync(DATA_FILE, snapContent, 'utf-8');
+            atomicWriteFileSync(DATA_FILE, snapContent);
             console.log(`[ServerStore] Successfully recovered database from snapshot: ${snap.path}`);
             return replayJournal(parsed);
           }
@@ -1399,7 +1439,7 @@ export function loadStoreFromFile(): ServerStore | null {
           if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
           try {
             if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-            fs.writeFileSync(DATA_FILE, seedContent, 'utf-8');
+            atomicWriteFileSync(DATA_FILE, seedContent);
           } catch {}
           console.log(`[ServerStore] Successfully hydrated store from bundled seed: ${seedPath} (${parsed.tests.length} tests)`);
           return replayJournal(parsed);
@@ -3931,7 +3971,10 @@ export function processDeviceIngest(params: {
     ? 'MINDRAY_3PART'
     : (device?.model?.includes('Swelab') ? 'SWELAB_3PART' : 'MINDRAY_3PART');
 
-  if (targetSample && hasCbcParamsInBatch) {
+  const sampleStatusUpper = String(targetSample?.status || '').toUpperCase();
+  const isTargetSampleLocked = sampleStatusUpper === 'VERIFIED' || sampleStatusUpper === 'DELIVERED';
+
+  if (targetSample && hasCbcParamsInBatch && !isTargetSampleLocked) {
     const fullCbcSerialized = buildCbcStringFromItems(itemsMap, cbcDeviceProfileId);
     let cbcRow = targetSample.tests.find(st => st.testId === 't-cbc' || (st.test?.code && st.test.code.toUpperCase() === 'CBC'));
     if (!cbcRow) {
@@ -3956,7 +3999,7 @@ export function processDeviceIngest(params: {
       };
       targetSample.tests.unshift(cbcRow);
       targetSample.priceTotal = (targetSample.priceTotal || 0) + (cbcCatalog.price || 0);
-    } else {
+    } else if (String(cbcRow.status || '').toUpperCase() !== 'VERIFIED') {
       cbcRow.resultValue = fullCbcSerialized;
       cbcRow.value = fullCbcSerialized;
       cbcRow.isAbnormal = anyAbnormalInBatch;
@@ -3966,6 +4009,7 @@ export function processDeviceIngest(params: {
   }
 
   let appliedCount = 0;
+  let conflictCount = 0;
   const recordedIncoming: IncomingResultRecord[] = [];
 
   // 4. Ingest Each Item
@@ -3976,6 +4020,7 @@ export function processDeviceIngest(params: {
     const targetCatalogCode = mapping?.testCatalogCode || code;
 
     let applied = false;
+    let isLockedConflict = false;
     let matchedSampleTest: SampleTestRecord | undefined = undefined;
 
     if (targetSample) {
@@ -3991,16 +4036,28 @@ export function processDeviceIngest(params: {
       });
 
       if (matchedSampleTest) {
-        matchedSampleTest.resultValue = item.value;
-        matchedSampleTest.value = item.value;
-        matchedSampleTest.isAbnormal = item.isAbnormal;
-        matchedSampleTest.status = 'COMPLETED';
-        matchedSampleTest.notes = `[مستورد آلياً من جهاز ${device?.name || 'التحليل'}]`;
-        applied = true;
+        const testLocked = isTargetSampleLocked || String(matchedSampleTest.status || '').toUpperCase() === 'VERIFIED';
+        if (testLocked) {
+          isLockedConflict = true;
+          conflictCount++;
+        } else {
+          matchedSampleTest.resultValue = item.value;
+          matchedSampleTest.value = item.value;
+          matchedSampleTest.isAbnormal = item.isAbnormal;
+          matchedSampleTest.status = 'COMPLETED';
+          matchedSampleTest.notes = `[مستورد آلياً من جهاز ${device?.name || 'التحليل'}]`;
+          applied = true;
+        }
       } else if (CBC_PARAM_CODES.includes(code)) {
-        // Successfully incorporated into the consolidated CBC panel above
-        applied = true;
-      } else {
+        const cbcLocked = isTargetSampleLocked || String(cbcTestInSample?.status || '').toUpperCase() === 'VERIFIED';
+        if (cbcLocked) {
+          isLockedConflict = true;
+          conflictCount++;
+        } else {
+          // Successfully incorporated into the consolidated CBC panel above
+          applied = true;
+        }
+      } else if (!isTargetSampleLocked) {
         // Standalone catalog test not yet in targetSample
         const catalogTest = store.tests.find(t =>
           (targetCatalogId && t.id === targetCatalogId) ||
@@ -4023,12 +4080,21 @@ export function processDeviceIngest(params: {
           targetSample.priceTotal = (targetSample.priceTotal || 0) + (catalogTest.price || 0);
           applied = true;
         }
+      } else {
+        isLockedConflict = true;
+        conflictCount++;
       }
     }
 
     if (applied) {
       appliedCount++;
     }
+
+    const conflictFlagNote = isLockedConflict
+      ? item.flags
+        ? `${item.flags} | CONFLICT_VERIFIED: نتيجة معتمدة/مسلّمة مسبقاً (للمراجعة)`
+        : 'CONFLICT_VERIFIED: نتيجة معتمدة/مسلّمة مسبقاً (للمراجعة)'
+      : item.flags;
 
     const incRecord: IncomingResultRecord = {
       id: `inc-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -4042,11 +4108,11 @@ export function processDeviceIngest(params: {
       testName: item.testName || mapping?.deviceTestName || code,
       value: item.value,
       unit: item.unit || mapping?.unit,
-      flags: item.flags,
+      flags: conflictFlagNote,
       isAbnormal: !!item.isAbnormal,
       status: applied ? 'APPLIED' : 'PENDING',
-      matchedSampleId: applied ? targetSample?.id : undefined,
-      matchedSampleNumber: applied ? targetSample?.sampleNumber : undefined,
+      matchedSampleId: applied || isLockedConflict ? targetSample?.id : undefined,
+      matchedSampleNumber: applied || isLockedConflict ? targetSample?.sampleNumber : undefined,
       matchedTestCatalogId: targetCatalogId,
       appliedAt: applied ? now : undefined,
       createdAt: now,
@@ -4057,14 +4123,14 @@ export function processDeviceIngest(params: {
 
   if (!store.incomingResults) store.incomingResults = [];
   store.incomingResults.unshift(...recordedIncoming);
-  if (store.incomingResults.length > 200) {
-    store.incomingResults = store.incomingResults.slice(0, 200);
+  if (store.incomingResults.length > MAX_INCOMING_RESULTS_STORE) {
+    store.incomingResults = store.incomingResults.slice(0, MAX_INCOMING_RESULTS_STORE);
   }
 
-  // Update sample status if all/any completed
-  if (targetSample) {
+  // Update sample status if all/any completed (never downgrade VERIFIED/DELIVERED or mutate when 0 items applied)
+  if (targetSample && !isTargetSampleLocked && appliedCount > 0) {
     (targetSample as any).updatedAt = now;
-    const allDone = targetSample.tests.every(t => t.status === 'COMPLETED');
+    const allDone = targetSample.tests.every(t => t.status === 'COMPLETED' || String(t.status || '').toUpperCase() === 'VERIFIED');
     if (allDone) {
       targetSample.status = 'READY';
     } else if (targetSample.status === 'RECEIVED') {

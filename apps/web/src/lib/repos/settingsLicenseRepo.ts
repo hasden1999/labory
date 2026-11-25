@@ -441,15 +441,32 @@ export async function readLicenseFromKvWithClient(
     return result;
   }
 
-  const latestLic = await client.license.findFirst({ orderBy: { expiryDate: 'desc' } });
+  const latestLic = await client.license.findFirst({
+    where: {
+      tier: { not: 'TRIAL' },
+      OR: [
+        { signature: { startsWith: 'LIC2-' } },
+        { signature: { startsWith: 'LIC-' } },
+      ],
+    },
+    orderBy: { expiryDate: 'desc' },
+  });
   if (latestLic) {
-    return {
-      isActivated: true,
-      hardwareId: latestLic.hardwareId,
-      licenseKey: latestLic.signature,
-      tier: latestLic.tier,
-      expiryDate: latestLic.expiryDate.toISOString(),
-    };
+    const normalizedTier = String(latestLic.tier ?? '').trim().toUpperCase();
+    const signature = String(latestLic.signature ?? '').trim();
+    const isRealActivatedKey =
+      normalizedTier !== 'TRIAL' &&
+      !signature.startsWith('INITIAL_') &&
+      (signature.startsWith('LIC2-') || signature.startsWith('LIC-'));
+    if (isRealActivatedKey) {
+      return {
+        isActivated: true,
+        hardwareId: latestLic.hardwareId,
+        licenseKey: signature,
+        tier: latestLic.tier,
+        expiryDate: latestLic.expiryDate.toISOString(),
+      };
+    }
   }
 
   return null;
@@ -682,9 +699,16 @@ export async function findPriorTrialByHwid(
     'license-find-by-hwid'
   );
   if (!row) return null;
+  const sig = String(row.signature ?? '').trim();
+  const tier = String(row.tier ?? '').trim().toUpperCase();
+  const isActivated =
+    tier !== 'TRIAL' &&
+    !sig.startsWith('INITIAL_') &&
+    (sig.startsWith('LIC2-') || sig.startsWith('LIC-'));
   return {
     hardwareId: row.hardwareId,
-    isActivated: true,
+    trialExpiresAt: isActivated ? undefined : (toIsoString(row.expiryDate) || undefined),
+    isActivated,
   };
 }
 

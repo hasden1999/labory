@@ -12,6 +12,7 @@ import {
   Cpu,
   Wallet,
   Headphones,
+  Compass,
   X,
 } from 'lucide-react';
 import { useTheme } from '../../../components/ThemeContext';
@@ -212,16 +213,62 @@ export default function ReceptionSidebar() {
         </nav>
       </div>
 
-      {/* 3. Bottom Controls: Dark Mode Toggle & Signed-in User */}
+      {/* 3. Bottom Controls: Guided Tour, Support, Dark Mode Toggle & Signed-in User */}
       <div
         style={{
-          padding: '12px 14px',
+          padding: '10px 14px',
           borderTop: '1px solid var(--border-subtle)',
           display: 'flex',
           flexDirection: 'column',
-          gap: '10px',
+          gap: '7px',
         }}
       >
+        {/* Interactive Guided Tour Replay Button */}
+        <button
+          type="button"
+          onClick={() => {
+            setMobileOpen(false);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('labryo:start-guided-tour', { detail: { auto: false } })
+              );
+            }
+          }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '6px 10px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-color)',
+            backgroundColor: 'var(--bg-input)',
+            color: 'var(--text-main)',
+            cursor: 'pointer',
+            fontSize: '11.5px',
+            fontWeight: 700,
+            transition: 'all 0.15s ease',
+          }}
+          title="إعادة تشغيل الجولة التفاعلية لشرح أقسام النظام"
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Compass size={14} color="var(--accent-cyan)" />
+            <span>دليل الاستخدام</span>
+          </span>
+          <span
+            style={{
+              fontSize: '9.5px',
+              padding: '1px 5px',
+              borderRadius: '4px',
+              backgroundColor: 'var(--accent-cyan-subtle, rgba(6, 182, 212, 0.12))',
+              color: 'var(--accent-cyan)',
+              fontWeight: 800,
+            }}
+          >
+            جولة
+          </span>
+        </button>
+
         {/* Remote Support Button */}
         <button
           type="button"

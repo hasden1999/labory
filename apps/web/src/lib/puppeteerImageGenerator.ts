@@ -1,7 +1,7 @@
-import { getStore } from './serverStore';
 import { getSharedBrowser } from './puppeteerLauncher';
-import { lookupSampleByIdOrNumber } from './repos';
+import { isSqlitePrimaryEnabled, lookupSampleByIdOrNumber } from './repos';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
+import { resolveSafePuppeteerBaseUrl } from './puppeteerPdfGenerator';
 
 export interface ReportImageResult {
   buffer: Buffer;
@@ -29,20 +29,32 @@ export async function generateReportImages(
   reqUrl?: string,
   options?: GenerateReportImagesOptions
 ): Promise<ReportImageResult[]> {
-  const store = getStore();
-  let sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId);
-  if (!sample) {
+  let sample: any = null;
+  if (isSqlitePrimaryEnabled()) {
     sample = await lookupSampleByIdOrNumber(sampleId);
+  } else {
+    const { getStore } = await import('./serverStore');
+    const store = getStore();
+    sample = store.samples.find(s => s.id === sampleId || String(s.sampleNumber) === sampleId) || null;
+    if (!sample) {
+      sample = await lookupSampleByIdOrNumber(sampleId);
+    }
   }
   if (!sample) {
     throw new Error(`العينة غير موجودة: ${sampleId}`);
   }
 
   const effectiveReqUrl = reqUrl || 'http://127.0.0.1:8080/api/samples/image';
-  const urlObj = new URL(effectiveReqUrl);
-  const baseUrl = `${urlObj.protocol}//${urlObj.host}`;
+  let urlObj: URL;
+  try {
+    urlObj = new URL(effectiveReqUrl);
+  } catch {
+    urlObj = new URL('http://127.0.0.1:8080/api/samples/image');
+  }
+  const safeBaseUrl = resolveSafePuppeteerBaseUrl(`${urlObj.protocol}//${urlObj.host}`, urlObj.port);
+  const safeSampleId = encodeURIComponent(String(sample.id));
 
-  const printUrl = new URL(`/api/samples/${sample.id}/print`, baseUrl);
+  const printUrl = new URL(`/api/samples/${safeSampleId}/print`, safeBaseUrl);
   printUrl.searchParams.set('mode', 'single');
   printUrl.searchParams.set('force', 'true');
   if (options?.section && options.section !== 'all') {
@@ -59,7 +71,7 @@ export async function generateReportImages(
   }
 
   const customRequest = new Request(printUrl.toString(), {
-    headers: { 'host': urlObj.host },
+    headers: { 'host': new URL(safeBaseUrl).host },
   });
 
   const printResponse = await getPrintReport(customRequest, { params: { id: sample.id } });
@@ -70,7 +82,7 @@ export async function generateReportImages(
   let html = await printResponse.text();
 
   if (!html.includes('<base ')) {
-    html = html.replace('<head>', `<head>\n  <base href="${baseUrl}/">`);
+    html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
   }
 
   const browser = await getSharedBrowser();

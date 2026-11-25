@@ -53,6 +53,7 @@ export async function POST(req: NextRequest) {
       res.cookies.set('labryo_device_token', result.device.token, {
         path: '/',
         maxAge: 31536000,
+        httpOnly: true,
         sameSite: 'lax',
       });
       return res;
@@ -92,6 +93,7 @@ export async function POST(req: NextRequest) {
         res.cookies.set('labryo_device_token', check.device.token, {
           path: '/',
           maxAge: 31536000,
+          httpOnly: true,
           sameSite: 'lax',
         });
       }
@@ -99,7 +101,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'verify') {
-      const verification = verifyDeviceToken(token, clientIp);
+      const effectiveToken =
+        token ||
+        req.headers.get('x-device-token') ||
+        req.cookies.get('labryo_device_token')?.value;
+      const verification = verifyDeviceToken(effectiveToken, clientIp);
       const res = NextResponse.json({
         success: true,
         valid: verification.valid,
@@ -116,6 +122,7 @@ export async function POST(req: NextRequest) {
         res.cookies.set('labryo_device_token', verification.device.token, {
           path: '/',
           maxAge: 31536000,
+          httpOnly: true,
           sameSite: 'lax',
         });
       }

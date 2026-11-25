@@ -7,6 +7,7 @@ import {
   listDevicesSql,
   processDeviceIngestSql,
 } from '../../../../lib/repos';
+import { parseDeviceMessages } from '../../../../lib/deviceEngine';
 import { withSqliteRetry } from '../../../../lib/prisma';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
@@ -15,6 +16,110 @@ export const dynamic = 'force-dynamic';
 
 const DEDUP_WINDOW_MS = 15 * 60 * 1000;
 const TIMESTAMP_TOKEN_RE = /^\d{8,14}(?:[+-]\d{4})?$/;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', 'localhost']);
+const STRICT_PROXY_HEADERS = [
+  'x-real-ip',
+  'forwarded',
+  'cf-connecting-ip',
+  'true-client-ip',
+] as const;
+
+function safeSecretEquals(expected: string, actual: string): boolean {
+  if (!expected || !actual) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractHostname(rawHost: string | null): string | null {
+  const trimmed = (rawHost || '').trim();
+  if (!trimmed) return null;
+  if (trimmed === '::1') return '::1';
+  try {
+    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function extractOriginHostname(rawUrl: string | null): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strict loopback check for local desktop bridge / local simulator calls.
+ * Rejects any spoofed proxy / forwarding headers or non-loopback origin/host/socket.
+ */
+function isTrustedLoopbackIngestRequest(request: Request): boolean {
+  const headers = request.headers;
+  for (const h of STRICT_PROXY_HEADERS) {
+    const val = headers.get(h);
+    if (val && val.trim().length > 0) return false;
+  }
+
+  const rawHost = headers.get('host');
+  const hostName = extractHostname(rawHost);
+  if (rawHost !== null && (!hostName || !LOOPBACK_HOSTS.has(hostName))) {
+    return false;
+  }
+
+  const xff = (headers.get('x-forwarded-for') || '').trim();
+  const xfh = (headers.get('x-forwarded-host') || '').trim();
+  if (xff) {
+    const ips = xff
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (ips.length === 0 || ips.some((ip) => !LOOPBACK_IPS.has(ip))) {
+      return false;
+    }
+  }
+  if (xfh) {
+    const xfhHost = extractHostname(xfh);
+    if (!xfhHost || !LOOPBACK_HOSTS.has(xfhHost)) return false;
+    if (rawHost && xfh.toLowerCase() !== rawHost.trim().toLowerCase()) return false;
+  }
+
+  try {
+    const urlHost = new URL(request.url).hostname.toLowerCase();
+    const isUrlLoopback = LOOPBACK_HOSTS.has(urlHost);
+    const isZeroWithLoopbackHost = urlHost === '0.0.0.0' && Boolean(hostName && LOOPBACK_HOSTS.has(hostName));
+    if (!isUrlLoopback && !isZeroWithLoopbackHost) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const origin = headers.get('origin');
+  if (origin !== null) {
+    const originHost = extractOriginHostname(origin);
+    if (!originHost || !LOOPBACK_HOSTS.has(originHost)) return false;
+  }
+
+  const referer = headers.get('referer');
+  if (referer !== null) {
+    const refererHost = extractOriginHostname(referer);
+    if (!refererHost || !LOOPBACK_HOSTS.has(refererHost)) return false;
+  }
+
+  const socketIp = String((request as any).ip || (request as any).socket?.remoteAddress || '')
+    .trim()
+    .toLowerCase();
+  if (socketIp && !LOOPBACK_IPS.has(socketIp)) {
+    return false;
+  }
+
+  return true;
+}
 
 function inferProtocolFromPayload(raw: string, explicit?: string): string {
   if (explicit && explicit.trim()) return explicit.trim();
@@ -252,28 +357,84 @@ export async function POST(request: Request) {
       payload = [msh, pid, obr, ...obx].join('\r');
     }
 
-    let candidateKey =
-      body.apiKey ||
-      body.deviceId ||
-      body.deviceIdOrKey ||
-      apiKeyHeader ||
-      (payload.includes('MINDRAY') ? 'dev-mindray-bc30' : '');
-
-    if (!candidateKey && /DYMIND|DH33|DH36/i.test(payload)) {
-      const devices = await listDevicesSql().catch(() => []);
-      const dymindDev = devices.find((d: any) =>
-        /DYMIND|DH33|DH36/i.test(`${d?.brand || ''} ${d?.model || ''} ${d?.name || ''}`)
-      );
-      if (dymindDev?.id) candidateKey = dymindDev.id;
-    }
-
     if (!payload || !payload.trim()) {
       return NextResponse.json({ message: 'حزمة البيانات الخام فارغة' }, { status: 400 });
     }
 
-    const matchedDevice = candidateKey ? await findDeviceSql(String(candidateKey)) : null;
-    if (candidateKey && !matchedDevice) {
-      return NextResponse.json({ message: 'مفتاح الربط (API Key) غير صحيح' }, { status: 401 });
+    const providedApiKey = String(body.apiKey || apiKeyHeader || '').trim();
+    const providedDeviceId = String(body.deviceId || body.deviceIdOrKey || '').trim();
+    const providedBridgeSecret = String(request.headers.get('x-labryo-bridge-secret') || '').trim();
+    const configuredBridgeSecret = String(process.env.LABRYO_DEVICE_SECRET || '').trim();
+    const isLoopback = isTrustedLoopbackIngestRequest(request);
+
+    // Explicitly reject spoofed/incorrect bridge secret headers
+    if (providedBridgeSecret && configuredBridgeSecret && !safeSecretEquals(configuredBridgeSecret, providedBridgeSecret)) {
+      return NextResponse.json({ message: 'رمز مصادقة جسر الأجهزة غير صالح' }, { status: 401 });
+    }
+
+    const hasValidBridgeSecret = Boolean(
+      isLoopback &&
+        configuredBridgeSecret &&
+        providedBridgeSecret &&
+        safeSecretEquals(configuredBridgeSecret, providedBridgeSecret)
+    );
+
+    // Path (a): Authenticate via real device.apiKey (timing-safe match — NOT predictable device.id)
+    const deviceFromApiKey = providedApiKey ? await findDeviceSql(providedApiKey) : null;
+    const hasValidApiKey = Boolean(
+      deviceFromApiKey &&
+        deviceFromApiKey.apiKey &&
+        safeSecretEquals(String(deviceFromApiKey.apiKey), providedApiKey)
+    );
+
+    let matchedDevice: any = null;
+    let isAuthorized = false;
+
+    if (hasValidApiKey) {
+      matchedDevice = deviceFromApiKey;
+      isAuthorized = true;
+    } else if (isLoopback) {
+      // Path (b): Trusted local desktop bridge (with matching LABRYO_DEVICE_SECRET when configured)
+      // OR explicitly matched registered local device on genuine loopback with no wrong API key.
+      const deviceFromId = providedDeviceId ? await findDeviceSql(providedDeviceId) : null;
+
+      if (hasValidBridgeSecret) {
+        matchedDevice = deviceFromId || deviceFromApiKey || null;
+        if (!matchedDevice && !providedDeviceId && !providedApiKey) {
+          if (payload.includes('MINDRAY')) {
+            matchedDevice = await findDeviceSql('dev-mindray-bc30');
+          } else if (/DYMIND|DH33|DH36/i.test(payload)) {
+            const devices = await listDevicesSql().catch(() => []);
+            matchedDevice =
+              devices.find((d: any) =>
+                /DYMIND|DH33|DH36/i.test(`${d?.brand || ''} ${d?.model || ''} ${d?.name || ''}`)
+              ) || null;
+          }
+        }
+        isAuthorized = Boolean(matchedDevice);
+      } else {
+        // Without a valid bridge secret, require an explicitly registered local device AND no wrong apiKey
+        const candidateLocalDevice =
+          deviceFromId ||
+          (deviceFromApiKey && deviceFromApiKey.id === providedApiKey ? deviceFromApiKey : null);
+        const apiKeyConflicts = Boolean(
+          providedApiKey &&
+            candidateLocalDevice &&
+            providedApiKey !== candidateLocalDevice.id &&
+            !safeSecretEquals(String(candidateLocalDevice.apiKey || ''), providedApiKey)
+        );
+        if (candidateLocalDevice && !apiKeyConflicts) {
+          matchedDevice = candidateLocalDevice;
+          isAuthorized = true;
+        }
+      }
+    }
+
+    if (!isAuthorized || !matchedDevice) {
+      return NextResponse.json(
+        { message: 'غير مصرح به: مفتاح الربط (API Key) الصالح أو مصادقة الجسر المحلي مطلوبة' },
+        { status: 401 }
+      );
     }
 
     const mode: 'inbox' | 'apply' | 'default' =
@@ -360,13 +521,76 @@ export async function POST(request: Request) {
     }
 
     const applyStartedAt = new Date();
-    const result = await withAuditActor(request, () =>
-      processDeviceIngestSql({
-        deviceId: matchedDevice?.id,
-        protocol: body.protocol,
-        rawPayload: payload,
-      })
-    );
+    const parsedMessages = parseDeviceMessages(resolvedProtocol, payload);
+    let result: any;
+
+    if (parsedMessages.length <= 1) {
+      result = await withAuditActor(request, () =>
+        processDeviceIngestSql({
+          deviceId: matchedDevice.id,
+          protocol: resolvedProtocol,
+          rawPayload: payload,
+          parsedMessage: parsedMessages[0],
+        })
+      );
+    } else {
+      // Multi-patient batch: ingest each patient/order block independently to prevent cross-patient mixups
+      const batchResults = await withAuditActor(request, async () => {
+        const out: any[] = [];
+        for (const parsedMsg of parsedMessages) {
+          const singleRes = await processDeviceIngestSql({
+            deviceId: matchedDevice.id,
+            protocol: resolvedProtocol,
+            rawPayload: parsedMsg.rawMessage || payload,
+            parsedMessage: parsedMsg,
+          });
+          out.push(singleRes);
+        }
+        return out;
+      });
+
+      const matchedSampleNumbers = batchResults
+        .filter((r) => r.sampleMatched && r.sampleNumber != null)
+        .map((r) => Number(r.sampleNumber))
+        .filter((n) => Number.isFinite(n));
+      const anySuccess = batchResults.some((r) => r.success);
+      const totalItems = batchResults.reduce((acc, r) => acc + Number(r.totalItems || 0), 0);
+      const appliedItems = batchResults.reduce((acc, r) => acc + Number(r.appliedItems || 0), 0);
+      const skippedVerifiedItems = batchResults.reduce(
+        (acc, r) => acc + Number(r.skippedVerifiedItems || 0),
+        0
+      );
+
+      result = anySuccess
+        ? {
+            success: true,
+            deviceId: matchedDevice.id,
+            deviceName: matchedDevice.name,
+            sampleMatched: true,
+            sampleNumber: matchedSampleNumbers[0],
+            sampleNumbers: matchedSampleNumbers,
+            batchCount: batchResults.length,
+            results: batchResults,
+            totalItems,
+            appliedItems,
+            skippedVerifiedItems,
+            conflictCount: skippedVerifiedItems,
+          }
+        : {
+            success: false,
+            status: 'UNMATCHED_SAMPLE',
+            deviceId: matchedDevice.id,
+            deviceName: matchedDevice.name,
+            sampleMatched: false,
+            batchCount: batchResults.length,
+            results: batchResults,
+            totalItems,
+            appliedItems: 0,
+            skippedVerifiedItems: 0,
+            conflictCount: 0,
+            error: 'تعذر مطابقة أي رقم عينة من الحزمة متعددة المرضى مع العينات المسجلة',
+          };
+    }
 
     if (inboxLogId && matchedDeviceId && isSqlitePrimaryEnabled()) {
       await reconcileInboxLogAfterApply({
@@ -388,9 +612,18 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: 422 });
     }
 
-    if (result.success && isSqlitePrimaryEnabled() && result.sampleNumber) {
-      broadcastEvent('RESULT', 'UPDATE', String(result.sampleNumber));
-      broadcastEvent('SAMPLE', 'UPDATE', String(result.sampleNumber));
+    if (result.success && isSqlitePrimaryEnabled()) {
+      const broadcastSamples: number[] = Array.isArray(result.sampleNumbers) && result.sampleNumbers.length > 0
+        ? result.sampleNumbers
+        : result.sampleNumber
+        ? [Number(result.sampleNumber)]
+        : [];
+      for (const sampleNum of broadcastSamples) {
+        if (Number.isFinite(sampleNum)) {
+          broadcastEvent('RESULT', 'UPDATE', String(sampleNum));
+          broadcastEvent('SAMPLE', 'UPDATE', String(sampleNum));
+        }
+      }
     }
 
     return NextResponse.json({

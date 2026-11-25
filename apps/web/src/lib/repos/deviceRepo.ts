@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
-import { parseDeviceMessage } from '../deviceEngine';
+import { parseDeviceMessages, type ParsedAnalyzerMessage } from '../deviceEngine';
 import { DEVICE_PRESETS } from '../devicePresets';
 import { recomputeDailyFinancialSummaries, toLocalDayString } from '../dbMigration';
 import { withSqliteRetry } from '../sqliteLock';
@@ -604,15 +604,292 @@ export async function applyIncomingResultSql(
   return outcome;
 }
 
+const LOCKED_SAMPLE_STATUSES = new Set(['VERIFIED', 'DELIVERED']);
+const LOCKED_TEST_STATUSES = new Set(['VERIFIED', 'DELIVERED']);
+const VERIFIED_CONFLICT_TAG = 'CONFLICT_VERIFIED';
+
+export function isSampleLockedForAutoOverwrite(sampleStatus?: string | null): boolean {
+  return LOCKED_SAMPLE_STATUSES.has(String(sampleStatus || '').trim().toUpperCase());
+}
+
+export function isSampleTestLockedForAutoOverwrite(
+  sampleStatus?: string | null,
+  testStatus?: string | null
+): boolean {
+  return (
+    isSampleLockedForAutoOverwrite(sampleStatus) ||
+    LOCKED_TEST_STATUSES.has(String(testStatus || '').trim().toUpperCase())
+  );
+}
+
+async function applySingleParsedMessageSql(params: {
+  client: Awaited<ReturnType<typeof ensureDbReady>>;
+  deviceRow: any;
+  protocol: string;
+  rawPayload: string;
+  parsed: ParsedAnalyzerMessage;
+}): Promise<any> {
+  const { client, deviceRow, protocol, rawPayload, parsed } = params;
+  const now = new Date();
+  const rawSampleNum = parsed.sampleNumber ? Math.trunc(Number(parsed.sampleNumber)) : null;
+
+  const targetSample =
+    rawSampleNum && Number.isFinite(rawSampleNum)
+      ? await withSqliteRetry(
+          () =>
+            client.sample.findFirst({
+              where: { sampleNumber: rawSampleNum, isDeleted: false },
+              include: {
+                patient: true,
+                tests: { include: { test: true } },
+              },
+            }),
+          'device-ingest-find-sample'
+        )
+      : null;
+
+  const dedupHash = crypto
+    .createHash('sha256')
+    .update(`${deviceRow?.id || 'dev-unknown'}:${protocol}:${rawPayload}`)
+    .digest('hex');
+
+  if (!targetSample) {
+    if (deviceRow) {
+      await withSqliteRetry(
+        () =>
+          client.$transaction(async (tx: any) => {
+            await tx.labDevice.update({
+              where: { id: deviceRow.id },
+              data: { lastSeenAt: now, status: 'ONLINE' },
+            });
+            await appendBoundedDeviceLogInTx(tx, {
+              deviceId: deviceRow.id,
+              direction: 'INBOUND',
+              protocol,
+              message: `تعذر مطابقة رقم العينة (${parsed.sampleBarcode || parsed.sampleNumber || 'مفقود'}) من جهاز ${deviceRow.name}`,
+              rawPayload,
+              parsedCount: parsed.items.length,
+              dedupHash,
+              status: 'UNMATCHED_SAMPLE',
+              processedAt: now,
+            });
+          }),
+        'device-ingest-unmatched-log'
+      );
+    }
+
+    return {
+      success: false,
+      status: 'UNMATCHED_SAMPLE',
+      deviceId: deviceRow?.id,
+      deviceName: deviceRow?.name,
+      sampleMatched: false,
+      sampleNumber: parsed.sampleNumber || parsed.sampleBarcode,
+      totalItems: parsed.items.length,
+      appliedItems: 0,
+      skippedVerifiedItems: 0,
+      conflictCount: 0,
+      error: 'تعذر مطابقة رقم العينة أو الباركود الوارد من الجهاز مع أي عينة مسجلة',
+    };
+  }
+
+  // Match items & check CBC aggregate helper lazily
+  const mappings = deviceRow?.mappings || [];
+  const sampleTestByTestId = new Map<string, any>(targetSample.tests.map((st: any) => [st.testId, st]));
+  const sampleTestByCode = new Map<string, any>(
+    targetSample.tests
+      .filter((st: any) => st.test?.code)
+      .map((st: any) => [String(st.test!.code).toUpperCase(), st])
+  );
+  const cbcRow =
+    sampleTestByCode.get('CBC') ||
+    targetSample.tests.find((st: any) => (st.test?.name || '').toUpperCase().includes('CBC'));
+
+  const sampleLocked = isSampleLockedForAutoOverwrite(targetSample.status);
+  const cbcRowLocked = cbcRow
+    ? isSampleTestLockedForAutoOverwrite(targetSample.status, cbcRow.status)
+    : sampleLocked;
+
+  let appliedCount = 0;
+  let conflictCount = 0;
+  const cbcComponentMap: Record<string, string> = {};
+
+  await withSqliteRetry(
+    () =>
+      client.$transaction(async (tx: any) => {
+        for (const item of parsed.items) {
+          const code = String(item.testCode || '').trim().toUpperCase();
+          const mapping = mappings.find((m: any) => m.deviceTestCode.toUpperCase() === code);
+          let valStr = String(item.value ?? '');
+          if (mapping && mapping.multiplier !== 1 && !Number.isNaN(Number(valStr))) {
+            valStr = String(Math.round(Number(valStr) * mapping.multiplier * 100) / 100);
+          }
+
+          cbcComponentMap[code] = valStr;
+
+          const matchedSt =
+            (mapping ? sampleTestByTestId.get(mapping.testCatalogId) : undefined) ||
+            sampleTestByCode.get(code);
+          let applied = false;
+          let isConflict = false;
+
+          if (matchedSt) {
+            if (isSampleTestLockedForAutoOverwrite(targetSample.status, matchedSt.status)) {
+              // Clinical safety: NEVER silently overwrite VERIFIED / DELIVERED results
+              isConflict = true;
+              conflictCount += 1;
+            } else {
+              await tx.sampleTest.update({
+                where: { id: matchedSt.id },
+                data: {
+                  resultValue: valStr,
+                  isAbnormal: Boolean(item.isAbnormal),
+                  isCritical: Boolean(item.isCritical),
+                  status: 'COMPLETED',
+                  isAutoImported: true,
+                  importedFrom: deviceRow?.name || 'Analyzer',
+                  importedAt: now,
+                  enteredAt: now,
+                },
+              });
+              applied = true;
+              appliedCount += 1;
+            }
+          } else if (cbcRow && deviceRow?.category === 'CBC' && cbcRowLocked) {
+            isConflict = true;
+            conflictCount += 1;
+          }
+
+          const conflictNote = `${VERIFIED_CONFLICT_TAG}: العينة/النتيجة معتمدة أو مسلّمة مسبقاً — يتطلب مراجعة الفني`;
+          const storedFlags = isConflict
+            ? item.flags
+              ? `${item.flags} | ${conflictNote}`
+              : conflictNote
+            : item.flags ?? null;
+
+          if (deviceRow) {
+            await tx.incomingResult.create({
+              data: {
+                deviceId: deviceRow.id,
+                deviceName: deviceRow.name,
+                protocol,
+                sampleNumber: targetSample.sampleNumber,
+                sampleBarcode: parsed.sampleBarcode ?? null,
+                patientName: targetSample.patient?.name ?? parsed.patientName ?? null,
+                testCode: code,
+                testName: item.testName || mapping?.deviceTestName || code,
+                resultValue: valStr,
+                unit: item.unit || mapping?.unit || null,
+                flags: storedFlags,
+                isAbnormal: Boolean(item.isAbnormal),
+                isCritical: Boolean(item.isCritical),
+                rawFrame: rawPayload,
+                status: applied ? 'APPLIED' : 'PENDING',
+                matchedSampleId: applied || isConflict ? targetSample.id : null,
+                matchedSampleNumber: applied || isConflict ? targetSample.sampleNumber : null,
+                matchedTestCatalogId: mapping?.testCatalogId ?? matchedSt?.testId ?? (isConflict ? cbcRow?.testId : null) ?? null,
+                matchedSampleTestId: matchedSt?.id ?? (isConflict ? cbcRow?.id : null) ?? null,
+                appliedAt: applied ? now : null,
+                receivedAt: now,
+              },
+            });
+          }
+        }
+
+        // If sample has composite CBC row and analyzer is hematology/CBC, format unified CBC summary
+        // ONLY when the sample and CBC row are NOT VERIFIED/DELIVERED.
+        if (cbcRow && Object.keys(cbcComponentMap).length > 0 && deviceRow?.category === 'CBC') {
+          if (!cbcRowLocked) {
+            const storeMod = await import('../serverStore');
+            const cbcVal = storeMod.buildCbcStringFromItems(cbcComponentMap, deviceRow.id);
+            if (cbcVal) {
+              await tx.sampleTest.update({
+                where: { id: cbcRow.id },
+                data: {
+                  resultValue: cbcVal,
+                  status: 'COMPLETED',
+                  isAutoImported: true,
+                  importedFrom: deviceRow.name,
+                  importedAt: now,
+                  enteredAt: now,
+                },
+              });
+              if (appliedCount === 0) appliedCount = 1;
+            }
+          }
+        }
+
+        // Preserve VERIFIED/DELIVERED sample status — and only advance sample status when >= 1 item was actually applied
+        if (!sampleLocked && appliedCount > 0) {
+          const refreshed = await tx.sampleTest.findMany({ where: { sampleId: targetSample.id } });
+          const allDone = refreshed.length > 0 && refreshed.every((t: any) => t.status === 'COMPLETED' || t.status === 'VERIFIED');
+          await tx.sample.update({
+            where: { id: targetSample.id },
+            data: {
+              status: allDone
+                ? 'READY'
+                : targetSample.status === 'RECEIVED'
+                ? 'IN_PROGRESS'
+                : targetSample.status,
+            },
+          });
+        }
+
+        if (deviceRow) {
+          await tx.labDevice.update({
+            where: { id: deviceRow.id },
+            data: { lastSeenAt: now, status: 'ONLINE' },
+          });
+          const logMessage =
+            conflictCount > 0
+              ? `تعارض حزمة ${protocol} لعينة #${targetSample.sampleNumber}: تم إبقاء (${conflictCount}) قراءة بحالة PENDING لحماية النتائج المعتمدة/المسلّمة`
+              : `استقبال حزمة ${protocol} تحوي (${parsed.items.length}) فحص لعينة #${targetSample.sampleNumber}`;
+          await appendBoundedDeviceLogInTx(tx, {
+            deviceId: deviceRow.id,
+            direction: 'INBOUND',
+            protocol,
+            message: logMessage,
+            rawPayload,
+            parsedCount: parsed.items.length,
+            dedupHash,
+            status: 'APPLIED',
+            processedAt: now,
+          });
+        }
+      }),
+    'device-ingest-apply'
+  );
+
+  return {
+    success: true,
+    deviceId: deviceRow?.id,
+    deviceName: deviceRow?.name,
+    sampleMatched: true,
+    sampleNumber: targetSample.sampleNumber,
+    patientName: targetSample.patient?.name || parsed.patientName,
+    totalItems: parsed.items.length,
+    appliedItems: appliedCount,
+    skippedVerifiedItems: conflictCount,
+    conflictCount,
+    ...(conflictCount > 0
+      ? {
+          conflictWarning: `تم حفظ (${conflictCount}) قراءة في قائمة الانتظار (PENDING) للمراجعة دون تعديل النتائج المعتمدة أو المسلّمة مسبقاً`,
+        }
+      : {}),
+  };
+}
+
 /**
  * Parses and persists analyzer payload results (HL7 / ASTM), matches ONLY explicit sample numbers
- * (failing cleanly to UNMATCHED_SAMPLE if absent), updates mapped SampleTest rows, and records a bounded DeviceRawLog.
+ * (failing cleanly to UNMATCHED_SAMPLE if absent), protects VERIFIED/DELIVERED results from silent overwrite,
+ * updates mapped SampleTest rows, and records a bounded DeviceRawLog.
  */
 export async function processDeviceIngestSql(params: {
   deviceId?: string;
   apiKey?: string;
   protocol?: string;
   rawPayload: string;
+  parsedMessage?: ParsedAnalyzerMessage;
 }): Promise<any> {
   if (!isSqlitePrimaryEnabled()) {
     const mod = await import('../serverStore');
@@ -637,210 +914,79 @@ export async function processDeviceIngestSql(params: {
   }
 
   const protocol = String(params.protocol || deviceRow?.protocol || 'ASTM_1394');
-  const parsed = parseDeviceMessage(protocol, params.rawPayload);
-  const now = new Date();
-  const rawSampleNum = parsed.sampleNumber ? Math.trunc(Number(parsed.sampleNumber)) : null;
 
-  const targetSample =
-    rawSampleNum && Number.isFinite(rawSampleNum)
-      ? await withSqliteRetry(
-          () =>
-            client.sample.findFirst({
-              where: { sampleNumber: rawSampleNum, isDeleted: false },
-              include: {
-                patient: true,
-                tests: { include: { test: true } },
-              },
-            }),
-          'device-ingest-find-sample'
-        )
-      : null;
+  if (params.parsedMessage) {
+    return applySingleParsedMessageSql({
+      client,
+      deviceRow,
+      protocol,
+      rawPayload: params.parsedMessage.rawMessage || params.rawPayload,
+      parsed: params.parsedMessage,
+    });
+  }
 
-  const dedupHash = crypto
-    .createHash('sha256')
-    .update(`${deviceRow?.id || 'dev-unknown'}:${protocol}:${params.rawPayload}`)
-    .digest('hex');
+  const parsedMessages = parseDeviceMessages(protocol, params.rawPayload);
+  if (parsedMessages.length <= 1) {
+    return applySingleParsedMessageSql({
+      client,
+      deviceRow,
+      protocol,
+      rawPayload: params.rawPayload,
+      parsed: parsedMessages[0],
+    });
+  }
 
-  if (!targetSample) {
-    if (deviceRow) {
-      await withSqliteRetry(
-        () =>
-          client.$transaction(async (tx) => {
-            await tx.labDevice.update({
-              where: { id: deviceRow.id },
-              data: { lastSeenAt: now, status: 'ONLINE' },
-            });
-            await appendBoundedDeviceLogInTx(tx, {
-              deviceId: deviceRow.id,
-              direction: 'INBOUND',
-              protocol,
-              message: `تعذر مطابقة رقم العينة (${parsed.sampleBarcode || parsed.sampleNumber || 'مفقود'}) من جهاز ${deviceRow.name}`,
-              rawPayload: params.rawPayload,
-              parsedCount: parsed.items.length,
-              dedupHash,
-              status: 'UNMATCHED_SAMPLE',
-              processedAt: now,
-            });
-          }),
-        'device-ingest-unmatched-log'
-      );
-    }
+  // Multi-patient / multi-order batch: process each patient independently so zero results cross-contaminate
+  const batchResults: any[] = [];
+  for (const parsedMsg of parsedMessages) {
+    const res = await applySingleParsedMessageSql({
+      client,
+      deviceRow,
+      protocol,
+      rawPayload: parsedMsg.rawMessage || params.rawPayload,
+      parsed: parsedMsg,
+    });
+    batchResults.push(res);
+  }
 
+  const matchedSampleNumbers = batchResults
+    .filter((r) => r.sampleMatched && r.sampleNumber != null)
+    .map((r) => Number(r.sampleNumber))
+    .filter((n) => Number.isFinite(n));
+  const anySuccess = batchResults.some((r) => r.success);
+  const totalItems = batchResults.reduce((acc, r) => acc + Number(r.totalItems || 0), 0);
+  const appliedItems = batchResults.reduce((acc, r) => acc + Number(r.appliedItems || 0), 0);
+  const skippedVerifiedItems = batchResults.reduce((acc, r) => acc + Number(r.skippedVerifiedItems || 0), 0);
+
+  if (!anySuccess) {
     return {
       success: false,
       status: 'UNMATCHED_SAMPLE',
       deviceId: deviceRow?.id,
       deviceName: deviceRow?.name,
       sampleMatched: false,
-      sampleNumber: parsed.sampleNumber || parsed.sampleBarcode,
-      totalItems: parsed.items.length,
+      batchCount: batchResults.length,
+      results: batchResults,
+      totalItems,
       appliedItems: 0,
-      error: 'تعذر مطابقة رقم العينة أو الباركود الوارد من الجهاز مع أي عينة مسجلة',
+      skippedVerifiedItems: 0,
+      conflictCount: 0,
+      error: 'تعذر مطابقة أي رقم عينة من حزمة المرضى المتعددة مع العينات المسجلة',
     };
   }
-
-  // Match items & check CBC aggregate helper lazily
-  const mappings = deviceRow?.mappings || [];
-  const sampleTestByTestId = new Map(targetSample.tests.map((st) => [st.testId, st]));
-  const sampleTestByCode = new Map(
-    targetSample.tests
-      .filter((st) => st.test?.code)
-      .map((st) => [String(st.test!.code).toUpperCase(), st])
-  );
-  const cbcRow =
-    sampleTestByCode.get('CBC') ||
-    targetSample.tests.find((st) => (st.test?.name || '').toUpperCase().includes('CBC'));
-
-  let appliedCount = 0;
-  const cbcComponentMap: Record<string, string> = {};
-
-  await withSqliteRetry(
-    () =>
-      client.$transaction(async (tx) => {
-        for (const item of parsed.items) {
-          const code = String(item.testCode || '').trim().toUpperCase();
-          const mapping = mappings.find((m) => m.deviceTestCode.toUpperCase() === code);
-          let valStr = String(item.value ?? '');
-          if (mapping && mapping.multiplier !== 1 && !Number.isNaN(Number(valStr))) {
-            valStr = String(Math.round(Number(valStr) * mapping.multiplier * 100) / 100);
-          }
-
-          cbcComponentMap[code] = valStr;
-
-          let matchedSt =
-            (mapping ? sampleTestByTestId.get(mapping.testCatalogId) : undefined) ||
-            sampleTestByCode.get(code);
-          let applied = false;
-
-          if (matchedSt) {
-            await tx.sampleTest.update({
-              where: { id: matchedSt.id },
-              data: {
-                resultValue: valStr,
-                isAbnormal: Boolean(item.isAbnormal),
-                isCritical: Boolean(item.isCritical),
-                status: 'COMPLETED',
-                isAutoImported: true,
-                importedFrom: deviceRow?.name || 'Analyzer',
-                importedAt: now,
-                enteredAt: now,
-              },
-            });
-            applied = true;
-            appliedCount += 1;
-          }
-
-          if (deviceRow) {
-            await tx.incomingResult.create({
-              data: {
-                deviceId: deviceRow.id,
-                deviceName: deviceRow.name,
-                protocol,
-                sampleNumber: targetSample.sampleNumber,
-                sampleBarcode: parsed.sampleBarcode ?? null,
-                patientName: targetSample.patient?.name ?? parsed.patientName ?? null,
-                testCode: code,
-                testName: item.testName || mapping?.deviceTestName || code,
-                resultValue: valStr,
-                unit: item.unit || mapping?.unit || null,
-                flags: item.flags ?? null,
-                isAbnormal: Boolean(item.isAbnormal),
-                isCritical: Boolean(item.isCritical),
-                rawFrame: params.rawPayload,
-                status: applied ? 'APPLIED' : 'PENDING',
-                matchedSampleId: applied ? targetSample.id : null,
-                matchedSampleNumber: applied ? targetSample.sampleNumber : null,
-                matchedTestCatalogId: mapping?.testCatalogId ?? matchedSt?.testId ?? null,
-                matchedSampleTestId: matchedSt?.id ?? null,
-                appliedAt: applied ? now : null,
-                receivedAt: now,
-              },
-            });
-          }
-        }
-
-        // If sample has composite CBC row and analyzer is hematology/CBC, format unified CBC summary
-        if (cbcRow && Object.keys(cbcComponentMap).length > 0 && deviceRow?.category === 'CBC') {
-          const storeMod = await import('../serverStore');
-          const cbcVal = storeMod.buildCbcStringFromItems(cbcComponentMap, deviceRow.id);
-          if (cbcVal) {
-            await tx.sampleTest.update({
-              where: { id: cbcRow.id },
-              data: {
-                resultValue: cbcVal,
-                status: 'COMPLETED',
-                isAutoImported: true,
-                importedFrom: deviceRow.name,
-                importedAt: now,
-                enteredAt: now,
-              },
-            });
-            if (appliedCount === 0) appliedCount = 1;
-          }
-        }
-
-        const refreshed = await tx.sampleTest.findMany({ where: { sampleId: targetSample.id } });
-        const allDone = refreshed.length > 0 && refreshed.every((t) => t.status === 'COMPLETED');
-        await tx.sample.update({
-          where: { id: targetSample.id },
-          data: {
-            status: allDone
-              ? 'READY'
-              : targetSample.status === 'RECEIVED'
-              ? 'IN_PROGRESS'
-              : targetSample.status,
-          },
-        });
-
-        if (deviceRow) {
-          await tx.labDevice.update({
-            where: { id: deviceRow.id },
-            data: { lastSeenAt: now, status: 'ONLINE' },
-          });
-          await appendBoundedDeviceLogInTx(tx, {
-            deviceId: deviceRow.id,
-            direction: 'INBOUND',
-            protocol,
-            message: `استقبال حزمة ${protocol} تحوي (${parsed.items.length}) فحص لعينة #${targetSample.sampleNumber}`,
-            rawPayload: params.rawPayload,
-            parsedCount: parsed.items.length,
-            dedupHash,
-            status: 'APPLIED',
-            processedAt: now,
-          });
-        }
-      }),
-    'device-ingest-apply'
-  );
 
   return {
     success: true,
     deviceId: deviceRow?.id,
     deviceName: deviceRow?.name,
     sampleMatched: true,
-    sampleNumber: targetSample.sampleNumber,
-    patientName: targetSample.patient?.name || parsed.patientName,
-    totalItems: parsed.items.length,
-    appliedItems: appliedCount,
+    sampleNumber: matchedSampleNumbers[0],
+    sampleNumbers: matchedSampleNumbers,
+    batchCount: batchResults.length,
+    results: batchResults,
+    totalItems,
+    appliedItems,
+    skippedVerifiedItems,
+    conflictCount: skippedVerifiedItems,
   };
 }

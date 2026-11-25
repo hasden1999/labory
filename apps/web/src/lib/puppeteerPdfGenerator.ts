@@ -1,6 +1,18 @@
 import { getSharedBrowser } from './puppeteerLauncher';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
 
+const SAFE_LOCAL_BASE_URL_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i;
+
+export function resolveSafePuppeteerBaseUrl(rawBaseUrl?: string, fallbackPort?: string): string {
+  const candidate = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+  if (SAFE_LOCAL_BASE_URL_RE.test(candidate)) {
+    return candidate;
+  }
+  const rawPort = String(fallbackPort || process.env.PORT || '8080').trim();
+  const safePort = /^\d{1,5}$/.test(rawPort) ? rawPort : '8080';
+  return `http://127.0.0.1:${safePort}`;
+}
+
 interface GeneratePdfOptions {
   section?: string;
   baseUrl?: string;
@@ -21,9 +33,15 @@ export async function generatePuppeteerPdf(
   options?: GeneratePdfOptions
 ): Promise<Buffer> {
   const section = (options?.section || 'all').toLowerCase();
-  const urlObj = requestUrl ? new URL(String(requestUrl)) : new URL(`http://127.0.0.1:8080/api/samples/${sampleId}/print`);
+  const safeSampleId = encodeURIComponent(String(sampleId));
+  let urlObj: URL;
+  try {
+    urlObj = requestUrl ? new URL(String(requestUrl)) : new URL(`http://127.0.0.1:8080/api/samples/${safeSampleId}/print`);
+  } catch {
+    urlObj = new URL(`http://127.0.0.1:8080/api/samples/${safeSampleId}/print`);
+  }
   
-  urlObj.pathname = `/api/samples/${sampleId}/print`;
+  urlObj.pathname = `/api/samples/${safeSampleId}/print`;
   urlObj.searchParams.set('force', 'true');
   if (section && section !== 'all') {
     urlObj.searchParams.set('section', section);
@@ -57,11 +75,12 @@ export async function generatePuppeteerPdf(
   }
 
   let html = await printResponse.text();
-  const baseUrl = options?.baseUrl || `${urlObj.protocol}//${urlObj.host}`;
+  const candidateBaseUrl = options?.baseUrl || `${urlObj.protocol}//${urlObj.host}`;
+  const safeBaseUrl = resolveSafePuppeteerBaseUrl(candidateBaseUrl, urlObj.port);
 
-  // Inject <base href="..."> so local fonts and assets resolve properly
+  // Inject strictly validated loopback <base href="..."> so local fonts and assets resolve safely
   if (!html.includes('<base ')) {
-    html = html.replace('<head>', `<head>\n  <base href="${baseUrl}/">`);
+    html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
   }
 
   const browser = await getSharedBrowser();
