@@ -11,7 +11,11 @@ import {
   serializeGse,
   parseGse,
 } from '../../apps/web/src/components/workstations/GseModal';
-import { renderPrintBodyPages, PrintBodyParams } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
+import {
+  DEFAULT_MICROBIOLOGY_DATA,
+  serializeMicrobiology,
+} from '../../apps/web/src/components/workstations/MicrobiologyModal';
+import { renderPrintBodyPages, PrintBodyParams, isCultureTest, isGeneralTest } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
 import { evaluateGueParameter } from '../../apps/web/src/lib/gueEvaluation';
 
 console.log('🧪 Starting Specialized Forms & Print Layout Unit Tests...');
@@ -413,6 +417,187 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   }
 
   console.log('✅ 4. All 9 Workstation Modals use pure inline/CSS-var styling without uncompiled Tailwind classes.');
+}
+
+// 5. Beta-HCG Print & Modal Color Harmonization with Official Form Primary Color (Matching G.U.E.)
+{
+  const bhcgText = [
+    '[TOTAL BETA-HCG LEVEL ASSAY]',
+    'METHOD: Roche Cobas (ECLIA)',
+    'SPECIMEN: Serum',
+    'RESULT: 14,200 mIU/mL',
+    'STATUS: Pregnant (Estimated: 6 Weeks since LMP)',
+    'GESTATIONAL_WEEKS: 6 Weeks',
+    'NOTES: Clinical correlation with TVUS recommended.',
+  ].join('\n');
+
+  const customPrimary = '#1e3a8a';
+  const bhcgParams = createBasePrintParams(
+    [{ id: 'st-bhcg', testId: 't-bhcg', test: { code: 'BHCG', name: 'Quantitative Beta-HCG', unit: 'mIU/mL' }, resultValue: bhcgText }],
+    'A4'
+  );
+  bhcgParams.primaryCol = customPrimary;
+
+  const bhcgPages = renderPrintBodyPages(bhcgParams);
+  assert.strictEqual(bhcgPages.length, 1, 'Beta-HCG report should render 1 dedicated page');
+  const bhcgHtml = bhcgPages[0];
+  const bhcgSectionStart = bhcgHtml.indexOf('QUANTITATIVE SERUM BETA-HCG ASSAY');
+  assert.ok(bhcgSectionStart > -1, 'Beta-HCG section banner must exist');
+  const bhcgSection = bhcgHtml.slice(Math.max(0, bhcgSectionStart - 300));
+
+  assert.ok(bhcgSection.includes(`background: ${customPrimary};`), 'Beta-HCG banner and matched badge must follow official primaryCol');
+  assert.ok(bhcgSection.includes('PATIENT BRACKET'), 'Beta-HCG matched gestational bracket badge must render');
+  assert.ok(bhcgSection.includes('background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;'), 'Beta-HCG table header must match G.U.E. clean header style');
+  assert.ok(bhcgSection.includes('Clinical correlation with TVUS recommended.'), 'Beta-HCG laboratory notes callout must render when present');
+
+  const legacyRoseColors = ['#be123c', '#881337', '#9f1239', '#db2777', '#fff1f2', '#fecdd3', '#ffe4e6', '#f0fdf4', '#bbf7d0', '#fffbeb'];
+  for (const hex of legacyRoseColors) {
+    assert.ok(!bhcgSection.toLowerCase().includes(hex), `Beta-HCG print must NOT contain hardcoded legacy color ${hex}`);
+  }
+
+  // A5 check
+  const bhcgParamsA5 = createBasePrintParams(
+    [{ id: 'st-bhcg-a5', testId: 't-bhcg', test: { code: 'BHCG', name: 'Quantitative Beta-HCG', unit: 'mIU/mL' }, resultValue: bhcgText }],
+    'A5'
+  );
+  bhcgParamsA5.primaryCol = '#0f766e';
+  const bhcgPagesA5 = renderPrintBodyPages(bhcgParamsA5);
+  assert.strictEqual(bhcgPagesA5.length, 1, 'Beta-HCG A5 should render 1 dedicated page');
+  assert.ok(bhcgPagesA5[0].includes('background: #0f766e;'), 'Beta-HCG A5 must inherit primaryCol');
+
+  // Workstation modal parity check
+  const bhcgModalContent = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/web/src/components/workstations/BhcgFormModal.tsx'),
+    'utf8'
+  );
+  assert.ok(bhcgModalContent.includes('useLab'), 'BhcgFormModal must read primaryColor from LabContext');
+  for (const hex of legacyRoseColors) {
+    assert.ok(!bhcgModalContent.toLowerCase().includes(hex), `BhcgFormModal must NOT contain hardcoded legacy color ${hex}`);
+  }
+
+  console.log('✅ 5. Beta-HCG print & workstation modal color harmonization (matching official primaryCol & G.U.E.) passed.');
+}
+
+// 6. Full-Width Microbiology Culture & Antibiogram Report (Model 1: Executive Clinical Banner & Dual-Column Antibiogram)
+{
+  // Classification safety checks
+  assert.strictEqual(isCultureTest({ code: 'UCULT', name: 'Urine Culture & Sensitivity' }), true);
+  assert.strictEqual(isGeneralTest({ code: 'UCULT', name: 'Urine Culture & Sensitivity' }), false);
+  assert.strictEqual(isCultureTest({ code: 'CHECKUP-SEPSIS', name: 'Sepsis Panel (CBC, CRP, PCT, Lactate, Culture)' }), false);
+  assert.strictEqual(isCultureTest({ code: 'HS-CRP', name: 'High-Sensitivity CRP' }), false);
+  assert.strictEqual(isCultureTest({ code: 'GUE', name: 'General Urine Examination' }), false);
+  assert.strictEqual(isCultureTest({ code: 'GSE', name: 'General Stool Examination', resultValue: '[G.S.E]\nSENSITIVITY: Amikacin: S' }), false);
+
+  // 6a. Positive ESBL E. coli isolation with Zone diameters
+  const posCultureSerialized = serializeMicrobiology({
+    ...DEFAULT_MICROBIOLOGY_DATA,
+    specimen: 'Clean Catch Midstream Urine',
+    gramStain: 'Gram-negative bacilli (GNB), moderate pus cells',
+    colonyCount: '> 100,000 CFU/mL (Significant bacteriuria)',
+    organism: 'Escherichia coli (ESBL-producing)',
+    antibiogram: [
+      { antibiotic: 'Ceftriaxone', diskContent: '30 ug', zoneMm: 10, interpretation: 'R' },
+      { antibiotic: 'Imipenem', diskContent: '10 ug', zoneMm: 27, interpretation: 'S' },
+      { antibiotic: 'Gentamicin', diskContent: '10 ug', zoneMm: 15, interpretation: 'I' },
+      { antibiotic: 'Meropenem', diskContent: '10 ug', zoneMm: 28, interpretation: 'S' },
+      { antibiotic: 'Ciprofloxacin', diskContent: '5 ug', zoneMm: 11, interpretation: 'R' },
+      { antibiotic: 'Amikacin', diskContent: '30 ug', zoneMm: 23, interpretation: 'S' },
+    ],
+    notes: 'ESBL-producing strain. Recommend clinical correlation.',
+  });
+
+  const cultParams = createBasePrintParams(
+    [{ id: 'st-cult-1', testId: 't-ucult', test: { code: 'UCULT', name: 'Urine Culture & Sensitivity' }, resultValue: posCultureSerialized }],
+    'A4'
+  );
+  cultParams.primaryCol = '#0284c7';
+
+  const cultPages = renderPrintBodyPages(cultParams);
+  assert.strictEqual(cultPages.length, 1, 'Standalone Culture report must render 1 dedicated full-width page');
+  const cultHtml = cultPages[0];
+
+  assert.ok(!cultHtml.includes('max-width: 520px'), 'Culture report must NOT use legacy narrow 520px inline cell box');
+  assert.ok(!cultHtml.includes('REFERENCE RANGE'), 'Culture report must NOT render inside General Tests outer table');
+  assert.ok(cultHtml.includes('MICROBIOLOGY CULTURE &amp; ANTIBIOGRAM REPORT'), 'Must render Model 1 full-width banner');
+  assert.ok(cultHtml.includes('background: #0284c7;'), 'Culture banner must follow official primaryCol');
+  assert.ok(cultHtml.includes('1. SPECIMEN &amp; BACTERIOLOGICAL ISOLATION SUMMARY'), 'Must render Section 1 isolation summary');
+  assert.ok(cultHtml.includes('POSITIVE ISOLATION'), 'Must highlight positive isolation status');
+  assert.ok(cultHtml.includes('Escherichia coli (ESBL-producing)'), 'Must render isolated microorganism');
+  assert.ok(cultHtml.includes('2. ANTIMICROBIAL SUSCEPTIBILITY PROFILE (ANTIBIOGRAM)'), 'Must render Section 2 antibiogram');
+  assert.ok(cultHtml.includes('Sensitive (S): <strong>3</strong>'), 'Must display accurate Sensitive count');
+  assert.ok(cultHtml.includes('Intermediate (I): <strong>1</strong>'), 'Must display accurate Intermediate count');
+  assert.ok(cultHtml.includes('Resistant (R): <strong>2</strong>'), 'Must display accurate Resistant count');
+  assert.ok(cultHtml.includes('>ZONE<'), 'Must render ZONE column when zoneMm values are provided');
+  assert.ok(cultHtml.includes('27 mm') && cultHtml.includes('28 mm'), 'Must render inhibition zone diameters in mm');
+  assert.ok(cultHtml.indexOf('Imipenem') < cultHtml.indexOf('Ceftriaxone'), 'Must sort Sensitive (S) agents ahead of Resistant (R)');
+  assert.ok(cultHtml.includes('ESBL-producing strain. Recommend clinical correlation.'), 'Must render microbiologist notes');
+  assert.ok(!/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(cultHtml), 'Culture report body must contain zero residual Arabic characters');
+
+  // 6b. Positive isolation WITHOUT zoneMm -> auto-omits ZONE column
+  const noZoneSerialized = serializeMicrobiology({
+    ...DEFAULT_MICROBIOLOGY_DATA,
+    organism: 'Staphylococcus aureus (MRSA)',
+    antibiogram: [
+      { antibiotic: 'Vancomycin', diskContent: '30 ug', interpretation: 'S' },
+      { antibiotic: 'Ampicillin', diskContent: '10 ug', interpretation: 'R' },
+    ],
+  });
+  const noZoneHtml = renderPrintBodyPages(
+    createBasePrintParams([{ id: 'st-cult-2', test: { code: 'WOUND', name: 'Wound Swab Culture' }, resultValue: noZoneSerialized }], 'A5')
+  )[0];
+  assert.ok(!noZoneHtml.includes('>ZONE<'), 'Must omit ZONE column when no zoneMm numbers were entered');
+  assert.ok(noZoneHtml.includes('Vancomycin') && noZoneHtml.includes('Ampicillin'));
+
+  // 6c. Sterile / No Growth culture -> renders green confirmation card without antibiogram table
+  const sterileSerialized = serializeMicrobiology({
+    ...DEFAULT_MICROBIOLOGY_DATA,
+    specimen: 'Clean Catch Midstream Urine',
+    gramStain: 'No microorganisms seen. Few epithelial cells.',
+    colonyCount: 'No growth after 48 hours at 37°C',
+    organism: 'No Bacterial Growth (Sterile Culture)',
+    antibiogram: [],
+    notes: '',
+  });
+  const sterileHtml = renderPrintBodyPages(
+    createBasePrintParams([{ id: 'st-cult-3', test: { code: 'UCULT', name: 'Urine Culture' }, resultValue: sterileSerialized }], 'A4')
+  )[0];
+  assert.ok(sterileHtml.includes('STERILE / NO GROWTH'), 'Must display STERILE / NO GROWTH badge');
+  assert.ok(sterileHtml.includes('STERILE CULTURE &mdash; NO BACTERIAL GROWTH'), 'Must render dedicated sterile confirmation block');
+  assert.ok(!sterileHtml.includes('2. ANTIMICROBIAL SUSCEPTIBILITY PROFILE'), 'Sterile culture must not render empty antibiogram table');
+
+  // 6d. Mixed Chemistry + Culture sample separates into 2 distinct pages and supports ?section=culture
+  const mixedTests = [
+    { id: 'st-fbs', testId: 't-fbs', test: { code: 'FBS', name: 'Fasting Blood Sugar', unit: 'mg/dL', refRangeText: '70 - 100' }, resultValue: '94' },
+    { id: 'st-cult-4', testId: 't-ucult', test: { code: 'UCULT', name: 'Urine Culture & Sensitivity' }, resultValue: posCultureSerialized },
+  ];
+  const stdCols = [
+    { id: 'testName', label: 'INVESTIGATION', visible: true, align: 'left' },
+    { id: 'result', label: 'RESULT', visible: true, align: 'left' },
+    { id: 'unit', label: 'UNIT', visible: true, align: 'left' },
+    { id: 'refRange', label: 'REFERENCE RANGE', visible: true, align: 'left' },
+  ];
+  const mixedParamsAll = createBasePrintParams(mixedTests, 'A4');
+  mixedParamsAll.visibleColumns = stdCols;
+  const allMixedPages = renderPrintBodyPages(mixedParamsAll);
+  assert.strictEqual(allMixedPages.length, 2, 'Chemistry + Culture sample must produce 2 separate pages');
+  assert.ok(allMixedPages[0].includes('Fasting Blood Sugar') && !allMixedPages[0].includes('ANTIBIOGRAM REPORT'));
+  assert.ok(allMixedPages[1].includes('MICROBIOLOGY CULTURE &amp; ANTIBIOGRAM REPORT') && allMixedPages[1].includes('page-break'));
+
+  const onlyCultureParams = createBasePrintParams(mixedTests, 'A4');
+  onlyCultureParams.visibleColumns = stdCols;
+  onlyCultureParams.sectionParam = 'culture';
+  const onlyCulturePages = renderPrintBodyPages(onlyCultureParams);
+  assert.strictEqual(onlyCulturePages.length, 1, '?section=culture must render only the Culture page');
+  assert.ok(onlyCulturePages[0].includes('MICROBIOLOGY CULTURE &amp; ANTIBIOGRAM REPORT'));
+
+  const onlyGeneralParams = createBasePrintParams(mixedTests, 'A4');
+  onlyGeneralParams.visibleColumns = stdCols;
+  onlyGeneralParams.sectionParam = 'general';
+  const onlyGeneralPages = renderPrintBodyPages(onlyGeneralParams);
+  assert.strictEqual(onlyGeneralPages.length, 1, '?section=general must render only the Chemistry page');
+  assert.ok(onlyGeneralPages[0].includes('Fasting Blood Sugar') && !onlyGeneralPages[0].includes('Escherichia coli'));
+
+  console.log('✅ 6. Full-Width Microbiology Culture & Antibiogram Report (Model 1, A4/A5, Positive/Sterile & Section Filtering) passed.');
 }
 
 console.log('🎉 ALL SPECIALIZED FORMS & PRINT REGRESSION TESTS PASSED!');

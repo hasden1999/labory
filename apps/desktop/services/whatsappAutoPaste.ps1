@@ -1,14 +1,15 @@
 # ==============================================================================
-# Labryo LIMS - WhatsApp Smart Auto-Paste Automation Script (v6.0 - Image + Caption Guaranteed)
+# Labryo LIMS - WhatsApp Smart Auto-Paste Automation Script (v7.0 - WebView2 & Multi-Image Safe)
 #
 # Critical Capabilities:
-# 1) Switches process station to WinSta0 and thread desktop to Default.
-# 2) Puts the report PNG onto the interactive clipboard (Bitmap, PNG stream, FileDropList)
-#    and NEVER overwrites the clipboard with plain text.
-# 3) Uses Screen.FromHandle(root).WorkingArea so clicks NEVER hit the Windows Taskbar
-#    when WhatsApp Desktop is maximized.
-# 4) Focuses the chat input box above the taskbar and sends Ctrl+V to attach the report image
-#    alongside the pre-filled text caption, then dispatches via Enter.
+# 1) Supports modern WebView2 WhatsApp Desktop (WhatsApp.Root / ApplicationFrameHost)
+#    and classic desktop builds by matching largest visible window (>=400x300).
+# 2) Uses AttachThreadInput + SetForegroundWindow so Windows Foreground Lock
+#    never blocks Ctrl+V from reaching WhatsApp.
+# 3) Targets horizontal center (winW / 2) above the WorkingArea taskbar, landing
+#    inside the compose input box in both LTR and RTL layouts (never on the sidebar).
+# 4) Never blindly presses Enter on unverified paste, preventing accidental
+#    text-only (caption-only) sends without attached report images.
 # ==============================================================================
 param(
     [string]$Phone = "",
@@ -52,14 +53,21 @@ public class WaMasterAutomator {
   [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenDesktop(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool SetThreadDesktop(IntPtr hDesktop);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool EnumDesktopWindows(IntPtr hDesktop, EnumProc lpfn, IntPtr lParam);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool EnumWindows(EnumProc lpfn, IntPtr lParam);
   public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll", SetLastError = true)] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);
 
@@ -67,6 +75,8 @@ public class WaMasterAutomator {
 
   const uint MOUSEEVENTF_LEFTDOWN = 0x02;
   const uint MOUSEEVENTF_LEFTUP = 0x04;
+  const int SW_RESTORE = 9;
+  const int SW_SHOW = 5;
 
   public static void SendKeyCombination(byte mod, byte key) {
     keybd_event(mod, 0, 0, 0);
@@ -78,12 +88,6 @@ public class WaMasterAutomator {
     keybd_event(mod, 0, 2, 0);
   }
 
-  public static void SendKey(byte key, byte scan) {
-    keybd_event(key, scan, 0, 0);
-    Thread.Sleep(70);
-    keybd_event(key, scan, 2, 0);
-  }
-
   public static void LeftClick(int x, int y) {
     SetCursorPos(x, y);
     Thread.Sleep(90);
@@ -92,7 +96,108 @@ public class WaMasterAutomator {
     mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
   }
 
-  private static void PutImagesOnClipboard(Image img, MemoryStream pngStream, string[] imagePaths) {
+  private static bool IsBrowserOrSelfProcess(string procName) {
+    if (string.IsNullOrEmpty(procName)) return false;
+    return procName.Equals("chrome", StringComparison.OrdinalIgnoreCase) ||
+           procName.Equals("msedge", StringComparison.OrdinalIgnoreCase) ||
+           procName.Equals("firefox", StringComparison.OrdinalIgnoreCase) ||
+           procName.Equals("brave", StringComparison.OrdinalIgnoreCase) ||
+           procName.Equals("opera", StringComparison.OrdinalIgnoreCase) ||
+           procName.IndexOf("Labryo", StringComparison.OrdinalIgnoreCase) >= 0;
+  }
+
+  private static IntPtr FindWhatsAppWindow(IntPtr hDesk) {
+    IntPtr bestDirect = IntPtr.Zero;
+    long bestDirectArea = 0;
+    IntPtr bestFrame = IntPtr.Zero;
+    long bestFrameArea = 0;
+    IntPtr bestTitle = IntPtr.Zero;
+    long bestTitleArea = 0;
+
+    EnumProc collector = (h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      int w = r.Right - r.Left;
+      int ht = r.Bottom - r.Top;
+      if (w < 400 || ht < 300) return true;
+      long area = (long)w * (long)ht;
+
+      uint pid = 0;
+      GetWindowThreadProcessId(h, out pid);
+      string proc = "";
+      try { proc = Process.GetProcessById((int)pid).ProcessName; } catch {}
+
+      StringBuilder sb = new StringBuilder(256);
+      GetWindowText(h, sb, sb.Capacity);
+      string title = sb.ToString();
+
+      if (proc.IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0) {
+        if (area > bestDirectArea) {
+          bestDirectArea = area;
+          bestDirect = h;
+        }
+      } else if (proc.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) &&
+                 title.IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0) {
+        if (area > bestFrameArea) {
+          bestFrameArea = area;
+          bestFrame = h;
+        }
+      } else if (!IsBrowserOrSelfProcess(proc) &&
+                 title.IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0) {
+        if (area > bestTitleArea) {
+          bestTitleArea = area;
+          bestTitle = h;
+        }
+      }
+      return true;
+    };
+
+    if (hDesk != IntPtr.Zero) {
+      EnumDesktopWindows(hDesk, collector, IntPtr.Zero);
+    } else {
+      EnumWindows(collector, IntPtr.Zero);
+    }
+
+    if (bestDirect != IntPtr.Zero) return bestDirect;
+    if (bestFrame != IntPtr.Zero) return bestFrame;
+    return bestTitle;
+  }
+
+  private static void ForceForegroundWindow(IntPtr target) {
+    if (target == IntPtr.Zero) return;
+    if (IsIconic(target)) {
+      ShowWindow(target, SW_RESTORE);
+    } else {
+      ShowWindow(target, SW_SHOW);
+    }
+
+    IntPtr fg = GetForegroundWindow();
+    uint curThread = GetCurrentThreadId();
+    uint fgPid = 0;
+    uint fgThread = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+    uint targetPid = 0;
+    uint targetThread = GetWindowThreadProcessId(target, out targetPid);
+
+    bool attachedFg = false;
+    bool attachedTarget = false;
+    try {
+      if (fgThread != 0 && fgThread != curThread) {
+        attachedFg = AttachThreadInput(curThread, fgThread, true);
+      }
+      if (targetThread != 0 && targetThread != curThread) {
+        attachedTarget = AttachThreadInput(curThread, targetThread, true);
+      }
+      BringWindowToTop(target);
+      SetForegroundWindow(target);
+      SwitchToThisWindow(target, true);
+    } finally {
+      if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
+      if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+    }
+  }
+
+  private static void PutImagesOnClipboard(Image img, byte[] pngBytes, string[] imagePaths) {
     var dataObj = new DataObject();
     var files = new System.Collections.Specialized.StringCollection();
     if (imagePaths != null) {
@@ -103,19 +208,17 @@ public class WaMasterAutomator {
       }
     }
     if (files.Count > 1) {
-      // When attaching multiple images, set FileDropList exclusively so WhatsApp Desktop
-      // attaches ALL report pages together as an album on a single Ctrl+V!
+      // Multi-page report: FileDropList lets WhatsApp Desktop attach all report pages together on one Ctrl+V.
       dataObj.SetFileDropList(files);
     } else {
       if (img != null) {
         dataObj.SetImage(img);
       }
+      if (pngBytes != null && pngBytes.Length > 0) {
+        dataObj.SetData("PNG", new MemoryStream(pngBytes));
+      }
       if (files.Count > 0) {
         dataObj.SetFileDropList(files);
-      }
-      if (pngStream != null) {
-        pngStream.Position = 0;
-        dataObj.SetData("PNG", pngStream);
       }
     }
     Clipboard.SetDataObject(dataObj, true);
@@ -125,24 +228,21 @@ public class WaMasterAutomator {
     bool success = false;
     Thread t = new Thread(() => {
       Image heldImg = null;
-      MemoryStream heldMs = null;
+      byte[] primaryPngBytes = null;
       try {
         IntPtr hWinsta = OpenWindowStation("WinSta0", false, 0x037F);
         if (hWinsta != IntPtr.Zero) SetProcessWindowStation(hWinsta);
         IntPtr hDesk = OpenDesktop("Default", 0, false, 0x01FF);
         if (hDesk != IntPtr.Zero) SetThreadDesktop(hDesk);
 
-        // 1. Load primary image and keep it alive in memory
+        // 1. Load primary image and place report images on the clipboard immediately
         string primaryPath = (imagePaths != null && imagePaths.Length > 0) ? imagePaths[0] : "";
         if (!string.IsNullOrEmpty(primaryPath) && File.Exists(primaryPath)) {
-          byte[] rawBytes = File.ReadAllBytes(primaryPath);
-          heldMs = new MemoryStream();
-          heldMs.Write(rawBytes, 0, rawBytes.Length);
-          heldMs.Position = 0;
-          using (var tempStream = new MemoryStream(rawBytes)) {
+          primaryPngBytes = File.ReadAllBytes(primaryPath);
+          using (var tempStream = new MemoryStream(primaryPngBytes)) {
             heldImg = new Bitmap(tempStream);
           }
-          PutImagesOnClipboard(heldImg, heldMs, imagePaths);
+          PutImagesOnClipboard(heldImg, primaryPngBytes, imagePaths);
         }
 
         // 2. Launch WhatsApp protocol safely via ShellExecute (digits-only phone, never cmd.exe)
@@ -160,37 +260,24 @@ public class WaMasterAutomator {
           }
         }
 
-        // 3. Find WhatsApp window
+        // 3. Find main visible WhatsApp Desktop window (supports WhatsApp.Root WebView2 & ApplicationFrameHost)
         IntPtr root = IntPtr.Zero;
-        for (int i = 0; i < 35; i++) {
+        for (int i = 0; i < 40; i++) {
           Thread.Sleep(250);
-          EnumDesktopWindows(hDesk, (h, l) => {
-            if (!IsWindowVisible(h)) return true;
-            uint pid = 0;
-            GetWindowThreadProcessId(h, out pid);
-            string proc = "";
-            try { proc = Process.GetProcessById((int)pid).ProcessName; } catch {}
-            if (proc.IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0 && root == IntPtr.Zero) {
-              root = h;
-            }
-            return true;
-          }, IntPtr.Zero);
+          root = FindWhatsAppWindow(hDesk);
           if (root != IntPtr.Zero) break;
         }
 
         if (root == IntPtr.Zero) return;
 
-        // 4. Activate WhatsApp and wait for chat + pre-filled caption text to settle
-        ShowWindow(root, 9); // SW_RESTORE
-        ShowWindow(root, 5); // SW_SHOW
-        SetForegroundWindow(root);
-        SwitchToThisWindow(root, true);
-        Thread.Sleep(2800);
+        // 4. Bring WhatsApp reliably to the foreground and wait for WebView2 chat + caption to settle
+        ForceForegroundWindow(root);
+        Thread.Sleep(3200);
 
         // Re-assert images on clipboard right before pasting
-        if (heldImg != null && heldMs != null) {
-          PutImagesOnClipboard(heldImg, heldMs, imagePaths);
-          Thread.Sleep(120);
+        if (heldImg != null && primaryPngBytes != null) {
+          PutImagesOnClipboard(heldImg, primaryPngBytes, imagePaths);
+          Thread.Sleep(150);
         }
 
         RECT r;
@@ -202,40 +289,34 @@ public class WaMasterAutomator {
         int effectiveBottom = Math.Min(r.Bottom, workArea.Bottom);
         int winW = Math.Max(400, effectiveRight - effectiveLeft);
 
-        // 5. Click safely inside the chat compose input box (48px above WorkingArea bottom, NEVER on Taskbar!)
-        int inputX = effectiveLeft + (winW / 3);
+        // 5. Click horizontally at window center (winW / 2), which lands inside the chat compose box
+        //    in BOTH LTR and RTL WhatsApp Desktop layouts (unlike winW / 3 which hits the LTR sidebar).
+        int inputX = effectiveLeft + (winW / 2);
         int inputY = effectiveBottom - 48;
 
         int totalImgs = (imagePaths != null) ? imagePaths.Length : 0;
         if (totalImgs > 0) {
-          PutImagesOnClipboard(heldImg, heldMs, imagePaths);
+          ForceForegroundWindow(root);
           Thread.Sleep(150);
-
-          SetForegroundWindow(root);
           LeftClick(inputX, inputY);
-          Thread.Sleep(250);
+          Thread.Sleep(280);
 
-          // Send single Ctrl+V to attach all report images at once
+          // Send Ctrl+V to attach all report images into WhatsApp's media preview.
+          // Do NOT blindly press Enter here: if WebView2 is still loading, blind Enter
+          // would send only the pre-filled text caption without the report images.
           SendKeyCombination(0x11, 0x56);
-
-          // Wait for WhatsApp's Image Preview modal to open and render all pages
-          Thread.Sleep(totalImgs > 1 ? 2600 : 2100);
-
-          // Send Enter to dispatch all attached images
-          SendKey(0x0D, 0x1C);
-          Thread.Sleep(700);
+          Thread.Sleep(totalImgs > 1 ? 1200 : 800);
         }
 
-        // Re-assert images on clipboard so user can also Ctrl+V manually if needed
-        if (heldImg != null && heldMs != null) {
-          PutImagesOnClipboard(heldImg, heldMs, imagePaths);
+        // Keep report images on clipboard so operator can also Ctrl+V manually if needed
+        if (heldImg != null && primaryPngBytes != null) {
+          PutImagesOnClipboard(heldImg, primaryPngBytes, imagePaths);
         }
 
         success = true;
       } catch {}
       finally {
         if (heldImg != null) { try { heldImg.Dispose(); } catch {} }
-        if (heldMs != null) { try { heldMs.Dispose(); } catch {} }
       }
     });
 
@@ -303,9 +384,10 @@ try {
     if ($CaptionFile -and (IsSafeLabryoTempArtifact $CaptionFile) -and (Test-Path $CaptionFile)) {
         Remove-Item -Path $CaptionFile -Force -ErrorAction SilentlyContinue
     }
-    # Short clipboard grace delay before purging temporary report PNGs from %TEMP%
+    # Grace delay before purging temporary report PNGs from %TEMP% so WhatsApp WebView2
+    # finishes reading FileDropList images from disk before cleanup
     if ($finalImagePaths.Count -gt 0) {
-        Start-Sleep -Milliseconds 1500
+        Start-Sleep -Milliseconds 8000
         foreach ($imgPath in $finalImagePaths) {
             if ((IsSafeLabryoTempArtifact $imgPath) -and (Test-Path $imgPath)) {
                 Remove-Item -Path $imgPath -Force -ErrorAction SilentlyContinue

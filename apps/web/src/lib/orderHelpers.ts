@@ -1,10 +1,11 @@
 import { LIPID_CATALOG_IDS, LIPID_CATALOG_CODES } from './clinicalIntelligence';
+import { toEnglishDigits } from './formatters';
 import { isAgeWithinRange, formatClinicalAge, resolveDynamicReferenceRange } from '@lab-manager/domain';
 
 /** Normalize Iraqi phone to wa.me format: 07xxxxxxxxx -> 9647xxxxxxxxx */
 export function normalizeIraqiPhone(raw?: string | null): string {
   if (!raw) return '';
-  let d = String(raw).replace(/[^0-9]/g, '');
+  let d = toEnglishDigits(raw).replace(/[^0-9]/g, '');
   // strip international prefixes
   if (d.startsWith('00964')) d = d.substring(2); // 00964... -> 964...
   if (d.startsWith('00')) d = d.replace(/^00/, '');
@@ -83,8 +84,8 @@ export function orderTotalPrice(sampleTests: any[]): number {
 }
 
 export function formatIqd(n: any): string {
-  const v = Number(n || 0);
-  return `${v.toLocaleString('en-US')} IQD`;
+  const v = Number(toEnglishDigits(n || 0));
+  return `${(Number.isFinite(v) ? v : 0).toLocaleString('en-US')} IQD`;
 }
 
 export interface WaTestLine {

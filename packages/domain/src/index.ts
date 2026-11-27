@@ -9,6 +9,11 @@ export * from './clinicalIntelligence';
 export * from './ageUtils';
 export * from './rangeClassification';
 export * from './grouping';
+export {
+  DETAILED_ENGLISH_SECTIONS,
+  normalizeSectionToEnglish,
+  type DetailedEnglishSection,
+} from './grouping';
 export * from './reportTemplates';
 export * from './cbcDemographicRanges';
 export * from './qualityControl';

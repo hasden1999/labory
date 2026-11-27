@@ -19,7 +19,18 @@ import {
 } from './dbMigration';
 import { ensureDbReady, isBuildPhase, isSqlitePrimaryEnabled } from './repos/dbMode';
 import { recordAuditLogSql } from './repos/auditRepo';
+import {
+  CATEGORY_OVERRIDES_KV_KEY,
+  DELETED_TESTS_KV_KEY,
+  RANGE_OVERRIDES_KV_KEY,
+  getUserCategoryEditedIds,
+  getUserDeletedIds,
+  getUserRangeEditedIds,
+  invalidateCatalogRepoCache,
+} from './repos/catalogRepo';
 import { hydrateSettingsFromRow, readLicenseFromKvWithClient } from './repos/settingsLicenseRepo';
+import { broadcastEvent } from './networkDeviceManager';
+import { captureConfigLockSnapshot } from './configLockSnapshot';
 
 export const LABBAK_MAGIC = Buffer.from('LABRYOBK', 'ascii');
 export const LABBAK_FORMAT_VERSION = 1;
@@ -1217,6 +1228,9 @@ export async function exportFullStoreJsonFromSqlite(): Promise<{
     inventoryItems,
     expenses,
     staff,
+    userCategoryEditedIds,
+    userRangeEditedIds,
+    userDeletedIds,
   ] = await withSqliteRetry(
     () =>
       Promise.all([
@@ -1241,6 +1255,9 @@ export async function exportFullStoreJsonFromSqlite(): Promise<{
         client.inventoryItem.findMany(),
         client.expense.findMany({ orderBy: { date: 'desc' } }),
         client.staff.findMany(),
+        getUserCategoryEditedIds(client),
+        getUserRangeEditedIds(client),
+        getUserDeletedIds(client),
       ]),
     'backup-export-json'
   );
@@ -1256,6 +1273,11 @@ export async function exportFullStoreJsonFromSqlite(): Promise<{
     testGroups,
     settings,
     license,
+    catalogLocks: {
+      userCategoryEditedIds: Array.from(userCategoryEditedIds),
+      userRangeEditedIds: Array.from(userRangeEditedIds),
+      userDeletedIds: Array.from(userDeletedIds),
+    },
     devices,
     incomingResults,
     deviceRawLogs,
@@ -1505,6 +1527,39 @@ async function syncAdditionalJsonCollectionsToSqlite(
     );
   }
 
+  if (parsed.catalogLocks && typeof parsed.catalogLocks === 'object') {
+    const locks = parsed.catalogLocks as Record<string, any>;
+    const lockPairs: Array<[string, unknown]> = [
+      [
+        CATEGORY_OVERRIDES_KV_KEY,
+        locks.userCategoryEditedIds ?? locks[CATEGORY_OVERRIDES_KV_KEY],
+      ],
+      [
+        RANGE_OVERRIDES_KV_KEY,
+        locks.userRangeEditedIds ?? locks[RANGE_OVERRIDES_KV_KEY],
+      ],
+      [
+        DELETED_TESTS_KV_KEY,
+        locks.userDeletedIds ?? locks[DELETED_TESTS_KV_KEY],
+      ],
+    ];
+    for (const [kvKey, rawVal] of lockPairs) {
+      if (!Array.isArray(rawVal)) continue;
+      const cleaned = Array.from(new Set(rawVal.map((x) => String(x || '').trim()).filter(Boolean)));
+      await withSqliteRetry(
+        () =>
+          client.$executeRawUnsafe(
+            `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+             ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+            kvKey,
+            JSON.stringify(cleaned),
+            Date.now()
+          ),
+        `restore-json-lock-${kvKey}`
+      ).catch(() => {});
+    }
+  }
+
   if (Array.isArray(parsed.staff)) {
     for (const s of parsed.staff) {
       if (!s?.id || !s?.username) continue;
@@ -1637,9 +1692,14 @@ export async function restoreBackupUnified(input: {
         });
 
         // Clear/refresh cached catalog & settings in legacy memory mirror without storing PHI arrays
+        invalidateCatalogRepoCache();
         try {
           const sqliteSyncMod = await import('./sqliteSync');
           await sqliteSyncMod.loadStoreFromSqlite();
+        } catch {}
+        await captureConfigLockSnapshot(client).catch(() => {});
+        try {
+          broadcastEvent('SETTING', 'UPDATE', 'lab_settings');
         } catch {}
 
         return {
@@ -1779,8 +1839,13 @@ export async function restoreBackupUnified(input: {
       },
     });
 
+    invalidateCatalogRepoCache();
     try {
       await sqliteSyncMod.loadStoreFromSqlite();
+    } catch {}
+    await captureConfigLockSnapshot(client).catch(() => {});
+    try {
+      broadcastEvent('SETTING', 'UPDATE', 'lab_settings');
     } catch {}
 
     return {

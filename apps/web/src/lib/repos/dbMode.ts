@@ -25,8 +25,36 @@ export async function ensureDbReady() {
 
 const globalForFtsCache = globalThis as unknown as {
   __labryoPatientFtsCache?: Map<string, boolean>;
+  __labryoSampleCacheVersion?: number;
+  __labryoFinancialCacheVersion?: number;
   prismaDbPath?: string;
 };
+
+export function getSampleRepoCacheVersion(): number {
+  if (typeof globalForFtsCache.__labryoSampleCacheVersion !== 'number') {
+    globalForFtsCache.__labryoSampleCacheVersion = 1;
+  }
+  return globalForFtsCache.__labryoSampleCacheVersion;
+}
+
+export function bumpSampleRepoCacheVersion(): number {
+  const next = getSampleRepoCacheVersion() + 1;
+  globalForFtsCache.__labryoSampleCacheVersion = next;
+  return next;
+}
+
+export function getFinancialCacheVersion(): number {
+  if (typeof globalForFtsCache.__labryoFinancialCacheVersion !== 'number') {
+    globalForFtsCache.__labryoFinancialCacheVersion = 1;
+  }
+  return globalForFtsCache.__labryoFinancialCacheVersion;
+}
+
+export function bumpFinancialCacheVersion(): number {
+  const next = getFinancialCacheVersion() + 1;
+  globalForFtsCache.__labryoFinancialCacheVersion = next;
+  return next;
+}
 
 function getPatientFtsCacheMap(): Map<string, boolean> {
   if (!globalForFtsCache.__labryoPatientFtsCache) {
@@ -76,10 +104,16 @@ export function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
-export function toIsoString(val: Date | number | string | null | undefined): string | null {
+export function toIsoString(val: Date | number | bigint | string | null | undefined): string | null {
   if (val === undefined || val === null || val === '') return null;
   if (val instanceof Date) {
     return Number.isFinite(val.getTime()) ? val.toISOString() : null;
+  }
+  if (typeof val === 'bigint') {
+    const num = Number(val);
+    const ms = num > 0 && num < 1e11 ? num * 1000 : num;
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
   }
   if (typeof val === 'number') {
     const ms = val > 0 && val < 1e11 ? val * 1000 : val;

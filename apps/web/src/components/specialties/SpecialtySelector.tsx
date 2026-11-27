@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { Layers, ChevronDown } from 'lucide-react';
+import { apiRequest } from '../../lib/api';
+import { toEnglishDigits } from '../../lib/formatters';
 
 interface Specialty {
   id: string;
@@ -23,10 +25,10 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
 
   useEffect(() => {
     let isMounted = true;
-    fetch('/api/specialties')
-      .then((r) => r.json())
-      .then((data) => {
-        if (isMounted && data.specialties) {
+    setLoading(true);
+    apiRequest('/specialties')
+      .then((data: any) => {
+        if (isMounted && Array.isArray(data?.specialties)) {
           setSpecialties(data.specialties);
         }
       })
@@ -57,6 +59,8 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
           <label className="block text-[11px] text-slate-300 mb-1">الاختصاص (Specialty)</label>
           <div className="relative">
             <select
+              dir="ltr"
+              disabled={loading}
               value={specialtyId || ''}
               onChange={(e) => {
                 const newSpecId = e.target.value || null;
@@ -68,10 +72,10 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
               }}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white appearance-none focus:outline-none focus:border-teal-500"
             >
-              <option value="">-- بدون اختصاص (عام / Other) --</option>
+              <option value="">-- General / Other --</option>
               {specialties.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.nameEn} {s.nameAr ? `(${s.nameAr})` : ''}
+                  {s.nameEn}
                 </option>
               ))}
             </select>
@@ -84,6 +88,7 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
           <label className="block text-[11px] text-slate-300 mb-1">المجموعة الفرعية (Group)</label>
           <div className="relative">
             <select
+              dir="ltr"
               disabled={!specialtyId || availableGroups.length === 0}
               value={groupId || ''}
               onChange={(e) => {
@@ -96,10 +101,10 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
               }}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white appearance-none focus:outline-none focus:border-teal-500 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <option value="">-- بدون مجموعة فرعية --</option>
+              <option value="">-- No Sub-Group --</option>
               {availableGroups.map((g) => (
                 <option key={g.id} value={g.id}>
-                  {g.nameEn} {g.nameAr ? `(${g.nameAr})` : ''}
+                  {g.nameEn}
                 </option>
               ))}
             </select>
@@ -112,17 +117,20 @@ export default function SpecialtySelector({ specialtyId, groupId, sortOrder, onC
           <label className="block text-[11px] text-slate-300 mb-1">الترتيب داخل المجموعة</label>
           <input
             type="number"
+            lang="en"
+            dir="ltr"
             min="0"
             value={sortOrder ?? ''}
             onChange={(e) => {
-              const val = e.target.value === '' ? null : Number(e.target.value);
+              const cleaned = toEnglishDigits(e.target.value).trim();
+              const val = cleaned === '' ? null : Number(cleaned);
               onChange({
                 specialtyId,
                 groupId,
-                sortOrder: val,
+                sortOrder: val !== null && Number.isFinite(val) ? val : null,
               });
             }}
-            placeholder="مثال: 1"
+            placeholder="1"
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500"
           />
         </div>

@@ -9,6 +9,7 @@ import {
 } from './sqliteLock';
 import {
   SCALE_SCHEMA_VERSION,
+  runBootUpgradeGuards,
   runScaleSchemaMigrations,
 } from './dbMigration';
 
@@ -211,7 +212,13 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
         'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');'
       );
       await client.$executeRawUnsafe(
+        'DROP INDEX IF EXISTS "Sample_isDeleted_remainingAmount_idx";'
+      );
+      await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_unpaid_createdAt_id_idx" ON "Sample"("createdAt" DESC, "id" DESC, "remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
       );
     }
     if (tables.has('SampleTest')) {
@@ -258,15 +265,19 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
     }
 
-    // Keep the query planner statistics fresh. ANALYZE is only run once (when
-    // sqlite_stat1 is missing); afterwards the cheap PRAGMA optimize is enough.
+    // Keep query planner statistics accurate without scanning gigabytes on first upgrade:
+    // PRAGMA analysis_limit bounds ANALYZE to ~1,000 rows per index (<300ms even on 1.4GB DBs)
+    // while populating sqlite_stat1 for every newly created/partial index.
     if (tables.size > 0) {
-      if (tables.has('sqlite_stat1')) {
-        await client.$queryRawUnsafe('PRAGMA optimize;');
-      } else {
-        await client.$executeRawUnsafe('ANALYZE;');
-        console.log('[Prisma SQLite] Query planner statistics initialized (ANALYZE).');
+      try {
+        await client.$queryRawUnsafe('PRAGMA analysis_limit = 1000;');
+        await client.$executeRawUnsafe(tables.has('sqlite_stat1') ? 'ANALYZE "Sample";' : 'ANALYZE;');
+      } finally {
+        try {
+          await client.$queryRawUnsafe('PRAGMA analysis_limit = 0;');
+        } catch {}
       }
+      console.log('[Prisma SQLite] Query planner statistics refreshed (bounded ANALYZE).');
     }
   } catch (err: any) {
     console.warn('[Prisma SQLite] Performance index ensure notice:', err?.message);
@@ -369,6 +380,7 @@ export async function initDbWAL(): Promise<void> {
       const vRes: any = await client.$queryRawUnsafe('PRAGMA user_version;');
       const currentV = Array.isArray(vRes) && vRes[0] ? Number(vRes[0].user_version) : 0;
       if (currentV >= CURRENT_SCHEMA_VERSION) {
+        await runBootUpgradeGuards(client);
         globalForPrisma.walInitialized = true;
         if (isBench) {
           const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
@@ -431,6 +443,9 @@ export async function initDbWAL(): Promise<void> {
       }
       if (!setColNames.includes('printRangeScope')) {
         await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "printRangeScope" TEXT DEFAULT \'all\';');
+      }
+      if (!setColNames.includes('extendedJson')) {
+        await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "extendedJson" TEXT;');
       }
     }
 
@@ -517,6 +532,16 @@ export async function initDbWAL(): Promise<void> {
       'runScaleSchemaMigrations'
     );
     if (!scaleReport.skippedReason) {
+      try {
+        await client.$queryRawUnsafe('PRAGMA analysis_limit = 1000;');
+        await withSqliteRetry(() => client.$executeRawUnsafe('ANALYZE "Sample";'), 'post-migration-analyze');
+      } catch (analyzeErr: any) {
+        console.warn('[Prisma SQLite] Post-migration ANALYZE notice:', analyzeErr?.message);
+      } finally {
+        try {
+          await client.$queryRawUnsafe('PRAGMA analysis_limit = 0;');
+        } catch {}
+      }
       await client.$queryRawUnsafe(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     }
     globalForPrisma.walInitialized = true;

@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { formatEnglishDateTime, toEnglishDigits } from '../../lib/formatters';
 
 export type OutboxJobStatus =
   | 'PENDING'
@@ -63,9 +64,7 @@ export interface WhatsAppOutboxPanelProps {
 type FilterKey = 'ALL' | 'PENDING,PROCESSING' | 'SENT' | 'FAILED,DEAD_LETTER' | 'CANCELLED';
 
 function toLatinDigits(input: string): string {
-  return String(input || '')
-    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  return toEnglishDigits(input);
 }
 
 function formatWaMePhone(phone: string): string {
@@ -135,12 +134,13 @@ export function translateOutboxErrorToArabic(rawError: string | null | undefined
 
 function formatDateTimeAr(iso: string): string {
   try {
-    return new Date(iso).toLocaleString('ar-IQ', {
+    const formatted = formatEnglishDateTime(iso, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
     });
+    return formatted === '-' ? '' : formatted;
   } catch {
     return '';
   }

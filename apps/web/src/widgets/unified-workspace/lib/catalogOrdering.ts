@@ -39,8 +39,16 @@ export const MOST_USED_FALLBACK_CODES = [
   'VITD',
 ];
 
-export const RECEPTION_CATEGORIES = [
+export interface ReceptionCategoryItem {
+  id: string;
+  label: string;
+  isStar?: boolean;
+  isFavorite?: boolean;
+}
+
+export const RECEPTION_CATEGORIES: ReceptionCategoryItem[] = [
   { id: 'MOST_USED', label: 'Most used', isStar: true },
+  { id: 'FAVORITES', label: 'المفضلة', isFavorite: true },
   { id: 'BIOCHEMISTRY', label: 'Biochemistry' },
   { id: 'HEMATOLOGY', label: 'Hematology' },
   { id: 'HORMONES', label: 'Hormones' },
@@ -106,10 +114,10 @@ const NORMALIZE_CATEGORY_CACHE = new Map<string, string>();
 const MAX_NORMALIZE_CATEGORY_CACHE_SIZE = 500;
 
 function normalizeCategoryUncached(c: string): string {
-  // 0. Dedicated Serology (الفحوصات السيرولوجية)
+  // 0. Dedicated standalone Serology (الفحوصات السيرولوجية / Serology — distinct from Immunology & Serology)
   if (
     c.includes('سيرولوج') ||
-    c.includes('serology')
+    (c.includes('serology') && !c.includes('immunology'))
   ) {
     return 'SEROLOGY';
   }
@@ -126,14 +134,16 @@ function normalizeCategoryUncached(c: string): string {
     return 'VIROLOGY';
   }
 
-  // 2. Molecular Biology & Genetics / PCR
+  // 2. Molecular Biology & Genetics / PCR / Newborn Screening
   if (
     c.includes('وراثة') ||
     c.includes('جزيئية') ||
     c.includes('molecular') ||
     c.includes('genetics') ||
     c.includes('pcr') ||
-    c.includes('استقلابية')
+    c.includes('استقلابية') ||
+    c.includes('newborn') ||
+    c.includes('حديثي الولادة')
   ) {
     return 'MOLECULAR_PCR';
   }
@@ -149,7 +159,7 @@ function normalizeCategoryUncached(c: string): string {
     return 'TOXICOLOGY';
   }
 
-  // 4. Blood Bank & Transfusion
+  // 4. Blood Bank & Transfusion (MUST be checked before 'دم' -> HEMATOLOGY)
   if (
     c.includes('بنك الدم') ||
     c.includes('blood bank') ||
@@ -176,17 +186,22 @@ function normalizeCategoryUncached(c: string): string {
     c.includes('فحص شامل') ||
     c.includes('wellness') ||
     c.includes('checkup') ||
+    c.includes('health panel') ||
     c.includes('تغذية وصحة')
   ) {
     return 'WELLNESS_PANELS';
   }
 
-  // 7. Microbiology & Cultures
+  // 7. Microbiology, Cultures, Parasitology & Mycology
   if (
     c.includes('أحياء مجهرية') ||
     c.includes('مزارع') ||
     c.includes('microbiology') ||
-    c.includes('culture')
+    c.includes('culture') ||
+    c.includes('parasit') ||
+    c.includes('mycology') ||
+    c.includes('طفيليات') ||
+    c.includes('فطريات')
   ) {
     return 'MICROBIOLOGY';
   }
@@ -200,7 +215,32 @@ function normalizeCategoryUncached(c: string): string {
     return 'TUMOR_MARKERS';
   }
 
-  // 9. Hematology & Coagulation
+  // 9. Explicit Biochemistry Sub-sections (MUST be checked before 'دم' so 'دهون الدم' does not collide with Hematology!)
+  if (
+    c.includes('دهون') ||
+    c.includes('lipid') ||
+    c.includes('cardiac') ||
+    c.includes('القلب') ||
+    c.includes('كيمياء') ||
+    c.includes('chemistry') ||
+    c.includes('diabetes') ||
+    c.includes('سكري') ||
+    c.includes('liver') ||
+    c.includes('كبد') ||
+    c.includes('renal') ||
+    c.includes('كلى') ||
+    c.includes('electrolyte') ||
+    c.includes('أملاح') ||
+    c.includes('vitamin') ||
+    c.includes('فيتامين') ||
+    c.includes('mineral') ||
+    c.includes('معادن') ||
+    c.includes('functional')
+  ) {
+    return 'BIOCHEMISTRY';
+  }
+
+  // 10. Hematology & Coagulation
   if (
     c.includes('أمراض الدم') ||
     c.includes('دم') ||
@@ -212,39 +252,47 @@ function normalizeCategoryUncached(c: string): string {
     return 'HEMATOLOGY';
   }
 
-  // 10. Hormones & Thyroid & Endocrinology
+  // 11. Hormones, Thyroid, Endocrinology, Pregnancy & Fertility
   if (
     c.includes('هرمون') ||
     c.includes('hormone') ||
+    c.includes('thyroid') ||
     c.includes('غدة') ||
     c.includes('غدد') ||
-    c.includes('endocrin')
+    c.includes('endocrin') ||
+    c.includes('pregnancy') ||
+    c.includes('fertility') ||
+    c.includes('حمل') ||
+    c.includes('ولادة') ||
+    c.includes('خصوبة')
   ) {
     return 'HORMONES';
   }
 
-  // 11. Immunology & Serology & Autoimmune
+  // 12. Immunology, Serology, Autoimmune & Rheumatology
   if (
     c.includes('مناعة') ||
     c.includes('immunology') ||
     c.includes('أمصال') ||
     c.includes('serology') ||
+    c.includes('autoimmune') ||
+    c.includes('rheumatology') ||
     c.includes('روماتيزم')
   ) {
     return 'IMMUNOLOGY';
   }
 
-  // 12. Urine & Stool & Microscopy & Semen
+  // 13. Urine, Body Fluids, Stool, General Microscopy & Semen
   if (
     c.includes('إدرار') ||
     c.includes('خروج') ||
     c.includes('urine') ||
     c.includes('stool') ||
+    c.includes('body fluid') ||
+    c.includes('microscopy') ||
     c.includes('مجهري') ||
     c.includes('بول') ||
     c.includes('براز') ||
-    c.includes('طفيليات') ||
-    c.includes('parasit') ||
     c.includes('سائل منوي') ||
     c.includes('semen') ||
     c.includes('سوائل الجسم')
@@ -252,7 +300,7 @@ function normalizeCategoryUncached(c: string): string {
     return 'URINE_STOOL';
   }
 
-  // 13. Biochemistry & Lipids & Liver & Kidneys & Diabetes & Electrolytes & Cardiac
+  // 14. Default fallback: Biochemistry
   return 'BIOCHEMISTRY';
 }
 
@@ -315,30 +363,40 @@ export function isSerologyTest(t: TestCatalogItem): boolean {
 export function matchesReceptionCategory(t: TestCatalogItem, categoryId: string): boolean {
   if (!t || !categoryId) return false;
   const key = categoryId.toUpperCase().trim();
-  const normalizedCat = normalizeCategory(t.category);
-  const canonical = classifyTestCanonical(t);
+  const rawCategory = String(t.category ?? '').trim();
+  const rawCategoryLower = rawCategory.toLowerCase();
+  const normalizedCat = normalizeCategory(rawCategory);
 
-  // Respect manual section/category edits made by the lab inside Catalog Settings
+  // Respect manual section/category edits made by the lab inside Catalog Settings — NEVER fall back to classifyTestCanonical
   if ((t as any).categoryUserEdited) {
     switch (key) {
       case 'DIABETIC':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-diabetes';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('diabet') || rawCategoryLower.includes('سكري'));
       case 'LIPID':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-lipid';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('lipid') || rawCategoryLower.includes('دهون'));
       case 'RENAL':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-renal';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('renal') || rawCategoryLower.includes('كلى'));
       case 'ELECTROLYTES':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-electrolytes';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('electrolyte') || rawCategoryLower.includes('أملاح'));
       case 'LIVER':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-liver';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('liver') || rawCategoryLower.includes('كبد'));
       case 'CARDIAC':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-cardiac';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('cardiac') || rawCategoryLower.includes('قلب'));
       case 'VITAMINS':
-        return normalizedCat === 'BIOCHEMISTRY' && canonical.groupId === 'grp-vitamins';
+        return normalizedCat === 'BIOCHEMISTRY' && (rawCategoryLower.includes('vitamin') || rawCategoryLower.includes('فيتامين') || rawCategoryLower.includes('mineral') || rawCategoryLower.includes('معادن'));
       default:
         return normalizedCat === key;
     }
   }
+
+  if (key === 'SEROLOGY') {
+    return isSerologyTest(t);
+  }
+
+  const isGenericOrEmptyCategory =
+    !rawCategory || rawCategoryLower === 'general' || rawCategoryLower === 'عام' || rawCategoryLower === 'other';
+
+  const canonical = classifyTestCanonical(t);
 
   switch (key) {
     case 'DIABETIC':
@@ -355,20 +413,30 @@ export function matchesReceptionCategory(t: TestCatalogItem, categoryId: string)
       return canonical.groupId === 'grp-cardiac';
     case 'VITAMINS':
       return canonical.groupId === 'grp-vitamins';
-    case 'SEROLOGY':
-      return isSerologyTest(t);
     case 'BIOCHEMISTRY':
-      return canonical.specialtyId === 'spec-chemistry' || normalizedCat === 'BIOCHEMISTRY';
+      return isGenericOrEmptyCategory
+        ? canonical.specialtyId === 'spec-chemistry' || normalizedCat === 'BIOCHEMISTRY'
+        : normalizedCat === 'BIOCHEMISTRY';
     case 'HEMATOLOGY':
-      return canonical.specialtyId === 'spec-hematology' || normalizedCat === 'HEMATOLOGY';
+      return isGenericOrEmptyCategory
+        ? canonical.specialtyId === 'spec-hematology'
+        : normalizedCat === 'HEMATOLOGY';
     case 'HORMONES':
-      return canonical.specialtyId === 'spec-hormones' || normalizedCat === 'HORMONES';
+      return isGenericOrEmptyCategory
+        ? canonical.specialtyId === 'spec-hormones'
+        : normalizedCat === 'HORMONES';
     case 'TUMOR_MARKERS':
-      return canonical.specialtyId === 'spec-tumor' || normalizedCat === 'TUMOR_MARKERS';
+      return isGenericOrEmptyCategory
+        ? canonical.specialtyId === 'spec-tumor'
+        : normalizedCat === 'TUMOR_MARKERS';
     case 'URINE_STOOL':
-      return canonical.groupId === 'grp-micro-general' || normalizedCat === 'URINE_STOOL';
+      return isGenericOrEmptyCategory
+        ? canonical.groupId === 'grp-micro-general'
+        : normalizedCat === 'URINE_STOOL';
     case 'MICROBIOLOGY':
-      return canonical.groupId === 'grp-culture' || normalizedCat === 'MICROBIOLOGY';
+      return isGenericOrEmptyCategory
+        ? canonical.groupId === 'grp-culture'
+        : normalizedCat === 'MICROBIOLOGY';
     default:
       return normalizedCat === key;
   }
@@ -732,7 +800,8 @@ export function getMostUsedTests(
   const hasHistory = Object.values(frequencyMap).some((count) => count > 0);
 
   if (hasHistory) {
-    // 1. Rank tests by frequency
+    // 1. Rank tests by frequency (strictly capped to limit so the DOM stays lightweight)
+    const maxItems = Math.max(1, limit);
     const scored = tests
       .map((t) => {
         const idCount = frequencyMap[String(t.id)] || 0;
@@ -741,12 +810,13 @@ export function getMostUsedTests(
       })
       .filter((item) => item.count > 0)
       .sort((a, b) => b.count - a.count)
+      .slice(0, maxItems)
       .map((item) => item.test);
 
     // 2. Backfill with fallback essential codes if needed
     const existingIds = new Set(scored.map((t) => String(t.id)));
     for (const code of MOST_USED_FALLBACK_CODES) {
-      if (scored.length >= limit && existingIds.size >= limit) break;
+      if (scored.length >= maxItems && existingIds.size >= maxItems) break;
       const match = tests.find(
         (t) => !existingIds.has(String(t.id)) && matchTestToPriorityCode(t, code)
       );
@@ -755,7 +825,7 @@ export function getMostUsedTests(
         existingIds.add(String(match.id));
       }
     }
-    return scored;
+    return scored.slice(0, maxItems);
   }
 
   // Pure fallback: matching by code or name in fallback order
@@ -769,6 +839,51 @@ export function getMostUsedTests(
     if (match) {
       result.push(match);
       seenIds.add(String(match.id));
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Returns tests saved in the laboratory's Favorites list, preserving the saved order
+ * and deduplicating by test id (with code fallback when an id is not directly matched).
+ */
+export function getFavoriteTests(
+  tests: TestCatalogItem[],
+  favoriteIds: string[] = []
+): TestCatalogItem[] {
+  if (!tests || tests.length === 0 || !favoriteIds || favoriteIds.length === 0) return [];
+
+  const byId = new Map<string, TestCatalogItem>();
+  const byCode = new Map<string, TestCatalogItem>();
+
+  for (let i = 0; i < tests.length; i++) {
+    const t = tests[i];
+    if (!t) continue;
+    const idKey = String(t.id);
+    if (!byId.has(idKey) || (byId.get(idKey)?.active === false && t.active !== false)) {
+      byId.set(idKey, t);
+    }
+    const codeKey = (t.code || '').toUpperCase().trim();
+    if (codeKey && (!byCode.has(codeKey) || (byCode.get(codeKey)?.active === false && t.active !== false))) {
+      byCode.set(codeKey, t);
+    }
+  }
+
+  const result: TestCatalogItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (let i = 0; i < favoriteIds.length; i++) {
+    const rawKey = String(favoriteIds[i] ?? '').trim();
+    if (!rawKey) continue;
+    const matched = byId.get(rawKey) || byCode.get(rawKey.toUpperCase());
+    if (matched) {
+      const mId = String(matched.id);
+      if (!seenIds.has(mId)) {
+        seenIds.add(mId);
+        result.push(matched);
+      }
     }
   }
 

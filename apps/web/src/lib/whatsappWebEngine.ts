@@ -1,22 +1,106 @@
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { toEnglishDigits } from './formatters';
 
 declare const __non_webpack_require__: any;
 
 // Hidden from bundlers: native dynamic import used as a fallback for ESM-only
-// packages on Node versions that do not support require(ESM) (e.g. Node 18).
+// packages on Node versions that do not support require(ESM) (e.g. Node 18 / Electron Node 20.11).
 const nativeImport = new Function('specifier', 'return import(specifier)') as (
   specifier: string
 ) => Promise<any>;
 
-async function loadNodeModule(modName: string): Promise<any> {
+function isEsmRequireError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    code === 'ERR_REQUIRE_ESM' ||
+    code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ||
+    msg.includes('ERR_REQUIRE_ESM') ||
+    msg.includes('require() of ES Module') ||
+    msg.includes('Cannot use import statement outside a module')
+  );
+}
+
+function ensureWebCryptoGlobal(baseReq: any): void {
+  if (typeof (globalThis as any).crypto === 'undefined') {
+    try {
+      const nodeCrypto = baseReq('crypto');
+      if (nodeCrypto?.webcrypto) {
+        (globalThis as any).crypto = nodeCrypto.webcrypto;
+      }
+    } catch {}
+  }
+}
+
+export function resolvePackageEntryFile(pkgDir: string): string | null {
+  try {
+    const pkgJsonPath = path.join(pkgDir, 'package.json');
+    if (!fs.existsSync(pkgJsonPath)) return null;
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    const exportsField = pkg?.exports;
+    let relEntry: any;
+    if (typeof exportsField === 'string') {
+      relEntry = exportsField;
+    } else if (exportsField && typeof exportsField === 'object') {
+      const rootExp = exportsField['.'] ?? exportsField;
+      if (typeof rootExp === 'string') {
+        relEntry = rootExp;
+      } else if (rootExp && typeof rootExp === 'object') {
+        relEntry = rootExp.import || rootExp.default || rootExp.node || rootExp.require;
+        if (relEntry && typeof relEntry === 'object') {
+          relEntry = relEntry.default || relEntry.import || relEntry.node;
+        }
+      }
+    }
+    if (typeof relEntry !== 'string' && typeof pkg?.module === 'string') {
+      relEntry = pkg.module;
+    }
+    if (typeof relEntry !== 'string' && typeof pkg?.main === 'string') {
+      relEntry = pkg.main;
+    }
+    if (typeof relEntry !== 'string' || !relEntry.trim()) {
+      relEntry = 'index.js';
+    }
+    const resolved = path.resolve(pkgDir, relEntry);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return resolved;
+    if (fs.existsSync(`${resolved}.js`)) return `${resolved}.js`;
+    if (fs.existsSync(path.join(resolved, 'index.js'))) return path.join(resolved, 'index.js');
+  } catch {}
+  return null;
+}
+
+async function tryNativeImportFile(filePath: string, baseReq: any): Promise<any> {
+  ensureWebCryptoGlobal(baseReq);
+  return await nativeImport(pathToFileURL(filePath).href);
+}
+
+export async function loadNodeModule(modName: string): Promise<any> {
   const baseReq = typeof __non_webpack_require__ !== 'undefined' ? __non_webpack_require__ : eval('require');
   let lastError: any = null;
   try {
     return baseReq(modName);
   } catch (err) {
     lastError = err;
+    if (isEsmRequireError(err)) {
+      try {
+        const resolvedPath = typeof baseReq.resolve === 'function' ? baseReq.resolve(modName) : '';
+        if (resolvedPath) {
+          return await tryNativeImportFile(resolvedPath, baseReq);
+        }
+      } catch (esmErr: any) {
+        lastError = esmErr;
+      }
+      try {
+        ensureWebCryptoGlobal(baseReq);
+        return await nativeImport(modName);
+      } catch (esmBareErr: any) {
+        lastError = esmBareErr;
+      }
+    }
+
     const Module = baseReq('module');
     const searchBases = new Set<string>();
 
@@ -63,7 +147,19 @@ async function loadNodeModule(modName: string): Promise<any> {
       if (fs.existsSync(candidate)) {
         try {
           const customReq = Module.createRequire(candidate);
-          return customReq(modName);
+          try {
+            return customReq(modName);
+          } catch (reqErr: any) {
+            lastError = reqErr;
+            if (isEsmRequireError(reqErr)) {
+              try {
+                const resolvedPath = customReq.resolve(modName);
+                return await tryNativeImportFile(resolvedPath, baseReq);
+              } catch (esmErr: any) {
+                lastError = esmErr;
+              }
+            }
+          }
         } catch (err: any) {
           lastError = err;
         }
@@ -77,6 +173,14 @@ async function loadNodeModule(modName: string): Promise<any> {
           return baseReq(directModDir);
         } catch (err: any) {
           lastError = err;
+          const entryFile = resolvePackageEntryFile(directModDir);
+          if (entryFile && isEsmRequireError(err)) {
+            try {
+              return await tryNativeImportFile(entryFile, baseReq);
+            } catch (esmErr: any) {
+              lastError = esmErr;
+            }
+          }
         }
       }
     }
@@ -137,7 +241,7 @@ export interface SendMediaResult {
 
 export function formatToWhatsAppJID(phone: string): string {
   if (!phone) return '';
-  let clean = phone.replace(/[^0-9]/g, '');
+  let clean = toEnglishDigits(phone).replace(/[^0-9]/g, '');
   if (!clean) return '';
 
   if (clean.startsWith('07') && clean.length === 11) {
@@ -156,7 +260,7 @@ export function formatToWhatsAppJID(phone: string): string {
 
 export function cleanDisplayPhone(phone: string): string {
   if (!phone) return '';
-  let clean = phone.replace(/[^0-9]/g, '');
+  let clean = toEnglishDigits(phone).replace(/[^0-9]/g, '');
   if (clean.startsWith('07') && clean.length === 11) {
     clean = '964' + clean.slice(1);
   } else if (clean.startsWith('7') && clean.length === 10) {

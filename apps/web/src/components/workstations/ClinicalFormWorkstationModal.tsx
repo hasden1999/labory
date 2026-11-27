@@ -15,7 +15,7 @@ import {
   FileText,
 } from 'lucide-react';
 import type { SpecializedClinicalFormType } from '../../lib/testClassifier';
-import { formatTestDisplayName } from '../../lib/formatters';
+import { formatTestDisplayName, toEnglishDigits } from '../../lib/formatters';
 
 export type { SpecializedClinicalFormType };
 
@@ -382,9 +382,9 @@ export function ClinicalFormWorkstationModal({
 
   // Dynamic INR calculation whenever ptPatient, ptControl, or isi changes
   useEffect(() => {
-    const ptP = parseFloat(coag.ptPatient);
-    const ptC = parseFloat(coag.ptControl);
-    const isiVal = parseFloat(coag.isi);
+    const ptP = parseFloat(toEnglishDigits(coag.ptPatient));
+    const ptC = parseFloat(toEnglishDigits(coag.ptControl));
+    const isiVal = parseFloat(toEnglishDigits(coag.isi));
     if (!isNaN(ptP) && ptP > 0 && !isNaN(ptC) && ptC > 0 && !isNaN(isiVal) && isiVal > 0) {
       const computedInr = Math.pow(ptP / ptC, isiVal).toFixed(2);
       setCoag((prev) => (prev.inr === computedInr ? prev : { ...prev, inr: computedInr }));
@@ -486,9 +486,9 @@ export function ClinicalFormWorkstationModal({
   };
 
   // Coagulation live abnormal status for visual highlight
-  const ptVal = parseFloat(coag.ptPatient);
-  const inrValNum = parseFloat(coag.inr);
-  const apttVal = parseFloat(coag.aptt);
+  const ptVal = parseFloat(toEnglishDigits(coag.ptPatient));
+  const inrValNum = parseFloat(toEnglishDigits(coag.inr));
+  const apttVal = parseFloat(toEnglishDigits(coag.aptt));
   const isPtAbnormal = !isNaN(ptVal) && (ptVal < 11.0 || ptVal > 13.5);
   const isInrAbnormal = !isNaN(inrValNum) && (inrValNum < 0.8 || inrValNum > 1.2);
   const isApttAbnormal = !isNaN(apttVal) && (apttVal < 25.0 || apttVal > 35.0);
@@ -1385,10 +1385,11 @@ export function ClinicalFormWorkstationModal({
                     </label>
                     <input
                       type="number"
+                      lang="en"
                       step="0.1"
                       dir="ltr"
                       value={coag.ptPatient}
-                      onChange={(e) => setCoag((p) => ({ ...p, ptPatient: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, ptPatient: toEnglishDigits(e.target.value) }))}
                       style={{
                         ...inputStyle,
                         fontWeight: 800,
@@ -1405,10 +1406,11 @@ export function ClinicalFormWorkstationModal({
                     </label>
                     <input
                       type="number"
+                      lang="en"
                       step="0.1"
                       dir="ltr"
                       value={coag.ptControl}
-                      onChange={(e) => setCoag((p) => ({ ...p, ptControl: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, ptControl: toEnglishDigits(e.target.value) }))}
                       style={inputStyle}
                     />
                   </div>
@@ -1419,10 +1421,11 @@ export function ClinicalFormWorkstationModal({
                     </label>
                     <input
                       type="number"
+                      lang="en"
                       step="0.05"
                       dir="ltr"
                       value={coag.isi}
-                      onChange={(e) => setCoag((p) => ({ ...p, isi: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, isi: toEnglishDigits(e.target.value) }))}
                       style={inputStyle}
                     />
                   </div>
@@ -1435,7 +1438,7 @@ export function ClinicalFormWorkstationModal({
                       type="text"
                       dir="ltr"
                       value={coag.inr}
-                      onChange={(e) => setCoag((p) => ({ ...p, inr: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, inr: toEnglishDigits(e.target.value) }))}
                       style={{
                         ...inputStyle,
                         fontWeight: 900,
@@ -1464,10 +1467,11 @@ export function ClinicalFormWorkstationModal({
                     </label>
                     <input
                       type="number"
+                      lang="en"
                       step="0.1"
                       dir="ltr"
                       value={coag.aptt}
-                      onChange={(e) => setCoag((p) => ({ ...p, aptt: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, aptt: toEnglishDigits(e.target.value) }))}
                       style={{
                         ...inputStyle,
                         fontWeight: 800,
@@ -1486,7 +1490,7 @@ export function ClinicalFormWorkstationModal({
                       type="text"
                       dir="ltr"
                       value={coag.bleedingTime}
-                      onChange={(e) => setCoag((p) => ({ ...p, bleedingTime: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, bleedingTime: toEnglishDigits(e.target.value) }))}
                       style={inputStyle}
                     />
                   </div>
@@ -1499,7 +1503,7 @@ export function ClinicalFormWorkstationModal({
                       type="text"
                       dir="ltr"
                       value={coag.clottingTime}
-                      onChange={(e) => setCoag((p) => ({ ...p, clottingTime: e.target.value }))}
+                      onChange={(e) => setCoag((p) => ({ ...p, clottingTime: toEnglishDigits(e.target.value) }))}
                       style={inputStyle}
                     />
                   </div>
@@ -1604,8 +1608,9 @@ export function ClinicalFormWorkstationModal({
                         <td style={{ padding: '8px 12px' }}>
                           <input
                             type="number"
+                            lang="en"
                             value={ogtt[row.bloodKey]}
-                            onChange={(e) => setOgtt((p) => ({ ...p, [row.bloodKey]: e.target.value }))}
+                            onChange={(e) => setOgtt((p) => ({ ...p, [row.bloodKey]: toEnglishDigits(e.target.value) }))}
                             style={{ ...inputStyle, width: '130px', height: '34px', fontWeight: 800 }}
                           />
                         </td>

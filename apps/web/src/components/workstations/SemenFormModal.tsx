@@ -21,6 +21,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { toEnglishDigits } from '../../lib/formatters';
 import {
   SemenAnalysisData,
   DEFAULT_SEMEN_DATA,
@@ -193,7 +194,7 @@ export default function SemenFormModal({
   if (!isOpen) return null;
 
   const setField = (field: keyof SemenAnalysisData, value: string) => {
-    setData((prev) => applySemenFieldChange(prev, field, value, { autoBalanceD }));
+    setData((prev) => applySemenFieldChange(prev, field, toEnglishDigits(value), { autoBalanceD }));
   };
 
   // Clinical Quick Presets
@@ -634,7 +635,7 @@ export default function SemenFormModal({
                         </button>
                       ))}
                       <input
-                        type="number"
+                        type="number" lang="en"
                         step="0.1"
                         value={data.volume}
                         onChange={(e) => setField('volume', e.target.value)}
@@ -791,7 +792,7 @@ export default function SemenFormModal({
                           );
                         })}
                         <input
-                          type="number"
+                          type="number" lang="en"
                           step="0.5"
                           value={data.concentration}
                           onChange={(e) => setField('concentration', e.target.value)}
@@ -949,7 +950,7 @@ export default function SemenFormModal({
                         </button>
                       ))}
                       <input
-                        type="number"
+                        type="number" lang="en"
                         value={data.vitalityViability}
                         onChange={(e) => setField('vitalityViability', e.target.value)}
                         className="input-control"
@@ -972,7 +973,7 @@ export default function SemenFormModal({
                     <div>
                       <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>30 min % (Opt.)</label>
                       <input
-                        type="number"
+                        type="number" lang="en"
                         min="0"
                         max="100"
                         value={data.vitality30Min}
@@ -985,7 +986,7 @@ export default function SemenFormModal({
                     <div>
                       <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>2nd hr % (Opt.)</label>
                       <input
-                        type="number"
+                        type="number" lang="en"
                         min="0"
                         max="100"
                         value={data.vitality2ndHour}
@@ -998,7 +999,7 @@ export default function SemenFormModal({
                     <div>
                       <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>3rd hr % (Opt.)</label>
                       <input
-                        type="number"
+                        type="number" lang="en"
                         min="0"
                         max="100"
                         value={data.vitality3rdHour}
@@ -1011,7 +1012,7 @@ export default function SemenFormModal({
                     <div>
                       <label className="input-label" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>4th hr % (Opt.)</label>
                       <input
-                        type="number"
+                        type="number" lang="en"
                         min="0"
                         max="100"
                         value={data.vitality4thHour}
@@ -1026,7 +1027,7 @@ export default function SemenFormModal({
                         Dead (1st hr) %
                       </label>
                       <input
-                        type="number"
+                        type="number" lang="en"
                         min="0"
                         max="100"
                         value={data.deadFormsFirstHour}
@@ -1123,7 +1124,7 @@ export default function SemenFormModal({
                     <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#10b981', display: 'block' }}>Grade A</span>
                     <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Rapid, straight line</span>
                     <input
-                      type="number"
+                      type="number" lang="en"
                       value={data.rapidProgressivePR}
                       onChange={(e) => setField('rapidProgressivePR', e.target.value)}
                       className="input-control"
@@ -1153,7 +1154,7 @@ export default function SemenFormModal({
                     <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3b82f6', display: 'block' }}>Grade B</span>
                     <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>Slower, lateral</span>
                     <input
-                      type="number"
+                      type="number" lang="en"
                       value={data.slowProgressivePR}
                       onChange={(e) => setField('slowProgressivePR', e.target.value)}
                       className="input-control"
@@ -1183,7 +1184,7 @@ export default function SemenFormModal({
                     <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#f59e0b', display: 'block' }}>Grade C</span>
                     <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>No forward prog.</span>
                     <input
-                      type="number"
+                      type="number" lang="en"
                       value={data.nonProgressiveNP}
                       onChange={(e) => setField('nonProgressiveNP', e.target.value)}
                       className="input-control"
@@ -1215,7 +1216,7 @@ export default function SemenFormModal({
                     </span>
                     <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', display: 'block', marginBottom: '5px' }}>No movement</span>
                     <input
-                      type="number"
+                      type="number" lang="en"
                       value={data.immotileIM}
                       onChange={(e) => setField('immotileIM', e.target.value)}
                       className="input-control"
@@ -1277,7 +1278,7 @@ export default function SemenFormModal({
                           </button>
                         ))}
                         <input
-                          type="number"
+                          type="number" lang="en"
                           value={data.normalForms}
                           onChange={(e) => setField('normalForms', e.target.value)}
                           className="input-control"

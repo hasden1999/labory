@@ -13,13 +13,25 @@ function getTempFilePath(filename: string): string {
 }
 
 function resolveScriptPath(): string | null {
-  const candidates = [
-    'D:\\lab\\apps\\desktop\\services\\whatsappAutoPaste.ps1',
+  const candidates: string[] = [];
+  const resourcesPath = (process as any).resourcesPath;
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'app.asar.unpacked', 'services', 'whatsappAutoPaste.ps1'));
+    candidates.push(path.join(resourcesPath, 'services', 'whatsappAutoPaste.ps1'));
+  }
+  if (process.execPath) {
+    const execDir = path.dirname(process.execPath);
+    candidates.push(path.join(execDir, 'resources', 'app.asar.unpacked', 'services', 'whatsappAutoPaste.ps1'));
+    candidates.push(path.join(execDir, 'resources', 'services', 'whatsappAutoPaste.ps1'));
+  }
+  candidates.push(
     path.join(process.cwd(), 'apps', 'desktop', 'services', 'whatsappAutoPaste.ps1'),
     path.join(process.cwd(), 'services', 'whatsappAutoPaste.ps1'),
     path.join(process.cwd(), 'scripts', 'whatsappAutoPaste.ps1'),
     path.join(process.cwd(), '..', 'desktop', 'services', 'whatsappAutoPaste.ps1'),
-  ];
+    path.join(process.cwd(), '..', '..', 'desktop', 'services', 'whatsappAutoPaste.ps1'),
+    path.join(process.cwd(), '..', '..', '..', '..', 'app.asar.unpacked', 'services', 'whatsappAutoPaste.ps1')
+  );
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }

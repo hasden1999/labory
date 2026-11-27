@@ -213,10 +213,11 @@ export function insertTextAtCursor(
     const nextVal = oldVal.slice(0, start) + text + oldVal.slice(end);
 
     // Call native React value setter to ensure React picks up change
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      window.HTMLInputElement.prototype,
-      'value'
-    )?.set;
+    const proto =
+      element instanceof HTMLTextAreaElement
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
 
     if (nativeSetter) {
       nativeSetter.call(element, nextVal);
@@ -225,8 +226,12 @@ export function insertTextAtCursor(
     }
 
     const newPos = start + text.length;
-    element.selectionStart = newPos;
-    element.selectionEnd = newPos;
+    try {
+      element.selectionStart = newPos;
+      element.selectionEnd = newPos;
+    } catch {
+      // Some input types (e.g. number) do not expose selectionStart/selectionEnd
+    }
 
     // Dispatch input event so React onChange triggers reliably
     element.dispatchEvent(new Event('input', { bubbles: true }));

@@ -1,3 +1,6 @@
+import { apiRequest } from '../../../lib/api';
+import { catalogCache } from '../../../lib/catalogCache';
+
 export type AddSampleTestsPaymentMode = 'CASH' | 'DEBT';
 
 export interface CatalogTestItem {
@@ -18,16 +21,27 @@ export interface AddSampleTestsParams {
   priceOverrides?: Record<string, number>;
 }
 
+export function getCachedCatalogTestsSync(): CatalogTestItem[] {
+  if (typeof window === 'undefined') return [];
+  const cached = catalogCache.getTests();
+  return Array.isArray(cached) && cached.length > 0 ? (cached as CatalogTestItem[]) : [];
+}
+
 export async function fetchCatalogTests(): Promise<CatalogTestItem[]> {
-  const res = await fetch('/api/tests', {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-  });
-  if (!res.ok) {
-    throw new Error('تعذر جلب قائمة الفحوصات المتاحة');
+  const cached = getCachedCatalogTestsSync();
+  if (cached.length > 0) {
+    if (catalogCache.isStale()) {
+      void catalogCache.refresh();
+    }
+    return cached;
   }
-  const data = await res.json();
+
+  const refreshed = await catalogCache.refresh().catch(() => null);
+  if (refreshed?.tests && Array.isArray(refreshed.tests) && refreshed.tests.length > 0) {
+    return refreshed.tests as CatalogTestItem[];
+  }
+
+  const data = await apiRequest('/tests');
   if (Array.isArray(data)) {
     return data;
   }
@@ -40,19 +54,9 @@ export async function addSampleTests({
   paymentMode,
   priceOverrides,
 }: AddSampleTestsParams): Promise<any> {
-  const res = await fetch(`/api/samples/${encodeURIComponent(sampleId)}/tests`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      testIds,
-      paymentMode,
-      ...(priceOverrides && Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
-    }),
+  return apiRequest(`/samples/${encodeURIComponent(sampleId)}/tests`, 'POST', {
+    testIds,
+    paymentMode,
+    ...(priceOverrides && Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
   });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.message || 'فشل إضافة الفحوصات للعينة');
-  }
-  return data;
 }

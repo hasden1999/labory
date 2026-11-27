@@ -2,13 +2,28 @@ import { PrismaClient } from '@prisma/client';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { normalizeSectionToEnglish } from '@lab-manager/domain';
+import {
+  INITIAL_TESTS_CATALOG,
+  LEGACY_TEST_ID_ALIASES,
+  buildTestLookupIndexes,
+  findCatalogTestMatch,
+  toCatalogDbRecord,
+  toNullableNumber,
+} from './catalogData';
+import {
+  APP_LAST_BOOTED_VERSION_KV_KEY,
+  getCurrentLabryoAppVersion,
+  verifyOrRepairConfigLockOnBoot,
+} from './configLockSnapshot';
 import { withSqliteRetry } from './sqliteLock';
 
-export const SCALE_SCHEMA_VERSION = 147;
+export const SCALE_SCHEMA_VERSION = 148;
 export const DEFAULT_MIGRATION_BATCH_SIZE = 1000;
 
 export const SYSTEM_KV_KEYS = {
   MIGRATION_V146: 'migration:v146',
+  MIGRATION_ENGLISH_SECTIONS_V1: 'migration:englishSectionsAndLocksV1',
   LICENSE_META: 'license:meta',
   LICENSE_FIRST_RUN_DATE: 'license:firstRunDate',
   LICENSE_TRIAL_EXPIRES_AT: 'license:trialExpiresAt',
@@ -378,9 +393,10 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_idx" ON "Patient"("isDeleted", "createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_id_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_sampleNumber_idx" ON "Sample"("isDeleted", "sampleNumber" DESC);',
-  'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_remainingAmount_idx" ON "Sample"("isDeleted", "remainingAmount");',
+  'DROP INDEX IF EXISTS "Sample_isDeleted_remainingAmount_idx";',
   'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');',
   'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
+  'CREATE INDEX IF NOT EXISTS "Sample_unpaid_createdAt_id_idx" ON "Sample"("createdAt" DESC, "id" DESC, "remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
   'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");',
   'CREATE INDEX IF NOT EXISTS "FinancialTransaction_type_createdAt_amount_paymentMethod_idx" ON "FinancialTransaction"("type", "createdAt", "amount", "paymentMethod");',
   'CREATE INDEX IF NOT EXISTS "IncomingResult_deviceId_status_receivedAt_idx" ON "IncomingResult"("deviceId", "status", "receivedAt" DESC);',
@@ -1822,6 +1838,7 @@ export async function runScaleSchemaMigrations(
   ) {
     // Always verify live FTS triggers exist even on already-migrated databases.
     await withSqliteRetry(() => ensurePatientFtsTriggers(client), 'fts-triggers-ensure');
+    await runBootUpgradeGuards(client, options.dataDir);
     return {
       version: SCALE_SCHEMA_VERSION,
       alreadyCompleted: true,
@@ -1873,6 +1890,7 @@ export async function runScaleSchemaMigrations(
 
   state.completedAt = new Date().toISOString();
   await withSqliteRetry(() => setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V146, state), 'kv-complete');
+  await runBootUpgradeGuards(client, options.dataDir);
 
   return {
     version: SCALE_SCHEMA_VERSION,
@@ -1882,4 +1900,279 @@ export async function runScaleSchemaMigrations(
     dailySummariesUpdated,
     storeCounts,
   };
+}
+
+const CATALOG_CATEGORY_EDITED_KV_KEY = 'catalog:userCategoryEditedIds';
+const CATALOG_RANGE_EDITED_KV_KEY = 'catalog:userRangeEditedIds';
+
+function normOptionalRangeText(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  const trimmed = String(val).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isPlaceholderText(val: unknown): boolean {
+  const t = normOptionalRangeText(val);
+  return !t || t === 'Normal' || t === '—' || t === '-';
+}
+
+function hasCustomScalarRange(row: any): boolean {
+  return (
+    toNullableNumber(row.refRangeLow) !== null ||
+    toNullableNumber(row.refRangeHigh) !== null ||
+    toNullableNumber(row.normalMaleLow) !== null ||
+    toNullableNumber(row.normalMaleHigh) !== null ||
+    toNullableNumber(row.normalFemaleLow) !== null ||
+    toNullableNumber(row.normalFemaleHigh) !== null ||
+    !isPlaceholderText(row.refRangeText)
+  );
+}
+
+function rowScalarRangesDiffer(existing: any, canonical: any): boolean {
+  const target = toCatalogDbRecord(canonical);
+  return (
+    toNullableNumber(existing.refRangeLow) !== target.refRangeLow ||
+    toNullableNumber(existing.refRangeHigh) !== target.refRangeHigh ||
+    toNullableNumber(existing.normalMaleLow) !== target.normalMaleLow ||
+    toNullableNumber(existing.normalMaleHigh) !== target.normalMaleHigh ||
+    toNullableNumber(existing.normalFemaleLow) !== target.normalFemaleLow ||
+    toNullableNumber(existing.normalFemaleHigh) !== target.normalFemaleHigh ||
+    normOptionalRangeText(existing.refRangeText) !== normOptionalRangeText(target.refRangeText)
+  );
+}
+
+/**
+ * Idempotent, non-destructive one-time data migration (`SystemKV['migration:englishSectionsAndLocksV1']`)
+ * that runs even on already-migrated `user_version = 148` databases:
+ * 1. Normalizes all Arabic/legacy `TestCatalog.category` values to canonical English sections.
+ * 2. Backfills `catalog:userRangeEditedIds` & `catalog:userCategoryEditedIds` for pre-existing
+ *    customer tests whose ranges or sections already differ from `INITIAL_TESTS_CATALOG`.
+ */
+export async function runEnglishSectionsAndLocksMigration(client: PrismaClient): Promise<{
+  ran: boolean;
+  normalizedCategories: number;
+  backfilledRangeLocks: number;
+  backfilledCategoryLocks: number;
+}> {
+  if (process.env.NEXT_PHASE === 'phase-production-build') {
+    return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+  }
+
+  try {
+    const tables = await getExistingTables(client);
+    if (!tables.has('SystemKV') || !tables.has('TestCatalog')) {
+      return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+    }
+
+    const done = await getKvValue<any>(client, SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1);
+    if (done && done.completedAt) {
+      return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+    }
+
+    const existingRows: any[] = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe(
+          `SELECT "id", "code", "name", "category", "active",
+                  "refRangeLow", "refRangeHigh", "normalMaleLow", "normalMaleHigh",
+                  "normalFemaleLow", "normalFemaleHigh", "refRangeText"
+           FROM "TestCatalog";`
+        ),
+      'mig-english-sections-read'
+    );
+
+    const existingCatLocks = (await getKvValue<string[]>(client, CATALOG_CATEGORY_EDITED_KV_KEY)) || [];
+    const existingRangeLocks = (await getKvValue<string[]>(client, CATALOG_RANGE_EDITED_KV_KEY)) || [];
+    const catLockSet = new Set<string>(Array.isArray(existingCatLocks) ? existingCatLocks.map(String) : []);
+    const rangeLockSet = new Set<string>(Array.isArray(existingRangeLocks) ? existingRangeLocks.map(String) : []);
+    const initialCatCount = catLockSet.size;
+    const initialRangeCount = rangeLockSet.size;
+
+    const categoryUpdates: Array<{ id: string; category: string }> = [];
+    for (const row of existingRows || []) {
+      const normalized = normalizeSectionToEnglish(row.category);
+      if (row.category !== normalized) {
+        categoryUpdates.push({ id: String(row.id), category: normalized });
+      }
+    }
+
+    // Backfill lock sets for pre-existing customer tests that differ from INITIAL_TESTS_CATALOG
+    if (Array.isArray(existingRows) && existingRows.length > 0) {
+      const existingIndexes = buildTestLookupIndexes(existingRows, LEGACY_TEST_ID_ALIASES);
+      const matchedIds = new Set<string>();
+
+      for (const catalogItem of INITIAL_TESTS_CATALOG) {
+        const match = findCatalogTestMatch(catalogItem, existingIndexes, LEGACY_TEST_ID_ALIASES);
+        if (!match || matchedIds.has(match.id)) continue;
+        matchedIds.add(match.id);
+
+        if (match.active === false) continue;
+
+        if (hasCustomScalarRange(match) && rowScalarRangesDiffer(match, catalogItem)) {
+          rangeLockSet.add(String(match.id));
+        }
+
+        const existingSection = normalizeSectionToEnglish(match.category);
+        const canonicalSection = normalizeSectionToEnglish(catalogItem.category);
+        if (match.category && existingSection !== canonicalSection) {
+          catLockSet.add(String(match.id));
+        }
+      }
+
+      // Any active custom test not in INITIAL_TESTS_CATALOG should also be locked
+      for (const row of existingRows) {
+        if (row.active !== false && !matchedIds.has(String(row.id))) {
+          rangeLockSet.add(String(row.id));
+          catLockSet.add(String(row.id));
+        }
+      }
+
+      // Include any ReferenceRange rows already marked isUserEdited = 1
+      if (tables.has('ReferenceRange')) {
+        try {
+          const editedRr: Array<{ testId: string }> = await client.$queryRawUnsafe(
+            'SELECT DISTINCT "testId" FROM "ReferenceRange" WHERE "isUserEdited" = 1;'
+          );
+          for (const r of editedRr || []) {
+            if (r?.testId) rangeLockSet.add(String(r.testId));
+          }
+        } catch {
+          // Ignore if ReferenceRange lacks column on older schema
+        }
+      }
+    }
+
+    const backfilledRangeLocks = Math.max(0, rangeLockSet.size - initialRangeCount);
+    const backfilledCategoryLocks = Math.max(0, catLockSet.size - initialCatCount);
+    const nowMs = Date.now();
+
+    await withSqliteRetry(
+      () =>
+        client.$transaction(
+          async (tx) => {
+            for (const u of categoryUpdates) {
+              await tx.$executeRawUnsafe(
+                'UPDATE "TestCatalog" SET "category" = ? WHERE "id" = ?;',
+                u.category,
+                u.id
+              );
+            }
+            if (backfilledRangeLocks > 0) {
+              await tx.$executeRawUnsafe(
+                `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+                 ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+                CATALOG_RANGE_EDITED_KV_KEY,
+                JSON.stringify(Array.from(rangeLockSet)),
+                nowMs
+              );
+            }
+            if (backfilledCategoryLocks > 0) {
+              await tx.$executeRawUnsafe(
+                `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+                 ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+                CATALOG_CATEGORY_EDITED_KV_KEY,
+                JSON.stringify(Array.from(catLockSet)),
+                nowMs
+              );
+            }
+            await tx.$executeRawUnsafe(
+              `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+               ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+              SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1,
+              JSON.stringify({
+                completedAt: new Date(nowMs).toISOString(),
+                normalizedCategories: categoryUpdates.length,
+                backfilledRangeLocks,
+                backfilledCategoryLocks,
+              }),
+              nowMs
+            );
+          },
+          { maxWait: 15000, timeout: 60000 }
+        ),
+      'mig-english-sections-commit'
+    );
+
+    if (categoryUpdates.length > 0 || backfilledRangeLocks > 0 || backfilledCategoryLocks > 0) {
+      console.log(
+        `🌐 [dbMigration] English sections & lock backfill completed: ${categoryUpdates.length} categories normalized, +${backfilledRangeLocks} range locks, +${backfilledCategoryLocks} category locks.`
+      );
+    }
+
+    return {
+      ran: true,
+      normalizedCategories: categoryUpdates.length,
+      backfilledRangeLocks,
+      backfilledCategoryLocks,
+    };
+  } catch (err: any) {
+    console.warn('[dbMigration] English sections & lock migration notice:', err?.message || err);
+    return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+  }
+}
+
+/**
+ * Fast-path boot guard (<0.2ms on warm/same-version boots) invoked even when
+ * `PRAGMA user_version >= SCALE_SCHEMA_VERSION`:
+ * 1. Runs `runEnglishSectionsAndLocksMigration` once if `migration:englishSectionsAndLocksV1` is missing.
+ * 2. Runs `verifyOrRepairConfigLockOnBoot` on first boot of a new `LABRYO_APP_VERSION`.
+ */
+export async function runBootUpgradeGuards(
+  client: PrismaClient,
+  dataDir?: string
+): Promise<void> {
+  if (process.env.NEXT_PHASE === 'phase-production-build') return;
+  try {
+    const currentVersion = getCurrentLabryoAppVersion();
+    let rows: Array<{ key: string; valueJson: string }> = [];
+    try {
+      rows = await client.$queryRawUnsafe(
+        `SELECT "key", "valueJson" FROM "SystemKV" WHERE "key" IN (?, ?);`,
+        SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1,
+        APP_LAST_BOOTED_VERSION_KV_KEY
+      );
+    } catch {
+      // SystemKV table does not exist yet on a minimal/uninitialized DB; skip safely.
+      return;
+    }
+
+    const kvMap = new Map<string, string>();
+    for (const r of rows || []) {
+      if (r?.key) kvMap.set(String(r.key), String(r.valueJson || ''));
+    }
+
+    let migDone = false;
+    const rawMig = kvMap.get(SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1);
+    if (rawMig) {
+      try {
+        migDone = Boolean(JSON.parse(rawMig)?.completedAt);
+      } catch {
+        migDone = false;
+      }
+    }
+
+    let lastBootedVersion: string | null = null;
+    const rawVer = kvMap.get(APP_LAST_BOOTED_VERSION_KV_KEY);
+    if (rawVer) {
+      try {
+        const parsed = JSON.parse(rawVer);
+        lastBootedVersion = typeof parsed === 'string' ? parsed : String(parsed || '');
+      } catch {
+        lastBootedVersion = rawVer.replace(/^"|"$/g, '');
+      }
+    }
+
+    if (migDone && lastBootedVersion === currentVersion) {
+      return;
+    }
+
+    if (!migDone) {
+      await runEnglishSectionsAndLocksMigration(client);
+    }
+
+    if (lastBootedVersion !== currentVersion) {
+      await verifyOrRepairConfigLockOnBoot(client, dataDir);
+    }
+  } catch (err: any) {
+    console.warn('[dbMigration] Boot upgrade guard notice:', err?.message || err);
+  }
 }

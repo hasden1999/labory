@@ -11,50 +11,101 @@
 
 export { formatClinicalAge } from '@lab-manager/domain';
 
+const NON_LATIN_DIGITS_REGEX = /[\u0660-\u0669\u06F0-\u06F9\u066B\uFF10-\uFF19]/;
+const NON_LATIN_DIGITS_GLOBAL_REGEX = /[\u0660-\u0669\u06F0-\u06F9\u066B\uFF10-\uFF19]/g;
+
 /**
- * Converts Eastern Arabic numerals (٠-٩) and Persian numerals (۰-۹) to standard English numerals (0-9)
+ * Checks whether a string contains any non-Latin digits or Arabic decimal separator
+ * (Eastern Arabic ٠-٩, Persian/Kurdish ۰-۹, Arabic decimal ٫, Fullwidth ０-９).
+ */
+export function hasNonLatinDigits(str: string | null | undefined): boolean {
+  if (!str) return false;
+  return NON_LATIN_DIGITS_REGEX.test(str);
+}
+
+/**
+ * Converts Eastern Arabic numerals (٠-٩), Persian/Kurdish numerals (۰-۹),
+ * Arabic decimal separator (٫), and Fullwidth numerals (０-９) to standard English numerals (0-9).
  */
 export function toEnglishDigits(str: any): string {
   if (str === null || str === undefined) return '';
   const s = String(str);
-  return s
-    .replace(/[٠۰]/g, '0')
-    .replace(/[١۱]/g, '1')
-    .replace(/[٢۲]/g, '2')
-    .replace(/[٣۳]/g, '3')
-    .replace(/[٤۴]/g, '4')
-    .replace(/[٥۵]/g, '5')
-    .replace(/[٦۶]/g, '6')
-    .replace(/[٧۷]/g, '7')
-    .replace(/[٨۸]/g, '8')
-    .replace(/[٩۹]/g, '9');
+  if (!NON_LATIN_DIGITS_REGEX.test(s)) return s;
+  return s.replace(NON_LATIN_DIGITS_GLOBAL_REGEX, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+    if (code >= 0x06f0 && code <= 0x06f9) return String(code - 0x06f0);
+    if (code === 0x066b) return '.';
+    if (code >= 0xff10 && code <= 0xff19) return String(code - 0xff10);
+    return ch;
+  });
 }
 
 /**
- * Formats any Date or timestamp using strict Western/English digits (YYYY-MM-DD or DD/MM/YYYY)
+ * Formats any numeric value using strict Western/English digits ('en-US').
  */
-export function formatEnglishDate(date: any, format: 'ISO' | 'DMY' = 'DMY'): string {
+export function formatEnglishNumber(
+  val: number | string | null | undefined,
+  options?: Intl.NumberFormatOptions
+): string {
+  if (val === null || val === undefined || val === '') return '0';
+  const num =
+    typeof val === 'number'
+      ? val
+      : Number(toEnglishDigits(val).replace(/,/g, '').trim());
+  if (!Number.isFinite(num)) return '0';
+  return toEnglishDigits(num.toLocaleString('en-US', options));
+}
+
+/**
+ * Formats any Date or timestamp using strict Western/English digits (YYYY-MM-DD, DD/MM/YYYY, or custom Intl options)
+ */
+export function formatEnglishDate(
+  date: Date | string | number | null | undefined,
+  formatOrOptions: 'ISO' | 'DMY' | Intl.DateTimeFormatOptions = 'DMY'
+): string {
   if (!date) return '-';
   const d = new Date(date);
   if (isNaN(d.getTime())) return '-';
+
+  if (typeof formatOrOptions === 'object' && formatOrOptions !== null) {
+    return toEnglishDigits(
+      new Intl.DateTimeFormat('en-GB', {
+        ...formatOrOptions,
+        numberingSystem: 'latn',
+      } as Intl.DateTimeFormatOptions).format(d)
+    );
+  }
 
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
 
-  if (format === 'ISO') {
-    return `${year}-${month}-${day}`;
+  if (formatOrOptions === 'ISO') {
+    return toEnglishDigits(`${year}-${month}-${day}`);
   }
-  return `${day}/${month}/${year}`;
+  return toEnglishDigits(`${day}/${month}/${year}`);
 }
 
 /**
- * Formats any Date or timestamp to English Date + Time (DD/MM/YYYY hh:mm AM/PM)
+ * Formats any Date or timestamp to English Date + Time (DD/MM/YYYY hh:mm AM/PM or custom Intl options)
  */
-export function formatEnglishDateTime(date: any): string {
+export function formatEnglishDateTime(
+  date: Date | string | number | null | undefined,
+  options?: Intl.DateTimeFormatOptions
+): string {
   if (!date) return '-';
   const d = new Date(date);
   if (isNaN(d.getTime())) return '-';
+
+  if (options) {
+    return toEnglishDigits(
+      new Intl.DateTimeFormat('en-GB', {
+        ...options,
+        numberingSystem: 'latn',
+      } as Intl.DateTimeFormatOptions).format(d)
+    );
+  }
 
   const datePart = formatEnglishDate(d, 'DMY');
   let hours = d.getHours();
@@ -64,16 +115,28 @@ export function formatEnglishDateTime(date: any): string {
   hours = hours ? hours : 12;
   const hoursStr = String(hours).padStart(2, '0');
 
-  return `${datePart} ${hoursStr}:${minutes} ${ampm}`;
+  return toEnglishDigits(`${datePart} ${hoursStr}:${minutes} ${ampm}`);
 }
 
 /**
- * Formats any Date or timestamp to English Time (hh:mm AM/PM or hh:mm:ss AM/PM)
+ * Formats any Date or timestamp to English Time (hh:mm AM/PM, hh:mm:ss AM/PM, or custom Intl options)
  */
-export function formatEnglishTime(date: any, includeSeconds = false): string {
+export function formatEnglishTime(
+  date: Date | string | number | null | undefined,
+  includeSecondsOrOptions: boolean | Intl.DateTimeFormatOptions = false
+): string {
   if (!date) return '-';
   const d = new Date(date);
   if (isNaN(d.getTime())) return '-';
+
+  if (typeof includeSecondsOrOptions === 'object' && includeSecondsOrOptions !== null) {
+    return toEnglishDigits(
+      new Intl.DateTimeFormat('en-GB', {
+        ...includeSecondsOrOptions,
+        numberingSystem: 'latn',
+      } as Intl.DateTimeFormatOptions).format(d)
+    );
+  }
 
   let hours = d.getHours();
   const minutes = String(d.getMinutes()).padStart(2, '0');
@@ -83,18 +146,25 @@ export function formatEnglishTime(date: any, includeSeconds = false): string {
   hours = hours ? hours : 12;
   const hoursStr = String(hours).padStart(2, '0');
 
-  return includeSeconds ? `${hoursStr}:${minutes}:${seconds} ${ampm}` : `${hoursStr}:${minutes} ${ampm}`;
+  return toEnglishDigits(
+    includeSecondsOrOptions
+      ? `${hoursStr}:${minutes}:${seconds} ${ampm}`
+      : `${hoursStr}:${minutes} ${ampm}`
+  );
 }
 
 /**
  * Formats numeric currency with thousands separators using strict English digits
  */
 export function formatEnglishCurrency(amount: any, currency = 'د.ع'): string {
-  if (amount === null || amount === undefined || isNaN(Number(amount))) {
+  if (amount === null || amount === undefined || amount === '') {
     return `0 ${currency}`;
   }
-  const cleanNum = Number(toEnglishDigits(amount));
-  return `${cleanNum.toLocaleString('en-US')} ${currency}`;
+  const cleanNum = Number(toEnglishDigits(amount).replace(/,/g, '').trim());
+  if (!Number.isFinite(cleanNum)) {
+    return `0 ${currency}`;
+  }
+  return `${formatEnglishNumber(cleanNum)} ${currency}`;
 }
 
 /**
@@ -261,7 +331,7 @@ export function evaluateClinicalResult(val: any, test: any, patientContext?: Pat
     return { status: 'NORMAL', arrow: '', color: '', isAbnormal: false };
   }
 
-  const domainRes = classifyResultRange(val, test, patientContext);
+  const domainRes = classifyResultRange(cleanVal, test, patientContext);
   if (domainRes.isAbnormal) {
     return {
       status: domainRes.status,

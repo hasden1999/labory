@@ -455,7 +455,64 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
     const leftoverParts = fs.readdirSync(downloadDir).filter((f) => f.includes('.part.'));
     assert.equal(leftoverParts.length, 0, 'Tampered .part temp file must be deleted immediately');
 
-    console.log('   ✓ Loopback HTTP download verified valid modern & legacy hashes and rejected/purged tampered payload');
+    // 5d. Stale local installer (e.g. Downloads\Labryo.LIMS.Setup.2.4.4.exe) MUST switch to online when GitHub has newer 2.5.0!
+    const staleDownloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-stale-dl-'));
+    const upToDateUsbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-uptodate-usb-'));
+    try {
+      fs.writeFileSync(path.join(staleDownloadsDir, 'Labryo.LIMS.Setup.2.4.4.exe'), 'MOCK-OLD-2.4.4');
+      fs.writeFileSync(path.join(upToDateUsbDir, 'Labryo.LIMS.Setup.2.5.0.exe'), modernPayload);
+
+      const staleCheck = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--os-build=19045',
+        '--is64=true',
+        `--usb-dir=${staleDownloadsDir}`,
+        '--check-online',
+        `--manifest-url=${validManifestUrl}`,
+      ]);
+      assert.equal(staleCheck.status, 0);
+      assert.equal(staleCheck.json.mode, 'online', 'Stale local 2.4.4 must switch to online when 2.5.0 is available');
+      assert.equal(staleCheck.json.onlinePreferredOverOffline, true);
+      assert.equal(staleCheck.json.offlineVersion, '2.4.4');
+      assert.equal(staleCheck.json.onlineVersion, '2.5.0');
+
+      const freshUsbCheck = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--os-build=19045',
+        '--is64=true',
+        `--usb-dir=${upToDateUsbDir}`,
+        '--check-online',
+        `--manifest-url=${validManifestUrl}`,
+      ]);
+      assert.equal(freshUsbCheck.status, 0);
+      assert.equal(freshUsbCheck.json.mode, 'offline', 'Up-to-date local 2.5.0 must stay offline to save bandwidth');
+      assert.equal(freshUsbCheck.json.onlinePreferredOverOffline, false);
+      assert.equal(freshUsbCheck.json.offlineVersion, '2.5.0');
+      assert.equal(freshUsbCheck.json.onlineVersion, '2.5.0');
+
+      const unreachableCheck = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--os-build=19045',
+        '--is64=true',
+        `--usb-dir=${staleDownloadsDir}`,
+        '--check-online',
+        `--manifest-url=http://127.0.0.1:${serverPort}/not-found.json`,
+      ]);
+      assert.equal(unreachableCheck.status, 0);
+      assert.equal(unreachableCheck.json.mode, 'offline', 'When offline/unreachable, fallback cleanly to local installer');
+      assert.equal(unreachableCheck.json.offlineFileName, 'Labryo.LIMS.Setup.2.4.4.exe');
+    } finally {
+      fs.rmSync(staleDownloadsDir, { recursive: true, force: true });
+      fs.rmSync(upToDateUsbDir, { recursive: true, force: true });
+    }
+
+    console.log('   ✓ Loopback HTTP download verified valid modern & legacy hashes, stale-local online override, and tampered payload purge');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(downloadDir, { recursive: true, force: true });

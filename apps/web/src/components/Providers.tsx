@@ -7,6 +7,7 @@ import { ThemeProvider } from './ThemeContext';
 import { LabProvider } from './LabContext';
 import TrialLockGuard from './TrialLockGuard';
 import NetworkSyncProvider from './NetworkSyncProvider';
+import EnglishDigitsEnforcer from './EnglishDigitsEnforcer';
 
 const LabOnboardingModal = dynamic(() => import('./LabOnboardingModal'), { ssr: false });
 const FirstRunGuidedTour = dynamic(() => import('./FirstRunGuidedTour'), { ssr: false });
@@ -17,6 +18,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
       <LabProvider>
         <ToastProvider>
           <NetworkSyncProvider>
+            <EnglishDigitsEnforcer />
             <TrialLockGuard>
               {children}
               <LabOnboardingModal />

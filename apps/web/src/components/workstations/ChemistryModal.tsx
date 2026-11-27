@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Check, Sparkles, AlertTriangle, Calculator, Activity, Zap, RotateCcw, AlertOctagon } from 'lucide-react';
 import { useToast } from '../Toast';
+import { toEnglishDigits } from '../../lib/formatters';
 import { 
   calculateAll,
   evaluatePanicFlag,
@@ -269,12 +270,15 @@ export default function ChemistryModal({
     }
   };
 
+  const parseNum = (v?: string | null) => parseFloat(toEnglishDigits(v || ''));
+
   // Live Auto-Calculation on Keystroke for Lipids (VLDL & LDL)
   const handleLipidChange = (field: 'totalCholesterol' | 'triglycerides' | 'hdl' | 'ldl' | 'vldl', val: string) => {
-    const nextData = { ...data, [field]: val };
-    const tc = parseFloat(field === 'totalCholesterol' ? val : nextData.totalCholesterol);
-    const tg = parseFloat(field === 'triglycerides' ? val : nextData.triglycerides);
-    const hdl = parseFloat(field === 'hdl' ? val : nextData.hdl);
+    const cleanVal = toEnglishDigits(val);
+    const nextData = { ...data, [field]: cleanVal };
+    const tc = parseNum(field === 'totalCholesterol' ? cleanVal : nextData.totalCholesterol);
+    const tg = parseNum(field === 'triglycerides' ? cleanVal : nextData.triglycerides);
+    const hdl = parseNum(field === 'hdl' ? cleanVal : nextData.hdl);
 
     // VLDL = TG / 5 (if TG < 400)
     if (!isNaN(tg) && tg >= 0) {
@@ -299,9 +303,10 @@ export default function ChemistryModal({
 
   // Live Auto-Calculation on Keystroke for Indirect Bilirubin
   const handleBilirubinChange = (field: 'totalBilirubin' | 'directBilirubin' | 'indirectBilirubin', val: string) => {
-    const nextData = { ...data, [field]: val };
-    const tb = parseFloat(field === 'totalBilirubin' ? val : nextData.totalBilirubin);
-    const db = parseFloat(field === 'directBilirubin' ? val : nextData.directBilirubin);
+    const cleanVal = toEnglishDigits(val);
+    const nextData = { ...data, [field]: cleanVal };
+    const tb = parseNum(field === 'totalBilirubin' ? cleanVal : nextData.totalBilirubin);
+    const db = parseNum(field === 'directBilirubin' ? cleanVal : nextData.directBilirubin);
 
     // Indirect Bilirubin = Total - Direct (if Total >= Direct)
     if (!isNaN(tb) && !isNaN(db) && tb >= 0 && db >= 0 && tb >= db) {
@@ -310,7 +315,7 @@ export default function ChemistryModal({
     setData(nextData);
   };
 
-  const patientAge = sample?.patient?.age ? parseInt(String(sample.patient.age)) : 45;
+  const patientAge = sample?.patient?.age ? parseInt(toEnglishDigits(String(sample.patient.age)), 10) || 45 : 45;
   const patientGender = (sample?.patient?.gender || 'MALE') as 'MALE' | 'FEMALE';
 
   useEffect(() => {
@@ -329,42 +334,42 @@ export default function ChemistryModal({
   const inputs: CalculationInputs = {
     age: patientAge,
     gender: patientGender,
-    creatinine: data.creatinine ? parseFloat(data.creatinine) : undefined,
-    totalCholesterol: data.totalCholesterol ? parseFloat(data.totalCholesterol) : undefined,
-    hdl: data.hdl ? parseFloat(data.hdl) : undefined,
-    triglycerides: data.triglycerides ? parseFloat(data.triglycerides) : undefined,
-    totalBilirubin: data.totalBilirubin ? parseFloat(data.totalBilirubin) : undefined,
-    directBilirubin: data.directBilirubin ? parseFloat(data.directBilirubin) : undefined,
-    sodium: data.sodium ? parseFloat(data.sodium) : undefined,
-    potassium: data.potassium ? parseFloat(data.potassium) : undefined,
-    chloride: data.chloride ? parseFloat(data.chloride) : undefined,
-    bicarbonate: data.bicarbonate ? parseFloat(data.bicarbonate) : undefined,
-    calcium: data.calcium ? parseFloat(data.calcium) : undefined,
-    albumin: data.albumin ? parseFloat(data.albumin) : undefined,
-    totalProtein: data.totalProtein ? parseFloat(data.totalProtein) : undefined,
-    ast: data.ast ? parseFloat(data.ast) : undefined,
-    alt: data.alt ? parseFloat(data.alt) : undefined,
-    fbs: data.fbs ? parseFloat(data.fbs) : undefined,
-    hba1c: data.hba1c ? parseFloat(data.hba1c) : undefined,
-    fastingInsulin: data.fastingInsulin ? parseFloat(data.fastingInsulin) : undefined,
+    creatinine: data.creatinine ? parseNum(data.creatinine) : undefined,
+    totalCholesterol: data.totalCholesterol ? parseNum(data.totalCholesterol) : undefined,
+    hdl: data.hdl ? parseNum(data.hdl) : undefined,
+    triglycerides: data.triglycerides ? parseNum(data.triglycerides) : undefined,
+    totalBilirubin: data.totalBilirubin ? parseNum(data.totalBilirubin) : undefined,
+    directBilirubin: data.directBilirubin ? parseNum(data.directBilirubin) : undefined,
+    sodium: data.sodium ? parseNum(data.sodium) : undefined,
+    potassium: data.potassium ? parseNum(data.potassium) : undefined,
+    chloride: data.chloride ? parseNum(data.chloride) : undefined,
+    bicarbonate: data.bicarbonate ? parseNum(data.bicarbonate) : undefined,
+    calcium: data.calcium ? parseNum(data.calcium) : undefined,
+    albumin: data.albumin ? parseNum(data.albumin) : undefined,
+    totalProtein: data.totalProtein ? parseNum(data.totalProtein) : undefined,
+    ast: data.ast ? parseNum(data.ast) : undefined,
+    alt: data.alt ? parseNum(data.alt) : undefined,
+    fbs: data.fbs ? parseNum(data.fbs) : undefined,
+    hba1c: data.hba1c ? parseNum(data.hba1c) : undefined,
+    fastingInsulin: data.fastingInsulin ? parseNum(data.fastingInsulin) : undefined,
   };
 
   const calcs = calculateAll(inputs);
 
   // Panic flags
-  const fbsPanic = evaluatePanicFlag('FBS', parseFloat(data.fbs) || 0);
-  const kPanic = evaluatePanicFlag('POTASSIUM', parseFloat(data.potassium) || 0);
-  const naPanic = evaluatePanicFlag('SODIUM', parseFloat(data.sodium) || 0);
-  const caPanic = evaluatePanicFlag('CALCIUM', parseFloat(data.calcium) || 0);
+  const fbsPanic = evaluatePanicFlag('FBS', parseNum(data.fbs) || 0);
+  const kPanic = evaluatePanicFlag('POTASSIUM', parseNum(data.potassium) || 0);
+  const naPanic = evaluatePanicFlag('SODIUM', parseNum(data.sodium) || 0);
+  const caPanic = evaluatePanicFlag('CALCIUM', parseNum(data.calcium) || 0);
   const hasCriticalPanic = fbsPanic.isPanic || kPanic.isPanic || naPanic.isPanic || caPanic.isPanic;
 
   const isAbnormal = 
     hasCriticalPanic ||
-    (parseFloat(data.creatinine) > 1.2) ||
-    (parseFloat(data.fbs) > 110) ||
-    (parseFloat(data.totalCholesterol) > 200) ||
-    (parseFloat(data.ast) > 40) ||
-    (parseFloat(data.alt) > 40);
+    (parseNum(data.creatinine) > 1.2) ||
+    (parseNum(data.fbs) > 110) ||
+    (parseNum(data.totalCholesterol) > 200) ||
+    (parseNum(data.ast) > 40) ||
+    (parseNum(data.alt) > 40);
 
   const handleSave = async () => {
     try {

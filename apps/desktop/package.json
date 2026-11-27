@@ -1,6 +1,6 @@
 {
   "name": "@lab-manager/desktop",
-  "version": "2.5.0",
+  "version": "2.5.2",
   "description": "نظام إدارة المختبرات الطبية المتكامل - النسخة المكتبية الرسمية",
   "author": "Lab Manager Team",
   "main": "main.js",

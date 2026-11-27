@@ -96,7 +96,28 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     }
 
     if (sqliteTableExists(db, 'SystemKV')) {
-      db.exec(`DELETE FROM "SystemKV" WHERE "key" LIKE 'license:%' OR "key" LIKE 'counter:%';`);
+      db.exec(`
+        DELETE FROM "SystemKV"
+        WHERE "key" LIKE 'license:%'
+           OR "key" LIKE 'counter:%'
+           OR "key" IN (
+             'catalog:rangesSyncVersion',
+             'catalog:userCategoryEditedIds',
+             'catalog:userRangeEditedIds',
+             'catalog:userDeletedIds',
+             'config:lockSnapshot',
+             'app:lastBootedVersion',
+             'migration:englishSectionsAndLocksV1'
+           );
+      `);
+    }
+
+    if (sqliteColumnExists(db, 'ReferenceRange', 'isUserEdited')) {
+      db.exec('UPDATE "ReferenceRange" SET "isUserEdited" = 0 WHERE "isUserEdited" != 0;');
+    }
+
+    if (sqliteColumnExists(db, 'TestCatalog', 'active')) {
+      db.exec('UPDATE "TestCatalog" SET "active" = 1 WHERE "active" = 0;');
     }
 
     if (sqliteTableExists(db, 'Settings')) {
@@ -176,6 +197,35 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
       if (kvCounterCount !== 0) {
         throw new Error(
           `❌ فشل التحقق الصارم: جدول SystemKV ما زال يحتوي على ${kvCounterCount} مفتاح counter:% بعد التطهير!`
+        );
+      }
+      const kvDevStateCount = db
+        .prepare(
+          `SELECT count(*) as c FROM "SystemKV" WHERE "key" IN (
+            'catalog:rangesSyncVersion',
+            'catalog:userCategoryEditedIds',
+            'catalog:userRangeEditedIds',
+            'catalog:userDeletedIds',
+            'config:lockSnapshot',
+            'app:lastBootedVersion',
+            'migration:englishSectionsAndLocksV1'
+          )`
+        )
+        .get().c;
+      if (kvDevStateCount !== 0) {
+        throw new Error(
+          `❌ فشل التحقق الصارم: جدول SystemKV ما زال يحتوي على ${kvDevStateCount} مفتاح حالة تطويرية بعد التطهير!`
+        );
+      }
+    }
+
+    if (sqliteColumnExists(db, 'ReferenceRange', 'isUserEdited')) {
+      const editedRangesCount = db
+        .prepare('SELECT count(*) as c FROM "ReferenceRange" WHERE "isUserEdited" != 0')
+        .get().c;
+      if (editedRangesCount !== 0) {
+        throw new Error(
+          `❌ فشل التحقق الصارم: ما زالت هناك ${editedRangesCount} صفوف ReferenceRange.isUserEdited != 0 بعد التطهير!`
         );
       }
     }

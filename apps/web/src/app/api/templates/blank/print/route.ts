@@ -3,6 +3,7 @@ import { getSettingsSql } from '../../../../../lib/repos';
 import { renderPrintHeader, renderPatientMetaBox, generateQrSvg, generateBarcodePatternSvg, escapeHtml, getA5CompactHeaderCss, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from '../../../samples/[id]/print/PrintHeader';
 import { resolveLabSupervisors } from '../../../../../lib/supervisors';
 import { buildReportQrPayload } from '../../../../../lib/barcodeQr';
+import { renderHtmlToPdfBuffer } from '../../../../../lib/puppeteerPdfGenerator';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,10 +20,19 @@ export async function GET(request: NextRequest) {
     const templateParam = searchParams.get('template');
     const headerStyleParam = searchParams.get('headerStyle');
     const paperSizeParam = searchParams.get('paperSize')?.toUpperCase();
-    const modeParam = searchParams.get('mode') || searchParams.get('type') || 'blank';
+    const modeParam = (searchParams.get('mode') || searchParams.get('type') || 'blank').toLowerCase();
     const isSampleMode = modeParam === 'sample';
-    const isEmbedded = searchParams.get('embed') === '1' || searchParams.get('preview') === '1';
-    const showRuledLines = searchParams.get('lines') !== '0' && searchParams.get('unlined') !== '1';
+    const isLetterheadMode =
+      modeParam === 'letterhead' ||
+      searchParams.get('letterhead') === '1' ||
+      searchParams.get('noTableHeader') === '1' ||
+      searchParams.get('hideTableHeader') === '1';
+    const hidePatientBox = isLetterheadMode || searchParams.get('hidePatientBox') === '1';
+    const isPdfFormat = searchParams.get('format')?.toLowerCase() === 'pdf';
+    const isDownload = searchParams.get('download') === '1' || searchParams.get('download') === 'true';
+    const isEmbedded = isPdfFormat || searchParams.get('embed') === '1' || searchParams.get('preview') === '1';
+    const showRuledLines =
+      !isLetterheadMode && searchParams.get('lines') !== '0' && searchParams.get('unlined') !== '1';
 
     const settings = (await getSettingsSql()) || ({} as any);
     const paperSize: 'A4' | 'A5' = (paperSizeParam === 'A5' || paperSizeParam === 'A4')
@@ -194,22 +204,25 @@ export async function GET(request: NextRequest) {
     });
 
     // Patient Demographics Box rendered with the adopted template and patientLayout
-    const patientBoxHtml = renderPatientMetaBox({
-      showPatientBox,
-      safePatientName: isSampleMode
-        ? 'أحمد علي حسن (Ahmed Ali)'
-        : '<span style="display:inline-block; width:100%; max-width:155px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
-      safeDoctorName: isSampleMode
-        ? 'د. فراس النعيمي (استشاري باطنية)'
-        : '<span style="display:inline-block; width:100%; max-width:135px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
-      clinicalAge: isSampleMode ? '34 Years' : '<span style="display:inline-block; width:48px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
-      gender: isSampleMode ? 'MALE' : '[ &nbsp; ] M &nbsp; [ &nbsp; ] F',
-      sampleNumber: blankSampleNumber,
-      primaryCol,
-      createdAt: isSampleMode ? new Date().toISOString() : '____-__-__',
-      settings: { ...settings, showBarcode, barcodePosition },
-      paperSize,
-    });
+    // Omitted in pure letterhead mode (pre-printed stationery for CBC / external analyzers)
+    const patientBoxHtml = hidePatientBox
+      ? ''
+      : renderPatientMetaBox({
+          showPatientBox,
+          safePatientName: isSampleMode
+            ? 'أحمد علي حسن (Ahmed Ali)'
+            : '<span style="display:inline-block; width:100%; max-width:155px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+          safeDoctorName: isSampleMode
+            ? 'د. فراس النعيمي (استشاري باطنية)'
+            : '<span style="display:inline-block; width:100%; max-width:135px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+          clinicalAge: isSampleMode ? '34 Years' : '<span style="display:inline-block; width:48px; border-bottom:1px dotted #94a3b8;">&nbsp;</span>',
+          gender: isSampleMode ? 'MALE' : '[ &nbsp; ] M &nbsp; [ &nbsp; ] F',
+          sampleNumber: blankSampleNumber,
+          primaryCol,
+          createdAt: isSampleMode ? new Date().toISOString() : '____-__-__',
+          settings: { ...settings, showBarcode, barcodePosition },
+          paperSize,
+        });
 
     // Template-specific CSS
     let templateCss = '';
@@ -463,6 +476,11 @@ export async function GET(request: NextRequest) {
           </tbody>
         </table>
       `;
+    } else if (isLetterheadMode) {
+      // 100% Pure Pre-Printed Stationery / CBC Letterhead (Header + Empty Canvas only — NO table header bar)
+      tableContentHtml = `
+        <div class="blank-unlined-canvas blank-letterhead-canvas" style="flex: 1; min-height: ${isA5 ? '75mm' : '120mm'}; width: 100%; background: transparent; border: none; padding: 0; margin: 0;"></div>
+      `;
     } else {
       // 100% Pure Unlined Blank Canvas with Table Header
       tableContentHtml = `
@@ -693,15 +711,21 @@ export async function GET(request: NextRequest) {
       <strong style="font-size: 14px; color: #38bdf8;">🖨️ طباعة فورمة المختبر الفارغة (Print Blank Form)</strong>
       <span style="font-size: 11px; opacity: 0.85;">نموذج المختبر المعتمد: <strong>${escapeHtml(effectiveTemplate)}</strong> (${paperSize})</span>
     </div>
-    <div style="display: flex; gap: 8px; align-items: center;">
-      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&lines=1" class="btn btn-secondary" style="${!isSampleMode && showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&lines=1" class="btn btn-secondary" style="${!isSampleMode && !isLetterheadMode && showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         📄 فورمة مسطرة للكتابة
       </a>
-      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&unlined=1" class="btn btn-secondary" style="${!isSampleMode && !showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+      <a href="?mode=blank&template=${effectiveTemplate}&paperSize=${paperSize}&unlined=1" class="btn btn-secondary" style="${!isSampleMode && !isLetterheadMode && !showRuledLines ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         📑 فورمة بيضاء نقية
+      </a>
+      <a href="?mode=letterhead&template=${effectiveTemplate}&paperSize=${paperSize}" class="btn btn-secondary" style="${isLetterheadMode ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
+        🧾 فورمة جاهزة (CBC / ترويسة فقط)
       </a>
       <a href="?mode=sample&template=${effectiveTemplate}&paperSize=${paperSize}" class="btn btn-secondary" style="${isSampleMode ? 'background: #0284c7; border-color: #0284c7; font-weight: 800;' : ''}">
         👤 نموذج مع فحص تجريبي
+      </a>
+      <a href="?mode=${isSampleMode ? 'sample' : isLetterheadMode ? 'letterhead' : 'blank'}${!isSampleMode && !isLetterheadMode && !showRuledLines ? '&unlined=1' : ''}&template=${effectiveTemplate}&paperSize=${paperSize}&format=pdf&download=1" class="btn btn-secondary" style="background: #0f766e; border-color: #0f766e;">
+        ⬇️ تصدير PDF
       </a>
       <button onclick="window.print()" class="btn btn-print">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
@@ -738,6 +762,35 @@ export async function GET(request: NextRequest) {
   </script>
 </body>
 </html>`;
+
+    if (isPdfFormat) {
+      const pdfBuffer = await renderHtmlToPdfBuffer(html, {
+        paperSize,
+        requestUrl: request.url,
+      });
+      const safeFileLab = String(settings.labName || 'Labryo')
+        .replace(/[\\/:*?"<>|\s]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || 'Labryo';
+      const modePrefix = isLetterheadMode
+        ? 'فورمة_جاهزة_CBC'
+        : isSampleMode
+          ? 'نموذج_تقرير'
+          : showRuledLines
+            ? 'فورمة_مسطرة'
+            : 'فورمة_بدون_خطوط';
+      const fileName = `${modePrefix}_${safeFileLab}_${paperSize}.pdf`;
+      const disposition = isDownload ? 'attachment' : 'inline';
+
+      return new NextResponse(new Uint8Array(pdfBuffer), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          'Cache-Control': 'no-store, must-revalidate',
+        },
+      });
+    }
 
     return new NextResponse(html, {
       status: 200,

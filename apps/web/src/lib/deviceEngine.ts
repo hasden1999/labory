@@ -1,3 +1,5 @@
+import { formatEnglishTime } from './formatters';
+
 export interface ParsedItem {
   testCode: string;
   testName?: string;
@@ -1330,7 +1332,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-1`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'ENQ',
       content: '<ENQ>',
@@ -1342,7 +1344,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-2`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: '<ACK>',
@@ -1360,7 +1362,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-3`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'STX',
       content: `<STX>1H|\\^&|||${params.device.brand}^${params.device.model}|||||||P|1394-97|${dateStrAstm}<CR><ETX>${csH}<CR><LF>`,
@@ -1372,7 +1374,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-4`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: '<ACK>',
@@ -1390,7 +1392,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-5`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'DATA',
       content: `<STX>2P|1|||pat-${sampleNum}|${patName}^^<CR><ETX>${csP}<CR><LF>`,
@@ -1402,7 +1404,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-6`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: '<ACK>',
@@ -1420,7 +1422,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-7`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'DATA',
       content: `<STX>3O|1|${sampleBarcode}||^^^Routine<CR><ETX>${csO}<CR><LF>`,
@@ -1432,7 +1434,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-8`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: '<ACK>',
@@ -1454,7 +1456,7 @@ export function generateAnalyzerSimulation(params: {
       frames.push({
         id: `f-${Date.now()}-r-${idx}`,
         timeOffsetMs: timeMs,
-        timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+        timestamp: formatEnglishTime(Date.now() + timeMs, true),
         direction: 'TX',
         type: 'DATA',
         content: `<STX>${frameNum}R|${idx + 1}|^^^${item.testCode}|${item.value}|${item.unit}||${flagStr}<CR><ETX>${csR}<CR><LF>`,
@@ -1466,7 +1468,7 @@ export function generateAnalyzerSimulation(params: {
       frames.push({
         id: `f-${Date.now()}-rack-${idx}`,
         timeOffsetMs: timeMs,
-        timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+        timestamp: formatEnglishTime(Date.now() + timeMs, true),
         direction: 'RX',
         type: 'ACK',
         content: '<ACK>',
@@ -1485,7 +1487,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-term`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'DATA',
       content: `<STX>${seq % 8}L|1|N<CR><ETX>${csL}<CR><LF>`,
@@ -1497,7 +1499,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-term-ack`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: '<ACK>',
@@ -1510,7 +1512,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-eot`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'EOT',
       content: '<EOT>',
@@ -1539,7 +1541,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-mllp-start`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'MLLP',
       content: '<VT> MLLP Block Start (0x0B)',
@@ -1552,7 +1554,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-hl7-data`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'DATA',
       content: `${mshSegment}\n${pidSegment}\n${obrSegment}\n[+${obxSegments.length} OBX Results]`,
@@ -1565,7 +1567,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-mllp-end`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'TX',
       type: 'MLLP',
       content: '<FS><CR> MLLP Block End (0x1C 0x0D)',
@@ -1579,7 +1581,7 @@ export function generateAnalyzerSimulation(params: {
     frames.push({
       id: `f-${Date.now()}-hl7-ack`,
       timeOffsetMs: timeMs,
-      timestamp: new Date(Date.now() + timeMs).toLocaleTimeString(),
+      timestamp: formatEnglishTime(Date.now() + timeMs, true),
       direction: 'RX',
       type: 'ACK',
       content: `<VT>${ackHl7}<FS><CR>`,

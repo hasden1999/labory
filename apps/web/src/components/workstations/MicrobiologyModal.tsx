@@ -16,6 +16,7 @@ import {
   Filter
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { toEnglishDigits } from '../../lib/formatters';
 
 export interface AntibioticSensitivityItem {
   antibiotic: string;
@@ -182,11 +183,12 @@ export function parseMicrobiology(raw: string): MicrobiologyData {
       if (!antiStr.includes('No active')) {
         const items = antiStr.split('|');
         items.forEach(item => {
-          const match = item.trim().match(/^(.*?)\s*\((.*?)\):\s*([SIR])(?:\s*\[(\d+)mm\])?/i);
+          const cleanItem = toEnglishDigits(item.trim());
+          const match = cleanItem.match(/^(.*?)\s*\((.*?)\):\s*([SIR])(?:\s*\[(\d+)mm\])?/i);
           if (match) {
             const name = match[1].trim();
             const interp = match[3].toUpperCase() as 'S' | 'I' | 'R';
-            const zone = match[4] ? parseInt(match[4]) : undefined;
+            const zone = match[4] ? parseInt(match[4], 10) : undefined;
             const target = parsed.antibiogram.find(a => a.antibiotic.toLowerCase() === name.toLowerCase());
             if (target) {
               target.interpretation = interp;
@@ -1025,8 +1027,12 @@ export default function MicrobiologyModal({
                       {/* Zone mm */}
                       <input
                         type="number"
+                        lang="en"
                         value={item.zoneMm ?? ''}
-                        onChange={e => setZone(originalIndex, e.target.value ? parseInt(e.target.value) : undefined)}
+                        onChange={e => {
+                          const cleanZone = toEnglishDigits(e.target.value);
+                          setZone(originalIndex, cleanZone ? parseInt(cleanZone, 10) : undefined);
+                        }}
                         placeholder="mm"
                         style={{
                           width: '44px',

@@ -40,6 +40,28 @@ const ShiftsAndProfitabilityPanel = dynamicImport(
   { ssr: false }
 );
 
+interface FinancialsViewSnapshot {
+  timeframe: 'today' | 'week' | 'month' | 'all';
+  leftFilter: 'ALL' | 'INCOME' | 'EXPENSE';
+  summaryData: {
+    income: number;
+    expense: number;
+    net: number;
+    totalDebt: number;
+    totalDiscounts: number;
+  };
+  ledgerRows: any[];
+  ledgerTotal: number;
+  ledgerTotalPages: number;
+  unpaidList: any[];
+  unpaidTotal: number;
+  unpaidTotalPages: number;
+  doctors: any[];
+  doctorsLoaded: boolean;
+}
+
+let _financialsViewSnapshot: FinancialsViewSnapshot | null = null;
+
 function UnifiedFinancialsView({
   initialRightTab = 'DEBTS',
   initialLeftFilter = 'ALL',
@@ -51,8 +73,15 @@ function UnifiedFinancialsView({
   const { labProfile } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
+  const initialSnap =
+    _financialsViewSnapshot && _financialsViewSnapshot.leftFilter === initialLeftFilter
+      ? _financialsViewSnapshot
+      : null;
+
   const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'SHIFTS' | 'PROFITABILITY'>('OVERVIEW');
-  const [timeframe, setTimeframe] = useState<'today' | 'week' | 'month' | 'all'>('month');
+  const [timeframe, setTimeframe] = useState<'today' | 'week' | 'month' | 'all'>(
+    () => initialSnap?.timeframe ?? 'month'
+  );
   const [rightTab, setRightTab] = useState<'DEBTS' | 'DOCTORS'>(initialRightTab);
   const [leftFilter, setLeftFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>(initialLeftFilter);
   const [exportingLedger, setExportingLedger] = useState(false);
@@ -64,25 +93,28 @@ function UnifiedFinancialsView({
     net: number;
     totalDebt: number;
     totalDiscounts: number;
-  }>({
-    income: 0,
-    expense: 0,
-    net: 0,
-    totalDebt: 0,
-    totalDiscounts: 0,
-  });
-  const [ledgerRows, setLedgerRows] = useState<any[]>([]);
+  }>(
+    () =>
+      initialSnap?.summaryData ?? {
+        income: 0,
+        expense: 0,
+        net: 0,
+        totalDebt: 0,
+        totalDiscounts: 0,
+      }
+  );
+  const [ledgerRows, setLedgerRows] = useState<any[]>(() => initialSnap?.ledgerRows ?? []);
   const [ledgerPage, setLedgerPage] = useState(1);
-  const [ledgerTotal, setLedgerTotal] = useState(0);
-  const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
+  const [ledgerTotal, setLedgerTotal] = useState(() => initialSnap?.ledgerTotal ?? 0);
+  const [ledgerTotalPages, setLedgerTotalPages] = useState(() => initialSnap?.ledgerTotalPages ?? 1);
 
-  const [unpaidList, setUnpaidList] = useState<any[]>([]);
+  const [unpaidList, setUnpaidList] = useState<any[]>(() => initialSnap?.unpaidList ?? []);
   const [debtPage, setDebtPage] = useState(1);
-  const [unpaidTotal, setUnpaidTotal] = useState(0);
-  const [unpaidTotalPages, setUnpaidTotalPages] = useState(1);
+  const [unpaidTotal, setUnpaidTotal] = useState(() => initialSnap?.unpaidTotal ?? 0);
+  const [unpaidTotalPages, setUnpaidTotalPages] = useState(() => initialSnap?.unpaidTotalPages ?? 1);
 
-  const [doctors, setDoctors] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [doctors, setDoctors] = useState<any[]>(() => initialSnap?.doctors ?? []);
+  const [loading, setLoading] = useState(() => initialSnap === null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [rightSearch, setRightSearch] = useState('');
@@ -143,13 +175,27 @@ function UnifiedFinancialsView({
     try {
       const sumRes = await apiRequest(`/financials/summary?timeframe=${encodeURIComponent(timeframe)}`);
       if (sumRes) {
-        setSummaryData({
+        const nextSummary = {
           income: Number(sumRes.income ?? sumRes.totalPaid ?? 0),
           expense: Number(sumRes.expense ?? sumRes.totalExpenses ?? 0),
           net: Number(sumRes.net ?? Number(sumRes.income || 0) - Number(sumRes.expense || 0)),
           totalDebt: Number(sumRes.totalDebt ?? 0),
           totalDiscounts: Number(sumRes.totalDiscounts ?? 0),
-        });
+        };
+        setSummaryData(nextSummary);
+        _financialsViewSnapshot = {
+          timeframe,
+          leftFilter: _financialsViewSnapshot?.leftFilter ?? initialLeftFilter,
+          summaryData: nextSummary,
+          ledgerRows: _financialsViewSnapshot?.ledgerRows ?? [],
+          ledgerTotal: _financialsViewSnapshot?.ledgerTotal ?? 0,
+          ledgerTotalPages: _financialsViewSnapshot?.ledgerTotalPages ?? 1,
+          unpaidList: _financialsViewSnapshot?.unpaidList ?? [],
+          unpaidTotal: _financialsViewSnapshot?.unpaidTotal ?? 0,
+          unpaidTotalPages: _financialsViewSnapshot?.unpaidTotalPages ?? 1,
+          doctors: _financialsViewSnapshot?.doctors ?? [],
+          doctorsLoaded: _financialsViewSnapshot?.doctorsLoaded ?? false,
+        };
       }
     } catch (err: any) {
       const msg = err?.message || 'تعذر الاتصال بخادم الحسابات والمالية';
@@ -212,9 +258,26 @@ function UnifiedFinancialsView({
           date: item.createdAt || new Date().toISOString(),
         };
       });
+      const nextTotal = typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length;
+      const nextTotalPages = typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1;
       setLedgerRows(mappedLedger);
-      setLedgerTotal(typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length);
-      setLedgerTotalPages(typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1);
+      setLedgerTotal(nextTotal);
+      setLedgerTotalPages(nextTotalPages);
+      if (ledgerPage === 1 && !debouncedLeftSearch) {
+        _financialsViewSnapshot = {
+          timeframe,
+          leftFilter,
+          summaryData: _financialsViewSnapshot?.summaryData ?? summaryData,
+          ledgerRows: mappedLedger,
+          ledgerTotal: nextTotal,
+          ledgerTotalPages: nextTotalPages,
+          unpaidList: _financialsViewSnapshot?.unpaidList ?? unpaidList,
+          unpaidTotal: _financialsViewSnapshot?.unpaidTotal ?? unpaidTotal,
+          unpaidTotalPages: _financialsViewSnapshot?.unpaidTotalPages ?? unpaidTotalPages,
+          doctors: _financialsViewSnapshot?.doctors ?? doctors,
+          doctorsLoaded: _financialsViewSnapshot?.doctorsLoaded ?? false,
+        };
+      }
     } catch (err: any) {
       const msg = err?.message || 'تعذر تحميل البيانات المالية';
       setLoadError(msg);
@@ -231,6 +294,8 @@ function UnifiedFinancialsView({
     try {
       const debtParams = new URLSearchParams({
         unpaidOnly: 'true',
+        includeDeltaCheck: 'false',
+        lite: '1',
         page: String(debtPage),
         limit: '50',
       });
@@ -251,9 +316,26 @@ function UnifiedFinancialsView({
           return { ...s, remainingCalc: rem, finalCalc: finalAmt, paidCalc: paidAmt };
         })
         .filter((s: any) => s.remainingCalc > 0);
+      const nextUnpaidTotal = typeof debtRes?.total === 'number' ? debtRes.total : mappedDebts.length;
+      const nextUnpaidPages = typeof debtRes?.totalPages === 'number' ? Math.max(1, debtRes.totalPages) : 1;
       setUnpaidList(mappedDebts);
-      setUnpaidTotal(typeof debtRes?.total === 'number' ? debtRes.total : mappedDebts.length);
-      setUnpaidTotalPages(typeof debtRes?.totalPages === 'number' ? Math.max(1, debtRes.totalPages) : 1);
+      setUnpaidTotal(nextUnpaidTotal);
+      setUnpaidTotalPages(nextUnpaidPages);
+      if (debtPage === 1 && !debouncedRightSearch) {
+        _financialsViewSnapshot = {
+          timeframe: _financialsViewSnapshot?.timeframe ?? timeframe,
+          leftFilter: _financialsViewSnapshot?.leftFilter ?? leftFilter,
+          summaryData: _financialsViewSnapshot?.summaryData ?? summaryData,
+          ledgerRows: _financialsViewSnapshot?.ledgerRows ?? ledgerRows,
+          ledgerTotal: _financialsViewSnapshot?.ledgerTotal ?? ledgerTotal,
+          ledgerTotalPages: _financialsViewSnapshot?.ledgerTotalPages ?? ledgerTotalPages,
+          unpaidList: mappedDebts,
+          unpaidTotal: nextUnpaidTotal,
+          unpaidTotalPages: nextUnpaidPages,
+          doctors: _financialsViewSnapshot?.doctors ?? doctors,
+          doctorsLoaded: _financialsViewSnapshot?.doctorsLoaded ?? false,
+        };
+      }
     } catch (err: any) {
       if (!isSilent) {
         setLoadError((prev) => prev || err?.message || 'تعذر تحميل قائمة الديون');
@@ -264,7 +346,12 @@ function UnifiedFinancialsView({
   const loadDoctors = useCallback(async () => {
     try {
       const doctorsRes = await apiRequest('/doctors');
-      setDoctors(Array.isArray(doctorsRes) ? doctorsRes : []);
+      const nextDoctors = Array.isArray(doctorsRes) ? doctorsRes : [];
+      setDoctors(nextDoctors);
+      if (_financialsViewSnapshot) {
+        _financialsViewSnapshot.doctors = nextDoctors;
+        _financialsViewSnapshot.doctorsLoaded = true;
+      }
     } catch {}
   }, []);
 
@@ -273,30 +360,42 @@ function UnifiedFinancialsView({
     if (!isSilent) {
       setLoadError(null);
     }
-    await Promise.allSettled([
+    const tasks: Array<Promise<unknown>> = [
       loadSummary(isSilent),
       loadLedger(isSilent),
       loadDebts(isSilent),
-      loadDoctors(),
-    ]);
-  }, [loadSummary, loadLedger, loadDebts, loadDoctors]);
+    ];
+    if (rightTab === 'DOCTORS') {
+      tasks.push(loadDoctors());
+    }
+    await Promise.allSettled(tasks);
+  }, [loadSummary, loadLedger, loadDebts, loadDoctors, rightTab]);
 
   // Independent effects so ledger pagination/search/filter ONLY refetches /api/financials/ledger
   useEffect(() => {
-    void loadSummary();
+    void loadSummary(_financialsViewSnapshot !== null);
   }, [loadSummary]);
 
   useEffect(() => {
-    void loadLedger();
-  }, [loadLedger]);
+    const useSilent =
+      _financialsViewSnapshot !== null &&
+      _financialsViewSnapshot.timeframe === timeframe &&
+      _financialsViewSnapshot.leftFilter === leftFilter &&
+      ledgerPage === 1 &&
+      !debouncedLeftSearch;
+    void loadLedger(useSilent);
+  }, [loadLedger, timeframe, leftFilter, ledgerPage, debouncedLeftSearch]);
 
   useEffect(() => {
-    void loadDebts();
+    void loadDebts(_financialsViewSnapshot !== null);
   }, [loadDebts]);
 
+  // Load heavy doctor referral statistics ONLY when the Referring Doctors tab is active
   useEffect(() => {
-    void loadDoctors();
-  }, [loadDoctors]);
+    if (rightTab === 'DOCTORS') {
+      void loadDoctors();
+    }
+  }, [rightTab, loadDoctors]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -718,7 +817,7 @@ function UnifiedFinancialsView({
             <ArrowUpRight size={15} color="#16a34a" />
             <span style={{ color: 'var(--text-muted)' }}>المقبوضات:</span>
             <strong style={{ color: '#16a34a', fontSize: '14px' }}>
-              {summary.income.toLocaleString()} {currency}
+              {summary.income.toLocaleString('en-US')} {currency}
             </strong>
           </div>
 
@@ -738,7 +837,7 @@ function UnifiedFinancialsView({
             <ArrowDownRight size={15} color="#dc2626" />
             <span style={{ color: 'var(--text-muted)' }}>المصاريف:</span>
             <strong style={{ color: '#dc2626', fontSize: '14px' }}>
-              {summary.expense.toLocaleString()} {currency}
+              {summary.expense.toLocaleString('en-US')} {currency}
             </strong>
           </div>
 
@@ -758,7 +857,7 @@ function UnifiedFinancialsView({
             <Wallet size={15} color="#0f766e" />
             <span style={{ color: 'var(--text-muted)' }}>صافي الصندوق:</span>
             <strong style={{ color: '#0f766e', fontSize: '14px' }}>
-              {summary.net.toLocaleString()} {currency}
+              {summary.net.toLocaleString('en-US')} {currency}
             </strong>
           </div>
 
@@ -779,7 +878,7 @@ function UnifiedFinancialsView({
               <span style={{ color: '#f59e0b', fontSize: '13px', fontWeight: 900 }}>%</span>
               <span style={{ color: 'var(--text-muted)' }}>التخفيضات الممنوحة:</span>
               <strong style={{ color: '#f59e0b', fontSize: '14px' }}>
-                {summary.totalDiscounts.toLocaleString()} {currency}
+                {summary.totalDiscounts.toLocaleString('en-US')} {currency}
               </strong>
             </div>
           )}
@@ -1093,7 +1192,7 @@ function UnifiedFinancialsView({
                         </span>
                       </div>
                       <div style={{ fontSize: '12px', color: '#dc2626', fontWeight: 800, marginTop: '3px' }}>
-                        المتبقي: {s.remainingCalc.toLocaleString()} {currency}
+                        المتبقي: {s.remainingCalc.toLocaleString('en-US')} {currency}
                       </div>
                     </div>
 
@@ -1403,7 +1502,7 @@ function UnifiedFinancialsView({
                             color: isIncome ? '#15803d' : '#dc2626',
                           }}
                         >
-                          {isIncome ? '+' : '-'} {item.amount.toLocaleString()} {currency}
+                          {isIncome ? '+' : '-'} {item.amount.toLocaleString('en-US')} {currency}
                         </td>
                         <td style={{ padding: '10px 8px', textAlign: 'center' }}>
                           {isIncome ? (
@@ -1708,7 +1807,7 @@ function UnifiedFinancialsView({
             <div style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600 }}>
               المريض: <strong style={{ color: 'var(--text-main)' }}>{payingSample.patient?.name}</strong> | المتبقي:{' '}
               <strong style={{ color: '#dc2626' }}>
-                {payingSample.remainingCalc.toLocaleString()} {currency}
+                {payingSample.remainingCalc.toLocaleString('en-US')} {currency}
               </strong>
             </div>
             <div>

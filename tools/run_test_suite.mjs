@@ -44,6 +44,11 @@ const SUITES = {
     needsTempSqliteDb: new Set([
       'reportDesignerFixes.test.ts',
       'session8WorkflowImprovements.test.ts',
+      'issue1_catalogDuplicateAndRangesPk.test.ts',
+      'issue2_deleteReaddVerbatimPrint.test.ts',
+      'issue3_englishSectionsAndOverride.test.ts',
+      'issue4_5_upgradePersistenceAndLocking.test.ts',
+      'issue7_favoritesPersistenceRace.test.ts',
     ]),
   },
   security: {

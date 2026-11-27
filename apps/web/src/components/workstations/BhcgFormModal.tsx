@@ -15,6 +15,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useLab } from '../LabContext';
+import { toEnglishDigits } from '../../lib/formatters';
 
 export interface BhcgAnalysisData {
   resultValue: string;
@@ -227,6 +229,8 @@ export default function BhcgFormModal({
   onApply,
 }: BhcgFormModalProps) {
   const toast = useToast();
+  const { labProfile } = useLab();
+  const primaryColor = labProfile?.primaryColor || '#0284c7';
 
   const [resultValue, setResultValue] = useState<string>('< 2.0');
   const [unit, setUnit] = useState<string>('mIU/mL');
@@ -239,7 +243,7 @@ export default function BhcgFormModal({
 
   // Auto-detect gestational range from result value
   const autoMatchedRow = useMemo(() => {
-    const raw = resultValue.trim();
+    const raw = toEnglishDigits(resultValue).trim();
     if (!raw) return null;
     if (raw.startsWith('<') || raw === '0' || raw.toLowerCase().includes('neg') || raw.toLowerCase().includes('non')) {
       return BHCG_INTERPRETATION_TABLE[0];
@@ -288,7 +292,7 @@ export default function BhcgFormModal({
         } else if (tr.startsWith('SPECIMEN:')) {
           setSpecimen(tr.replace('SPECIMEN:', '').trim());
         } else if (tr.startsWith('RESULT:')) {
-          const raw = tr.replace('RESULT:', '').trim();
+          const raw = toEnglishDigits(tr.replace('RESULT:', '').trim());
           setResultValue(raw.replace(/(mIU\/mL|IU\/L)/gi, '').trim());
         } else if (tr.startsWith('INTERPRETATION:') || tr.startsWith('STATUS:')) {
           setStatus(tr.replace(/^(INTERPRETATION|STATUS):/, '').trim());
@@ -304,7 +308,7 @@ export default function BhcgFormModal({
         }
       });
     } else {
-      const clean = initialData.replace(/\[.*?\]/g, '').trim();
+      const clean = toEnglishDigits(initialData).replace(/\[.*?\]/g, '').trim();
       setResultValue(clean.replace(/(mIU\/mL|IU\/L)/gi, '').trim());
       setSelectedBracketId(null);
     }
@@ -312,7 +316,7 @@ export default function BhcgFormModal({
 
   // Handler when typing result value
   const handleResultValueChange = (val: string) => {
-    setResultValue(val);
+    setResultValue(toEnglishDigits(val));
     setSelectedBracketId(null); // Let auto-detection pick the matching bracket
   };
 
@@ -330,9 +334,10 @@ export default function BhcgFormModal({
     setStatus(row.defaultStatus);
     setGestationalWeeks(row.weekText);
     // If resultValue is empty or default '< 2.0' / '< 5.0', or outside the clicked bracket, fill representative value
-    const cleanNum = parseFloat(resultValue.replace(/[,<>=\s]/g, ''));
+    const cleanVal = toEnglishDigits(resultValue);
+    const cleanNum = parseFloat(cleanVal.replace(/[,<>=\s]/g, ''));
     const isCurrentlyInBracket =
-      !resultValue.startsWith('<') && !isNaN(cleanNum) && cleanNum >= row.minVal && cleanNum <= row.maxVal;
+      !cleanVal.startsWith('<') && !isNaN(cleanNum) && cleanNum >= row.minVal && cleanNum <= row.maxVal;
     if (!isCurrentlyInBracket || row.id === 'non_preg_f') {
       setResultValue(row.representativeValue);
     }
@@ -341,11 +346,12 @@ export default function BhcgFormModal({
   if (!isOpen) return null;
 
   const handleApply = () => {
+    const cleanResult = toEnglishDigits(resultValue).trim();
     const formatted = [
       '[TOTAL BETA-HCG LEVEL ASSAY]',
       `METHOD: ${analyzer}`,
       `SPECIMEN: ${specimen}`,
-      `RESULT: ${resultValue.trim()} ${unit}`,
+      `RESULT: ${cleanResult} ${unit}`,
       `STATUS: ${status}`,
       gestationalWeeks ? `GESTATIONAL_WEEKS: ${gestationalWeeks}` : '',
       notes.trim() ? `NOTES: ${notes.trim()}` : '',
@@ -354,7 +360,7 @@ export default function BhcgFormModal({
       .join('\n');
 
     onApply(formatted, {
-      resultValue: resultValue.trim(),
+      resultValue: cleanResult,
       unit,
       analyzer,
       specimen,
@@ -416,14 +422,14 @@ export default function BhcgFormModal({
         }}
       >
         {/* ========================================================
-            1. TOP CLINICAL WORKSTATION HEADER BAR (Matches GUE/GSE)
+            1. TOP CLINICAL WORKSTATION HEADER BAR (Matches GUE)
            ======================================================== */}
         <div
           dir="ltr"
           style={{
             direction: 'ltr',
             padding: '12px 20px',
-            background: 'var(--bg-card, #ffffff)',
+            background: 'var(--bg-card-subtle, var(--bg-card, #ffffff))',
             borderBottom: '1px solid var(--border-color, #e2e8f0)',
             display: 'flex',
             justifyContent: 'space-between',
@@ -436,16 +442,16 @@ export default function BhcgFormModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <div
               style={{
-                width: '42px',
-                height: '42px',
+                width: '40px',
+                height: '40px',
                 borderRadius: '10px',
-                background: 'linear-gradient(135deg, #be123c 0%, #db2777 100%)',
-                color: '#ffffff',
+                background: 'var(--bg-input, #f1f5f9)',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                color: primaryColor,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 fontWeight: 800,
-                boxShadow: '0 4px 10px rgba(190, 18, 60, 0.25)',
               }}
             >
               <FlaskConical size={22} />
@@ -461,6 +467,7 @@ export default function BhcgFormModal({
                       fontSize: '11px',
                       background: 'var(--bg-input, #f1f5f9)',
                       color: 'var(--text-muted, #475569)',
+                      border: '1px solid var(--border-color, #cbd5e1)',
                       padding: '2px 8px',
                       borderRadius: '4px',
                       fontWeight: 700,
@@ -475,6 +482,7 @@ export default function BhcgFormModal({
                       fontSize: '11px',
                       background: 'var(--bg-input, #f1f5f9)',
                       color: 'var(--text-muted, #475569)',
+                      border: '1px solid var(--border-color, #cbd5e1)',
                       padding: '2px 8px',
                       borderRadius: '4px',
                       fontWeight: 700,
@@ -483,57 +491,31 @@ export default function BhcgFormModal({
                     #{sampleId}
                   </span>
                 )}
-                {isPositivePregnant ? (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      background: '#ffe4e6',
-                      color: '#be123c',
-                      border: '1px solid #fda4af',
-                      padding: '2px 9px',
-                      borderRadius: '6px',
-                      fontWeight: 800,
-                    }}
-                  >
-                    Pregnant • {gestationalWeeks}
-                  </span>
-                ) : isBorderlineState ? (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      background: '#fef3c7',
-                      color: '#b45309',
-                      border: '1px solid #fcd34d',
-                      padding: '2px 9px',
-                      borderRadius: '6px',
-                      fontWeight: 800,
-                    }}
-                  >
-                    Borderline (5 - 25 mIU/mL)
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      background: '#ecfdf5',
-                      color: '#047857',
-                      border: '1px solid #a7f3d0',
-                      padding: '2px 9px',
-                      borderRadius: '6px',
-                      fontWeight: 800,
-                    }}
-                  >
-                    Non-pregnant (&lt; 5.0 mIU/mL)
-                  </span>
-                )}
+                <span
+                  style={{
+                    fontSize: '11px',
+                    background: 'var(--bg-input, #f1f5f9)',
+                    color: isPositivePregnant ? primaryColor : 'var(--text-main, #0f172a)',
+                    border: `1px solid ${isPositivePregnant ? primaryColor : 'var(--border-color, #cbd5e1)'}`,
+                    padding: '2px 9px',
+                    borderRadius: '6px',
+                    fontWeight: 800,
+                  }}
+                >
+                  {isPositivePregnant
+                    ? `Pregnant • ${gestationalWeeks}`
+                    : isBorderlineState
+                      ? 'Borderline (5 - 25 mIU/mL)'
+                      : 'Non-pregnant (< 5.0 mIU/mL)'}
+                </span>
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>
-                Quantitative Serum Beta-HCG Assay (Total β-HCG) • Model B Clinical Workstation
+              <div style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', fontWeight: 600 }}>
+                Quantitative Serum Beta-HCG Assay (Total β-HCG) • Clinical Workstation
               </div>
             </div>
           </div>
 
-          {/* One-Click Clinical Presets */}
+          {/* One-Click Clinical Presets (Calm Neutral Style Matching G.U.E.) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', marginRight: '4px' }}>
               One-Click Presets:
@@ -546,11 +528,11 @@ export default function BhcgFormModal({
                 fontSize: '11.5px',
                 padding: '6px 11px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #10b981',
-                background: '#ecfdf5',
-                color: '#047857',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-input, #f8fafc)',
+                color: 'var(--text-main, #0f172a)',
               }}
             >
               [Non-Pregnant &lt; 2.0]
@@ -569,11 +551,11 @@ export default function BhcgFormModal({
                 fontSize: '11.5px',
                 padding: '6px 11px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #f59e0b',
-                background: '#fffbeb',
-                color: '#b45309',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-input, #f8fafc)',
+                color: 'var(--text-main, #0f172a)',
               }}
             >
               [Borderline 15.0]
@@ -586,11 +568,11 @@ export default function BhcgFormModal({
                 fontSize: '11.5px',
                 padding: '6px 11px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #f43f5e',
-                background: '#fff1f2',
-                color: '#be123c',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-input, #f8fafc)',
+                color: 'var(--text-main, #0f172a)',
               }}
             >
               [Week 4 (185)]
@@ -603,11 +585,11 @@ export default function BhcgFormModal({
                 fontSize: '11.5px',
                 padding: '6px 11px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #db2777',
-                background: '#fdf2f8',
-                color: '#9d174d',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-input, #f8fafc)',
+                color: 'var(--text-main, #0f172a)',
               }}
             >
               [Week 6 (14,200)]
@@ -620,11 +602,11 @@ export default function BhcgFormModal({
                 fontSize: '11.5px',
                 padding: '6px 11px',
                 borderRadius: '6px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                border: '1px solid #9333ea',
-                background: '#faf5ff',
-                color: '#6b21a8',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                background: 'var(--bg-input, #f8fafc)',
+                color: 'var(--text-main, #0f172a)',
               }}
             >
               [Weeks 9-12 (92,000)]
@@ -634,9 +616,9 @@ export default function BhcgFormModal({
               type="button"
               onClick={onClose}
               style={{
-                background: '#f1f5f9',
-                border: '1px solid #cbd5e1',
-                color: '#475569',
+                background: 'var(--bg-input, #f1f5f9)',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                color: 'var(--text-muted, #475569)',
                 borderRadius: '8px',
                 cursor: 'pointer',
                 padding: '6px',
@@ -683,7 +665,7 @@ export default function BhcgFormModal({
                 <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-main, #0f172a)' }}>
                   1. Quantitative β-HCG Concentration (نتيجة التحليل الرقمي)
                 </span>
-                <span style={{ fontSize: '11px', color: '#be123c', fontWeight: 700 }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', fontWeight: 700 }}>
                   Non-pregnant Ref: &lt; 5.0 mIU/mL
                 </span>
               </div>
@@ -705,9 +687,9 @@ export default function BhcgFormModal({
                       fontSize: '17px',
                       fontWeight: 900,
                       fontFamily: 'monospace',
-                      color: isPositivePregnant ? '#be123c' : isBorderlineState ? '#b45309' : '#047857',
-                      background: isPositivePregnant ? '#fff1f2' : isBorderlineState ? '#fffbeb' : '#f0fdf4',
-                      border: `2px solid ${isPositivePregnant ? '#f43f5e' : isBorderlineState ? '#f59e0b' : '#10b981'}`,
+                      color: isPositivePregnant ? primaryColor : 'var(--text-main, #0f172a)',
+                      background: 'var(--bg-input, #f8fafc)',
+                      border: `1.5px solid ${isPositivePregnant ? primaryColor : 'var(--border-color, #cbd5e1)'}`,
                       borderRadius: '8px',
                       outline: 'none',
                       boxSizing: 'border-box',
@@ -785,9 +767,9 @@ export default function BhcgFormModal({
                         fontFamily: 'monospace',
                         fontWeight: isSel ? 900 : 700,
                         cursor: 'pointer',
-                        border: isSel ? '1.5px solid #be123c' : '1px solid var(--border-color, #cbd5e1)',
-                        background: isSel ? '#ffe4e6' : 'var(--bg-input, #f8fafc)',
-                        color: isSel ? '#be123c' : 'var(--text-main, #334155)',
+                        border: isSel ? `1.5px solid ${primaryColor}` : '1px solid var(--border-color, #cbd5e1)',
+                        background: isSel ? '#f1f5f9' : 'var(--bg-input, #f8fafc)',
+                        color: isSel ? primaryColor : 'var(--text-main, #334155)',
                       }}
                     >
                       {qv}
@@ -825,7 +807,7 @@ export default function BhcgFormModal({
               >
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                   <thead>
-                    <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', color: '#334155', fontWeight: 800 }}>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #94a3b8', color: '#0f172a', fontWeight: 800 }}>
                       <th style={{ padding: '7px 10px', textAlign: 'left' }}>Gestational Stage (since LMP)</th>
                       <th style={{ padding: '7px 10px', textAlign: 'center' }}>Reference Range ({unit})</th>
                       <th style={{ padding: '7px 10px', textAlign: 'right' }}>الفئة السريرية</th>
@@ -841,11 +823,7 @@ export default function BhcgFormModal({
                           style={{
                             cursor: 'pointer',
                             background: isMatched
-                              ? row.isPregnant
-                                ? '#ffe4e6'
-                                : row.isBorderline
-                                ? '#fef3c7'
-                                : '#dcfce7'
+                              ? '#f1f5f9'
                               : idx % 2 === 0
                               ? '#ffffff'
                               : '#f8fafc',
@@ -856,14 +834,9 @@ export default function BhcgFormModal({
                           <td
                             style={{
                               padding: '6px 10px',
+                              borderLeft: isMatched ? `3px solid ${primaryColor}` : '3px solid transparent',
                               fontWeight: isMatched ? 900 : 700,
-                              color: isMatched
-                                ? row.isPregnant
-                                  ? '#be123c'
-                                  : row.isBorderline
-                                  ? '#b45309'
-                                  : '#047857'
-                                : '#1e293b',
+                              color: isMatched ? '#0f172a' : '#1e293b',
                               display: 'flex',
                               alignItems: 'center',
                               gap: '6px',
@@ -873,14 +846,14 @@ export default function BhcgFormModal({
                               type="radio"
                               checked={isMatched}
                               onChange={() => handleSelectBracketRow(row)}
-                              style={{ accentColor: '#be123c', cursor: 'pointer', margin: 0 }}
+                              style={{ accentColor: primaryColor, cursor: 'pointer', margin: 0 }}
                             />
                             <span>{row.categoryLabel}</span>
                             {isMatched && (
                               <span
                                 style={{
                                   fontSize: '9.5px',
-                                  background: row.isPregnant ? '#be123c' : row.isBorderline ? '#d97706' : '#059669',
+                                  background: primaryColor,
                                   color: '#ffffff',
                                   padding: '1px 6px',
                                   borderRadius: '4px',
@@ -897,7 +870,7 @@ export default function BhcgFormModal({
                               textAlign: 'center',
                               fontFamily: 'monospace',
                               fontWeight: isMatched ? 900 : 700,
-                              color: isMatched ? '#0f172a' : '#334155',
+                              color: isMatched ? primaryColor : '#334155',
                             }}
                           >
                             {row.rangeText}
@@ -1026,9 +999,9 @@ export default function BhcgFormModal({
                           fontSize: '10px',
                           padding: '2px 6px',
                           borderRadius: '4px',
-                          border: '1px solid #cbd5e1',
-                          background: notes === np ? '#ffe4e6' : '#f8fafc',
-                          color: notes === np ? '#be123c' : '#475569',
+                          border: `1px solid ${notes === np ? primaryColor : '#cbd5e1'}`,
+                          background: notes === np ? '#f1f5f9' : '#f8fafc',
+                          color: notes === np ? primaryColor : '#475569',
                           cursor: 'pointer',
                           fontWeight: 600,
                         }}
@@ -1086,16 +1059,16 @@ export default function BhcgFormModal({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 800, color: '#334155' }}>
-                <Eye size={15} color="#be123c" />
+                <Eye size={15} color={primaryColor} />
                 <span>LIVE OFFICIAL REPORT PREVIEW (معاينة فورمة الطباعة)</span>
               </div>
-              <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b' }}>A4 Clinical Workstation Format</span>
+              <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b' }}>Official Form Theme</span>
             </div>
 
-            {/* Official Header Banner */}
+            {/* Official Header Banner (Matches G.U.E. & Lab Primary Color) */}
             <div
               style={{
-                background: 'linear-gradient(90deg, #9f1239 0%, #be123c 100%)',
+                background: primaryColor,
                 color: '#ffffff',
                 padding: '8px 14px',
                 borderRadius: '6px',
@@ -1108,25 +1081,25 @@ export default function BhcgFormModal({
               }}
             >
               <span>QUANTITATIVE SERUM BETA-HCG ASSAY (Total β-HCG)</span>
-              <span style={{ fontSize: '10px', fontWeight: 600, opacity: 0.9 }}>ENDOCRINOLOGY &amp; SEROLOGY</span>
+              <span style={{ fontSize: '10px', fontWeight: 600, opacity: 0.92 }}>ENDOCRINOLOGY &amp; SEROLOGY</span>
             </div>
 
             {/* Section 1: Quantitative Assay & Diagnostic Summary */}
             <div
               style={{
                 border: '1px solid #cbd5e1',
-                borderRadius: '8px',
+                borderRadius: '6px',
                 overflow: 'hidden',
                 marginBottom: '12px',
               }}
             >
               <div
                 style={{
-                  background: '#f8fafc',
+                  background: '#f1f5f9',
                   padding: '6px 12px',
                   fontWeight: 800,
                   fontSize: '11.5px',
-                  color: '#9f1239',
+                  color: '#0f172a',
                   borderBottom: '1px solid #cbd5e1',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -1141,8 +1114,9 @@ export default function BhcgFormModal({
               <div style={{ padding: '12px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', background: '#ffffff' }}>
                 <div
                   style={{
-                    background: isPositivePregnant ? '#fff1f2' : isBorderlineState ? '#fffbeb' : '#f0fdf4',
-                    border: `1.5px solid ${isPositivePregnant ? '#fda4af' : isBorderlineState ? '#fcd34d' : '#86efac'}`,
+                    background: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    borderLeft: `3.5px solid ${primaryColor}`,
                     borderRadius: '6px',
                     padding: '8px 12px',
                     display: 'flex',
@@ -1156,17 +1130,17 @@ export default function BhcgFormModal({
                       fontSize: '16px',
                       fontWeight: 900,
                       fontFamily: 'monospace',
-                      color: isPositivePregnant ? '#be123c' : isBorderlineState ? '#b45309' : '#15803d',
+                      color: isPositivePregnant ? primaryColor : '#0f172a',
                     }}
                   >
-                    {resultValue || '—'} <span style={{ fontSize: '11px', fontWeight: 700 }}>{unit}</span>
+                    {resultValue || '—'} <span style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>{unit}</span>
                   </span>
                 </div>
 
                 <div
                   style={{
                     background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
+                    border: '1px solid #cbd5e1',
                     borderRadius: '6px',
                     padding: '8px 12px',
                     display: 'flex',
@@ -1184,7 +1158,8 @@ export default function BhcgFormModal({
                   style={{
                     gridColumn: '1 / -1',
                     background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
+                    border: '1px solid #cbd5e1',
+                    borderLeft: `3.5px solid ${primaryColor}`,
                     borderRadius: '6px',
                     padding: '7px 12px',
                     display: 'flex',
@@ -1197,7 +1172,7 @@ export default function BhcgFormModal({
                     style={{
                       fontSize: '12px',
                       fontWeight: 800,
-                      color: isPositivePregnant ? '#be123c' : isBorderlineState ? '#b45309' : '#15803d',
+                      color: isPositivePregnant ? primaryColor : '#0f172a',
                     }}
                   >
                     {status}
@@ -1210,17 +1185,17 @@ export default function BhcgFormModal({
             <div
               style={{
                 border: '1px solid #cbd5e1',
-                borderRadius: '8px',
+                borderRadius: '6px',
                 overflow: 'hidden',
               }}
             >
               <div
                 style={{
-                  background: '#f8fafc',
+                  background: '#f1f5f9',
                   padding: '6px 12px',
                   fontWeight: 800,
                   fontSize: '11.5px',
-                  color: '#9f1239',
+                  color: '#0f172a',
                   borderBottom: '1px solid #cbd5e1',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -1232,7 +1207,7 @@ export default function BhcgFormModal({
 
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
                 <thead>
-                  <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', color: '#334155', fontWeight: 800 }}>
+                  <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #94a3b8', color: '#0f172a', fontWeight: 800 }}>
                     <th style={{ padding: '5px 10px', textAlign: 'left', borderRight: '1px solid #cbd5e1' }}>
                       Gestational Stage (Week since LMP*)
                     </th>
@@ -1249,19 +1224,22 @@ export default function BhcgFormModal({
                       <tr
                         key={row.id}
                         style={{
-                          background: isMatch ? '#fff1f2' : idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                          background: isMatch ? '#f1f5f9' : idx % 2 === 0 ? '#ffffff' : '#f8fafc',
                           borderBottom: '1px solid #e2e8f0',
                           fontWeight: isMatch ? 800 : 600,
-                          color: isMatch ? '#9f1239' : '#1e293b',
+                          color: isMatch ? '#0f172a' : '#1e293b',
                         }}
                       >
-                        <td style={{ padding: '4.5px 10px', borderRight: '1px solid #e2e8f0' }}>{row.categoryLabel}</td>
+                        <td style={{ padding: '4.5px 10px', borderLeft: isMatch ? `3px solid ${primaryColor}` : '3px solid transparent', borderRight: '1px solid #e2e8f0' }}>
+                          {row.categoryLabel}
+                        </td>
                         <td
                           style={{
                             padding: '4.5px 10px',
                             textAlign: 'center',
                             fontFamily: 'monospace',
                             fontWeight: 800,
+                            color: isMatch ? primaryColor : '#1e293b',
                             borderRight: '1px solid #e2e8f0',
                           }}
                         >
@@ -1272,7 +1250,7 @@ export default function BhcgFormModal({
                             <span
                               style={{
                                 fontSize: '9.5px',
-                                background: '#be123c',
+                                background: primaryColor,
                                 color: '#ffffff',
                                 padding: '1px 6px',
                                 borderRadius: '4px',
@@ -1291,6 +1269,24 @@ export default function BhcgFormModal({
                 </tbody>
               </table>
             </div>
+
+            {notes.trim() && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderLeft: '3px solid #475569',
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  fontSize: '10.5px',
+                  color: '#1e293b',
+                }}
+              >
+                <strong style={{ color: '#0f172a', display: 'block', marginBottom: '2px' }}>Laboratory Notes &amp; Remarks:</strong>
+                <span>{notes.trim()}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1334,13 +1330,13 @@ export default function BhcgFormModal({
               fontSize: '13px',
               fontWeight: 800,
               border: 'none',
-              background: 'linear-gradient(135deg, #be123c 0%, #db2777 100%)',
+              background: primaryColor,
               color: '#ffffff',
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              boxShadow: '0 4px 12px rgba(190, 18, 60, 0.3)',
+              boxShadow: '0 4px 12px rgba(15, 23, 42, 0.18)',
             }}
           >
             <Check size={16} />

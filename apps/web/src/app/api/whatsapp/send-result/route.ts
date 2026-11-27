@@ -7,7 +7,7 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
-import { isCbcTest, isGueTest, isGseTest, isSfaTest, isAmhTest, isBhcgTest, isGeneralTest } from '../../../../lib/testClassifier';
+import { isCbcTest, isGueTest, isGseTest, isSfaTest, isAmhTest, isBhcgTest, isCultureTest, isGeneralTest } from '../../../../lib/testClassifier';
 import { generatePuppeteerPdf } from '../../../../lib/puppeteerPdfGenerator';
 import { generateReportImages } from '../../../../lib/puppeteerImageGenerator';
 import { whatsappWebEngine } from '../../../../lib/whatsappWebEngine';
@@ -77,6 +77,7 @@ export async function POST(request: Request) {
     const sfaCount = tests.filter(isSfaTest).length;
     const amhCount = tests.filter(isAmhTest).length;
     const bhcgCount = tests.filter(isBhcgTest).length;
+    const cultureCount = tests.filter(isCultureTest).length;
     const generalCount = tests.filter(isGeneralTest).length;
 
     if (generalCount > 0) {
@@ -153,6 +154,17 @@ export async function POST(request: Request) {
         imageUrl: `/api/samples/${sample.id}/image?section=bhcg`,
         printUrl: `/api/samples/${sample.id}/print?section=bhcg`,
         testCount: bhcgCount,
+      });
+    }
+
+    if (cultureCount > 0) {
+      activeForms.push({
+        section: 'culture',
+        titleArabic: 'فحص المزرعة والحساسية (C&S)',
+        titleEnglish: 'Microbiology Culture & Antibiogram',
+        imageUrl: `/api/samples/${sample.id}/image?section=culture`,
+        printUrl: `/api/samples/${sample.id}/print?section=culture`,
+        testCount: cultureCount,
       });
     }
 

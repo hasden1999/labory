@@ -92,7 +92,58 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   logoAlign: null,
   logoOffsetXMm: null,
   logoOffsetYMm: null,
+  favoriteTestIds: [],
+  settingsRevision: 0,
 };
+
+function normalizeFavoriteTestIds(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of val) {
+    const id = String(item ?? '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+  }
+  return cleaned;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function normalizeSettingsRevision(val: unknown): number {
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : 0;
+}
+
+function deepMergePlainObjects(
+  base: Record<string, any> | undefined,
+  patch: Record<string, any>
+): Record<string, any> {
+  const out: Record<string, any> = isPlainRecord(base) ? { ...base } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    if (v === null) {
+      delete out[k];
+    } else if (isPlainRecord(v) && isPlainRecord(out[k])) {
+      out[k] = deepMergePlainObjects(out[k], v);
+    } else if (isPlainRecord(v)) {
+      out[k] = deepMergePlainObjects({}, v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isProtectedNonEmptyImage(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return trimmed.startsWith('data:') || trimmed.length > 1024;
+}
 
 const PLACEHOLDER_LICENSES = new Set(['MOH-IQ-2026-8842', 'MOH-2026']);
 
@@ -170,6 +221,10 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   }
 
   sanitizeLabLicensePlaceholder(base);
+  base.favoriteTestIds = normalizeFavoriteTestIds(base.favoriteTestIds);
+  base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
+  base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
+  base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
   return base as LabSettings;
 }
 
@@ -252,7 +307,70 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
       client.$transaction(async (tx) => {
         const existingRow = await tx.settings.findUnique({ where: { id: 'singleton' } });
         const current = hydrateSettingsFromRow(existingRow);
-        const sanitizedPatch: Record<string, any> = { ...patch };
+        const rawPatch: Record<string, any> = isPlainRecord(patch) ? patch : {};
+        const prevExt = parseJsonSafe<Record<string, any>>(existingRow?.extendedJson, {});
+        const prevRevision = Math.max(
+          normalizeSettingsRevision(prevExt?.settingsRevision),
+          normalizeSettingsRevision(current.settingsRevision)
+        );
+
+        // Strip undefined keys so partial updates never wipe unspecified keys in extendedJson
+        const sanitizedPatch: Record<string, any> = {};
+        for (const [k, v] of Object.entries(rawPatch)) {
+          if (v !== undefined) {
+            sanitizedPatch[k] = v;
+          }
+        }
+        // Never allow incoming patches to control or roll back settingsRevision
+        delete sanitizedPatch.settingsRevision;
+
+        const clearLogoUrl = sanitizedPatch.clearLogoUrl === true;
+        const clearWatermarkImage = sanitizedPatch.clearWatermarkImage === true;
+        const clearCustomLetterheadUrl = sanitizedPatch.clearCustomLetterheadUrl === true;
+        const isExplicitStrippedSnapshot = sanitizedPatch.__strippedLocalSnapshot === true;
+        delete sanitizedPatch.clearLogoUrl;
+        delete sanitizedPatch.clearWatermarkImage;
+        delete sanitizedPatch.clearCustomLetterheadUrl;
+        delete sanitizedPatch.__strippedLocalSnapshot;
+        delete sanitizedPatch.detectedLanIp;
+        delete sanitizedPatch.detectedPort;
+        delete sanitizedPatch.detectedLanUrl;
+        delete sanitizedPatch.activeBaseUrl;
+
+        // Protect large image fields from accidental wipes caused by stale stripped localStorage snapshots,
+        // while preserving intentional clears (explicit null, explicit clear flag, targeted partial patch,
+        // or PaperDesignerV2 saves which do not carry full-snapshot metadata).
+        const rawPatchKeys = Object.keys(rawPatch).filter((k) => rawPatch[k] !== undefined);
+        const looksLikeFullSnapshot =
+          isExplicitStrippedSnapshot ||
+          (rawPatchKeys.length > 3 &&
+            (Object.prototype.hasOwnProperty.call(rawPatch, 'isConfigured') ||
+              Object.prototype.hasOwnProperty.call(rawPatch, 'settingsRevision') ||
+              Object.prototype.hasOwnProperty.call(rawPatch, 'detectedLanIp') ||
+              Object.prototype.hasOwnProperty.call(rawPatch, 'detectedLanUrl') ||
+              Object.prototype.hasOwnProperty.call(rawPatch, 'activeBaseUrl') ||
+              Object.prototype.hasOwnProperty.call(rawPatch, 'installedVersion')));
+
+        const protectImageField = (
+          field: 'logoUrl' | 'watermarkImage' | 'customLetterheadUrl',
+          explicitClear: boolean
+        ) => {
+          if (explicitClear || sanitizedPatch[field] === null) {
+            sanitizedPatch[field] = '';
+            return;
+          }
+          if (
+            sanitizedPatch[field] === '' &&
+            looksLikeFullSnapshot &&
+            isProtectedNonEmptyImage(current[field])
+          ) {
+            delete sanitizedPatch[field];
+          }
+        };
+
+        protectImageField('logoUrl', clearLogoUrl);
+        protectImageField('watermarkImage', clearWatermarkImage);
+        protectImageField('customLetterheadUrl', clearCustomLetterheadUrl);
 
         if (sanitizedPatch.topMarginMm !== undefined) {
           sanitizedPatch.topMarginMm = clampMarginValue(sanitizedPatch.topMarginMm, 0, 100, 15);
@@ -304,8 +422,43 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           sanitizedPatch.enableWatermark = Boolean(sanitizedPatch.watermarkEnabled);
         }
 
-        const merged: Record<string, any> = { ...current, ...sanitizedPatch };
+        if (
+          Object.prototype.hasOwnProperty.call(rawPatch, 'favoriteTestIds') &&
+          Array.isArray(rawPatch.favoriteTestIds)
+        ) {
+          sanitizedPatch.favoriteTestIds = normalizeFavoriteTestIds(rawPatch.favoriteTestIds);
+        } else {
+          delete sanitizedPatch.favoriteTestIds;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(rawPatch, 'cbcConfig') && isPlainRecord(rawPatch.cbcConfig)) {
+          sanitizedPatch.cbcConfig = deepMergePlainObjects(
+            isPlainRecord(current.cbcConfig) ? current.cbcConfig : undefined,
+            rawPatch.cbcConfig
+          );
+        } else {
+          delete sanitizedPatch.cbcConfig;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(rawPatch, 'printerPrefs') && isPlainRecord(rawPatch.printerPrefs)) {
+          sanitizedPatch.printerPrefs = deepMergePlainObjects(
+            isPlainRecord(current.printerPrefs) ? current.printerPrefs : undefined,
+            rawPatch.printerPrefs
+          );
+        } else {
+          delete sanitizedPatch.printerPrefs;
+        }
+
+        const merged: Record<string, any> = {
+          ...prevExt,
+          ...current,
+          ...sanitizedPatch,
+          settingsRevision: prevRevision + 1,
+        };
         sanitizeLabLicensePlaceholder(merged);
+        merged.favoriteTestIds = normalizeFavoriteTestIds(merged.favoriteTestIds);
+        merged.cbcConfig = isPlainRecord(merged.cbcConfig) ? merged.cbcConfig : undefined;
+        merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         const extendedJson = JSON.stringify(merged);
 
         await tx.settings.upsert({

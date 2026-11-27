@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   deleteTestSql,
   getCatalogTestByIdOrCodeSql,
+  invalidateCatalogRepoCache,
   isSqlitePrimaryEnabled,
   updateTestSql,
 } from '../../../../lib/repos';
@@ -9,6 +10,11 @@ import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
+
+function clearTestsRoutePayloadCache(): void {
+  const g = globalThis as unknown as { __labryoTestsPayloadCache?: unknown };
+  g.__labryoTestsPayloadCache = null;
+}
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
   const test = await getCatalogTestByIdOrCodeSql(params.id);
@@ -25,6 +31,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (!updated) {
       return NextResponse.json({ message: 'الفحص غير موجود' }, { status: 404 });
     }
+    invalidateCatalogRepoCache();
+    clearTestsRoutePayloadCache();
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'UPDATE', updated.id);
     }
@@ -45,6 +53,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     if (!success) {
       return NextResponse.json({ message: 'الفحص غير موجود' }, { status: 404 });
     }
+    invalidateCatalogRepoCache();
+    clearTestsRoutePayloadCache();
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'DELETE', params.id);
     }

@@ -7,6 +7,7 @@ import {
   isFastingGlucoseTest,
   isFastingInsulinTest,
   isHomaIrTest,
+  normalizeSectionToEnglish,
 } from '@lab-manager/domain';
 import {
   SYSTEM_KV_KEYS,
@@ -28,6 +29,12 @@ import {
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { recordAuditLogInTx, recordAuditLogSql } from './auditRepo';
 import {
+  getUserCategoryEditedIds,
+  getUserRangeEditedIds,
+} from './catalogRepo';
+import {
+  bumpFinancialCacheVersion,
+  bumpSampleRepoCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
@@ -58,6 +65,7 @@ export interface ListSamplesFilter {
   dateFilter?: string;
   customDate?: string;
   includeDeltaCheck?: boolean;
+  lite?: boolean;
 }
 
 export interface SaveSampleResultEntry {
@@ -76,7 +84,21 @@ export interface SaveSampleResultEntry {
   status?: string;
 }
 
-function formatSampleTestRow(st: any): any {
+interface CatalogLockSets {
+  editedCategoryIds: Set<string>;
+  editedRangeIds: Set<string>;
+}
+
+async function loadCatalogLockSets(client: any): Promise<CatalogLockSets> {
+  const [editedCategoryIds, editedRangeIds] = await Promise.all([
+    getUserCategoryEditedIds(client),
+    getUserRangeEditedIds(client),
+  ]);
+  return { editedCategoryIds, editedRangeIds };
+}
+
+function formatSampleTestRow(st: any, locks?: CatalogLockSets): any {
+  const testIdStr = st.test ? String(st.test.id) : String(st.testId);
   return {
     id: String(st.id),
     sampleId: String(st.sampleId),
@@ -111,14 +133,28 @@ function formatSampleTestRow(st: any): any {
     test: st.test
       ? {
           ...st.test,
+          category: normalizeSectionToEnglish(st.test.category),
           cost: Number(st.test.costEstimate ?? 0),
           normalRange: st.test.refRangeText ?? null,
+          categoryUserEdited: Boolean(
+            st.test.categoryUserEdited || locks?.editedCategoryIds?.has(testIdStr)
+          ),
+          isUserEdited: Boolean(
+            st.test.isUserEdited ||
+              locks?.editedRangeIds?.has(testIdStr) ||
+              (Array.isArray(st.test.referenceRanges) &&
+                st.test.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited)))
+          ),
         }
       : undefined,
   };
 }
 
-function formatSampleRow(s: any, visitCountMap?: Map<string, number>): any {
+function formatSampleRow(
+  s: any,
+  visitCountMap?: Map<string, number>,
+  locks?: CatalogLockSets
+): any {
   const criticalCallLogs = parseJsonSafe<any[]>(s.criticalCallLogsJson, []);
   const patientVisitCount = visitCountMap ? visitCountMap.get(String(s.patientId)) ?? undefined : undefined;
   const patientFormatted = s.patient
@@ -174,7 +210,7 @@ function formatSampleRow(s: any, visitCountMap?: Map<string, number>): any {
     createdAt: toIsoString(s.createdAt) || new Date().toISOString(),
     updatedAt: toIsoString(s.updatedAt),
     ...(patientVisitCount !== undefined ? { patientVisitCount } : {}),
-    tests: Array.isArray(s.tests) ? s.tests.map(formatSampleTestRow) : [],
+    tests: Array.isArray(s.tests) ? s.tests.map((st: any) => formatSampleTestRow(st, locks)) : [],
   };
 }
 
@@ -424,16 +460,19 @@ export async function lookupSampleByIdOrNumber(idOrNumber: string): Promise<any 
   );
 
   if (row) {
-    const visitRows = await withSqliteRetry(
-      () =>
-        client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
-          'SELECT COUNT(*) AS cnt FROM "Sample" WHERE "isDeleted" = 0 AND "patientId" = ?;',
-          row.patientId
-        ),
-      'sample-lookup-visit-count'
-    );
+    const [visitRows, catalogLocks] = await Promise.all([
+      withSqliteRetry(
+        () =>
+          client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
+            'SELECT COUNT(*) AS cnt FROM "Sample" WHERE "isDeleted" = 0 AND "patientId" = ?;',
+            row.patientId
+          ),
+        'sample-lookup-visit-count'
+      ),
+      loadCatalogLockSets(client),
+    ]);
     const visitMap = new Map<string, number>([[row.patientId, Number(visitRows?.[0]?.cnt || 0)]]);
-    const formatted = formatSampleRow(row, visitMap);
+    const formatted = formatSampleRow(row, visitMap, catalogLocks);
     await enrichSamplesWithDeltaCheckSql([formatted]);
     return formatted;
   }
@@ -455,6 +494,8 @@ let _queueStatsCache: QueueStatsCacheEntry | null = null;
 
 export function invalidateSampleQueueStatsCache(): void {
   _queueStatsCache = null;
+  bumpSampleRepoCacheVersion();
+  bumpFinancialCacheVersion();
 }
 
 /**
@@ -637,18 +678,37 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     _queueStatsCache.dayKey === todayKey &&
     nowMs < _queueStatsCache.expiresAt;
 
+  const isPureUnpaidOnly =
+    Boolean(filter.debtOnly || filter.hasDebt) &&
+    clauses.length === 2 &&
+    !joinPatientSql;
+
   let [countRows, idRows, queueStatsRows] = await withSqliteRetry(
     () =>
       Promise.all([
         isUnfiltered
           ? Promise.resolve<Array<{ total: number | bigint }>>([])
-          : client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
-              `SELECT COUNT(*) AS total
-               FROM "Sample" s
-               ${joinPatientSql}
-               WHERE ${whereSql};`,
-              ...params
-            ),
+          : isPureUnpaidOnly
+            ? client
+                .$queryRawUnsafe<Array<{ total: number | bigint }>>(
+                  `SELECT COUNT(*) AS total
+                   FROM "Sample" s INDEXED BY "Sample_unpaid_debt_idx"
+                   WHERE ${whereSql};`,
+                  ...params
+                )
+                .catch(() =>
+                  client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+                    `SELECT COUNT(*) AS total FROM "Sample" s WHERE ${whereSql};`,
+                    ...params
+                  )
+                )
+            : client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+                `SELECT COUNT(*) AS total
+                 FROM "Sample" s
+                 ${joinPatientSql}
+                 WHERE ${whereSql};`,
+                ...params
+              ),
         client.$queryRawUnsafe<Array<{ id: string }>>(
           `SELECT s."id"
            FROM "Sample" s
@@ -662,22 +722,41 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
         ),
         hasFreshStats
           ? Promise.resolve<null>(null)
-          : client.$queryRawUnsafe<
-              Array<{
-                todayCount: number | bigint;
-                pendingCount: number | bigint;
-                debtTotal: number | null;
-                allActiveTotal: number | bigint;
-              }>
-            >(
-              `SELECT
-                 (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
-                 (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
-                 (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
-                 (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
-              todayBounds.startMs,
-              todayBounds.endMs
-            ),
+          : client
+              .$queryRawUnsafe<
+                Array<{
+                  todayCount: number | bigint;
+                  pendingCount: number | bigint;
+                  debtTotal: number | null;
+                  allActiveTotal: number | bigint;
+                }>
+              >(
+                `SELECT
+                   (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
+                   (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
+                   (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" INDEXED BY "Sample_unpaid_debt_idx" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
+                   (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
+                todayBounds.startMs,
+                todayBounds.endMs
+              )
+              .catch(() =>
+                client.$queryRawUnsafe<
+                  Array<{
+                    todayCount: number | bigint;
+                    pendingCount: number | bigint;
+                    debtTotal: number | null;
+                    allActiveTotal: number | bigint;
+                  }>
+                >(
+                  `SELECT
+                     (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
+                     (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
+                     (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
+                     (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
+                  todayBounds.startMs,
+                  todayBounds.endMs
+                )
+              ),
       ]),
     'sample-list-paged'
   );
@@ -728,7 +807,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     _queueStatsCache = {
       dbUrl: currentDbUrl,
       dayKey: todayKey,
-      expiresAt: Date.now() + 2500,
+      expiresAt: Date.now() + 60000,
       todayCount: Number(q.todayCount || 0),
       pendingCount: Number(q.pendingCount || 0),
       debtTotal: Number(q.debtTotal || 0),
@@ -764,23 +843,40 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     };
   }
 
-  const rows = await withSqliteRetry(
-    () =>
-      client.sample.findMany({
-        where: { id: { in: pageIds } },
-        include: {
-          patient: true,
-          doctor: true,
-          tests: { include: { test: true } },
-        },
-        orderBy: [{ createdAt: 'desc' }, { sampleNumber: 'desc' }],
-      }),
-    'sample-list-rows'
-  );
+  const isLite = Boolean(filter.lite);
+  const [rows, catalogLocks] = await Promise.all([
+    withSqliteRetry(
+      () =>
+        client.sample.findMany({
+          where: { id: { in: pageIds } },
+          include: isLite
+            ? {
+                patient: true,
+                doctor: true,
+              }
+            : {
+                patient: true,
+                doctor: true,
+                tests: {
+                  include: {
+                    test: {
+                      include: {
+                        referenceRanges: { orderBy: { sortOrder: 'asc' } },
+                      },
+                    },
+                  },
+                },
+              },
+          orderBy: [{ createdAt: 'desc' }, { sampleNumber: 'desc' }],
+        }),
+      'sample-list-rows'
+    ),
+    isLite ? Promise.resolve(undefined) : loadCatalogLockSets(client),
+  ]);
 
   const patIds = Array.from(new Set(rows.map((r) => r.patientId)));
   const visitMap = new Map<string, number>();
-  if (patIds.length > 0) {
+  if (!isLite && patIds.length > 0) {
     const pPlace = patIds.map(() => '?').join(',');
     const vRows = await withSqliteRetry(
       () =>
@@ -798,8 +894,8 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     }
   }
 
-  const formatted = rows.map((r) => formatSampleRow(r, visitMap));
-  if (filter.includeDeltaCheck !== false) {
+  const formatted = rows.map((r) => formatSampleRow(r, isLite ? undefined : visitMap, catalogLocks));
+  if (!isLite && filter.includeDeltaCheck !== false) {
     await enrichSamplesWithDeltaCheckSql(formatted);
   }
 
@@ -1184,7 +1280,8 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
 
   invalidateSampleQueueStatsCache();
 
-  const formatted = formatSampleRow(result.hydratedSample);
+  const catalogLocks = await loadCatalogLockSets(client);
+  const formatted = formatSampleRow(result.hydratedSample, undefined, catalogLocks);
   formatted.reagentAlerts = result.reagentAlerts;
   await enrichSamplesWithDeltaCheckSql([formatted]);
   return formatted;
@@ -1333,7 +1430,8 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
         : `تحديث بيانات/حالة العينة #${updated.sampleNumber}`,
   });
 
-  const formatted = formatSampleRow(updated);
+  const catalogLocks = await loadCatalogLockSets(client);
+  const formatted = formatSampleRow(updated, undefined, catalogLocks);
   await enrichSamplesWithDeltaCheckSql([formatted]);
   return formatted;
 }
@@ -1381,6 +1479,9 @@ export async function addSampleTestsSql(
     discountPercent?: number;
     extraDiscount?: number;
     priceOverrides?: Record<string, number>;
+    paymentMode?: 'CASH' | 'DEBT';
+    rejectAllDuplicates?: boolean;
+    includeDeltaCheck?: boolean;
   }
 ): Promise<any | null> {
   const incomingIds = Array.from(new Set((params.testIds || []).map(String).filter(Boolean)));
@@ -1389,20 +1490,46 @@ export async function addSampleTestsSql(
     params.priceOverrides && typeof params.priceOverrides === 'object' ? params.priceOverrides : {};
 
   const client = await ensureDbReady();
-  let sampleDay = '';
+  const rawLookup = String(sampleId || '').trim();
+  const numericLookup = /^\d+$/.test(rawLookup) ? Math.trunc(Number(rawLookup)) : null;
+  const now = new Date();
 
   const updated = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
         const sample = await tx.sample.findFirst({
-          where: { id: String(sampleId), isDeleted: false },
-          include: { patient: true, doctor: true, tests: true },
+          where: {
+            isDeleted: false,
+            OR: [
+              { id: rawLookup },
+              ...(numericLookup !== null ? [{ sampleNumber: numericLookup }] : []),
+            ],
+          },
+          include: {
+            patient: true,
+            doctor: true,
+            tests: { include: { test: true } },
+          },
         });
         if (!sample) return null;
 
-        sampleDay = toLocalDayString(sample.createdAt);
         const existingTestIds = new Set(sample.tests.map((t) => t.testId));
         const toAddIds = incomingIds.filter((tid) => !existingTestIds.has(tid));
+
+        if (toAddIds.length === 0 && params.rejectAllDuplicates) {
+          const duplicateTestNames = sample.tests
+            .filter((st) => incomingIds.includes(st.testId))
+            .map((st) => st.test?.name || 'فحص')
+            .join('، ');
+          const dupErr: any = new Error(
+            `⚠️ تنبيه: الفحص (${duplicateTestNames}) تم اختياره مسبقاً لهذا المريض في نفس الزيارة!`
+          );
+          dupErr.code = 'DUPLICATE_TEST';
+          dupErr.duplicateTestNames = duplicateTestNames;
+          throw dupErr;
+        }
+
+        const prevNetTotal = Math.max(0, Number(sample.priceTotal || 0) - Number(sample.discount || 0));
 
         if (toAddIds.length > 0) {
           const catalogTests = await tx.testCatalog.findMany({
@@ -1458,6 +1585,76 @@ export async function addSampleTestsSql(
             commissionPercent: sample.doctor?.commissionPercent || 0,
           });
 
+          let finalPaidAmount = fin.paidAmount;
+          let finalRemainingAmount = fin.remainingAmount;
+          let finalPaymentStatus = fin.paymentStatus;
+          let cashPayAmount = 0;
+          let cashVoucherNumber: number | null = null;
+
+          // Fold immediate CASH collection into the SAME SQLite transaction (1 fsync instead of 5-6)
+          if (params.paymentMode === 'CASH') {
+            const nextNetTotal = Math.max(0, fin.priceTotal - fin.discount);
+            const addedNet = Math.max(0, nextNetTotal - prevNetTotal);
+            if (addedNet > 0 && fin.remainingAmount > 0) {
+              cashPayAmount = Math.min(addedNet, fin.remainingAmount);
+              finalPaidAmount = Number(sample.paidAmount || 0) + cashPayAmount;
+              finalRemainingAmount = Math.max(0, nextNetTotal - finalPaidAmount);
+              finalPaymentStatus = finalRemainingAmount <= 0 ? 'PAID' : 'PARTIAL';
+              cashVoucherNumber = await allocateNextVoucherInTx(tx);
+
+              await tx.financialTransaction.create({
+                data: {
+                  voucherNumber: cashVoucherNumber,
+                  type: 'DEBT_PAYMENT',
+                  category: 'سداد دين',
+                  amount: cashPayAmount,
+                  paymentMethod: 'CASH',
+                  patientId: sample.patientId,
+                  sampleId: sample.id,
+                  doctorId: sample.doctorId ?? null,
+                  description: `تسديد متبقي عينة #${sample.sampleNumber} - ${sample.patient?.name || ''}`,
+                  notes: `قبض فوري لإضافة فحوصات للعينة #${sample.sampleNumber}`,
+                  createdAt: now,
+                },
+              });
+
+              let debtor = await tx.debtor.findUnique({ where: { patientId: sample.patientId } });
+              if (!debtor && sample.patient) {
+                debtor = await tx.debtor.create({
+                  data: {
+                    id: `debtor-pat-${sample.patientId}`,
+                    name: sample.patient.name,
+                    phone: sample.patient.phone ?? null,
+                    type: 'PATIENT',
+                    patientId: sample.patientId,
+                  },
+                });
+              }
+              if (debtor) {
+                await tx.debtRecord.create({
+                  data: {
+                    debtorId: debtor.id,
+                    sampleId: sample.id,
+                    type: 'PAYMENT',
+                    amount: cashPayAmount,
+                    paymentMethod: 'CASH',
+                    voucherNumber: cashVoucherNumber,
+                    notes: `قبض فوري لإضافة فحوصات للعينة #${sample.sampleNumber}`,
+                    createdAt: now,
+                  },
+                });
+              }
+
+              await incrementDailyFinancialSummaryInTx(tx, {
+                day: toLocalDayString(now),
+                revenue: cashPayAmount,
+                cashTotal: cashPayAmount,
+                electronicTotal: 0,
+                sampleCount: 0,
+              });
+            }
+          }
+
           const reopenStatus = ['READY', 'DELIVERED', 'COMPLETED'].includes(sample.status)
             ? 'IN_PROGRESS'
             : sample.status;
@@ -1469,10 +1666,22 @@ export async function addSampleTestsSql(
               priceTotal: fin.priceTotal,
               discount: fin.discount,
               discountPercent: fin.discountPercent,
-              remainingAmount: fin.remainingAmount,
-              paymentStatus: fin.paymentStatus,
+              paidAmount: finalPaidAmount,
+              remainingAmount: finalRemainingAmount,
+              paymentStatus: finalPaymentStatus,
               doctorCommission: fin.doctorCommission,
             },
+          });
+
+          // Fold audit log write into the SAME SQLite transaction (single fsync)
+          await recordAuditLogInTx(tx, {
+            action: 'UPDATE',
+            entity: 'SAMPLE',
+            entityId: sample.id,
+            details:
+              cashPayAmount > 0 && cashVoucherNumber != null
+                ? `إضافة فحوصات (${toAddIds.length}) للعينة #${sample.sampleNumber} + قبض ${cashPayAmount} (سند #${cashVoucherNumber})`
+                : `إضافة فحوصات (${toAddIds.length}) للعينة #${sample.sampleNumber}`,
           });
         }
 
@@ -1489,16 +1698,13 @@ export async function addSampleTestsSql(
   );
 
   if (!updated) return null;
-  if (sampleDay) await recomputeDailyFinancialSummaries(client, [sampleDay]);
-  await recordAuditLogSql({
-    action: 'UPDATE',
-    entity: 'SAMPLE',
-    entityId: updated.id,
-    details: `إضافة فحوصات (${incomingIds.length}) للعينة #${updated.sampleNumber}`,
-  });
+  invalidateSampleQueueStatsCache();
 
-  const formatted = formatSampleRow(updated);
-  await enrichSamplesWithDeltaCheckSql([formatted]);
+  const catalogLocks = await loadCatalogLockSets(client);
+  const formatted = formatSampleRow(updated, undefined, catalogLocks);
+  if (params.includeDeltaCheck !== false) {
+    await enrichSamplesWithDeltaCheckSql([formatted]);
+  }
   return formatted;
 }
 
@@ -1560,6 +1766,7 @@ export async function removeSampleTestSql(sampleId: string, sampleTestId: string
   );
 
   if (!updated) return null;
+  invalidateSampleQueueStatsCache();
   if (sampleDay) await recomputeDailyFinancialSummaries(client, [sampleDay]);
   await recordAuditLogSql({
     action: 'UPDATE',
@@ -1568,7 +1775,8 @@ export async function removeSampleTestSql(sampleId: string, sampleTestId: string
     details: `حذف فحص من العينة #${updated.sampleNumber}`,
   });
 
-  const formatted = formatSampleRow(updated);
+  const catalogLocks = await loadCatalogLockSets(client);
+  const formatted = formatSampleRow(updated, undefined, catalogLocks);
   await enrichSamplesWithDeltaCheckSql([formatted]);
   return formatted;
 }
@@ -1594,7 +1802,12 @@ export async function updateSampleTestIncludePreviousSql(
     'sample-test-include-prev'
   );
 
-  return updated ? formatSampleTestRow(updated) : null;
+  if (updated) {
+    invalidateSampleQueueStatsCache();
+  }
+  if (!updated) return null;
+  const catalogLocks = await loadCatalogLockSets(client);
+  return formatSampleTestRow(updated, catalogLocks);
 }
 
 function evaluateAbnormalFlags(
@@ -1854,6 +2067,7 @@ export async function saveSampleResultsSql(
     : Object.entries(rawEntries).map(([key, val]) => ({ id: key, ...val }));
 
   const client = await ensureDbReady();
+  const catalogLocks = await loadCatalogLockSets(client);
   const now = new Date();
 
   const updated = await withSqliteRetry(
@@ -1883,8 +2097,20 @@ export async function saveSampleResultsSql(
           const nextValue = entry.resultValue !== undefined ? entry.resultValue : st.resultValue;
           const hasValue = nextValue != null && String(nextValue).trim() !== '';
 
+          const liveTest = st.test
+            ? {
+                ...st.test,
+                categoryUserEdited: catalogLocks.editedCategoryIds.has(String(st.test.id)),
+                isUserEdited: Boolean(
+                  catalogLocks.editedRangeIds.has(String(st.test.id)) ||
+                    (Array.isArray(st.test.referenceRanges) &&
+                      st.test.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited)))
+                ),
+              }
+            : st.test;
+
           const resolved = resolveReferenceRange(
-            st.test,
+            liveTest,
             sample.patient.gender,
             sample.patient.age,
             {
@@ -1894,8 +2120,30 @@ export async function saveSampleResultsSql(
             }
           );
 
-          const low = resolved.low ?? st.refRangeLow ?? st.test?.refRangeLow ?? null;
-          const high = resolved.high ?? st.refRangeHigh ?? st.test?.refRangeHigh ?? null;
+          const liveHasCustomRangeOrText = Boolean(
+            resolved.low != null ||
+              resolved.high != null ||
+              (resolved.text && String(resolved.text).trim() !== '') ||
+              st.test?.refRangeLow != null ||
+              st.test?.refRangeHigh != null ||
+              st.test?.normalMaleLow != null ||
+              st.test?.normalMaleHigh != null ||
+              st.test?.normalFemaleLow != null ||
+              st.test?.normalFemaleHigh != null ||
+              (st.test?.refRangeText && String(st.test.refRangeText).trim() !== '') ||
+              (Array.isArray(st.test?.referenceRanges) && st.test.referenceRanges.length > 0)
+          );
+
+          const low = liveHasCustomRangeOrText
+            ? (resolved.low ?? st.test?.refRangeLow ?? null)
+            : (st.refRangeLow ?? null);
+          const high = liveHasCustomRangeOrText
+            ? (resolved.high ?? st.test?.refRangeHigh ?? null)
+            : (st.refRangeHigh ?? null);
+          const resolvedRangeText = liveHasCustomRangeOrText
+            ? (resolved.text ?? st.test?.refRangeText ?? null)
+            : (st.refRangeText ?? null);
+
           const evalFlags = hasValue
             ? evaluateAbnormalFlags(
                 String(nextValue),
@@ -1938,7 +2186,7 @@ export async function saveSampleResultsSql(
                 entry.isCritical !== undefined ? Boolean(entry.isCritical) : evalFlags.isCritical,
               refRangeLow: low,
               refRangeHigh: high,
-              refRangeText: resolved.text ?? st.refRangeText ?? st.test?.refRangeText ?? null,
+              refRangeText: resolvedRangeText,
               enteredById: input.enteredById ?? st.enteredById ?? 'single_operator',
               enteredAt: hasValue ? now : st.enteredAt,
             },
@@ -2002,7 +2250,7 @@ export async function saveSampleResultsSql(
   });
   invalidateSampleQueueStatsCache();
 
-  const formatted = formatSampleRow(updated);
+  const formatted = formatSampleRow(updated, undefined, catalogLocks);
   await enrichSamplesWithDeltaCheckSql([formatted]);
   return formatted;
 }
@@ -2039,6 +2287,7 @@ export async function rejectSampleSql(
   );
 
   if (!updated) return null;
+  invalidateSampleQueueStatsCache();
   await recordAuditLogSql({
     action: 'STATUS_CHANGE',
     entity: 'SAMPLE',
@@ -2046,7 +2295,8 @@ export async function rejectSampleSql(
     details: `رفض العينة #${updated.sampleNumber}: ${params.reason}`,
   });
 
-  return formatSampleRow(updated);
+  const catalogLocks = await loadCatalogLockSets(client);
+  return formatSampleRow(updated, undefined, catalogLocks);
 }
 
 export async function addCriticalCallLogSql(
@@ -2107,5 +2357,6 @@ export async function addCriticalCallLogSql(
     details: `توثيق تبليغ قيمة حرجة (${newLog.testName}: ${newLog.resultValue}) للطبيب ${newLog.physicianName}`,
   });
 
-  return { sample: formatSampleRow(updated), log: newLog };
+  const catalogLocks = await loadCatalogLockSets(client);
+  return { sample: formatSampleRow(updated, undefined, catalogLocks), log: newLog };
 }

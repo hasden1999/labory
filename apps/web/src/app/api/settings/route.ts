@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
   getSettingsSql,
-  isSqlitePrimaryEnabled,
   updateSettingsSql,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
@@ -13,7 +12,7 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const settings = (await getSettingsSql()) || ({} as any);
   const localIp = getLocalIpAddress();
-  const port = 8080;
+  const port = Number(process.env.PORT) || 8080;
   const detectedLanUrl = `http://${localIp}:${port}`;
   const hasServerIdentity = Boolean(
     settings?.isConfigured ||
@@ -37,11 +36,11 @@ export async function POST(request: Request) {
     const body = await request.json();
     const updated = await withAuditActor(request, () => updateSettingsSql(body));
     try {
-      if (isSqlitePrimaryEnabled()) {
-        broadcastEvent('SETTING', 'UPDATE', 'lab_settings', updated);
-      } else {
-        broadcastEvent('SETTING', 'UPDATE', 'lab_settings', updated);
-      }
+      const slimPayload = {
+        settingsRevision: updated.settingsRevision ?? 0,
+        updatedAt: Date.now(),
+      };
+      broadcastEvent('SETTING', 'UPDATE', 'lab_settings', slimPayload);
     } catch {}
     return NextResponse.json(updated);
   } catch (err: any) {

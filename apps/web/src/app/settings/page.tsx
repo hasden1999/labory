@@ -23,8 +23,10 @@ import {
   Users,
   Database,
   Lock,
+  AlertTriangle,
 } from 'lucide-react';
-import { toEnglishDigits, formatTestDisplayName } from '../../lib/formatters';
+import { toEnglishDigits, formatTestDisplayName, formatEnglishDateTime } from '../../lib/formatters';
+import { DETAILED_ENGLISH_SECTIONS, normalizeSectionToEnglish } from '@lab-manager/domain';
 import { catalogCache } from '../../lib/catalogCache';
 import type { ReferenceRangeItem } from '../../components/catalog/ReferenceRangesEditor';
 
@@ -114,7 +116,7 @@ function UnifiedSettingsCatalogView({
   const [showAddTestModal, setShowAddTestModal] = useState(false);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState('الكيمياء السريرية والسكري');
+  const [newCategory, setNewCategory] = useState<string>('Clinical Chemistry & Diabetes');
   const [newPrice, setNewPrice] = useState('10000');
   const [newUnit, setNewUnit] = useState('mg/dL');
   const [newRef, setNewRef] = useState('');
@@ -122,6 +124,26 @@ function UnifiedSettingsCatalogView({
   const [newCriticalLow, setNewCriticalLow] = useState('');
   const [newCriticalHigh, setNewCriticalHigh] = useState('');
   const [showNewRangesEditor, setShowNewRangesEditor] = useState(false);
+  const [addingTest, setAddingTest] = useState(false);
+  const [addDuplicateConflict, setAddDuplicateConflict] = useState<{
+    message: string;
+    conflictType: 'name' | 'code' | 'both';
+    existingTest?: any;
+  } | null>(null);
+
+  const resetAddTestForm = useCallback(() => {
+    setNewCode('');
+    setNewName('');
+    setNewCategory('Clinical Chemistry & Diabetes');
+    setNewPrice('10000');
+    setNewUnit('mg/dL');
+    setNewRef('');
+    setNewRanges([]);
+    setNewCriticalLow('');
+    setNewCriticalHigh('');
+    setShowNewRangesEditor(false);
+    setAddDuplicateConflict(null);
+  }, []);
 
   // Reference Ranges Editor Modal State
   const [rangesModalTest, setRangesModalTest] = useState<any | null>(null);
@@ -170,6 +192,7 @@ function UnifiedSettingsCatalogView({
     userName?: string;
     qrDataUrl?: string;
     hasSavedSession?: boolean;
+    lastError?: string;
   }>({
     connected: false,
     status: 'DISCONNECTED',
@@ -217,6 +240,7 @@ function UnifiedSettingsCatalogView({
           userName: data?.userName,
           qrDataUrl: data?.qrDataUrl || data?.qr,
           hasSavedSession: Boolean(data?.hasSavedSession),
+          lastError: nowConnected || qrPresent ? undefined : data?.lastError || undefined,
         };
       });
     } catch {}
@@ -230,7 +254,21 @@ function UnifiedSettingsCatalogView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forceRestart }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = data?.lastError || data?.message || 'تعذر بدء جلسة ربط واتساب ويب';
+        setWaStatus((prev) => ({
+          ...prev,
+          connected: false,
+          status: 'DISCONNECTED',
+          qrDataUrl: undefined,
+          lastError: errMsg,
+        }));
+        if (!silent) {
+          toast.error(errMsg);
+        }
+        return;
+      }
       const qrUrl = data?.qrDataUrl || data?.qr;
       if (!data?.connected && qrUrl) {
         wasActivelyScanningQrRef.current = true;
@@ -243,12 +281,15 @@ function UnifiedSettingsCatalogView({
         userName: data?.userName,
         qrDataUrl: qrUrl,
         hasSavedSession: Boolean(data?.hasSavedSession),
+        lastError: data?.connected || qrUrl ? undefined : data?.lastError || undefined,
       });
       if (!silent) {
         if (data?.connected) {
           toast.success('حساب واتساب ويب متصل ونشط بالفعل ✓');
         } else if (qrUrl) {
           toast.info('تم توليد الباركود (QR) — امسحه من تطبيق واتساب في هاتفك للربط');
+        } else if (data?.lastError) {
+          toast.error(data.lastError);
         } else {
           toast.info('جاري تجهيز اتصال واتساب، سيظهر الرمز خلال ثوانٍ معدودة...');
         }
@@ -346,13 +387,18 @@ function UnifiedSettingsCatalogView({
     }
   };
 
-  const loadCatalog = useCallback(async (silent = false) => {
+  const loadCatalog = useCallback(async (silent = false, forceRevalidate = false) => {
     const hasCachedRows = Array.isArray(catalogCache.getTests()) && catalogCache.getTests()!.length > 0;
     if (!silent && !hasCachedRows) {
       setLoadingCatalog(true);
     }
     try {
-      const res = await apiRequest('/tests');
+      const res = await apiRequest(
+        '/tests',
+        'GET',
+        undefined,
+        forceRevalidate ? { forceRevalidate: true } : undefined
+      );
       const list = Array.isArray(res)
         ? res
         : (res?.tests && Array.isArray(res.tests) ? res.tests : []);
@@ -443,55 +489,33 @@ function UnifiedSettingsCatalogView({
   const categories = useMemo(() => {
     const set = new Set<string>();
     tests.forEach((t) => {
-      if (t.category) set.add(t.category);
+      const eng = normalizeSectionToEnglish(t.category);
+      if (eng) set.add(eng);
     });
     return ['ALL', ...Array.from(set)];
   }, [tests]);
 
   const availableCategoryOptions = useMemo(() => {
-    const defaults = [
-      'الكيمياء السريرية والسكري',
-      'أمراض الدم والتخثر',
-      'الغدة الدرقية والهرمونات',
-      'الفحوصات السيرولوجية',
-      'الأمراض المعدية والفيروسات',
-      'المناعة والأمصال',
-      'أمراض المناعة الذاتية والروماتيزم',
-      'البول وسوائل الجسم',
-      'الطفيليات والفطريات',
-      'الفحص المجهري العام',
-      'الأحياء المجهرية والمزارع',
-      'دلالات الأورام',
-      'الوراثة والبيولوجيا الجزيئية',
-      'السموم والمخدرات',
-      'بنك الدم',
-      'الأنسجة والخلايا المرضية',
-      'باقات الفحص الشامل والصحي',
-      'فحوص الحمل والولادة',
-      'وظائف الكبد والمرارة',
-      'وظائف الكلى والأملاح',
-      'دهون الدم وصحة القلب',
-      'المعادن والفيتامينات',
-      'فحوصات حديثي الولادة والوراثة',
-      'اختبارات وظيفية خاصة',
-    ];
-    const set = new Set<string>(defaults);
+    const set = new Set<string>(DETAILED_ENGLISH_SECTIONS);
     tests.forEach((t) => {
-      if (t.category) set.add(t.category);
+      const eng = normalizeSectionToEnglish(t.category);
+      if (eng) set.add(eng);
     });
-    if (editCategory) set.add(editCategory);
+    if (editCategory) set.add(normalizeSectionToEnglish(editCategory));
     return Array.from(set);
   }, [tests, editCategory]);
 
   const filteredTests = useMemo(() => {
     const q = debouncedCatalogSearch.toLowerCase().trim();
     return tests.filter((t) => {
-      if (catalogCategory !== 'ALL' && t.category !== catalogCategory) return false;
+      const engCat = normalizeSectionToEnglish(t.category);
+      if (catalogCategory !== 'ALL' && engCat !== catalogCategory) return false;
       if (!q) return true;
       return (
         (t.name || '').toLowerCase().includes(q) ||
         (t.arabicName || '').toLowerCase().includes(q) ||
         (t.code || '').toLowerCase().includes(q) ||
+        engCat.toLowerCase().includes(q) ||
         (t.category || '').toLowerCase().includes(q)
       );
     });
@@ -508,7 +532,7 @@ function UnifiedSettingsCatalogView({
   const handleStartEditTest = (t: any) => {
     setEditingTestId(t.id);
     setEditName(t.name || '');
-    setEditCategory(t.category || 'الكيمياء السريرية والسكري');
+    setEditCategory(normalizeSectionToEnglish(t.category || 'Clinical Chemistry & Diabetes'));
     setEditPrice(String(t.price ?? 0));
     setEditRefRange(t.referenceRange || t.refRangeText || t.normalRange || '');
     setEditUnit(t.unit || '');
@@ -714,6 +738,23 @@ function UnifiedSettingsCatalogView({
       let nextLow = t.refRangeLow ?? null;
       let nextHigh = t.refRangeHigh ?? null;
 
+      const parseSingleNumericRange = (raw: string): { low: number | null; high: number | null; isNumeric: boolean } => {
+        const clean = toEnglishDigits(raw).trim();
+        const twoSided = clean.match(/^(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)$/);
+        if (twoSided) {
+          return { low: Number(twoSided[1]), high: Number(twoSided[2]), isNumeric: true };
+        }
+        const upperOnly = clean.match(/^(?:<=|<|≤|up\s*to)\s*(-?\d+(?:\.\d+)?)$/i);
+        if (upperOnly) {
+          return { low: null, high: Number(upperOnly[1]), isNumeric: true };
+        }
+        const lowerOnly = clean.match(/^(?:>=|>|≥)\s*(-?\d+(?:\.\d+)?)$/i);
+        if (lowerOnly) {
+          return { low: Number(lowerOnly[1]), high: null, isNumeric: true };
+        }
+        return { low: null, high: null, isNumeric: false };
+      };
+
       if (cleanRef !== prevRef) {
         if (!cleanRef) {
           syncedRanges = [];
@@ -743,20 +784,18 @@ function UnifiedSettingsCatalogView({
                 label = rawLbl;
               }
             }
-            const segNum = valPart.match(/^\s*(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*$/);
-            const sLow = segNum ? Number(segNum[1]) : null;
-            const sHigh = segNum ? Number(segNum[2]) : null;
+            const parsedSeg = parseSingleNumericRange(valPart);
             return {
-              id: `inline-${t.id || Date.now()}-${idx}`,
+              id: `inline-${t.id || Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
               label,
               sex,
               ageUnit: 'years' as const,
               ageMin: 0,
               ageMax: null,
-              low: sLow,
-              high: sHigh,
+              low: parsedSeg.low,
+              high: parsedSeg.high,
               text: valPart,
-              valueType: sLow != null && sHigh != null ? ('numeric' as const) : ('text' as const),
+              valueType: parsedSeg.isNumeric ? ('numeric' as const) : ('text' as const),
               isUserEdited: true,
               sortOrder: idx,
             };
@@ -764,31 +803,31 @@ function UnifiedSettingsCatalogView({
           nextLow = syncedRanges[0]?.low ?? null;
           nextHigh = syncedRanges[0]?.high ?? null;
         } else {
-          const numMatch = cleanRef.match(/^\s*(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*$/);
-          const parsedLow = numMatch ? Number(numMatch[1]) : null;
-          const parsedHigh = numMatch ? Number(numMatch[2]) : null;
-          nextLow = parsedLow;
-          nextHigh = parsedHigh;
+          const parsedOne = parseSingleNumericRange(cleanRef);
+          nextLow = parsedOne.low;
+          nextHigh = parsedOne.high;
           syncedRanges = [
             {
-              id: syncedRanges[0]?.id || `inline-${t.id || Date.now()}`,
+              id: syncedRanges[0]?.id || `inline-${t.id || Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               label: 'للجميع',
               sex: 'any',
               ageUnit: 'years',
               ageMin: 0,
               ageMax: null,
-              low: parsedLow,
-              high: parsedHigh,
+              low: parsedOne.low,
+              high: parsedOne.high,
               text: cleanRef,
-              valueType: parsedLow != null && parsedHigh != null ? 'numeric' : 'text',
+              valueType: parsedOne.isNumeric ? 'numeric' : 'text',
               isUserEdited: true,
+              sortOrder: 0,
             },
           ];
         }
       }
 
-      const nextCategory = editCategory.trim() || t.category;
-      const categoryChanged = Boolean(nextCategory && nextCategory !== t.category);
+      const prevCategory = normalizeSectionToEnglish(t.category);
+      const nextCategory = normalizeSectionToEnglish(editCategory.trim() || t.category);
+      const categoryChanged = Boolean(nextCategory && nextCategory !== prevCategory);
       const payload = {
         ...t,
         name: trimmedName,
@@ -812,7 +851,7 @@ function UnifiedSettingsCatalogView({
         catalogCache.update(nextList);
         return nextList;
       });
-      void loadCatalog(true);
+      void loadCatalog(true, true);
     } catch (err: any) {
       toast.error(err.message || 'تعذر حفظ تعديل التحليل');
     }
@@ -839,12 +878,12 @@ function UnifiedSettingsCatalogView({
   };
 
   const handleDeleteTest = (t: any) => {
-    const confirmMsg = `هل أنت متأكد من حذف التحليل "${t.name}" (${t.code || 'بدون كود'}) من الكتالوج؟\n\nلن يؤثر ذلك على نتائج العينات المحفوظة سابقاً.`;
+    const confirmMsg = `هل أنت متأكد من أرشفة (إلغاء تفعيل) التحليل "${formatTestDisplayName(t.name, t.code)}" (${t.code || 'بدون كود'}) وإخفائه من قائمة الكتالوج؟\n\nهذا الإجراء يقوم بحذف ناعم (Soft-Delete) فقط؛ ستبقى جميع العينات والنتائج التاريخية المحفوظة سابقاً سليمة دون أي تأثر.`;
     setConfirmDialog({
       isOpen: true,
-      title: 'حذف تحليل من الكتالوج',
+      title: 'أرشفة وحذف تحليل من الكتالوج',
       message: confirmMsg,
-      confirmText: 'نعم، احذف التحليل',
+      confirmText: 'نعم، أرشف التحليل',
       type: 'danger',
       onConfirm: async () => {
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
@@ -853,44 +892,131 @@ function UnifiedSettingsCatalogView({
     });
   };
 
-  const handleAddNewTest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim() || !newCode.trim()) {
+  const handleAddNewTest = async (e?: React.FormEvent, force = false) => {
+    if (e) e.preventDefault();
+    const trimmedName = newName.trim();
+    const trimmedCode = toEnglishDigits(newCode).trim().toUpperCase();
+    if (!trimmedName || !trimmedCode) {
       toast.warning('يرجى إدخال اسم وكود التحليل');
       return;
     }
-    try {
-      const maleRow = newRanges.find((r) => r.sex === 'M' || r.label?.includes('رجال'));
-      const femaleRow = newRanges.find((r) => r.sex === 'F' || r.label?.includes('نساء'));
-      const generalRow = newRanges.find((r) => r.sex === 'any' || r.label === 'للجميع') || newRanges[0];
 
-      let summaryText = newRef.trim();
-      if (newRanges.length > 0 && !summaryText) {
-        if (maleRow && femaleRow) {
-          const mStr = maleRow.low != null || maleRow.high != null ? `${maleRow.low ?? ''} - ${maleRow.high ?? ''}` : maleRow.text || '';
-          const fStr = femaleRow.low != null || femaleRow.high != null ? `${femaleRow.low ?? ''} - ${femaleRow.high ?? ''}` : femaleRow.text || '';
-          summaryText = `M: ${mStr} | F: ${fStr}`;
-        } else if (generalRow) {
-          if (generalRow.low != null && generalRow.high != null) {
-            summaryText = `${generalRow.low} - ${generalRow.high}`;
-          } else if (generalRow.text) {
-            summaryText = generalRow.text;
+    setAddingTest(true);
+    setAddDuplicateConflict(null);
+    try {
+      const cleanNewRef = toEnglishDigits(newRef).trim();
+      const cleanPrice = Number(toEnglishDigits(newPrice)) || 0;
+      const cleanCritLow = newCriticalLow.trim() !== '' ? Number(toEnglishDigits(newCriticalLow)) : null;
+      const cleanCritHigh = newCriticalHigh.trim() !== '' ? Number(toEnglishDigits(newCriticalHigh)) : null;
+
+      const formatRangeVal = (r: ReferenceRangeItem) =>
+        r.low != null && r.high != null
+          ? `${r.low} - ${r.high}`
+          : r.low != null
+            ? `>= ${r.low}`
+            : r.high != null
+              ? `<= ${r.high}`
+              : r.text || '';
+
+      const baseTimestamp = Date.now();
+      let normalizedNewRanges: ReferenceRangeItem[] = [];
+
+      if (newRanges.length > 0) {
+        normalizedNewRanges = newRanges.map((r, idx) => {
+          const isText = r.valueType === 'text' || (Boolean(r.text) && r.low == null && r.high == null);
+          let syncedText = r.text ? toEnglishDigits(r.text).trim() : null;
+          if (!isText && (r.low != null || r.high != null)) {
+            syncedText = formatRangeVal(r) || null;
           }
+          const uniqueId =
+            !r.id || r.id === 'new_r_1' || r.id.startsWith('new_r_')
+              ? `rr-${baseTimestamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`
+              : r.id;
+          return {
+            ...r,
+            id: uniqueId,
+            text: syncedText,
+            unit: r.unit || newUnit.trim() || null,
+            isUserEdited: true,
+            sortOrder: r.sortOrder ?? idx,
+          };
+        });
+      } else if (cleanNewRef) {
+        let parsedLow: number | null = null;
+        let parsedHigh: number | null = null;
+        let isNumeric = false;
+        const twoSided = cleanNewRef.match(/^(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)$/);
+        const upperOnly = cleanNewRef.match(/^(?:<=|<|≤|up\s*to)\s*(-?\d+(?:\.\d+)?)$/i);
+        const lowerOnly = cleanNewRef.match(/^(?:>=|>|≥)\s*(-?\d+(?:\.\d+)?)$/i);
+        if (twoSided) {
+          parsedLow = Number(twoSided[1]);
+          parsedHigh = Number(twoSided[2]);
+          isNumeric = true;
+        } else if (upperOnly) {
+          parsedHigh = Number(upperOnly[1]);
+          isNumeric = true;
+        } else if (lowerOnly) {
+          parsedLow = Number(lowerOnly[1]);
+          isNumeric = true;
+        }
+        normalizedNewRanges = [
+          {
+            id: `rr-${baseTimestamp}-0-${Math.random().toString(36).slice(2, 6)}`,
+            label: 'للجميع',
+            sex: 'any',
+            ageMin: 0,
+            ageMax: null,
+            ageUnit: 'years',
+            low: parsedLow,
+            high: parsedHigh,
+            text: cleanNewRef,
+            valueType: isNumeric ? 'numeric' : 'text',
+            unit: newUnit.trim() || null,
+            isUserEdited: true,
+            sortOrder: 0,
+          },
+        ];
+      }
+
+      const maleRow = normalizedNewRanges.find((r) => r.sex === 'M' || r.label?.includes('رجال'));
+      const femaleRow = normalizedNewRanges.find((r) => r.sex === 'F' || r.label?.includes('نساء'));
+      const generalRow =
+        normalizedNewRanges.find((r) => r.sex === 'any' || r.label === 'للجميع') || normalizedNewRanges[0];
+
+      let summaryText = cleanNewRef;
+      if (normalizedNewRanges.length > 0 && !summaryText) {
+        if (maleRow && femaleRow && normalizedNewRanges.length === 2) {
+          summaryText = `M: ${formatRangeVal(maleRow)} | F: ${formatRangeVal(femaleRow)}`;
+        } else if (normalizedNewRanges.length > 1) {
+          summaryText = normalizedNewRanges
+            .map((r) => {
+              const v = formatRangeVal(r);
+              if (!v) return '';
+              return r.label && r.label !== 'للجميع' ? `${r.label}: ${v}` : v;
+            })
+            .filter(Boolean)
+            .join(' | ');
+        } else if (generalRow) {
+          summaryText = formatRangeVal(generalRow);
         }
       }
 
+      const normalizedCategory = normalizeSectionToEnglish(newCategory || 'Clinical Chemistry & Diabetes');
+
       await apiRequest('/tests', 'POST', {
-        code: newCode.trim().toUpperCase(),
-        name: newName.trim(),
-        category: newCategory,
-        price: Number(toEnglishDigits(newPrice)) || 0,
+        code: trimmedCode,
+        name: trimmedName,
+        category: normalizedCategory,
+        categoryUserEdited: true,
+        isUserEdited: true,
+        price: cleanPrice,
         unit: newUnit.trim(),
-        referenceRange: summaryText || newRef.trim(),
-        refRangeText: summaryText || newRef.trim(),
-        normalRange: summaryText || newRef.trim(),
-        referenceRanges: newRanges.length > 0 ? newRanges : [],
-        criticalLow: newCriticalLow !== '' ? Number(toEnglishDigits(newCriticalLow)) : null,
-        criticalHigh: newCriticalHigh !== '' ? Number(toEnglishDigits(newCriticalHigh)) : null,
+        referenceRange: summaryText || cleanNewRef,
+        refRangeText: summaryText || cleanNewRef,
+        normalRange: summaryText || cleanNewRef,
+        referenceRanges: normalizedNewRanges,
+        criticalLow: Number.isFinite(cleanCritLow as number) ? cleanCritLow : null,
+        criticalHigh: Number.isFinite(cleanCritHigh as number) ? cleanCritHigh : null,
         normalMaleLow: maleRow && maleRow.low != null ? Number(maleRow.low) : null,
         normalMaleHigh: maleRow && maleRow.high != null ? Number(maleRow.high) : null,
         normalFemaleLow: femaleRow && femaleRow.low != null ? Number(femaleRow.low) : null,
@@ -898,19 +1024,50 @@ function UnifiedSettingsCatalogView({
         refRangeLow: generalRow && generalRow.low != null ? Number(generalRow.low) : null,
         refRangeHigh: generalRow && generalRow.high != null ? Number(generalRow.high) : null,
         active: true,
+        ...(force ? { force: true } : {}),
       });
       toast.success('تمت إضافة التحليل الجديد إلى الكتالوج بنجاح');
       setShowAddTestModal(false);
-      setNewCode('');
-      setNewName('');
-      setNewRef('');
-      setNewRanges([]);
-      setNewCriticalLow('');
-      setNewCriticalHigh('');
-      setShowNewRangesEditor(false);
-      await loadCatalog();
+      resetAddTestForm();
+      await loadCatalog(false, true);
     } catch (err: any) {
-      toast.error(err.message || 'تعذر إضافة التحليل');
+      if (err?.status === 409 || err?.isDuplicate) {
+        const existing = err?.existingTest;
+        let conflictType: 'name' | 'code' | 'both' =
+          err?.conflictType === 'name' || err?.conflictType === 'code' || err?.conflictType === 'both'
+            ? err.conflictType
+            : 'both';
+        if (err?.conflictType !== 'name' && err?.conflictType !== 'code' && err?.conflictType !== 'both' && existing) {
+          const normInputName = trimmedName.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]/g, '').trim();
+          const normExistingName = String(existing.name || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9\u0600-\u06FF]/g, '')
+            .trim();
+          const nameMatches = Boolean(normInputName && normInputName === normExistingName);
+          const codeMatches = Boolean(
+            trimmedCode && existing.code && String(existing.code).trim().toUpperCase() === trimmedCode
+          );
+          conflictType = nameMatches && codeMatches ? 'both' : nameMatches ? 'name' : codeMatches ? 'code' : 'both';
+        }
+        const existingLabel = existing
+          ? `"${formatTestDisplayName(existing.name, existing.code)}" (${existing.code || 'بدون كود'})`
+          : '';
+        const conflictReason =
+          conflictType === 'both'
+            ? `يوجد تحليل مسجل مسبقاً بنفس الاسم والكود ${existingLabel}`
+            : conflictType === 'code'
+              ? `الكود (${trimmedCode}) مستخدم مسبقاً للتحليل ${existingLabel}`
+              : `اسم التحليل (${trimmedName}) مسجل مسبقاً في الدليل ${existingLabel}`;
+        setAddDuplicateConflict({
+          message: err?.message && !existing ? err.message : conflictReason,
+          conflictType,
+          existingTest: existing,
+        });
+      } else {
+        toast.error(err?.message || 'تعذر إضافة التحليل');
+      }
+    } finally {
+      setAddingTest(false);
     }
   };
 
@@ -1190,7 +1347,7 @@ function UnifiedSettingsCatalogView({
             type="button"
             onClick={async () => {
               const nextVal = !(labProfile?.showPreviousResults !== false);
-              await updateLabProfile({ ...labProfile, showPreviousResults: nextVal }, false);
+              await updateLabProfile({ showPreviousResults: nextVal }, false);
               try {
                 await queueSettingsPatchSave({ showPreviousResults: nextVal });
               } catch {}
@@ -1249,7 +1406,10 @@ function UnifiedSettingsCatalogView({
           {activeTab === 'CATALOG' && (
             <button
               type="button"
-              onClick={() => setShowAddTestModal(true)}
+              onClick={() => {
+                resetAddTestForm();
+                setShowAddTestModal(true);
+              }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1705,9 +1865,10 @@ function UnifiedSettingsCatalogView({
                                 value={editCategory}
                                 onChange={(e) => setEditCategory(e.target.value)}
                                 aria-label="تغيير قسم الفحص"
+                                dir="ltr"
                                 style={{
                                   width: '100%',
-                                  minWidth: '160px',
+                                  minWidth: '175px',
                                   height: '30px',
                                   padding: '0 6px',
                                   borderRadius: '6px',
@@ -1725,7 +1886,9 @@ function UnifiedSettingsCatalogView({
                                 ))}
                               </select>
                             ) : (
-                              t.category
+                              <span dir="ltr" style={{ unicodeBidi: 'isolate' }}>
+                                {normalizeSectionToEnglish(t.category)}
+                              </span>
                             )}
                           </td>
                           <td style={{ padding: '9px 8px', textAlign: 'center' }} dir="ltr">
@@ -1806,12 +1969,14 @@ function UnifiedSettingsCatalogView({
                             {isEditing ? (
                               <input
                                 type="text"
+                                lang="en"
+                                dir="ltr"
                                 value={editPrice}
-                                onChange={(e) => setEditPrice(e.target.value)}
+                                onChange={(e) => setEditPrice(toEnglishDigits(e.target.value))}
                                 style={{ width: '100px', height: '30px', textAlign: 'center', borderRadius: '6px', border: '1.5px solid #0f766e', fontWeight: 800 }}
                               />
                             ) : (
-                              `${Number(t.price || 0).toLocaleString()} ${currency}`
+                              `${Number(t.price || 0).toLocaleString('en-US')} ${currency}`
                             )}
                           </td>
                           <td style={{ padding: '9px 8px', textAlign: 'center' }}>
@@ -2261,6 +2426,23 @@ function UnifiedSettingsCatalogView({
                       </button>
                     </div>
 
+                    {!waStatus.qrDataUrl && waStatus.lastError && (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #fecaca',
+                          backgroundColor: '#fef2f2',
+                          color: '#991b1b',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          lineHeight: 1.6,
+                        }}
+                      >
+                        ⚠️ {waStatus.lastError}
+                      </div>
+                    )}
+
                     {waStatus.qrDataUrl && (
                       <div
                         style={{
@@ -2478,13 +2660,7 @@ function UnifiedSettingsCatalogView({
                       {backupList.map((b) => {
                         const isRestoring = restoringBackupFile === b.fileName;
                         const dateFormatted = b.createdAt
-                          ? new Date(b.createdAt).toLocaleString('ar-IQ', {
-                              year: 'numeric',
-                              month: '2-digit',
-                              day: '2-digit',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
+                          ? formatEnglishDateTime(b.createdAt)
                           : '';
                         return (
                           <div
@@ -2800,9 +2976,9 @@ function UnifiedSettingsCatalogView({
           }}
         >
           <form
-            onSubmit={handleAddNewTest}
+            onSubmit={(e) => void handleAddNewTest(e, false)}
             style={{
-              width: showNewRangesEditor ? '880px' : '440px',
+              width: showNewRangesEditor ? '880px' : '460px',
               maxWidth: '95vw',
               maxHeight: '90vh',
               backgroundColor: 'var(--bg-card)',
@@ -2823,40 +2999,141 @@ function UnifiedSettingsCatalogView({
                 type="button"
                 onClick={() => {
                   setShowAddTestModal(false);
-                  setShowNewRangesEditor(false);
+                  resetAddTestForm();
                 }}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
               >
                 <X size={18} />
               </button>
             </div>
+
+            {addDuplicateConflict && (
+              <div
+                role="alert"
+                style={{
+                  padding: '11px 13px',
+                  borderRadius: '10px',
+                  backgroundColor: '#fef2f2',
+                  border: '1.5px solid #ef4444',
+                  color: '#991b1b',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                  <AlertTriangle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div style={{ flex: 1, fontSize: '12.5px', lineHeight: 1.55 }}>
+                    <div style={{ fontWeight: 900, color: '#b91c1c' }}>
+                      {addDuplicateConflict.conflictType === 'code'
+                        ? 'تعارض في كود التحليل (Code)'
+                        : addDuplicateConflict.conflictType === 'name'
+                          ? 'تعارض في اسم التحليل (Name)'
+                          : 'تعارض في الاسم والكود معاً'}
+                    </div>
+                    <div style={{ fontWeight: 700, marginTop: '2px' }}>{addDuplicateConflict.message}</div>
+                    <div style={{ fontSize: '11.5px', color: '#7f1d1d', marginTop: '3px' }}>
+                      يرجى تعديل{' '}
+                      {addDuplicateConflict.conflictType === 'code'
+                        ? 'الكود المختصر'
+                        : addDuplicateConflict.conflictType === 'name'
+                          ? 'الاسم العلمي'
+                          : 'الاسم أو الكود'}{' '}
+                      المُحدد باللون الأحمر أدناه، أو المتابعة بالضغط على «إضافة رغم التكرار».
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={addingTest}
+                    onClick={() => void handleAddNewTest(undefined, true)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '7px',
+                      border: '1px solid #dc2626',
+                      backgroundColor: '#ffffff',
+                      color: '#b91c1c',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: addingTest ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {addingTest ? 'جاري الإضافة...' : 'إضافة رغم التكرار'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: '10px' }}>
               <div style={{ width: '130px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>الكود المختصر</label>
                 <input
                   type="text"
+                  lang="en"
+                  dir="ltr"
                   value={newCode}
-                  onChange={(e) => setNewCode(e.target.value)}
+                  onChange={(e) => {
+                    setNewCode(toEnglishDigits(e.target.value));
+                    if (addDuplicateConflict) setAddDuplicateConflict(null);
+                  }}
                   placeholder="GLU"
-                  style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
+                  style={{
+                    width: '100%',
+                    height: '36px',
+                    padding: '0 10px',
+                    borderRadius: '8px',
+                    border:
+                      addDuplicateConflict &&
+                      (addDuplicateConflict.conflictType === 'code' || addDuplicateConflict.conflictType === 'both')
+                        ? '2px solid #dc2626'
+                        : '1px solid var(--border-color)',
+                    backgroundColor:
+                      addDuplicateConflict &&
+                      (addDuplicateConflict.conflictType === 'code' || addDuplicateConflict.conflictType === 'both')
+                        ? '#fef2f2'
+                        : 'var(--bg-input)',
+                    boxSizing: 'border-box',
+                  }}
                 />
               </div>
               <div style={{ flex: 1 }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>الاسم العلمي</label>
                 <input
                   type="text"
+                  dir="ltr"
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    if (addDuplicateConflict) setAddDuplicateConflict(null);
+                  }}
                   placeholder="Fasting Blood Sugar"
-                  style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
+                  style={{
+                    width: '100%',
+                    height: '36px',
+                    padding: '0 10px',
+                    borderRadius: '8px',
+                    border:
+                      addDuplicateConflict &&
+                      (addDuplicateConflict.conflictType === 'name' || addDuplicateConflict.conflictType === 'both')
+                        ? '2px solid #dc2626'
+                        : '1px solid var(--border-color)',
+                    backgroundColor:
+                      addDuplicateConflict &&
+                      (addDuplicateConflict.conflictType === 'name' || addDuplicateConflict.conflictType === 'both')
+                        ? '#fef2f2'
+                        : 'var(--bg-input)',
+                    boxSizing: 'border-box',
+                  }}
                 />
               </div>
             </div>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>القسم / التخصص</label>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>القسم / التخصص (Section)</label>
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value)}
+                dir="ltr"
                 style={{
                   width: '100%',
                   height: '36px',
@@ -2881,8 +3158,10 @@ function UnifiedSettingsCatalogView({
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>السعر ({currency})</label>
                 <input
                   type="text"
+                  lang="en"
+                  dir="ltr"
                   value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
+                  onChange={(e) => setNewPrice(toEnglishDigits(e.target.value))}
                   style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
                 />
               </div>
@@ -2890,6 +3169,7 @@ function UnifiedSettingsCatalogView({
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>الوحدة</label>
                 <input
                   type="text"
+                  dir="ltr"
                   value={newUnit}
                   onChange={(e) => setNewUnit(e.target.value)}
                   style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
@@ -2900,8 +3180,10 @@ function UnifiedSettingsCatalogView({
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>المعدل الطبيعي العام (Reference Range)</label>
               <input
                 type="text"
+                lang="en"
+                dir="ltr"
                 value={newRef}
-                onChange={(e) => setNewRef(e.target.value)}
+                onChange={(e) => setNewRef(toEnglishDigits(e.target.value))}
                 placeholder="70 - 110"
                 style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
               />
@@ -2924,7 +3206,7 @@ function UnifiedSettingsCatalogView({
                     if (newRanges.length === 0) {
                       setNewRanges([
                         {
-                          id: `new_r_1`,
+                          id: `rr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                           label: 'للجميع',
                           sex: 'any',
                           ageMin: 0,
@@ -2932,7 +3214,7 @@ function UnifiedSettingsCatalogView({
                           ageUnit: 'years',
                           low: null,
                           high: null,
-                          text: newRef.trim() || null,
+                          text: toEnglishDigits(newRef).trim() || null,
                           unit: newUnit.trim() || null,
                           isUserEdited: true,
                           sortOrder: 0,
@@ -2979,14 +3261,27 @@ function UnifiedSettingsCatalogView({
                 type="button"
                 onClick={() => {
                   setShowAddTestModal(false);
-                  setShowNewRangesEditor(false);
+                  resetAddTestForm();
                 }}
                 style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-color)', cursor: 'pointer' }}
               >
                 إلغاء
               </button>
-              <button type="submit" style={{ padding: '8px 20px', borderRadius: '8px', border: 'none', background: '#0f766e', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
-                حفظ التحليل
+              <button
+                type="submit"
+                disabled={addingTest}
+                style={{
+                  padding: '8px 20px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#0f766e',
+                  color: '#fff',
+                  fontWeight: 800,
+                  cursor: addingTest ? 'wait' : 'pointer',
+                  opacity: addingTest ? 0.7 : 1,
+                }}
+              >
+                {addingTest ? 'جاري الحفظ...' : 'حفظ التحليل'}
               </button>
             </div>
           </form>

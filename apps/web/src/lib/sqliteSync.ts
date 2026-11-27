@@ -1,5 +1,9 @@
 import { prisma, initDbWAL } from './prisma';
-import { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
+import {
+  HEADER_STYLE_TO_TEMPLATE_MAP,
+  TEMPLATE_TO_HEADER_STYLE_MAP,
+  normalizeSectionToEnglish,
+} from '@lab/domain';
 import { resolveLabSupervisors } from './supervisors';
 import { SYSTEM_KV_KEYS, normalizeArabic, normalizePhone } from './dbMigration';
 import { withSqliteRetry } from './sqliteLock';
@@ -11,15 +15,80 @@ import {
   INITIAL_TESTS_CATALOG,
   CATALOG_SYNC_VERSION,
   LEGACY_TEST_ID_ALIASES,
+  buildTestLookupIndexes,
+  findCatalogTestMatch,
   computeMissingCatalogTests,
   computeCatalogRangeUpdates,
   toCatalogDbRecord,
+  toNullableNumber,
   toReferenceRangeDbRecord,
 } from './catalogData';
 
 const CATALOG_RANGES_SYNC_KV_KEY = 'catalog:rangesSyncVersion';
+const CATALOG_CATEGORY_EDITED_KV_KEY = 'catalog:userCategoryEditedIds';
+const CATALOG_RANGE_EDITED_KV_KEY = 'catalog:userRangeEditedIds';
+const CATALOG_DELETED_KV_KEY = 'catalog:userDeletedIds';
+
 let syncedCatalogVersionInSqlite: string | null = null;
 let activeCatalogSyncPromise: Promise<{ inserted: number; updatedRanges?: number }> | null = null;
+
+async function readCatalogKvIdSet(db: any, key: string): Promise<Set<string>> {
+  try {
+    if (!db?.systemKV?.findUnique) return new Set();
+    const row = await db.systemKV.findUnique({ where: { key } });
+    if (!row?.valueJson) return new Set();
+    const parsed = JSON.parse(row.valueJson);
+    return Array.isArray(parsed) ? new Set(parsed.map(String).filter(Boolean)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+async function persistCatalogKvIdSet(tx: any, key: string, ids: ReadonlySet<string>): Promise<void> {
+  if (!tx?.systemKV?.upsert || ids.size === 0) return;
+  const serialized = JSON.stringify(Array.from(ids));
+  await tx.systemKV.upsert({
+    where: { key },
+    update: { valueJson: serialized },
+    create: { key, valueJson: serialized },
+  });
+}
+
+function normalizeOptionalText(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  const trimmed = String(val).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isPlaceholderRangeText(val: unknown): boolean {
+  const txt = normalizeOptionalText(val);
+  return !txt || txt === 'Normal' || txt === '—' || txt === '-';
+}
+
+function rowHasSubstantiveScalarRange(row: any): boolean {
+  return (
+    toNullableNumber(row.refRangeLow) !== null ||
+    toNullableNumber(row.refRangeHigh) !== null ||
+    toNullableNumber(row.normalMaleLow) !== null ||
+    toNullableNumber(row.normalMaleHigh) !== null ||
+    toNullableNumber(row.normalFemaleLow) !== null ||
+    toNullableNumber(row.normalFemaleHigh) !== null ||
+    !isPlaceholderRangeText(row.refRangeText)
+  );
+}
+
+function scalarRangesDifferFromCanonical(existing: any, canonical: any): boolean {
+  const target = toCatalogDbRecord(canonical);
+  return (
+    toNullableNumber(existing.refRangeLow) !== target.refRangeLow ||
+    toNullableNumber(existing.refRangeHigh) !== target.refRangeHigh ||
+    toNullableNumber(existing.normalMaleLow) !== target.normalMaleLow ||
+    toNullableNumber(existing.normalMaleHigh) !== target.normalMaleHigh ||
+    toNullableNumber(existing.normalFemaleLow) !== target.normalFemaleLow ||
+    toNullableNumber(existing.normalFemaleHigh) !== target.normalFemaleHigh ||
+    normalizeOptionalText(existing.refRangeText) !== normalizeOptionalText(target.refRangeText)
+  );
+}
 
 async function syncTestReferenceRangesToSqlite(
   t: any,
@@ -101,22 +170,73 @@ export async function ensureSqliteCatalogSynced(
         }
       }
 
-      const existingRows = await db.testCatalog.findMany({
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          active: true,
-          refRangeLow: true,
-          refRangeHigh: true,
-          normalMaleLow: true,
-          normalMaleHigh: true,
-          normalFemaleLow: true,
-          normalFemaleHigh: true,
-          refRangeText: true,
-        },
-      });
-      const missing = computeMissingCatalogTests(existingRows, catalog);
+      const [existingRows, userCategoryEditedIds, userRangeEditedIds, userDeletedIds] =
+        await Promise.all([
+          db.testCatalog.findMany({
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              category: true,
+              active: true,
+              refRangeLow: true,
+              refRangeHigh: true,
+              normalMaleLow: true,
+              normalMaleHigh: true,
+              normalFemaleLow: true,
+              normalFemaleHigh: true,
+              refRangeText: true,
+            },
+          }),
+          readCatalogKvIdSet(db, CATALOG_CATEGORY_EDITED_KV_KEY),
+          readCatalogKvIdSet(db, CATALOG_RANGE_EDITED_KV_KEY),
+          readCatalogKvIdSet(db, CATALOG_DELETED_KV_KEY),
+        ]);
+
+      // Before inserting missing tests or updating ranges, detect pre-existing customer
+      // customizations on upgraded DBs (scalar ranges or normalized category differing from
+      // canonical INITIAL_TESTS_CATALOG) and backfill their IDs into SystemKV lock sets so
+      // customer normal ranges and sections are NEVER overwritten during upgrade sync!
+      let backfilledRangeLocks = false;
+      let backfilledCategoryLocks = false;
+      if (isDefaultCatalog && existingRows.length > 0) {
+        const existingIndexes = buildTestLookupIndexes(existingRows, LEGACY_TEST_ID_ALIASES);
+        const matchedExistingIds = new Set<string>();
+        for (const catalogItem of catalog) {
+          const existing = findCatalogTestMatch(catalogItem, existingIndexes, LEGACY_TEST_ID_ALIASES);
+          if (!existing || matchedExistingIds.has(existing.id)) continue;
+          matchedExistingIds.add(existing.id);
+
+          if (existing.active === false) continue;
+
+          if (
+            !userRangeEditedIds.has(existing.id) &&
+            rowHasSubstantiveScalarRange(existing) &&
+            scalarRangesDifferFromCanonical(existing, catalogItem)
+          ) {
+            userRangeEditedIds.add(existing.id);
+            backfilledRangeLocks = true;
+          }
+
+          const existingCat = normalizeSectionToEnglish(existing.category);
+          const canonicalCat = normalizeSectionToEnglish(catalogItem.category);
+          if (
+            !userCategoryEditedIds.has(existing.id) &&
+            existing.category &&
+            existingCat !== canonicalCat
+          ) {
+            userCategoryEditedIds.add(existing.id);
+            backfilledCategoryLocks = true;
+          }
+        }
+      }
+
+      const missing = computeMissingCatalogTests(
+        existingRows,
+        catalog,
+        LEGACY_TEST_ID_ALIASES,
+        userDeletedIds
+      );
 
       if (missing.length > 0) {
         const CHUNK_SIZE = 100;
@@ -177,10 +297,16 @@ export async function ensureSqliteCatalogSynced(
           })
         : [];
 
-      const userEditedTestIds = new Set<string>();
+      const userEditedTestIds = new Set<string>(userRangeEditedIds);
       const existingRangesByTestId = new Map<string, any[]>();
       for (const rr of existingRanges) {
-        if (rr.isUserEdited) userEditedTestIds.add(rr.testId);
+        if (rr.isUserEdited) {
+          userEditedTestIds.add(rr.testId);
+          if (!userRangeEditedIds.has(rr.testId)) {
+            userRangeEditedIds.add(rr.testId);
+            backfilledRangeLocks = true;
+          }
+        }
         const arr = existingRangesByTestId.get(rr.testId) || [];
         arr.push(rr);
         existingRangesByTestId.set(rr.testId, arr);
@@ -196,7 +322,13 @@ export async function ensureSqliteCatalogSynced(
               'SELECT "id" FROM "TestCatalog" WHERE "isUserEdited" = 1'
             );
             for (const row of editedRows) {
-              if (row?.id) userEditedTestIds.add(String(row.id));
+              if (row?.id) {
+                userEditedTestIds.add(String(row.id));
+                if (!userRangeEditedIds.has(String(row.id))) {
+                  userRangeEditedIds.add(String(row.id));
+                  backfilledRangeLocks = true;
+                }
+              }
             }
           }
         } catch {
@@ -209,14 +341,27 @@ export async function ensureSqliteCatalogSynced(
         existingRangesByTestId,
         userEditedTestIds,
         catalog,
-        LEGACY_TEST_ID_ALIASES
+        LEGACY_TEST_ID_ALIASES,
+        userRangeEditedIds
       );
 
-      if (rangeUpdates.length > 0 || (isDefaultCatalog && db.systemKV?.upsert)) {
+      if (
+        rangeUpdates.length > 0 ||
+        backfilledRangeLocks ||
+        backfilledCategoryLocks ||
+        (isDefaultCatalog && db.systemKV?.upsert)
+      ) {
         await withSqliteRetry(
           () =>
             db.$transaction(
               async (tx: any) => {
+                if (backfilledRangeLocks) {
+                  await persistCatalogKvIdSet(tx, CATALOG_RANGE_EDITED_KV_KEY, userRangeEditedIds);
+                }
+                if (backfilledCategoryLocks) {
+                  await persistCatalogKvIdSet(tx, CATALOG_CATEGORY_EDITED_KV_KEY, userCategoryEditedIds);
+                }
+
                 for (const item of rangeUpdates) {
                   if (item.scalarChanged) {
                     await tx.testCatalog.update({
@@ -320,6 +465,8 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       dbInventoryItems,
       dbStaff,
       license,
+      editedCategoryIds,
+      editedRangeIds,
     ] = await Promise.all([
       prisma.testCatalog.findMany({
         where: { active: true },
@@ -335,6 +482,8 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       prisma.inventoryItem.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
       prisma.staff.findMany({ orderBy: { name: 'asc' } }),
       readLicenseFromKvWithClient(prisma).catch(() => null),
+      readCatalogKvIdSet(prisma, CATALOG_CATEGORY_EDITED_KV_KEY),
+      readCatalogKvIdSet(prisma, CATALOG_RANGE_EDITED_KV_KEY),
     ]);
 
     // Format tests
@@ -343,7 +492,7 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       code: t.code || t.id.replace(/^t-/, '').toUpperCase(),
       name: t.name,
       arabicName: t.arabicName || t.name,
-      category: t.category,
+      category: normalizeSectionToEnglish(t.category),
       price: t.price,
       cost: t.costEstimate,
       costEstimate: t.costEstimate,
@@ -363,6 +512,12 @@ export async function loadStoreFromSqlite(): Promise<any | null> {
       active: t.active,
       specialtyId: t.specialtyId || null,
       groupId: t.groupId || null,
+      categoryUserEdited: Boolean(editedCategoryIds.has(String(t.id))),
+      isUserEdited: Boolean(
+        editedRangeIds.has(String(t.id)) ||
+          (Array.isArray(t.referenceRanges) &&
+            t.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited)))
+      ),
       sortOrder: t.sortOrder ?? null,
       referenceRanges: t.referenceRanges || [],
     }));
@@ -704,7 +859,7 @@ export async function syncSampleToSqlite(smp: any, db: any = prisma, strict = fa
               id: testId,
               name: t.name || testId,
               code: t.code || testId.toUpperCase(),
-              category: t.category || 'عام',
+              category: normalizeSectionToEnglish(t.category),
               price: Number(t.price) || 0,
             }
           });
@@ -1229,7 +1384,7 @@ export async function syncFullStoreToSqlite(store: any): Promise<{ success: bool
             id,
             name: t.name || id,
             code: t.code || id.toUpperCase(),
-            category: t.category || 'عام',
+            category: normalizeSectionToEnglish(t.category),
             price: Number(t.price) || 0,
           };
         });

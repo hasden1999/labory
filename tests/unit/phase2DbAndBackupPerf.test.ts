@@ -110,7 +110,7 @@ async function runTests() {
     // 1. Cold DB Init Ordering & Partial Indexes on SCALE_SCHEMA_VERSION
     // -------------------------------------------------------------------
     console.log('▶ [1/8] Verifying cold DB init user_version gate & partial indexes...');
-    assert.strictEqual(SCALE_SCHEMA_VERSION, 147, 'SCALE_SCHEMA_VERSION must be bumped to 147');
+    assert.strictEqual(SCALE_SCHEMA_VERSION, 148, 'SCALE_SCHEMA_VERSION must be bumped to 148');
 
     await initDbWAL();
 
@@ -131,6 +131,7 @@ async function runTests() {
     for (const expectedIdx of [
       'Sample_pending_queue_idx',
       'Sample_unpaid_debt_idx',
+      'Sample_unpaid_createdAt_id_idx',
       'Sample_active_doctor_idx',
     ]) {
       assert.ok(idxMap.has(expectedIdx), `Expected partial/composite index ${expectedIdx} to exist`);

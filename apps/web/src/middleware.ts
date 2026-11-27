@@ -29,7 +29,7 @@ async function isDeviceTokenSignatureValid(token: string, secret: string): Promi
   }
 }
 
-const DEVICE_STATUS_CACHE_TTL_MS = 5_000;
+const DEVICE_STATUS_CACHE_TTL_MS = 30_000;
 const DEVICE_STATUS_CACHE_MAX_SIZE = 500;
 const deviceStatusCache = new Map<string, { active: boolean; expiresAt: number }>();
 

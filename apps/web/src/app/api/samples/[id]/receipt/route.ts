@@ -63,8 +63,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const safeDoctorName = escapeHtml(doctorName);
   const safeLabName = escapeHtml(settings.labName || 'المختبر الطبي');
   const safeLabSubtitle = escapeHtml(settings.labSubtitle || 'سندات الفحوصات والضمان الصحي');
-  const safeAddress = escapeHtml(settings.address || 'العراق - البصرة');
-  const safePhone = escapeHtml(settings.phone || '07701234567');
+  const safeAddress = escapeHtml(toEnglishDigits(settings.address || 'العراق - البصرة'));
+  const safePhone = escapeHtml(toEnglishDigits(settings.phone || '07701234567'));
   const currency = escapeHtml(settings.currency || 'IQD');
   const primaryCol = settings.primaryColor || '#0284c7';
 
@@ -474,7 +474,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
           ${testsList.map(t => `
             <tr>
               <td class="test-name-cell">${escapeHtml(t.name)}</td>
-              <td class="test-price-cell">${t.price > 0 ? `${t.price.toLocaleString()} ${currency}` : '-'}</td>
+              <td class="test-price-cell">${t.price > 0 ? `${t.price.toLocaleString('en-US')} ${currency}` : '-'}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -493,15 +493,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
         <div class="summary-left-nums">
           <div class="sum-row">
             <span class="sum-label">المجموع الكلي:</span>
-            <span class="sum-val">${totalGross.toLocaleString()} ${currency}</span>
+            <span class="sum-val">${totalGross.toLocaleString('en-US')} ${currency}</span>
           </div>
           <div class="sum-row">
             <span class="sum-label">الخصم:</span>
-            <span class="sum-val">${discount.toLocaleString()} ${currency}</span>
+            <span class="sum-val">${discount.toLocaleString('en-US')} ${currency}</span>
           </div>
           <div class="sum-row" style="margin-top: 4px;">
             <span class="sum-label">المبلغ بعد الخصم:</span>
-            <span class="net-pill-badge">${netPayable.toLocaleString()} ${currency}</span>
+            <span class="net-pill-badge">${netPayable.toLocaleString('en-US')} ${currency}</span>
           </div>
         </div>
 

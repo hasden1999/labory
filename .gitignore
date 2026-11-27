@@ -105,6 +105,7 @@ apps/desktop/dist-legacy/
 *.labbak
 **/whatsapp_auth/
 apps/web/data/network_server_id.txt
+**/config_lock_snapshot.json
 
 # Generated Desktop Engine, Code Health & UI Test Artifacts
 apps/desktop/engine/

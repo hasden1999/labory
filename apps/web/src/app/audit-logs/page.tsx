@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { fetchCurrentAuthSession } from '../../lib/adminAuth';
+import { formatEnglishDateTime } from '../../lib/formatters';
 
 interface AuditLogRecord {
   id: string;
@@ -97,15 +98,26 @@ function getActionStyle(action: string): { bg: string; color: string; border: st
   };
 }
 
-export default function AuditLogsPage() {
-  const [authChecked, setAuthChecked] = useState(false);
-  const [isOwnerAllowed, setIsOwnerAllowed] = useState(true);
-  const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
+interface AuditLogsViewSnapshot {
+  authMode: 'SINGLE_USER' | 'MULTI_USER';
+  isOwnerAllowed: boolean;
+  logs: AuditLogRecord[];
+  total: number;
+}
 
-  const [logs, setLogs] = useState<AuditLogRecord[]>([]);
-  const [total, setTotal] = useState(0);
+let _auditLogsViewSnapshot: AuditLogsViewSnapshot | null = null;
+
+export default function AuditLogsPage() {
+  const [authChecked, setAuthChecked] = useState(() => _auditLogsViewSnapshot !== null);
+  const [isOwnerAllowed, setIsOwnerAllowed] = useState(() => _auditLogsViewSnapshot?.isOwnerAllowed ?? true);
+  const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>(
+    () => _auditLogsViewSnapshot?.authMode ?? 'SINGLE_USER'
+  );
+
+  const [logs, setLogs] = useState<AuditLogRecord[]>(() => _auditLogsViewSnapshot?.logs ?? []);
+  const [total, setTotal] = useState(() => _auditLogsViewSnapshot?.total ?? 0);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => _auditLogsViewSnapshot === null);
   const [error, setError] = useState<string | null>(null);
 
   const [actionFilter, setActionFilter] = useState('ALL');
@@ -133,9 +145,9 @@ export default function AuditLogsPage() {
     };
   }, []);
 
-  const loadLogs = useCallback(async () => {
+  const loadLogs = useCallback(async (silent = false) => {
     if (!authChecked || !isOwnerAllowed) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
@@ -150,18 +162,34 @@ export default function AuditLogsPage() {
         total?: number;
       }>(`/audit-logs?${params.toString()}`, 'GET');
 
-      setLogs(Array.isArray(res?.logs) ? res.logs : []);
-      setTotal(typeof res?.total === 'number' ? res.total : 0);
+      const nextLogs = Array.isArray(res?.logs) ? res.logs : [];
+      const nextTotal = typeof res?.total === 'number' ? res.total : 0;
+      setLogs(nextLogs);
+      setTotal(nextTotal);
+      if (page === 1 && actionFilter === 'ALL' && entityFilter === 'ALL' && !appliedQuery.trim()) {
+        _auditLogsViewSnapshot = {
+          authMode,
+          isOwnerAllowed,
+          logs: nextLogs,
+          total: nextTotal,
+        };
+      }
     } catch (err: any) {
-      setError(err?.message || 'تعذر تحميل سجل التدقيق');
+      if (!silent) setError(err?.message || 'تعذر تحميل سجل التدقيق');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [authChecked, isOwnerAllowed, page, actionFilter, entityFilter, appliedQuery]);
+  }, [authChecked, isOwnerAllowed, authMode, page, actionFilter, entityFilter, appliedQuery]);
 
   useEffect(() => {
-    void loadLogs();
-  }, [loadLogs]);
+    const isInitialDefaultWithSnap =
+      _auditLogsViewSnapshot !== null &&
+      page === 1 &&
+      actionFilter === 'ALL' &&
+      entityFilter === 'ALL' &&
+      !appliedQuery.trim();
+    void loadLogs(isInitialDefaultWithSnap);
+  }, [loadLogs, page, actionFilter, entityFilter, appliedQuery]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
 
@@ -516,7 +544,7 @@ export default function AuditLogsPage() {
                             textAlign: 'right',
                           }}
                         >
-                          {new Date(log.createdAt).toLocaleString('ar-IQ')}
+                          {formatEnglishDateTime(log.createdAt)}
                         </td>
                         <td style={{ padding: '10px 14px', whiteSpace: 'nowrap' }}>
                           <span

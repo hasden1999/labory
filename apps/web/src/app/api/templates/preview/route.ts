@@ -18,7 +18,7 @@ import { buildReportQrPayload, generateRealQrSvg } from '../../../../lib/barcode
 
 export const dynamic = 'force-dynamic';
 
-type PreviewSimulationMode = 'normal' | 'dense' | 'blank' | 'unlined' | 'cbc';
+type PreviewSimulationMode = 'normal' | 'dense' | 'blank' | 'unlined' | 'letterhead' | 'cbc';
 
 function clampMargin(val: any, min = 0, max = 100, defaultVal = 15): number {
   if (val === null || val === undefined) return defaultVal;
@@ -239,7 +239,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     tests: sample.tests,
     settings,
     baseUrl: cleanBase,
-    isBlank: simulationMode === 'blank' || simulationMode === 'unlined',
+    isBlank: simulationMode === 'blank' || simulationMode === 'unlined' || simulationMode === 'letterhead',
   });
   const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
 
@@ -387,7 +387,20 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const containerClass = isA5 ? 'report-card paper-a5' : 'report-card';
   let renderedPages: string[] = [];
 
-  if (simulationMode === 'blank' || simulationMode === 'unlined') {
+  if (simulationMode === 'letterhead') {
+    renderedPages = [`
+      <div class="${containerClass}">
+        ${renderWatermark()}
+        <div class="report-main-content">
+          ${renderPrintHeader(headerParams)}
+          <div class="blank-unlined-canvas blank-letterhead-canvas" style="flex: 1; min-height: ${isA5 ? '75mm' : '120mm'}; width: 100%; background: transparent;"></div>
+        </div>
+        <div class="report-footer-pinned">
+          ${renderFooter(safeFooter, safeLabName)}
+        </div>
+      </div>
+    `];
+  } else if (simulationMode === 'blank' || simulationMode === 'unlined') {
     const showRuledLines = simulationMode === 'blank';
     const thHtml = visibleColumns
       .map((col: any) => `<th style="text-align: ${col.align || 'left'}; padding: ${customCellPadding}; font-weight: 800; font-size: ${isA5 ? '9.5px' : '11px'};">${escapeHtml(col.label)}</th>`)
@@ -540,7 +553,7 @@ export async function POST(request: NextRequest) {
     const merged = { ...saved, ...incomingSettings };
     const modeRaw = String(body?.simulationMode || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
-      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'cbc'
+      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc'
         ? (modeRaw as PreviewSimulationMode)
         : 'normal';
 
@@ -560,7 +573,7 @@ export async function GET(request: NextRequest) {
     const saved = (await getSettingsSql()) || {};
     const modeRaw = String(searchParams.get('simulationMode') || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
-      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'cbc'
+      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc'
         ? (modeRaw as PreviewSimulationMode)
         : 'normal';
     const result = buildPreviewHtmlDocument(saved, simulationMode);

@@ -251,6 +251,45 @@ function parseAllowedExternalUrl(rawUrl) {
   }
 }
 
+// Canonical userData stability guard:
+// Packaged upgrades MUST preserve the exact Electron `userData` directory path
+// (`%APPDATA%\<productName>`) so `data/lab.db`, `config_lock_snapshot.json`,
+// `display-zoom.json`, and `secrets/device_seal.key` are NEVER orphaned across releases.
+// Never alter `app.setPath('userData', ...)` or rename `productName`/`name` without an explicit migration.
+function verifyCanonicalUserDataGuard() {
+  try {
+    if (!app.isPackaged) return null;
+    const canonicalUserData = app.getPath('userData');
+    const canonicalDataDir = path.join(canonicalUserData, 'data');
+    const canonicalDb = path.join(canonicalDataDir, 'lab.db');
+    if (fs.existsSync(canonicalDb)) {
+      return { canonicalUserData, status: 'ok' };
+    }
+
+    // Non-destructive safety check: if a future/legacy build ever drifted in folder casing/name,
+    // detect a sibling AppData folder that already holds a live lab.db and log it immediately.
+    const appDataParent = path.dirname(canonicalUserData);
+    const currentFolderName = path.basename(canonicalUserData).toLowerCase();
+    const legacyFolderCandidates = ['Labryo LIMS', 'labryo-lims', 'labryo-desktop', 'Labryo'];
+    for (const candidateName of legacyFolderCandidates) {
+      if (candidateName.toLowerCase() === currentFolderName) continue;
+      const candidateDir = path.join(appDataParent, candidateName);
+      const candidateDb = path.join(candidateDir, 'data', 'lab.db');
+      if (fs.existsSync(candidateDb)) {
+        const msg =
+          `[Desktop Guard] Canonical userData (${canonicalUserData}) has no lab.db yet, ` +
+          `while sibling folder (${candidateDir}) contains an existing lab.db. Preserving canonical path without destructive overwrite.`;
+        console.warn(msg);
+        appendDesktopLog(msg);
+        return { canonicalUserData, siblingWithDb: candidateDir, status: 'sibling_detected' };
+      }
+    }
+    return { canonicalUserData, status: 'fresh' };
+  } catch {
+    return null;
+  }
+}
+
 // Persistent per-install 32-byte random hex secret for LAN device tokens & local device bridge auth
 function resolveDesktopDataDir() {
   if (app.isPackaged) {
@@ -2657,6 +2696,15 @@ async function startAndLoadApp(serverStartPromise = null) {
     // Lazy-load updateService & register updater IPC handlers BEFORE renderer loads
     initializeUpdateService(mainWindow);
 
+    // Kick off non-blocking /api/tests warm-up concurrently with renderer boot so catalog payload cache is hot on first paint
+    try {
+      http
+        .get(`http://127.0.0.1:${WEB_PORT}/api/tests`, (res) => {
+          res.resume();
+        })
+        .on('error', () => {});
+    } catch {}
+
     tracer.mark('Navigating Main Window to App URL (T4)');
     mainWindow.loadURL(appUrl);
 
@@ -2682,30 +2730,37 @@ async function startAndLoadApp(serverStartPromise = null) {
         setTimeout(notify32BitLocalLimitOnce, 1200);
       }
 
-      // Pre-warm primary business routes sequentially in background after UI is active
+      // Pre-warm hot catalog + primary API routes so V8 compiles route chunks & fills payload caches
+      // (especially important under ELECTRON_RUN_AS_NODE=1 where NODE_COMPILE_CACHE is unavailable)
       setTimeout(() => {
         try {
-          const prefetchRoutes = ['/results', '/patients', '/samples', '/financials', '/catalog'];
-          prefetchRoutes.forEach((route, i) => {
+          const hotEndpoints = [
+            '/api/doctors?lite=1',
+            '/api/samples?page=1&limit=1&includeDeltaCheck=false',
+            '/api/financials/summary',
+            '/api/devices',
+          ];
+          hotEndpoints.forEach((endpoint, i) => {
             setTimeout(() => {
+              if (isQuitting || isShuttingDown) return;
               http
-                .get(`http://127.0.0.1:${WEB_PORT}${route}`, (res) => {
+                .get(`http://127.0.0.1:${WEB_PORT}${endpoint}`, (res) => {
                   res.resume();
                 })
                 .on('error', () => {});
-            }, i * 350);
+            }, i * 250);
           });
         } catch (e) {}
-      }, 2500);
+      }, 400);
 
-      // Pre-warm pooled hidden PDF/Image Electron window in background after main UI is active
+      // Pre-warm pooled hidden PDF/Image Electron window after initial user interactions settle
       setTimeout(() => {
         try {
           if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
             _electronPdfRenderer.preWarm().catch(() => {});
           }
         } catch (e) {}
-      }, 2800);
+      }, 12000);
 
       // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
       if (deviceBridgeService) {
@@ -3922,6 +3977,7 @@ app.whenReady().then(() => {
 
   // Ensure writable LABRYO_DATA_DIR & persistent per-install LABRYO_DEVICE_SECRET are initialized in main process (shared with deviceBridgeService & backend)
   try {
+    verifyCanonicalUserDataGuard();
     const initialDataDir = resolveDesktopDataDir();
     if (initialDataDir) {
       process.env.LABRYO_DATA_DIR = initialDataDir;

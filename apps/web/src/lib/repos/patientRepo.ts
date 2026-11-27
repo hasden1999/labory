@@ -10,6 +10,7 @@ import {
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { recordAuditLogSql } from './auditRepo';
 import {
+  bumpSampleRepoCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
@@ -360,7 +361,12 @@ export async function getPatientDetailSql(id: string): Promise<any | null> {
   const latestVisit = priorVisits[0];
   const abnormalSet = new Set<string>();
   for (const visit of priorVisits) {
-    for (const flag of visit.abnormalFlags) abnormalSet.add(flag);
+    for (const st of visit.tests || []) {
+      if (st.isAbnormal || st.isCritical) {
+        const flag = st.code || st.testName;
+        if (flag) abnormalSet.add(String(flag));
+      }
+    }
   }
   const totalBilled = Number(agg?.totalBilled ?? 0);
   const totalPaid = Number(agg?.totalPaid ?? 0);
@@ -1000,6 +1006,7 @@ export async function updatePatientSql(id: string, data: Record<string, any>): P
   );
 
   if (!updated) return null;
+  bumpSampleRepoCacheVersion();
 
   await recordAuditLogSql({
     action: 'UPDATE',
@@ -1048,6 +1055,7 @@ export async function deletePatientSql(id: string): Promise<boolean> {
   );
 
   if (!deleted) return false;
+  bumpSampleRepoCacheVersion();
 
   if (affectedDays.size > 0) {
     await recomputeDailyFinancialSummaries(client, Array.from(affectedDays));

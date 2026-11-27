@@ -7,7 +7,9 @@ import {
   getDesktopPrinters,
   type ElectronPrinterInfo,
 } from '../../lib/printHelper';
+import { apiRequest } from '../../lib/api';
 import { downloadReportPdf, shareReportPdfNative } from '../../lib/shareReportToWhatsApp';
+import { useLab } from '../LabContext';
 import { useToast } from '../Toast';
 
 export interface PrintPreviewModalProps {
@@ -38,6 +40,58 @@ function setUrlQueryParam(rawUrl: string, updates: Record<string, string | null>
 let _cachedDesktopPrinters: ElectronPrinterInfo[] | null = null;
 let _cachedDesktopPrintersAt = 0;
 const DESKTOP_PRINTERS_CACHE_TTL_MS = 60_000;
+const LOCAL_PRINTER_PREF_PREFIX = 'labryo_selected_printer_v1:';
+
+function getWorkstationPrinterKey(): string {
+  if (typeof window === 'undefined') return 'local-desktop';
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return 'local-desktop';
+  }
+  try {
+    const existingId = localStorage.getItem('labryo_workstation_id');
+    if (existingId && existingId.trim()) return existingId.trim();
+    const deviceToken = localStorage.getItem('labryo_device_token');
+    if (deviceToken && deviceToken.length >= 12) {
+      return `device_${deviceToken.slice(0, 16)}`;
+    }
+  } catch {}
+  return `lan_${host}`;
+}
+
+function readLocalPrinterPref(wsKey: string, slot: 'report' | 'barcode'): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(`${LOCAL_PRINTER_PREF_PREFIX}${wsKey}:${slot}`);
+    return raw === null ? undefined : raw;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLocalPrinterPref(wsKey: string, slot: 'report' | 'barcode', printerName: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${LOCAL_PRINTER_PREF_PREFIX}${wsKey}:${slot}`, printerName);
+  } catch {}
+}
+
+function resolveSavedPrinterPref(
+  printerPrefs: Record<string, any> | undefined,
+  wsKey: string,
+  slot: 'report' | 'barcode'
+): string | undefined {
+  if (printerPrefs && typeof printerPrefs === 'object' && !Array.isArray(printerPrefs)) {
+    const entry = printerPrefs[wsKey];
+    if (typeof entry === 'string') {
+      if (slot === 'report') return entry;
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      if (typeof entry[slot] === 'string') return entry[slot];
+      if (slot === 'report' && typeof entry.default === 'string') return entry.default;
+    }
+  }
+  return readLocalPrinterPref(wsKey, slot);
+}
 
 export default function PrintPreviewModal({
   previewUrl,
@@ -47,6 +101,7 @@ export default function PrintPreviewModal({
   zIndex = 9999,
 }: PrintPreviewModalProps) {
   const toast = useToast();
+  const { labProfile, updateLabProfile } = useLab();
   const [printers, setPrinters] = useState<ElectronPrinterInfo[]>(() => _cachedDesktopPrinters || []);
   const [selectedPrinter, setSelectedPrinter] = useState<string>('');
   const [isPrinting, setIsPrinting] = useState(false);
@@ -56,6 +111,10 @@ export default function PrintPreviewModal({
   const isReceiptPreview = Boolean(previewUrl?.includes('/receipt'));
   const isBarcodePreview = Boolean(previewUrl?.includes('/barcode'));
   const isBlankPreview = Boolean(previewUrl?.includes('/templates/blank/print'));
+  const isLetterheadPreview = Boolean(
+    isBlankPreview && (previewUrl?.includes('mode=letterhead') || previewUrl?.includes('letterhead=1'))
+  );
+  const printerSlot: 'barcode' | 'report' = isBarcodePreview ? 'barcode' : 'report';
 
   const parsedReportPdfMeta = useMemo(() => {
     if (!previewUrl || isReceiptPreview || isBarcodePreview || isBlankPreview) return null;
@@ -95,10 +154,7 @@ export default function PrintPreviewModal({
   // Query Windows Print Spooler ONLY when modal opens (cached across A4/A5 paper-size toggles)
   // so toggling A4/A5 neither blocks on spooler IPC nor resets the user's selectedPrinter!
   useEffect(() => {
-    if (!isModalOpen) {
-      setSelectedPrinter('');
-      return;
-    }
+    if (!isModalOpen) return;
     if (_cachedDesktopPrinters && Date.now() - _cachedDesktopPrintersAt < DESKTOP_PRINTERS_CACHE_TTL_MS) {
       setPrinters(_cachedDesktopPrinters);
       return;
@@ -114,6 +170,61 @@ export default function PrintPreviewModal({
       active = false;
     };
   }, [isModalOpen]);
+
+  // Pre-select the persisted printer (from SQLite Settings.extendedJson.printerPrefs + localStorage fallback)
+  // whenever the modal opens and available printers are loaded.
+  useEffect(() => {
+    if (!isModalOpen || printers.length === 0) return;
+    const wsKey = getWorkstationPrinterKey();
+    const saved = resolveSavedPrinterPref(labProfile?.printerPrefs, wsKey, printerSlot);
+    if (saved === undefined) return;
+    if (saved === '') {
+      setSelectedPrinter('');
+      writeLocalPrinterPref(wsKey, printerSlot, '');
+      return;
+    }
+    const exists = printers.some((p) => p.name === saved);
+    if (exists) {
+      setSelectedPrinter(saved);
+      writeLocalPrinterPref(wsKey, printerSlot, saved);
+    } else {
+      setSelectedPrinter('');
+    }
+  }, [isModalOpen, printers, labProfile?.printerPrefs, printerSlot]);
+
+  const handleSelectPrinter = useCallback(
+    (nextPrinter: string) => {
+      setSelectedPrinter(nextPrinter);
+      const wsKey = getWorkstationPrinterKey();
+      writeLocalPrinterPref(wsKey, printerSlot, nextPrinter);
+      const existingWsEntry =
+        labProfile?.printerPrefs &&
+        typeof labProfile.printerPrefs === 'object' &&
+        !Array.isArray(labProfile.printerPrefs) &&
+        typeof labProfile.printerPrefs[wsKey] === 'object' &&
+        labProfile.printerPrefs[wsKey] !== null
+          ? labProfile.printerPrefs[wsKey]
+          : {};
+      const nextPrinterPrefs = {
+        ...(labProfile?.printerPrefs || {}),
+        [wsKey]: {
+          ...existingWsEntry,
+          [printerSlot]: nextPrinter,
+        },
+      };
+      void updateLabProfile({ printerPrefs: nextPrinterPrefs }, false);
+      void apiRequest('/settings', 'PATCH', {
+        printerPrefs: {
+          [wsKey]: {
+            [printerSlot]: nextPrinter,
+          },
+        },
+      }).catch(() => {
+        // Offline fallback: localStorage keeps the chosen printer
+      });
+    },
+    [labProfile?.printerPrefs, printerSlot, updateLabProfile]
+  );
 
   const handleTogglePaperSize = useCallback(
     (newSize: 'A4' | 'A5') => {
@@ -154,10 +265,59 @@ export default function PrintPreviewModal({
     }
   }, [previewUrl, isPrinting, isBarcodePreview, currentPaperSize, selectedPrinter, toast]);
 
+  const buildBlankPdfFileName = useCallback(() => {
+    const safeLab = String(labProfile?.labName || 'Labryo')
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'Labryo';
+    const prefix = isLetterheadPreview
+      ? 'فورمة_جاهزة_CBC'
+      : previewUrl?.includes('unlined=1')
+        ? 'فورمة_بدون_خطوط'
+        : previewUrl?.includes('mode=sample')
+          ? 'نموذج_تقرير'
+          : 'فورمة_مسطرة';
+    return `${prefix}_${safeLab}_${currentPaperSize}.pdf`;
+  }, [labProfile?.labName, isLetterheadPreview, previewUrl, currentPaperSize]);
+
   const handleDownloadPdf = useCallback(async () => {
-    if (!parsedReportPdfMeta || isExportingPdf) return;
+    if ((!parsedReportPdfMeta && !isBlankPreview) || isExportingPdf) return;
     setIsExportingPdf(true);
     try {
+      if (isBlankPreview && previewUrl) {
+        const pdfUrl = setUrlQueryParam(previewUrl, {
+          format: 'pdf',
+          download: '1',
+          embed: '1',
+          autoprint: null,
+          paperSize: currentPaperSize,
+          _t: String(Date.now()),
+        });
+        const res = await fetch(pdfUrl, { cache: 'no-store' });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          toast.error(errText || 'تعذر توليد ملف PDF للفورمة.', 'تعذر حفظ PDF');
+          return;
+        }
+        const blob = await res.blob();
+        const fileName = buildBlankPdfFileName();
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          const a = document.createElement('a');
+          a.href = objectUrl;
+          a.download = fileName;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+        }
+        toast.success(`تم حفظ ملف PDF (${fileName}) بنجاح ✓`, 'حفظ PDF');
+        return;
+      }
+
+      if (!parsedReportPdfMeta) return;
       const res = await downloadReportPdf({
         sampleId: parsedReportPdfMeta.sampleId,
         section: parsedReportPdfMeta.section,
@@ -173,12 +333,64 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isExportingPdf, currentPaperSize, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, toast]);
 
   const handleSharePdf = useCallback(async () => {
-    if (!parsedReportPdfMeta || isExportingPdf) return;
+    if ((!parsedReportPdfMeta && !isBlankPreview) || isExportingPdf) return;
     setIsExportingPdf(true);
     try {
+      if (isBlankPreview && previewUrl) {
+        const pdfUrl = setUrlQueryParam(previewUrl, {
+          format: 'pdf',
+          download: null,
+          embed: '1',
+          autoprint: null,
+          paperSize: currentPaperSize,
+          _t: String(Date.now()),
+        });
+        const res = await fetch(pdfUrl, { cache: 'no-store' });
+        if (!res.ok) {
+          toast.error('تعذر تجهيز ملف PDF للفورمة للمشاركة.', 'مشاركة PDF');
+          return;
+        }
+        const blob = await res.blob();
+        const fileName = buildBlankPdfFileName();
+        if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+          try {
+            const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+            const canShare =
+              typeof (navigator as any).canShare === 'function'
+                ? (navigator as any).canShare({ files: [pdfFile] })
+                : true;
+            if (canShare) {
+              await (navigator as any).share({
+                title: fileName,
+                files: [pdfFile],
+              });
+              toast.success('تمت مشاركة ملف PDF بنجاح ✓', 'مشاركة PDF');
+              return;
+            }
+          } catch (shareErr: any) {
+            if (shareErr?.name === 'AbortError') return;
+          }
+        }
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          const a = document.createElement('a');
+          a.href = objectUrl;
+          a.download = fileName;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+        }
+        toast.success(`تم تنزيل ملف PDF (${fileName}) بنجاح ويمكنك مشاركته مباشرة ✓`, 'مشاركة PDF');
+        return;
+      }
+
+      if (!parsedReportPdfMeta) return;
       const res = await shareReportPdfNative({
         sampleId: parsedReportPdfMeta.sampleId,
         section: parsedReportPdfMeta.section,
@@ -194,7 +406,7 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isExportingPdf, currentPaperSize, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, toast]);
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -222,6 +434,8 @@ export default function PrintPreviewModal({
     ? 'معاينة وطباعة ملصقات باركود الأنابيب (50×25mm)'
     : isReceiptPreview
     ? 'معاينة وصل الضمان الاجتماعي'
+    : isLetterheadPreview
+    ? 'معاينة وطباعة الفورمة الجاهزة (ترويسة فقط / CBC)'
     : isBlankPreview
     ? 'معاينة وطباعة الفورمة الفارغة'
     : 'معاينة وطباعة التقرير الطبي';
@@ -232,6 +446,8 @@ export default function PrintPreviewModal({
     ? 'طباعة الباركود'
     : isReceiptPreview
     ? 'طباعة الوصل'
+    : isBlankPreview
+    ? 'طباعة الفورمة'
     : 'طباعة التقرير';
 
   return (
@@ -317,7 +533,7 @@ export default function PrintPreviewModal({
                 <span style={{ fontSize: '11px', color: '#94a3b8' }}>الطابعة:</span>
                 <select
                   value={selectedPrinter}
-                  onChange={(e) => setSelectedPrinter(e.target.value)}
+                  onChange={(e) => handleSelectPrinter(e.target.value)}
                   aria-label="اختيار الطابعة"
                   style={{
                     backgroundColor: '#0f172a',
@@ -348,13 +564,13 @@ export default function PrintPreviewModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {parsedReportPdfMeta && (
+            {(parsedReportPdfMeta || isBlankPreview) && (
               <>
                 <button
                   type="button"
                   disabled={isExportingPdf}
                   onClick={handleDownloadPdf}
-                  title="حفظ التقرير الطبي كملف PDF"
+                  title={isBlankPreview ? 'حفظ وتصدير الفورمة كملف PDF جاهز للطباعة أو المطبعة' : 'حفظ التقرير الطبي كملف PDF'}
                   style={{
                     display: 'flex',
                     alignItems: 'center',

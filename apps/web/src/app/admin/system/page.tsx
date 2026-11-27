@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../../../lib/api';
+import { formatEnglishDateTime } from '../../../lib/formatters';
 import { useToast } from '../../../components/Toast';
 import {
   Database,
@@ -275,7 +276,7 @@ export default function AdminSystemPage() {
                       {formatFileSize(b.size)}
                     </td>
                     <td style={{ padding: '12px 16px', color: '#64748b', direction: 'ltr', textAlign: 'right' }}>
-                      {b.createdAt ? new Date(b.createdAt).toLocaleString('ar-IQ') : '—'}
+                      {b.createdAt ? formatEnglishDateTime(b.createdAt) : '—'}
                     </td>
                     <td style={{ padding: '12px 16px' }}>
                       <span

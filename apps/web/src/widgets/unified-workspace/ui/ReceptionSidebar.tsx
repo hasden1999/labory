@@ -25,6 +25,11 @@ import {
   fetchCurrentAuthSession,
   logoutAuthSession,
 } from '../../../lib/adminAuth';
+import {
+  flushIntakeBeforeNavigation,
+  hasPendingIntakeChanges,
+  hasRegisteredIntakeFlush,
+} from '../lib/intakeAutoSave';
 
 const RemoteSupportModal = dynamic(
   () => import('../../../components/common/RemoteSupportModal'),
@@ -49,6 +54,7 @@ export default function ReceptionSidebar() {
   const [authUser, setAuthUser] = useState<AdminUser | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const sidebarRef = useRef<HTMLElement | null>(null);
+  const isFlushingNavRef = useRef(false);
 
   useEffect(() => {
     const onToggle = (e: Event) => {
@@ -89,6 +95,20 @@ export default function ReceptionSidebar() {
     setMobileOpen(false);
   }, [pathname]);
 
+  // Warm up primary section route chunks in the background after initial idle
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      for (const route of ['/', '/patients', '/financials', '/devices', '/settings']) {
+        if (route !== pathname) {
+          try {
+            router.prefetch(route);
+          } catch {}
+        }
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [router]);
+
   useEffect(() => {
     if (!mobileOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -117,12 +137,43 @@ export default function ReceptionSidebar() {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
+      if (hasRegisteredIntakeFlush()) {
+        await flushIntakeBeforeNavigation();
+      }
       await logoutAuthSession();
       setAuthUser(null);
       router.push('/login');
     } finally {
       setLoggingOut(false);
     }
+  };
+
+  const handleNavLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, targetHref: string) => {
+    if (
+      targetHref === pathname ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey ||
+      e.button !== 0 ||
+      !hasRegisteredIntakeFlush() ||
+      !hasPendingIntakeChanges()
+    ) {
+      return;
+    }
+
+    e.preventDefault();
+    if (isFlushingNavRef.current) return;
+    isFlushingNavRef.current = true;
+    setMobileOpen(false);
+    void (async () => {
+      try {
+        await flushIntakeBeforeNavigation();
+      } finally {
+        isFlushingNavRef.current = false;
+        router.push(targetHref);
+      }
+    })();
   };
 
   const isDark = theme === 'dark';
@@ -248,6 +299,7 @@ export default function ReceptionSidebar() {
                   key={item.href}
                   href={item.href}
                   prefetch={true}
+                  onClick={(e) => handleNavLinkClick(e, item.href)}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -472,6 +524,7 @@ export default function ReceptionSidebar() {
             ) : (
               <Link
                 href="/login"
+                onClick={(e) => handleNavLinkClick(e, '/login')}
                 style={{
                   display: 'flex',
                   alignItems: 'center',

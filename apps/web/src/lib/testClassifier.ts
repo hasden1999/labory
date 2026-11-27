@@ -273,34 +273,6 @@ export const isBhcgTest = (t: TestLike | null | undefined): boolean => {
   );
 };
 
-export const isCultureTest = (t: TestLike | null | undefined): boolean => {
-  if (!t) return false;
-  const { code, name, val } = extractTestFields(t);
-  if (
-    code === 'HS-CRP' ||
-    code === 'HSCRP' ||
-    code === 'PGT-A' ||
-    name.includes('high-sensitivity') ||
-    name.includes('high sensitivity') ||
-    name.includes('قبل الزرع') ||
-    name.includes('preimplantation')
-  ) {
-    return false;
-  }
-  return (
-    code.includes('CULTURE') ||
-    code.startsWith('CULT-') ||
-    code.includes('C&S') ||
-    code.includes('SENSITIVITY') ||
-    name.includes('culture') ||
-    name.includes('مزرعة') ||
-    (name.includes('زرع') && !name.includes('قبل الزرع')) ||
-    (/\bsensitivity\b/i.test(name) && !name.includes('high-sensitivity')) ||
-    val.includes('ORGANISM') ||
-    val.includes('ANTIBIOTIC')
-  );
-};
-
 const BLOOD_FILM_CODES = new Set(['BLOOD-FILM', 'PBF', 'PBS', 'BLOOD-SMEAR']);
 const BLOOD_FILM_KEYWORDS = [
   'blood film',
@@ -427,6 +399,48 @@ export const detectSpecializedClinicalForm = (
   return null;
 };
 
+export const isCultureTest = (t: TestLike | null | undefined): boolean => {
+  if (
+    !t ||
+    isCbcTest(t) ||
+    isSfaTest(t) ||
+    isGueTest(t) ||
+    isGseTest(t) ||
+    isAmhTest(t) ||
+    isBhcgTest(t) ||
+    detectSpecializedClinicalForm(t) !== null
+  ) {
+    return false;
+  }
+  const { code, name, val } = extractTestFields(t);
+  if (
+    code === 'HS-CRP' ||
+    code === 'HSCRP' ||
+    code === 'PGT-A' ||
+    code.startsWith('CHECKUP-') ||
+    name.includes('sepsis panel') ||
+    name.includes('high-sensitivity') ||
+    name.includes('high sensitivity') ||
+    name.includes('قبل الزرع') ||
+    name.includes('preimplantation')
+  ) {
+    return false;
+  }
+  return (
+    code.includes('CULTURE') ||
+    code.startsWith('CULT-') ||
+    code.includes('C&S') ||
+    code.includes('SENSITIVITY') ||
+    name.includes('culture') ||
+    name.includes('مزرعة') ||
+    (name.includes('زرع') && !name.includes('قبل الزرع')) ||
+    (/\bsensitivity\b/i.test(name) && !name.includes('high-sensitivity')) ||
+    val.includes('MICROBIOLOGY') ||
+    val.includes('ORGANISM:') ||
+    val.includes('ANTIBIOGRAM:')
+  );
+};
+
 export const isSpecializedTest = (t: TestLike | null | undefined): boolean => {
   if (!t) return false;
   return (
@@ -436,6 +450,7 @@ export const isSpecializedTest = (t: TestLike | null | undefined): boolean => {
     isGseTest(t) ||
     isAmhTest(t) ||
     isBhcgTest(t) ||
+    isCultureTest(t) ||
     detectSpecializedClinicalForm(t) !== null
   );
 };

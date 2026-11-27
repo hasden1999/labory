@@ -8,6 +8,7 @@ import {
 } from '../../../../../lib/repos';
 import { INITIAL_TESTS_CATALOG, TestItem } from '../../../../../lib/catalogData';
 import { generateRealCode128Svg } from '../../../../../lib/barcodeQr';
+import { normalizeSectionToEnglish } from '@lab-manager/domain';
 
 const generateCode128Svg = generateRealCode128Svg;
 
@@ -42,12 +43,38 @@ function classifyTestToTube(
 ): { deptId: string; deptName: string; tubeType: string; tubeColorArabic: string; tubeColorName: string; badgeBg: string; code: string; name: string } {
   const testId = testObj.testId || testObj.test?.id || '';
   const rawCode = (testObj.test?.code || testObj.code || testObj.test?.name || testId).trim();
-  const catalogEntry = catalogMap.get(testId) || catalogMap.get(rawCode.toUpperCase());
+  const catalogEntry: any = catalogMap.get(testId) || catalogMap.get(rawCode.toUpperCase());
 
   const code = (catalogEntry?.code || testObj.test?.code || rawCode).toUpperCase();
   const name = catalogEntry?.name || testObj.test?.name || testObj.name || code;
-  const category = (catalogEntry?.category || testObj.test?.category || '').toLowerCase();
+  const rawCategory = String(catalogEntry?.category || testObj.test?.category || testObj.category || '').trim();
+  const category = rawCategory.toLowerCase();
   const sampleType = (catalogEntry?.sampleType || testObj.test?.sampleType || '').toLowerCase();
+  const isCategoryUserEdited = Boolean(
+    catalogEntry?.categoryUserEdited || testObj.test?.categoryUserEdited || testObj.categoryUserEdited
+  );
+  const userEditedDeptName =
+    isCategoryUserEdited && rawCategory ? normalizeSectionToEnglish(rawCategory) : null;
+
+  const applyUserSection = (base: {
+    deptId: string;
+    deptName: string;
+    tubeType: string;
+    tubeColorArabic: string;
+    tubeColorName: string;
+    badgeBg: string;
+  }) => {
+    if (!userEditedDeptName) {
+      return { ...base, code, name };
+    }
+    return {
+      ...base,
+      deptId: `${base.deptId}:${userEditedDeptName.toUpperCase()}`,
+      deptName: userEditedDeptName,
+      code,
+      name,
+    };
+  };
 
   // 1. Coagulation / Citrate (Sodium Citrate - Light Blue)
   if (
@@ -55,16 +82,14 @@ function classifyTestToTube(
     sampleType.includes('citrate') ||
     sampleType.includes('سترات')
   ) {
-    return {
+    return applyUserSection({
       deptId: 'COAGULATION',
-      deptName: 'تخثر وسيولة الدم',
+      deptName: 'Coagulation',
       tubeType: 'سترات Citrate',
       tubeColorArabic: 'أزرق',
       tubeColorName: 'أزرق (Blue)',
       badgeBg: '#0284c7',
-      code,
-      name
-    };
+    });
   }
 
   // 2. Hematology / EDTA (EDTA Whole Blood - Lavender/Purple)
@@ -72,30 +97,27 @@ function classifyTestToTube(
     ['CBC', 'HB', 'PLT', 'ESR', 'BG', 'HBA1C', 'WBC', 'RBC', 'PCV'].includes(code) ||
     sampleType.includes('edta') ||
     (sampleType.includes('دم كامل') && !sampleType.includes('citrate')) ||
-    category.includes('أمراض الدم')
+    category.includes('أمراض الدم') ||
+    category.includes('hematol')
   ) {
     if (['FER', 'IRON', 'TIBC'].includes(code)) {
-      return {
+      return applyUserSection({
         deptId: 'CHEMISTRY',
-        deptName: 'الكيمياء والمصل',
+        deptName: 'Biochemistry',
         tubeType: 'سيروم جل Serum',
         tubeColorArabic: 'أصفر',
         tubeColorName: 'أصفر (Yellow)',
         badgeBg: '#d97706',
-        code,
-        name
-      };
+      });
     }
-    return {
+    return applyUserSection({
       deptId: 'HEMATOLOGY',
-      deptName: 'أمراض الدم (Hematology)',
+      deptName: 'Hematology',
       tubeType: 'EDTA دم كامل',
       tubeColorArabic: 'بنفسجي',
       tubeColorName: 'بنفسجي (Purple)',
       badgeBg: '#7c3aed',
-      code,
-      name
-    };
+    });
   }
 
   // 3. Urinalysis / Urine Container
@@ -104,18 +126,17 @@ function classifyTestToTube(
     sampleType.includes('إدرار') ||
     sampleType.includes('بول') ||
     sampleType.includes('urine') ||
-    category.includes('إدرار')
+    category.includes('إدرار') ||
+    category.includes('urine')
   ) {
-    return {
+    return applyUserSection({
       deptId: 'URINE',
-      deptName: 'فحص الإدرار (G.U.E)',
+      deptName: 'Urine (G.U.E)',
       tubeType: 'إدرار معقم',
       tubeColorArabic: 'إدرار',
       tubeColorName: 'عبوة صفراء',
       badgeBg: '#b45309',
-      code,
-      name
-    };
+    });
   }
 
   // 4. Stool Examination / Stool Container
@@ -124,18 +145,17 @@ function classifyTestToTube(
     sampleType.includes('خروج') ||
     sampleType.includes('براز') ||
     sampleType.includes('stool') ||
-    category.includes('خروج')
+    category.includes('خروج') ||
+    category.includes('stool')
   ) {
-    return {
+    return applyUserSection({
       deptId: 'STOOL',
-      deptName: 'فحص الخروج (G.S.E)',
+      deptName: 'Stool (G.S.E)',
       tubeType: 'خروج معقم',
       tubeColorArabic: 'خروج',
       tubeColorName: 'عبوة بنية',
       badgeBg: '#92400e',
-      code,
-      name
-    };
+    });
   }
 
   // 5. Seminal Fluid / Sterile Cup
@@ -143,18 +163,17 @@ function classifyTestToTube(
     ['SFA', 'SEMEN'].includes(code) ||
     sampleType.includes('سائل منوي') ||
     sampleType.includes('semen') ||
-    category.includes('سائل منوي')
+    category.includes('سائل منوي') ||
+    category.includes('semen')
   ) {
-    return {
+    return applyUserSection({
       deptId: 'SEMEN',
-      deptName: 'تحليل السائل المنوي (SFA)',
+      deptName: 'Semen (S.F.A)',
       tubeType: 'سائل معقم',
       tubeColorArabic: 'منوي',
       tubeColorName: 'عبوة معقمة',
       badgeBg: '#059669',
-      code,
-      name
-    };
+    });
   }
 
   // 6. Hormones, Serology, Immunology, Vitamins, Tumor Markers
@@ -166,6 +185,17 @@ function classifyTestToTube(
     category.includes('فيتامين') ||
     category.includes('معادن') ||
     category.includes('أورام') ||
+    category.includes('thyroid') ||
+    category.includes('hormon') ||
+    category.includes('immun') ||
+    category.includes('serolog') ||
+    category.includes('vitamin') ||
+    category.includes('mineral') ||
+    category.includes('tumor') ||
+    category.includes('pregnan') ||
+    category.includes('fertil') ||
+    category.includes('virol') ||
+    category.includes('autoimmun') ||
     [
       'TSH', 'FT4', 'FT3', 'PRL', 'FSH', 'LH', 'TESTO', 'BHCG', 'AMH',
       'VITD', 'VITB12', 'CALC', 'PHOS', 'MG', 'ZINC', 'CRP', 'RF', 'ASO',
@@ -173,37 +203,44 @@ function classifyTestToTube(
       'CA19-9', 'CA15-3', 'AFP', 'FER', 'IRON', 'TIBC', 'INSULIN', 'CPEPTIDE'
     ].includes(code)
   ) {
-    return {
+    return applyUserSection({
       deptId: 'HORMONES_IMMUNO',
-      deptName: 'الهرمونات والمناعة',
+      deptName: 'Hormones & Immunology',
       tubeType: 'سيروم جل Serum',
       tubeColorArabic: 'أصفر',
       tubeColorName: 'أصفر (Yellow)',
       badgeBg: '#0891b2',
-      code,
-      name
-    };
+    });
   }
 
   // 7. Clinical Chemistry, Liver, Renal, Lipids, Cardiac (Serum Gel - Yellow)
-  return {
+  return applyUserSection({
     deptId: 'CHEMISTRY',
-    deptName: 'الكيمياء والدهون',
+    deptName: 'Biochemistry',
     tubeType: 'سيروم جل Serum',
     tubeColorArabic: 'أصفر',
     tubeColorName: 'أصفر (Yellow)',
     badgeBg: '#d97706',
-    code,
-    name
-  };
+  });
 }
 
 function partitionSampleTests(sampleTests: any[], catalogTests: TestItem[]): TubePartition[] {
   const catalogMap = new Map<string, TestItem>();
+  // Load inactive entries first, then active entries so active catalog tests win on code lookup
   for (const item of catalogTests) {
-    catalogMap.set(item.id, item);
-    if (item.code) {
-      catalogMap.set(String(item.code).toUpperCase(), item);
+    if ((item as any).active === false) {
+      catalogMap.set(item.id, item);
+      if (item.code && !catalogMap.has(String(item.code).toUpperCase())) {
+        catalogMap.set(String(item.code).toUpperCase(), item);
+      }
+    }
+  }
+  for (const item of catalogTests) {
+    if ((item as any).active !== false) {
+      catalogMap.set(item.id, item);
+      if (item.code) {
+        catalogMap.set(String(item.code).toUpperCase(), item);
+      }
     }
   }
 
@@ -211,7 +248,7 @@ function partitionSampleTests(sampleTests: any[], catalogTests: TestItem[]): Tub
     return [
       {
         deptId: 'ROUTINE',
-        deptName: 'الفحوصات العامة',
+        deptName: 'General',
         tubeType: 'سيروم جل Serum',
         tubeColorArabic: 'أصفر',
         tubeColorName: 'أصفر (Yellow)',
@@ -245,8 +282,10 @@ function partitionSampleTests(sampleTests: any[], catalogTests: TestItem[]): Tub
 
   const order = ['HEMATOLOGY', 'COAGULATION', 'CHEMISTRY', 'HORMONES_IMMUNO', 'URINE', 'STOOL', 'SEMEN', 'ROUTINE'];
   const sortedPartitions = Array.from(partitionsMap.values()).sort((a, b) => {
-    const idxA = order.indexOf(a.deptId);
-    const idxB = order.indexOf(b.deptId);
+    const baseA = a.deptId.split(':')[0];
+    const baseB = b.deptId.split(':')[0];
+    const idxA = order.indexOf(baseA);
+    const idxB = order.indexOf(baseB);
     return (idxA !== -1 ? idxA : 99) - (idxB !== -1 ? idxB : 99);
   });
 
@@ -358,7 +397,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
         <div class="tube-color-row">
           <div class="tube-badge-wrap">
             <span class="tube-color-tag">${safeTubeColorBadgeText}</span>
-            <span class="dept-badge">${safeDeptName}</span>
+            <span class="dept-badge" dir="ltr">${safeDeptName}</span>
           </div>
           <span class="patient-id-tag">PID: #${safePatientIdShort}</span>
         </div>

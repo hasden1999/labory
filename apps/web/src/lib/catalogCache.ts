@@ -10,8 +10,9 @@ export interface DoctorItem {
   commissionPercent: number;
 }
 
-const CATALOG_SYNC_VERSION = '2026-11-16-v241-modern-reference-ranges';
+const CATALOG_SYNC_VERSION = '2026-11-27-v252-english-sections-locks';
 const CATALOG_VERSION_STORAGE_KEY = 'labryo_catalog_version';
+const SERVER_CATALOG_VERSION_KEY = 'labryo_server_catalog_version';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 let cachedTests: TestItem[] = [];
@@ -24,6 +25,7 @@ let fallbackSeedPromise: Promise<void> | null = null;
 let hasHydratedFromStorage = false;
 
 let lastSavedVersion = '';
+let lastServerCatalogVersion = '';
 let lastSavedTestsSig = '';
 let lastSavedPanelsSig = '';
 let lastSavedDoctorsSig = '';
@@ -82,13 +84,36 @@ function computeTestsSignature(tests: TestItem[]): string {
     h = fnv1aUpdate(h, String(t.active ?? ''));
     h = fnv1aUpdate(h, '|');
     h = fnv1aUpdate(h, String(t.updatedAt ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.categoryUserEdited ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.isUserEdited ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.specialtyId ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.groupId ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.sortOrder ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.tubeType ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.normalMaleLow ?? ''));
+    h = fnv1aUpdate(h, ':');
+    h = fnv1aUpdate(h, String(t.normalMaleHigh ?? ''));
+    h = fnv1aUpdate(h, '|');
+    h = fnv1aUpdate(h, String(t.normalFemaleLow ?? ''));
+    h = fnv1aUpdate(h, ':');
+    h = fnv1aUpdate(h, String(t.normalFemaleHigh ?? ''));
     if (Array.isArray(t.referenceRanges) && t.referenceRanges.length > 0) {
       h = fnv1aUpdate(h, '#');
       h = fnv1aUpdate(h, String(t.referenceRanges.length));
       for (let j = 0; j < t.referenceRanges.length; j++) {
         const r = t.referenceRanges[j];
         if (!r) continue;
-        h = fnv1aUpdate(h, `${r.sex ?? ''}:${r.ageMin ?? ''}-${r.ageMax ?? ''}:${r.low ?? ''}-${r.high ?? ''}:${r.text ?? ''};`);
+        h = fnv1aUpdate(
+          h,
+          `${r.id ?? ''}:${r.label ?? ''}:${r.sex ?? ''}:${r.ageMin ?? ''}-${r.ageMax ?? ''}:${r.ageUnit ?? ''}:${r.low ?? ''}-${r.high ?? ''}:${r.text ?? ''}:${r.unit ?? ''}:${r.note ?? ''}:${r.isUserEdited ?? ''}:${r.sortOrder ?? ''};`
+        );
       }
     }
     h = fnv1aUpdate(h, '\n');
@@ -144,7 +169,9 @@ function ensureHydratedFromStorage() {
       localStorage.removeItem('labryo_cached_panels');
       localStorage.removeItem('labryo_cached_doctors');
       localStorage.removeItem('labryo_cached_frequencies');
+      localStorage.removeItem(SERVER_CATALOG_VERSION_KEY);
       lastSavedVersion = '';
+      lastServerCatalogVersion = '';
       lastSavedTestsSig = '';
       lastSavedPanelsSig = '';
       lastSavedDoctorsSig = '';
@@ -153,6 +180,7 @@ function ensureHydratedFromStorage() {
     }
 
     lastSavedVersion = cachedVersion;
+    lastServerCatalogVersion = localStorage.getItem(SERVER_CATALOG_VERSION_KEY) || '';
     const rawTests = localStorage.getItem('labryo_cached_tests');
     const rawPanels = localStorage.getItem('labryo_cached_panels');
     const rawDoctors = localStorage.getItem('labryo_cached_doctors');
@@ -194,13 +222,14 @@ function persistChangedToLocalStorage(opts: {
   panels?: boolean;
   doctors?: boolean;
   frequencies?: boolean;
+  forceTestsWrite?: boolean;
 }) {
   if (typeof window === 'undefined') return;
   try {
     let wroteAny = false;
     if (opts.tests) {
       const sig = computeTestsSignature(cachedTests);
-      if (sig !== lastSavedTestsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      if (opts.forceTestsWrite || sig !== lastSavedTestsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
         localStorage.setItem('labryo_cached_tests', JSON.stringify(cachedTests));
         lastSavedTestsSig = sig;
         wroteAny = true;
@@ -351,18 +380,27 @@ export const catalogCache = {
         apiRequest('/doctors?lite=1', 'GET', undefined, reqOpts),
       ]);
 
+      let serverVersionChanged = false;
+      let incomingServerVersion = '';
+
       if (testsOutcome.status === 'fulfilled') {
         const testsRes = testsOutcome.value;
+        if (testsRes?.catalogVersion !== undefined && testsRes?.catalogVersion !== null) {
+          incomingServerVersion = String(testsRes.catalogVersion);
+          if (incomingServerVersion !== lastServerCatalogVersion) {
+            serverVersionChanged = true;
+          }
+        }
         if (testsRes?.tests && Array.isArray(testsRes.tests) && testsRes.tests.length > 0) {
           const nextSig = computeTestsSignature(testsRes.tests);
-          if (nextSig !== lastSavedTestsSig || cachedTests.length === 0) {
+          if (serverVersionChanged || nextSig !== lastSavedTestsSig || cachedTests.length === 0) {
             cachedTests = testsRes.tests;
             testsChanged = true;
           }
         }
         if (testsRes?.panels && Array.isArray(testsRes.panels)) {
           const nextSig = computePanelsSignature(testsRes.panels);
-          if (nextSig !== lastSavedPanelsSig || (testsRes.panels.length > 0 && cachedPanels.length === 0)) {
+          if (serverVersionChanged || nextSig !== lastSavedPanelsSig || (testsRes.panels.length > 0 && cachedPanels.length === 0)) {
             cachedPanels = testsRes.panels;
             panelsChanged = true;
           }
@@ -399,11 +437,20 @@ export const catalogCache = {
 
       if (!testsFetchFailed) {
         lastFetchTime = Date.now();
+        if (incomingServerVersion) {
+          lastServerCatalogVersion = incomingServerVersion;
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem(SERVER_CATALOG_VERSION_KEY, incomingServerVersion);
+            } catch {}
+          }
+        }
         persistChangedToLocalStorage({
           tests: testsChanged,
           panels: panelsChanged,
           doctors: doctorsChanged,
           frequencies: freqsChanged,
+          forceTestsWrite: serverVersionChanged,
         });
         if (testsChanged || panelsChanged || doctorsChanged || freqsChanged) {
           notifySubscribers();
@@ -457,6 +504,7 @@ export const catalogCache = {
     lastFetchTime = 0;
     hasHydratedFromStorage = false;
     lastSavedVersion = '';
+    lastServerCatalogVersion = '';
     lastSavedTestsSig = '';
     lastSavedPanelsSig = '';
     lastSavedDoctorsSig = '';
@@ -464,6 +512,7 @@ export const catalogCache = {
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem(CATALOG_VERSION_STORAGE_KEY);
+        localStorage.removeItem(SERVER_CATALOG_VERSION_KEY);
         localStorage.removeItem('labryo_cached_tests');
         localStorage.removeItem('labryo_cached_panels');
         localStorage.removeItem('labryo_cached_doctors');

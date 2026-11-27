@@ -9,6 +9,7 @@ import {
   listPanelsSql,
   listSamplesSql,
 } from '../../../lib/repos';
+import { normalizeTestNameKey } from '../../../lib/repos/normalization';
 import { withAuditActor } from '../../../lib/auditContext';
 import { withSqliteRetry } from '../../../lib/sqliteLock';
 import { broadcastEvent } from '../../../lib/networkDeviceManager';
@@ -144,19 +145,21 @@ export async function GET(request: Request) {
       }
     }
 
+    const latestCatalogVersion = getCatalogRepoCacheVersion();
     const payload = {
       tests: activeTests,
       panels: panels || [],
       frequencies,
+      catalogVersion: latestCatalogVersion,
     };
 
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-      const etag = `W/"tests-${catalogVersion}-${hash}"`;
+      const etag = `W/"tests-${latestCatalogVersion}-${hash}"`;
       globalForTestFreq.__labryoTestsPayloadCache = {
         dbUrl: currentDbUrl,
-        catalogVersion: getCatalogRepoCacheVersion(),
+        catalogVersion: latestCatalogVersion,
         expiresAt: Date.now() + TESTS_PAYLOAD_CACHE_TTL_MS,
         etag,
         jsonBody,
@@ -195,33 +198,47 @@ export async function POST(req: Request) {
 
     if (!data.force) {
       const allTests = await listCatalogTestsSql();
-      const normInputName = String(data.name)
-        .toLowerCase()
-        .replace(/[^a-z0-9\u0600-\u06FF]/g, '')
-        .trim();
-      const existing = (allTests || []).find((t: any) => {
-        if (t.active === false) return false;
-        const normExisting = String(t.name)
-          .toLowerCase()
-          .replace(/[^a-z0-9\u0600-\u06FF]/g, '')
-          .trim();
-        if (normExisting && normExisting === normInputName) return true;
-        if (
-          data.code &&
-          t.code &&
-          String(t.code).trim().toUpperCase() === String(data.code).trim().toUpperCase()
-        ) {
-          return true;
-        }
-        return false;
-      });
+      const activeTests = (allTests || []).filter((t: any) => t.active !== false);
+      const normInputName = normalizeTestNameKey(data.name);
+      const inputCodeTrimmed = data.code != null ? String(data.code).trim() : '';
+      const inputCodeUpper = inputCodeTrimmed ? inputCodeTrimmed.toUpperCase() : '';
 
-      if (existing) {
+      const nameMatch = normInputName
+        ? activeTests.find((t: any) => {
+            const normExisting = normalizeTestNameKey(t.name);
+            return Boolean(normExisting && normExisting === normInputName);
+          })
+        : undefined;
+
+      const codeMatch = inputCodeUpper
+        ? activeTests.find(
+            (t: any) => t.code && String(t.code).trim().toUpperCase() === inputCodeUpper
+          )
+        : undefined;
+
+      if (nameMatch || codeMatch) {
+        const conflictType: 'both' | 'name' | 'code' =
+          nameMatch && codeMatch ? 'both' : nameMatch ? 'name' : 'code';
+        const existingTest = nameMatch || codeMatch;
+
+        let message: string;
+        if (conflictType === 'both') {
+          message =
+            nameMatch.id === codeMatch.id
+              ? `التحليل "${nameMatch.name}" والكود "${inputCodeUpper}" موجودان مسبقاً في الكتالوج — يرجى تعديل الاسم والكود المختصر أو تحديث التحليل الموجود.`
+              : `اسم التحليل "${nameMatch.name}" موجود مسبقاً، كما أن الكود "${inputCodeUpper}" مستخدم للتحليل "${codeMatch.name}" — يرجى تعديل الاسم والكود المختصر.`;
+        } else if (conflictType === 'code') {
+          message = `الكود "${inputCodeUpper}" مستخدم مسبقاً للتحليل "${codeMatch.name}" — يرجى تغيير الكود المختصر.`;
+        } else {
+          message = `اسم التحليل "${nameMatch.name}" موجود مسبقاً${nameMatch.code ? ` (الكود: ${nameMatch.code})` : ''} — يرجى اختيار اسم مختلف أو تعديل التحليل الموجود.`;
+        }
+
         return NextResponse.json(
           {
             isDuplicate: true,
-            message: `تنبيه: يوجد فحص مسجل مسبقاً بنفس الاسم أو الرمز: "${existing.name}" (${existing.code || 'بدون رمز'}). لتأكيد الإضافة رغم التكرار، أرسل force: true.`,
-            existingTest: existing,
+            conflictType,
+            message,
+            existingTest,
           },
           { status: 409 }
         );
@@ -229,6 +246,7 @@ export async function POST(req: Request) {
     }
 
     const newTest = await withAuditActor(req, () => createTestSql(data));
+    globalForTestFreq.__labryoTestsPayloadCache = null;
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'CREATE', newTest.id);
     }

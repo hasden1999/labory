@@ -6,6 +6,7 @@ import {
 import { withSqliteRetry } from '../sqliteLock';
 import { recordAuditLogSql } from './auditRepo';
 import {
+  bumpFinancialCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
@@ -16,7 +17,7 @@ import {
   buildLocalDayRange,
   escapeSqlLike,
 } from './normalization';
-import { allocateNextVoucherInTx } from './sampleRepo';
+import { allocateNextVoucherInTx, invalidateSampleQueueStatsCache } from './sampleRepo';
 
 function sqlEpochMs(colExpr: string): string {
   return `(CASE WHEN typeof(${colExpr}) IN ('integer', 'real') THEN CAST(${colExpr} AS REAL) ELSE unixepoch(${colExpr}) * 1000.0 END)`;
@@ -122,13 +123,23 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
            ${dailyDayWhere};`,
           ...dailyDayParams
         ),
-        client.$queryRawUnsafe<Array<{ totalDebt: number | null }>>(
-          `SELECT COALESCE(SUM("remainingAmount"), 0) AS totalDebt
-           FROM "Sample"
-           WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED'
-           ${debtDateFilter};`,
-          ...sampleDateParams
-        ),
+        client
+          .$queryRawUnsafe<Array<{ totalDebt: number | null }>>(
+            `SELECT COALESCE(SUM("remainingAmount"), 0) AS totalDebt
+             FROM "Sample" INDEXED BY "${range ? 'Sample_unpaid_createdAt_id_idx' : 'Sample_unpaid_debt_idx'}"
+             WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED'
+             ${debtDateFilter};`,
+            ...sampleDateParams
+          )
+          .catch(() =>
+            client.$queryRawUnsafe<Array<{ totalDebt: number | null }>>(
+              `SELECT COALESCE(SUM("remainingAmount"), 0) AS totalDebt
+               FROM "Sample"
+               WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED'
+               ${debtDateFilter};`,
+              ...sampleDateParams
+            )
+          ),
         client.$queryRawUnsafe<Array<{ category: string; total: number | null }>>(
           `SELECT COALESCE("category", 'مصاريف تشغيلية') AS category, COALESCE(SUM("amount"), 0) AS total
            FROM "Expense"
@@ -777,6 +788,7 @@ export async function createExpenseSql(data: {
   );
 
   await recomputeDailyFinancialSummaries(client, [toLocalDayString(dateObj)]);
+  bumpFinancialCacheVersion();
   await recordAuditLogSql({
     action: 'CREATE',
     entity: 'EXPENSE',
@@ -819,6 +831,7 @@ export async function deleteExpenseSql(id: string): Promise<boolean> {
 
   if (!deleted) return false;
   if (expDay) await recomputeDailyFinancialSummaries(client, [expDay]);
+  bumpFinancialCacheVersion();
   await recordAuditLogSql({
     action: 'DELETE',
     entity: 'EXPENSE',
@@ -996,6 +1009,8 @@ export async function createDoctorSql(data: Record<string, any>): Promise<any> {
     'doctor-create'
   );
 
+  bumpFinancialCacheVersion();
+
   return {
     ...created,
     clinicAddress: created.clinic,
@@ -1030,6 +1045,10 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
     'doctor-update'
   );
 
+  if (updated) {
+    bumpFinancialCacheVersion();
+  }
+
   return updated
     ? { ...updated, clinicAddress: updated.clinic, createdAt: toIsoString(updated.createdAt) }
     : null;
@@ -1037,7 +1056,7 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
 
 export async function deleteDoctorSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
-  return withSqliteRetry(
+  const deleted = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
         const existing = await tx.referringDoctor.findUnique({ where: { id: String(id) } });
@@ -1052,6 +1071,10 @@ export async function deleteDoctorSql(id: string): Promise<boolean> {
       }),
     'doctor-delete'
   );
+  if (deleted) {
+    bumpFinancialCacheVersion();
+  }
+  return deleted;
 }
 
 /**
@@ -1699,6 +1722,7 @@ export async function recordDebtTransactionSql(
   );
 
   await recomputeDailyFinancialSummaries(client, Array.from(touchedDays));
+  invalidateSampleQueueStatsCache();
   await recordAuditLogSql({
     action: 'PAYMENT',
     entity: 'DEBT',
@@ -1843,6 +1867,7 @@ export async function paySampleRemainingSql(
   );
 
   await recomputeDailyFinancialSummaries(client, Array.from(touchedDays));
+  invalidateSampleQueueStatsCache();
   await recordAuditLogSql({
     action: 'PAYMENT',
     entity: 'SAMPLE',

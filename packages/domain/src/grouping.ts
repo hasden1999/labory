@@ -12,6 +12,7 @@ export interface GroupableTest {
   name?: string;
   code?: string;
   category?: string | null;
+  categoryUserEdited?: boolean | null;
   specialtyId?: string | null;
   groupId?: string | null;
   sortOrder?: number | null;
@@ -20,6 +21,7 @@ export interface GroupableTest {
     name?: string;
     code?: string;
     category?: string | null;
+    categoryUserEdited?: boolean | null;
     specialtyId?: string | null;
     groupId?: string | null;
     sortOrder?: number | null;
@@ -68,72 +70,527 @@ export interface GroupedTestsResult<T> {
   sections: GroupBucket<T>[];
 }
 
+/**
+ * Canonical detailed English clinical sections (single source of truth).
+ * Used for test catalog storage, test creation/editing section assignment, and report headers.
+ */
+export const DETAILED_ENGLISH_SECTIONS = [
+  'Clinical Chemistry & Diabetes',
+  'Liver Function',
+  'Renal Function & Electrolytes',
+  'Lipid Profile & Cardiac',
+  'Hematology & Coagulation',
+  'Blood Bank',
+  'Thyroid & Hormones',
+  'Pregnancy & Fertility',
+  'Immunology & Serology',
+  'Autoimmune & Rheumatology',
+  'Infectious Diseases & Virology',
+  'Microbiology & Cultures',
+  'Parasitology & Mycology',
+  'Urine & Body Fluids',
+  'General Microscopy',
+  'Tumor Markers',
+  'Molecular & Genetics',
+  'Newborn Screening',
+  'Toxicology & Drugs',
+  'Vitamins & Minerals',
+  'Histopathology & Cytology',
+  'Special Functional Tests',
+  'Wellness & Health Panels',
+  'General',
+] as const;
+
+export type DetailedEnglishSection = (typeof DETAILED_ENGLISH_SECTIONS)[number];
+
+const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+
+const EXACT_SECTION_NORMALIZATION_MAP: Record<string, string> = {
+  // 24 canonical Arabic catalog categories -> exact canonical English sections
+  'الكيمياء السريرية والسكري': 'Clinical Chemistry & Diabetes',
+  'وظائف الكبد والمرارة': 'Liver Function',
+  'وظائف الكلى والأملاح': 'Renal Function & Electrolytes',
+  'دهون الدم وصحة القلب': 'Lipid Profile & Cardiac',
+  'أمراض الدم والتخثر': 'Hematology & Coagulation',
+  'بنك الدم': 'Blood Bank',
+  'الغدة الدرقية والهرمونات': 'Thyroid & Hormones',
+  'فحوص الحمل والولادة': 'Pregnancy & Fertility',
+  'المناعة والأمصال': 'Immunology & Serology',
+  'أمراض المناعة الذاتية والروماتيزم': 'Autoimmune & Rheumatology',
+  'الأمراض المعدية والفيروسات': 'Infectious Diseases & Virology',
+  'الأحياء المجهرية والمزارع': 'Microbiology & Cultures',
+  'الطفيليات والفطريات': 'Parasitology & Mycology',
+  'البول وسوائل الجسم': 'Urine & Body Fluids',
+  'الفحص المجهري العام': 'General Microscopy',
+  'دلالات الأورام': 'Tumor Markers',
+  'الوراثة والبيولوجيا الجزيئية': 'Molecular & Genetics',
+  'فحوصات حديثي الولادة والوراثة': 'Newborn Screening',
+  'السموم والمخدرات': 'Toxicology & Drugs',
+  'المعادن والفيتامينات': 'Vitamins & Minerals',
+  'الأنسجة والخلايا المرضية': 'Histopathology & Cytology',
+  'اختبارات وظيفية خاصة': 'Special Functional Tests',
+  'باقات الفحص الشامل والصحي': 'Wellness & Health Panels',
+  'عام': 'General',
+
+  // Common Arabic short/legacy variants
+  'الفحوصات السيرولوجية': 'Serology',
+  'سيرولوجي': 'Serology',
+  'سيرولوجيا': 'Serology',
+  'كيمياء': 'Clinical Chemistry & Diabetes',
+  'كيمياء سريرية': 'Clinical Chemistry & Diabetes',
+  'الكيمياء السريرية': 'Clinical Chemistry & Diabetes',
+  'الكيمياء الحيوية': 'Clinical Chemistry & Diabetes',
+  'وظائف الكبد': 'Liver Function',
+  'الكبد': 'Liver Function',
+  'وظائف الكلى': 'Renal Function & Electrolytes',
+  'الكلى': 'Renal Function & Electrolytes',
+  'دهون الدم': 'Lipid Profile & Cardiac',
+  'الدهون': 'Lipid Profile & Cardiac',
+  'أمراض الدم': 'Hematology & Coagulation',
+  'دمويات': 'Hematology & Coagulation',
+  'الهيماتولوجي': 'Hematology & Coagulation',
+  'هيماتولوجي': 'Hematology & Coagulation',
+  'تخثر': 'Hematology & Coagulation',
+  'التخثر': 'Hematology & Coagulation',
+  'هرمونات': 'Thyroid & Hormones',
+  'الهرمونات': 'Thyroid & Hormones',
+  'الغدة الدرقية': 'Thyroid & Hormones',
+  'غدد صماء': 'Thyroid & Hormones',
+  'مناعة': 'Immunology & Serology',
+  'المناعة': 'Immunology & Serology',
+  'أمصال': 'Immunology & Serology',
+  'الأمصال': 'Immunology & Serology',
+  'روماتيزم': 'Autoimmune & Rheumatology',
+  'الروماتيزم': 'Autoimmune & Rheumatology',
+  'المناعة الذاتية': 'Autoimmune & Rheumatology',
+  'فيروسات': 'Infectious Diseases & Virology',
+  'الفيروسات': 'Infectious Diseases & Virology',
+  'أمراض معدية': 'Infectious Diseases & Virology',
+  'بكتيريا': 'Microbiology & Cultures',
+  'البكتيريا': 'Microbiology & Cultures',
+  'أحياء مجهرية': 'Microbiology & Cultures',
+  'مزارع': 'Microbiology & Cultures',
+  'المزارع': 'Microbiology & Cultures',
+  'طفيليات': 'Parasitology & Mycology',
+  'فطريات': 'Parasitology & Mycology',
+  'إدرار': 'Urine & Body Fluids',
+  'الإدرار': 'Urine & Body Fluids',
+  'بول': 'Urine & Body Fluids',
+  'البول': 'Urine & Body Fluids',
+  'براز': 'Urine & Body Fluids',
+  'خروج': 'Urine & Body Fluids',
+  'البول والبراز': 'Urine & Body Fluids',
+  'الإدرار والخروج': 'Urine & Body Fluids',
+  'مجهري': 'General Microscopy',
+  'فحص مجهري': 'General Microscopy',
+  'أورام': 'Tumor Markers',
+  'الأورام': 'Tumor Markers',
+  'وراثة': 'Molecular & Genetics',
+  'الوراثة': 'Molecular & Genetics',
+  'جزيئية': 'Molecular & Genetics',
+  'حديثي الولادة': 'Newborn Screening',
+  'سموم': 'Toxicology & Drugs',
+  'السموم': 'Toxicology & Drugs',
+  'مخدرات': 'Toxicology & Drugs',
+  'فيتامينات': 'Vitamins & Minerals',
+  'الفيتامينات': 'Vitamins & Minerals',
+  'معادن': 'Vitamins & Minerals',
+  'المعادن': 'Vitamins & Minerals',
+  'أنسجة': 'Histopathology & Cytology',
+  'الأنسجة': 'Histopathology & Cytology',
+  'خلايا': 'Histopathology & Cytology',
+  'خزعة': 'Histopathology & Cytology',
+  'باقات': 'Wellness & Health Panels',
+  'فحص شامل': 'Wellness & Health Panels',
+  'فحوصات أخرى': 'General',
+  'أخرى': 'General',
+  'غير مصنف': 'General',
+  'متفرقات': 'General',
+
+  // Canonical & short/legacy English variants (case-normalized)
+  'clinical chemistry & diabetes': 'Clinical Chemistry & Diabetes',
+  'liver function': 'Liver Function',
+  'renal function & electrolytes': 'Renal Function & Electrolytes',
+  'lipid profile & cardiac': 'Lipid Profile & Cardiac',
+  'hematology & coagulation': 'Hematology & Coagulation',
+  'blood bank': 'Blood Bank',
+  'thyroid & hormones': 'Thyroid & Hormones',
+  'pregnancy & fertility': 'Pregnancy & Fertility',
+  'immunology & serology': 'Immunology & Serology',
+  'autoimmune & rheumatology': 'Autoimmune & Rheumatology',
+  'infectious diseases & virology': 'Infectious Diseases & Virology',
+  'microbiology & cultures': 'Microbiology & Cultures',
+  'parasitology & mycology': 'Parasitology & Mycology',
+  'urine & body fluids': 'Urine & Body Fluids',
+  'general microscopy': 'General Microscopy',
+  'tumor markers': 'Tumor Markers',
+  'molecular & genetics': 'Molecular & Genetics',
+  'newborn screening': 'Newborn Screening',
+  'toxicology & drugs': 'Toxicology & Drugs',
+  'vitamins & minerals': 'Vitamins & Minerals',
+  'histopathology & cytology': 'Histopathology & Cytology',
+  'special functional tests': 'Special Functional Tests',
+  'wellness & health panels': 'Wellness & Health Panels',
+  'general': 'General',
+  'general laboratory tests': 'General',
+  'other tests': 'General',
+  'biochemistry': 'Biochemistry',
+  'chemistry': 'Chemistry',
+  'clinical chemistry': 'Clinical Chemistry',
+  'hematology': 'Hematology',
+  'coagulation': 'Coagulation',
+  'hormones': 'Hormones',
+  'serology': 'Serology',
+  'virology': 'Virology',
+  'immunology': 'Immunology',
+  'microbiology': 'Microbiology',
+  'urine & stool': 'Urine & Stool',
+  'molecular (pcr)': 'Molecular (PCR)',
+  'toxicology': 'Toxicology',
+  'histopathology': 'Histopathology',
+  'lipid profile': 'Lipid Profile',
+  'cardiac markers': 'Cardiac Markers',
+  'electrolytes': 'Electrolytes',
+};
+
+const DETAILED_SECTION_SORT_INDEX = new Map<string, number>(
+  DETAILED_ENGLISH_SECTIONS.map((s, idx) => [s.toLowerCase(), idx + 1])
+);
+
+/**
+ * Deterministically normalizes any test category/section name into clean English.
+ * - Converts all Arabic section names to canonical English sections from DETAILED_ENGLISH_SECTIONS.
+ * - Preserves valid clean English section names (including custom English names).
+ * - Never returns Arabic characters; falls back to 'General'.
+ */
+export function normalizeSectionToEnglish(rawCategory?: string | null): string {
+  if (!rawCategory) return 'General';
+  const trimmed = String(rawCategory).trim().replace(/\s+/g, ' ');
+  if (!trimmed) return 'General';
+
+  const exactDirect = EXACT_SECTION_NORMALIZATION_MAP[trimmed];
+  if (exactDirect) return exactDirect;
+
+  const lower = trimmed.toLowerCase();
+  const exactLower = EXACT_SECTION_NORMALIZATION_MAP[lower];
+  if (exactLower) return exactLower;
+
+  // Preserve valid custom English section names (no Arabic characters)
+  if (!ARABIC_CHAR_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Strict collision-free keyword fallback for Arabic / mixed inputs
+  if (lower.includes('سيرولوج') || lower.includes('serolog')) {
+    return 'Serology';
+  }
+  // 1. Lipid / Cardiac BEFORE Hematology ('دهون الدم' contains 'دم')
+  if (
+    lower.includes('دهون') ||
+    lower.includes('كولسترول') ||
+    lower.includes('كوليسترول') ||
+    lower.includes('شحوم') ||
+    lower.includes('قلب') ||
+    lower.includes('lipid') ||
+    lower.includes('cardiac')
+  ) {
+    return 'Lipid Profile & Cardiac';
+  }
+  // 2. Blood Bank BEFORE Hematology ('بنك الدم' contains 'دم')
+  if (
+    lower.includes('بنك الدم') ||
+    lower.includes('فصيلة') ||
+    lower.includes('فصائل') ||
+    lower.includes('توافق') ||
+    lower.includes('blood bank') ||
+    lower.includes('transfusion')
+  ) {
+    return 'Blood Bank';
+  }
+  // 3. Newborn Screening BEFORE Molecular & Genetics ('حديثي الولادة والوراثة' contains 'وراثة')
+  if (
+    lower.includes('حديثي الولادة') ||
+    lower.includes('حديث الولادة') ||
+    lower.includes('newborn')
+  ) {
+    return 'Newborn Screening';
+  }
+  // 4. Infectious Diseases & Virology BEFORE Immunology
+  if (
+    lower.includes('فيروس') ||
+    lower.includes('فايروس') ||
+    lower.includes('معدية') ||
+    lower.includes('معدي') ||
+    lower.includes('التهاب الكبد') ||
+    lower.includes('virol') ||
+    lower.includes('infect')
+  ) {
+    return 'Infectious Diseases & Virology';
+  }
+  // 5. Autoimmune & Rheumatology BEFORE Immunology ('المناعة الذاتية' contains 'مناعة')
+  if (
+    lower.includes('مناعة ذاتية') ||
+    lower.includes('المناعة الذاتية') ||
+    lower.includes('روماتيزم') ||
+    lower.includes('autoimmun') ||
+    lower.includes('rheuma')
+  ) {
+    return 'Autoimmune & Rheumatology';
+  }
+  // 6. Urine & Body Fluids
+  if (
+    lower.includes('بول') ||
+    lower.includes('إدرار') ||
+    lower.includes('ادرار') ||
+    lower.includes('سوائل') ||
+    lower.includes('براز') ||
+    lower.includes('خروج') ||
+    lower.includes('urine') ||
+    lower.includes('stool') ||
+    lower.includes('body fluid')
+  ) {
+    return 'Urine & Body Fluids';
+  }
+  // 7. Parasitology & Mycology
+  if (
+    lower.includes('طفيلي') ||
+    lower.includes('فطري') ||
+    lower.includes('parasit') ||
+    lower.includes('mycol')
+  ) {
+    return 'Parasitology & Mycology';
+  }
+  // 8. Pregnancy & Fertility
+  if (
+    lower.includes('حمل') ||
+    lower.includes('ولادة') ||
+    lower.includes('خصوبة') ||
+    lower.includes('تناسل') ||
+    lower.includes('pregnan') ||
+    lower.includes('fertil')
+  ) {
+    return 'Pregnancy & Fertility';
+  }
+  // 9. Special Functional Tests
+  if (lower.includes('وظيفية خاصة') || lower.includes('functional')) {
+    return 'Special Functional Tests';
+  }
+  // 10. Liver Function
+  if (lower.includes('كبد') || lower.includes('مرارة') || lower.includes('liver')) {
+    return 'Liver Function';
+  }
+  // 11. Renal Function & Electrolytes
+  if (
+    lower.includes('كلى') ||
+    lower.includes('كلو') ||
+    lower.includes('أملاح') ||
+    lower.includes('املاح') ||
+    lower.includes('شوارد') ||
+    lower.includes('renal') ||
+    lower.includes('kidney') ||
+    lower.includes('electrolyte')
+  ) {
+    return 'Renal Function & Electrolytes';
+  }
+  // 12. Thyroid & Hormones
+  if (
+    lower.includes('درقية') ||
+    lower.includes('هرمون') ||
+    lower.includes('غدد') ||
+    lower.includes('غدة') ||
+    lower.includes('thyroid') ||
+    lower.includes('hormon') ||
+    lower.includes('endocrin')
+  ) {
+    return 'Thyroid & Hormones';
+  }
+  // 13. Immunology & Serology
+  if (
+    lower.includes('مناعة') ||
+    lower.includes('أمصال') ||
+    lower.includes('امصال') ||
+    lower.includes('immun')
+  ) {
+    return 'Immunology & Serology';
+  }
+  // 14. Tumor Markers
+  if (lower.includes('أورام') || lower.includes('اورام') || lower.includes('ورم') || lower.includes('tumor')) {
+    return 'Tumor Markers';
+  }
+  // 15. General Microscopy
+  if (lower.includes('مجهري') || lower.includes('microscop')) {
+    return 'General Microscopy';
+  }
+  // 16. Microbiology & Cultures
+  if (
+    lower.includes('أحياء') ||
+    lower.includes('احياء') ||
+    lower.includes('مزرع') ||
+    lower.includes('مزارع') ||
+    lower.includes('بكتيري') ||
+    lower.includes('جرثوم') ||
+    lower.includes('microbiol') ||
+    lower.includes('cultur')
+  ) {
+    return 'Microbiology & Cultures';
+  }
+  // 17. Molecular & Genetics
+  if (
+    lower.includes('وراثة') ||
+    lower.includes('وراث') ||
+    lower.includes('جزيئي') ||
+    lower.includes('جين') ||
+    lower.includes('molecular') ||
+    lower.includes('genetic') ||
+    lower.includes('pcr')
+  ) {
+    return 'Molecular & Genetics';
+  }
+  // 18. Toxicology & Drugs
+  if (
+    lower.includes('سموم') ||
+    lower.includes('مخدر') ||
+    lower.includes('أدوية') ||
+    lower.includes('ادوية') ||
+    lower.includes('toxicol') ||
+    lower.includes('drug') ||
+    lower.includes('tdm')
+  ) {
+    return 'Toxicology & Drugs';
+  }
+  // 19. Vitamins & Minerals
+  if (
+    lower.includes('فيتامين') ||
+    lower.includes('معادن') ||
+    lower.includes('حديد') ||
+    lower.includes('vitamin') ||
+    lower.includes('mineral')
+  ) {
+    return 'Vitamins & Minerals';
+  }
+  // 20. Histopathology & Cytology
+  if (
+    lower.includes('أنسجة') ||
+    lower.includes('انسجة') ||
+    lower.includes('خلايا') ||
+    lower.includes('خزعة') ||
+    lower.includes('مرضية') ||
+    lower.includes('histopath') ||
+    lower.includes('pathol') ||
+    lower.includes('cytol')
+  ) {
+    return 'Histopathology & Cytology';
+  }
+  // 21. Wellness & Health Panels
+  if (
+    lower.includes('باقات') ||
+    lower.includes('باقة') ||
+    lower.includes('شامل') ||
+    lower.includes('صحي') ||
+    lower.includes('wellness') ||
+    lower.includes('checkup') ||
+    lower.includes('panel')
+  ) {
+    return 'Wellness & Health Panels';
+  }
+  // 22. Clinical Chemistry & Diabetes
+  if (
+    lower.includes('كيمياء') ||
+    lower.includes('سكري') ||
+    lower.includes('سكر') ||
+    lower.includes('حيوية') ||
+    lower.includes('chem') ||
+    lower.includes('diabet')
+  ) {
+    return 'Clinical Chemistry & Diabetes';
+  }
+  // 23. Hematology & Coagulation
+  if (
+    lower.includes('دم') ||
+    lower.includes('تخثر') ||
+    lower.includes('سيولة') ||
+    lower.includes('هيماتولوجي') ||
+    lower.includes('hematol') ||
+    lower.includes('coagul')
+  ) {
+    return 'Hematology & Coagulation';
+  }
+
+  // Extract clean English parenthetical if present, otherwise 'General'
+  const parenMatch = trimmed.match(/\(([A-Za-z0-9\s&,.'\/\-+]+)\)/);
+  if (parenMatch && parenMatch[1].trim().length > 1) {
+    return parenMatch[1].trim();
+  }
+
+  return 'General';
+}
+
 export const CANONICAL_SPECIALTIES: SpecialtyContext[] = [
-  { id: 'spec-chemistry', nameEn: 'Clinical Chemistry', nameAr: 'الكيمياء السريرية', sortOrder: 1 },
-  { id: 'spec-hematology', nameEn: 'Hematology & Coagulation', nameAr: 'أمراض الدم والتخثر (الهيماتولوجي)', sortOrder: 2 },
-  { id: 'spec-hormones', nameEn: 'Hormones & Endocrinology', nameAr: 'الهرمونات والغدد الصماء', sortOrder: 3 },
-  { id: 'spec-virology', nameEn: 'Virology & Infectious Diseases', nameAr: 'الفيروسات والأمراض المعدية', sortOrder: 4 },
-  { id: 'spec-immunology', nameEn: 'Immunology & Serology', nameAr: 'المناعة والأمصال والروماتيزم', sortOrder: 5 },
-  { id: 'spec-molecular', nameEn: 'Molecular Biology & Genetics', nameAr: 'الوراثة والبيولوجيا الجزيئية', sortOrder: 6 },
-  { id: 'spec-microbiology', nameEn: 'Microbiology & Clinical Microscopy', nameAr: 'الأحياء المجهرية والفحص العام', sortOrder: 7 },
-  { id: 'spec-tumor', nameEn: 'Tumor Markers', nameAr: 'دلالات الأورام', sortOrder: 8 },
-  { id: 'spec-toxicology', nameEn: 'Toxicology & TDM', nameAr: 'السموم ومراقبة الأدوية', sortOrder: 9 },
-  { id: 'spec-bloodbank', nameEn: 'Blood Bank & Transfusion', nameAr: 'بنك الدم ومطابقة الفصائل', sortOrder: 10 },
-  { id: 'spec-pathology', nameEn: 'Histopathology & Cytology', nameAr: 'الأنسجة والخلايا المرضية', sortOrder: 11 },
-  { id: 'spec-wellness', nameEn: 'Health & Wellness Panels', nameAr: 'باقات الفحص الشامل والصحي', sortOrder: 12 },
+  { id: 'spec-chemistry', nameEn: 'Clinical Chemistry', nameAr: null, sortOrder: 1 },
+  { id: 'spec-hematology', nameEn: 'Hematology & Coagulation', nameAr: null, sortOrder: 2 },
+  { id: 'spec-hormones', nameEn: 'Hormones & Endocrinology', nameAr: null, sortOrder: 3 },
+  { id: 'spec-virology', nameEn: 'Virology & Infectious Diseases', nameAr: null, sortOrder: 4 },
+  { id: 'spec-immunology', nameEn: 'Immunology & Serology', nameAr: null, sortOrder: 5 },
+  { id: 'spec-molecular', nameEn: 'Molecular Biology & Genetics', nameAr: null, sortOrder: 6 },
+  { id: 'spec-microbiology', nameEn: 'Microbiology & Clinical Microscopy', nameAr: null, sortOrder: 7 },
+  { id: 'spec-tumor', nameEn: 'Tumor Markers', nameAr: null, sortOrder: 8 },
+  { id: 'spec-toxicology', nameEn: 'Toxicology & TDM', nameAr: null, sortOrder: 9 },
+  { id: 'spec-bloodbank', nameEn: 'Blood Bank & Transfusion', nameAr: null, sortOrder: 10 },
+  { id: 'spec-pathology', nameEn: 'Histopathology & Cytology', nameAr: null, sortOrder: 11 },
+  { id: 'spec-wellness', nameEn: 'Health & Wellness Panels', nameAr: null, sortOrder: 12 },
 ];
 
 export const CANONICAL_TEST_GROUPS: TestGroupContext[] = [
   // Chemistry Subgroups
-  { id: 'grp-diabetes', specialtyId: 'spec-chemistry', nameEn: 'Diabetic Profile (Diabetes & Glucose)', nameAr: 'قسم السكري وسكر الدم (Diabetic Profile)', sortOrder: 1 },
-  { id: 'grp-lipid', specialtyId: 'spec-chemistry', nameEn: 'Lipid Profile', nameAr: 'قسم دهون الدم (Lipid Profile)', sortOrder: 2 },
-  { id: 'grp-renal', specialtyId: 'spec-chemistry', nameEn: 'Renal Function Profile (RFT)', nameAr: 'قسم وظائف الكلى (RFT)', sortOrder: 3 },
-  { id: 'grp-electrolytes', specialtyId: 'spec-chemistry', nameEn: 'Electrolytes & Minerals Profile', nameAr: 'قسم الأملاح والشوارد والمعادن (Electrolytes)', sortOrder: 4 },
-  { id: 'grp-liver', specialtyId: 'spec-chemistry', nameEn: 'Liver Function Profile (LFT)', nameAr: 'قسم وظائف الكبد والمرارة (LFT)', sortOrder: 5 },
-  { id: 'grp-cardiac', specialtyId: 'spec-chemistry', nameEn: 'Cardiac Markers & Enzymes Profile', nameAr: 'قسم إنزيمات ودلالات القلب (Cardiac Profile)', sortOrder: 6 },
-  { id: 'grp-pancreatic', specialtyId: 'spec-chemistry', nameEn: 'Pancreatic & GI Enzymes', nameAr: 'قسم إنزيمات البنكرياس والجهاز الهضمي', sortOrder: 7 },
-  { id: 'grp-vitamins', specialtyId: 'spec-chemistry', nameEn: 'Vitamins, Iron & Trace Elements', nameAr: 'قسم الفيتامينات والحديد والمعادن', sortOrder: 8 },
-  { id: 'grp-biochem', specialtyId: 'spec-chemistry', nameEn: 'General Biochemistry & Enzymes', nameAr: 'الكيمياء السريرية العامة والإنزيمات', sortOrder: 9 },
+  { id: 'grp-diabetes', specialtyId: 'spec-chemistry', nameEn: 'Diabetic Profile (Diabetes & Glucose)', nameAr: null, sortOrder: 1 },
+  { id: 'grp-lipid', specialtyId: 'spec-chemistry', nameEn: 'Lipid Profile', nameAr: null, sortOrder: 2 },
+  { id: 'grp-renal', specialtyId: 'spec-chemistry', nameEn: 'Renal Function Profile (RFT)', nameAr: null, sortOrder: 3 },
+  { id: 'grp-electrolytes', specialtyId: 'spec-chemistry', nameEn: 'Electrolytes & Minerals Profile', nameAr: null, sortOrder: 4 },
+  { id: 'grp-liver', specialtyId: 'spec-chemistry', nameEn: 'Liver Function Profile (LFT)', nameAr: null, sortOrder: 5 },
+  { id: 'grp-cardiac', specialtyId: 'spec-chemistry', nameEn: 'Cardiac Markers & Enzymes Profile', nameAr: null, sortOrder: 6 },
+  { id: 'grp-pancreatic', specialtyId: 'spec-chemistry', nameEn: 'Pancreatic & GI Enzymes', nameAr: null, sortOrder: 7 },
+  { id: 'grp-vitamins', specialtyId: 'spec-chemistry', nameEn: 'Vitamins, Iron & Trace Elements', nameAr: null, sortOrder: 8 },
+  { id: 'grp-biochem', specialtyId: 'spec-chemistry', nameEn: 'General Biochemistry & Enzymes', nameAr: null, sortOrder: 9 },
 
   // Hematology Subgroups
-  { id: 'grp-cbc', specialtyId: 'spec-hematology', nameEn: 'Complete Blood Count & Indices (CBC)', nameAr: 'صورة الدم الكاملة ومؤشراتها (CBC)', sortOrder: 1 },
-  { id: 'grp-coag', specialtyId: 'spec-hematology', nameEn: 'Coagulation & Hemostasis Profile', nameAr: 'فحوصات التخثر والسيولة (Coagulation)', sortOrder: 2 },
-  { id: 'grp-esr', specialtyId: 'spec-hematology', nameEn: 'ESR & Immunohematology', nameAr: 'ترسب الدم وفصائل الدم', sortOrder: 3 },
+  { id: 'grp-cbc', specialtyId: 'spec-hematology', nameEn: 'Complete Blood Count & Indices (CBC)', nameAr: null, sortOrder: 1 },
+  { id: 'grp-coag', specialtyId: 'spec-hematology', nameEn: 'Coagulation & Hemostasis Profile', nameAr: null, sortOrder: 2 },
+  { id: 'grp-esr', specialtyId: 'spec-hematology', nameEn: 'ESR & Immunohematology', nameAr: null, sortOrder: 3 },
 
   // Hormones Subgroups
-  { id: 'grp-thyroid', specialtyId: 'spec-hormones', nameEn: 'Thyroid Function Profile', nameAr: 'فحوصات الغدة الدرقية (Thyroid Profile)', sortOrder: 1 },
-  { id: 'grp-fertility', specialtyId: 'spec-hormones', nameEn: 'Fertility & Reproductive Hormones', nameAr: 'هرمونات الخصوبة والحمل والتناسل', sortOrder: 2 },
-  { id: 'grp-adrenal', specialtyId: 'spec-hormones', nameEn: 'Pituitary, Adrenal & Parathyroid Hormones', nameAr: 'هرمونات الغدة النخامية والكظرية والجار درقية', sortOrder: 3 },
+  { id: 'grp-thyroid', specialtyId: 'spec-hormones', nameEn: 'Thyroid Function Profile', nameAr: null, sortOrder: 1 },
+  { id: 'grp-fertility', specialtyId: 'spec-hormones', nameEn: 'Fertility & Reproductive Hormones', nameAr: null, sortOrder: 2 },
+  { id: 'grp-adrenal', specialtyId: 'spec-hormones', nameEn: 'Pituitary, Adrenal & Parathyroid Hormones', nameAr: null, sortOrder: 3 },
 
   // Immunology Subgroups
-  { id: 'grp-rheuma', specialtyId: 'spec-immunology', nameEn: 'Inflammatory & Rheumatic Markers', nameAr: 'دلالات الالتهاب والروماتيزم والمناعة الذاتية', sortOrder: 1 },
-  { id: 'grp-infectious', specialtyId: 'spec-immunology', nameEn: 'Infectious Serology & Virology Screen', nameAr: 'الأمصال والفيروسات والحميات (Serology)', sortOrder: 2 },
+  { id: 'grp-rheuma', specialtyId: 'spec-immunology', nameEn: 'Inflammatory & Rheumatic Markers', nameAr: null, sortOrder: 1 },
+  { id: 'grp-infectious', specialtyId: 'spec-immunology', nameEn: 'Infectious Serology & Virology Screen', nameAr: null, sortOrder: 2 },
 
   // Virology Subgroups
-  { id: 'grp-virology-serology', specialtyId: 'spec-virology', nameEn: 'Viral Serology & Rapid Screens', nameAr: 'الأمصال الفيروسية والمسحات السريعة', sortOrder: 1 },
-  { id: 'grp-virology-pcr', specialtyId: 'spec-virology', nameEn: 'Viral Load & Molecular Virology', nameAr: 'الحمل الفيروسي وPCR الفيروسي', sortOrder: 2 },
+  { id: 'grp-virology-serology', specialtyId: 'spec-virology', nameEn: 'Viral Serology & Rapid Screens', nameAr: null, sortOrder: 1 },
+  { id: 'grp-virology-pcr', specialtyId: 'spec-virology', nameEn: 'Viral Load & Molecular Virology', nameAr: null, sortOrder: 2 },
 
   // Molecular & Genetics
-  { id: 'grp-molecular-genetics', specialtyId: 'spec-molecular', nameEn: 'Genetic & Molecular Testing', nameAr: 'الفحوصات الجينية والجزيئية', sortOrder: 1 },
+  { id: 'grp-molecular-genetics', specialtyId: 'spec-molecular', nameEn: 'Genetic & Molecular Testing', nameAr: null, sortOrder: 1 },
 
   // Blood Bank
-  { id: 'grp-bloodbank-all', specialtyId: 'spec-bloodbank', nameEn: 'Blood Banking & Transfusion', nameAr: 'فصائل الدم واختبارات التوافق', sortOrder: 1 },
+  { id: 'grp-bloodbank-all', specialtyId: 'spec-bloodbank', nameEn: 'Blood Banking & Transfusion', nameAr: null, sortOrder: 1 },
 
   // Toxicology
-  { id: 'grp-toxicology-all', specialtyId: 'spec-toxicology', nameEn: 'Therapeutic Drugs & Toxicology', nameAr: 'مراقبة الأدوية والسموم', sortOrder: 1 },
+  { id: 'grp-toxicology-all', specialtyId: 'spec-toxicology', nameEn: 'Therapeutic Drugs & Toxicology', nameAr: null, sortOrder: 1 },
 
   // Pathology & Cytology
-  { id: 'grp-pathology-all', specialtyId: 'spec-pathology', nameEn: 'Histopathology & Cytopathology', nameAr: 'الأنسجة والخلايا المرضية', sortOrder: 1 },
+  { id: 'grp-pathology-all', specialtyId: 'spec-pathology', nameEn: 'Histopathology & Cytopathology', nameAr: null, sortOrder: 1 },
 
   // Wellness & Checkups
-  { id: 'grp-wellness-all', specialtyId: 'spec-wellness', nameEn: 'Comprehensive Health Panels', nameAr: 'باقات الفحص الشامل والصحي', sortOrder: 1 },
+  { id: 'grp-wellness-all', specialtyId: 'spec-wellness', nameEn: 'Comprehensive Health Panels', nameAr: null, sortOrder: 1 },
 
   // Microbiology Subgroups
-  { id: 'grp-micro-general', specialtyId: 'spec-microbiology', nameEn: 'Routine Clinical Microscopy', nameAr: 'الفحص المجهري العام والإدرار والخروج', sortOrder: 1 },
-  { id: 'grp-culture', specialtyId: 'spec-microbiology', nameEn: 'Cultures & Sensitivity', nameAr: 'المزارع والحساسية الجرثومية', sortOrder: 2 },
+  { id: 'grp-micro-general', specialtyId: 'spec-microbiology', nameEn: 'Routine Clinical Microscopy', nameAr: null, sortOrder: 1 },
+  { id: 'grp-culture', specialtyId: 'spec-microbiology', nameEn: 'Cultures & Sensitivity', nameAr: null, sortOrder: 2 },
 
   // Tumor Markers
-  { id: 'grp-tumor-all', specialtyId: 'spec-tumor', nameEn: 'Tumor Markers Profile', nameAr: 'دلالات الأورام التخصصية', sortOrder: 1 },
+  { id: 'grp-tumor-all', specialtyId: 'spec-tumor', nameEn: 'Tumor Markers Profile', nameAr: null, sortOrder: 1 },
 ];
 
 const CANONICAL_SPECIALTIES_MAP = new Map<string, SpecialtyContext>(
@@ -175,28 +632,36 @@ function matchCode(testCode: string, target: string): boolean {
 }
 
 export const CANONICAL_SPECIALTY_KEYWORDS: Record<string, string[]> = {
-  'spec-chemistry': ['chemistry', 'biochemistry', 'كيمياء', 'حيوية'],
-  'spec-hematology': ['hematology', 'coagulation', 'دم', 'تخثر', 'هيماتولوجي'],
-  'spec-hormones': ['hormone', 'endocrin', 'هرمون', 'غدد'],
-  'spec-virology': ['virology', 'virus', 'فايروس', 'فيروس', 'التهاب الكبد', 'hepatitis', 'عدوى'],
-  'spec-immunology': ['immunology', 'serology', 'مناعة', 'أمصال', 'روماتيزم'],
-  'spec-molecular': ['molecular', 'genetics', 'pcr', 'dna', 'rna', 'وراثة', 'جزيئية', 'جينات'],
-  'spec-microbiology': ['microbiology', 'microscopy', 'أحياء مجهرية', 'مجهري'],
+  'spec-bloodbank': ['blood bank', 'transfusion', 'بنك الدم', 'توافق', 'فصائل'],
+  'spec-chemistry': ['chemistry', 'biochemistry', 'functional', 'كيمياء', 'حيوية', 'وظيفية خاصة'],
+  'spec-hematology': ['hematology', 'coagulation', 'تخثر', 'هيماتولوجي', 'أمراض الدم'],
+  'spec-hormones': ['hormone', 'endocrin', 'thyroid', 'pregnancy', 'fertility', 'هرمون', 'غدد', 'درقية', 'حمل', 'ولادة', 'خصوبة'],
+  'spec-virology': ['virology', 'virus', 'infectious', 'فايروس', 'فيروس', 'التهاب الكبد', 'hepatitis', 'معدية', 'عدوى'],
+  'spec-immunology': ['immunology', 'serology', 'autoimmune', 'rheumat', 'مناعة', 'أمصال', 'سيرولوج', 'روماتيزم'],
+  'spec-molecular': ['molecular', 'genetics', 'newborn', 'pcr', 'dna', 'rna', 'وراثة', 'جزيئية', 'جينات', 'حديثي الولادة'],
+  'spec-microbiology': ['microbiology', 'microscopy', 'culture', 'parasit', 'mycol', 'urine', 'body fluid', 'أحياء مجهرية', 'مجهري', 'مزارع', 'طفيليات', 'فطريات', 'بول', 'إدرار', 'سوائل'],
   'spec-tumor': ['tumor', 'أورام'],
   'spec-toxicology': ['toxicology', 'tdm', 'drugs', 'سموم', 'مخدرات', 'أدوية'],
-  'spec-bloodbank': ['blood bank', 'transfusion', 'بنك الدم', 'توافق', 'فصائل'],
-  'spec-pathology': ['pathology', 'histology', 'cytology', 'أنسجة', 'خلايا', 'خزعة'],
-  'spec-wellness': ['wellness', 'checkup', 'package', 'panel', 'فحص شامل', 'باقة', 'باقات'],
+  'spec-pathology': ['pathology', 'histopath', 'histology', 'cytology', 'أنسجة', 'خلايا', 'خزعة'],
+  'spec-wellness': ['wellness', 'checkup', 'package', 'health panel', 'فحص شامل', 'باقة', 'باقات'],
 };
 
 export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; keywords: string[] }> = {
-  'grp-diabetes': {
-    specialtyKey: 'spec-chemistry',
-    keywords: ['diabetes', 'diabetic', 'glucose', 'sugar', 'سكري', 'سكر'],
+  'grp-bloodbank-all': {
+    specialtyKey: 'spec-bloodbank',
+    keywords: ['blood bank', 'transfusion', 'بنك الدم', 'توافق', 'فصائل'],
   },
   'grp-lipid': {
     specialtyKey: 'spec-chemistry',
     keywords: ['lipid', 'cholesterol', 'triglyceride', 'دهون', 'شحوم'],
+  },
+  'grp-cardiac': {
+    specialtyKey: 'spec-chemistry',
+    keywords: ['cardiac', 'troponin', 'heart', 'قلب', 'جلطة'],
+  },
+  'grp-diabetes': {
+    specialtyKey: 'spec-chemistry',
+    keywords: ['diabetes', 'diabetic', 'glucose', 'sugar', 'سكري', 'سكر'],
   },
   'grp-renal': {
     specialtyKey: 'spec-chemistry',
@@ -210,10 +675,6 @@ export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; ke
     specialtyKey: 'spec-chemistry',
     keywords: ['liver', 'lft', 'كبد', 'مرارة'],
   },
-  'grp-cardiac': {
-    specialtyKey: 'spec-chemistry',
-    keywords: ['cardiac', 'troponin', 'heart', 'قلب', 'جلطة'],
-  },
   'grp-pancreatic': {
     specialtyKey: 'spec-chemistry',
     keywords: ['pancrea', 'amylase', 'lipase', 'بنكرياس'],
@@ -224,11 +685,11 @@ export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; ke
   },
   'grp-biochem': {
     specialtyKey: 'spec-chemistry',
-    keywords: ['biochem', 'general', 'كيمياء', 'إنزيم'],
+    keywords: ['biochem', 'functional', 'كيمياء', 'إنزيم', 'وظيفية خاصة'],
   },
   'grp-cbc': {
     specialtyKey: 'spec-hematology',
-    keywords: ['cbc', 'blood count', 'صورة الدم', 'تعداد الدم'],
+    keywords: ['cbc', 'blood count', 'hematology', 'صورة الدم', 'تعداد الدم', 'أمراض الدم'],
   },
   'grp-coag': {
     specialtyKey: 'spec-hematology',
@@ -236,7 +697,7 @@ export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; ke
   },
   'grp-esr': {
     specialtyKey: 'spec-hematology',
-    keywords: ['esr', 'immunohematology', 'ترسب', 'فصائل'],
+    keywords: ['esr', 'immunohematology', 'ترسب'],
   },
   'grp-thyroid': {
     specialtyKey: 'spec-hormones',
@@ -244,48 +705,140 @@ export const CANONICAL_GROUP_KEYWORDS: Record<string, { specialtyKey: string; ke
   },
   'grp-fertility': {
     specialtyKey: 'spec-hormones',
-    keywords: ['fertility', 'reproductive', 'خصوبة', 'تناسل'],
+    keywords: ['fertility', 'reproductive', 'pregnancy', 'خصوبة', 'تناسل', 'حمل', 'ولادة'],
   },
   'grp-adrenal': {
     specialtyKey: 'spec-hormones',
     keywords: ['adrenal', 'pituitary', 'parathyroid', 'غدد', 'كظرية', 'نخامية'],
   },
+  'grp-virology-serology': {
+    specialtyKey: 'spec-virology',
+    keywords: ['virology', 'virus', 'infectious disease', 'فيروس', 'فايروس', 'الأمراض المعدية'],
+  },
   'grp-rheuma': {
     specialtyKey: 'spec-immunology',
-    keywords: ['rheuma', 'inflammatory', 'روماتيزم', 'التهاب'],
+    keywords: ['rheuma', 'autoimmune', 'inflammatory', 'روماتيزم', 'مناعة ذاتية', 'التهاب'],
   },
   'grp-infectious': {
     specialtyKey: 'spec-immunology',
-    keywords: ['infectious', 'serology', 'معدية', 'فيروس', 'أمصال'],
-  },
-  'grp-micro-general': {
-    specialtyKey: 'spec-microbiology',
-    keywords: ['microscopy', 'routine', 'مجهري', 'إدرار', 'خروج', 'براز'],
+    keywords: ['serology', 'سيرولوج', 'أمصال'],
   },
   'grp-culture': {
     specialtyKey: 'spec-microbiology',
-    keywords: ['culture', 'sensitivity', 'مزرعة', 'مزارع'],
+    keywords: ['culture', 'sensitivity', 'microbiology', 'مزرعة', 'مزارع', 'أحياء مجهرية'],
+  },
+  'grp-micro-general': {
+    specialtyKey: 'spec-microbiology',
+    keywords: ['microscopy', 'routine', 'urine', 'body fluid', 'stool', 'parasit', 'mycol', 'مجهري', 'إدرار', 'بول', 'سوائل', 'خروج', 'براز', 'طفيلي', 'فطري'],
   },
   'grp-tumor-all': {
     specialtyKey: 'spec-tumor',
     keywords: ['tumor', 'أورام'],
   },
+  'grp-molecular-genetics': {
+    specialtyKey: 'spec-molecular',
+    keywords: ['molecular', 'genetic', 'newborn', 'pcr', 'وراثة', 'جزيئية', 'حديثي الولادة'],
+  },
+  'grp-toxicology-all': {
+    specialtyKey: 'spec-toxicology',
+    keywords: ['toxicolog', 'drug', 'tdm', 'سموم', 'مخدرات'],
+  },
+  'grp-pathology-all': {
+    specialtyKey: 'spec-pathology',
+    keywords: ['histopath', 'patholog', 'cytolog', 'أنسجة', 'خلايا'],
+  },
+  'grp-wellness-all': {
+    specialtyKey: 'spec-wellness',
+    keywords: ['wellness', 'health panel', 'checkup', 'باقات', 'فحص شامل'],
+  },
 };
 
+const SECTION_TO_CANONICAL_CLASSIFICATION: Record<string, { specialtyId: string; groupId: string }> = {
+  // All 24 canonical DETAILED_ENGLISH_SECTIONS (collision-free exact mappings)
+  'clinical chemistry & diabetes': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+  'liver function': { specialtyId: 'spec-chemistry', groupId: 'grp-liver' },
+  'renal function & electrolytes': { specialtyId: 'spec-chemistry', groupId: 'grp-renal' },
+  'lipid profile & cardiac': { specialtyId: 'spec-chemistry', groupId: 'grp-lipid' },
+  'hematology & coagulation': { specialtyId: 'spec-hematology', groupId: 'grp-cbc' },
+  'blood bank': { specialtyId: 'spec-bloodbank', groupId: 'grp-bloodbank-all' },
+  'thyroid & hormones': { specialtyId: 'spec-hormones', groupId: 'grp-thyroid' },
+  'pregnancy & fertility': { specialtyId: 'spec-hormones', groupId: 'grp-fertility' },
+  'immunology & serology': { specialtyId: 'spec-immunology', groupId: 'grp-infectious' },
+  'autoimmune & rheumatology': { specialtyId: 'spec-immunology', groupId: 'grp-rheuma' },
+  'infectious diseases & virology': { specialtyId: 'spec-virology', groupId: 'grp-virology-serology' },
+  'microbiology & cultures': { specialtyId: 'spec-microbiology', groupId: 'grp-culture' },
+  'parasitology & mycology': { specialtyId: 'spec-microbiology', groupId: 'grp-micro-general' },
+  'urine & body fluids': { specialtyId: 'spec-microbiology', groupId: 'grp-micro-general' },
+  'general microscopy': { specialtyId: 'spec-microbiology', groupId: 'grp-micro-general' },
+  'tumor markers': { specialtyId: 'spec-tumor', groupId: 'grp-tumor-all' },
+  'molecular & genetics': { specialtyId: 'spec-molecular', groupId: 'grp-molecular-genetics' },
+  'newborn screening': { specialtyId: 'spec-molecular', groupId: 'grp-molecular-genetics' },
+  'toxicology & drugs': { specialtyId: 'spec-toxicology', groupId: 'grp-toxicology-all' },
+  'vitamins & minerals': { specialtyId: 'spec-chemistry', groupId: 'grp-vitamins' },
+  'histopathology & cytology': { specialtyId: 'spec-pathology', groupId: 'grp-pathology-all' },
+  'special functional tests': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+  'wellness & health panels': { specialtyId: 'spec-wellness', groupId: 'grp-wellness-all' },
+  'general': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+
+  // Short/legacy English variants
+  'serology': { specialtyId: 'spec-immunology', groupId: 'grp-infectious' },
+  'biochemistry': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+  'chemistry': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+  'clinical chemistry': { specialtyId: 'spec-chemistry', groupId: 'grp-biochem' },
+  'lipid profile': { specialtyId: 'spec-chemistry', groupId: 'grp-lipid' },
+  'cardiac markers': { specialtyId: 'spec-chemistry', groupId: 'grp-cardiac' },
+  'electrolytes': { specialtyId: 'spec-chemistry', groupId: 'grp-electrolytes' },
+  'hematology': { specialtyId: 'spec-hematology', groupId: 'grp-cbc' },
+  'coagulation': { specialtyId: 'spec-hematology', groupId: 'grp-coag' },
+  'hormones': { specialtyId: 'spec-hormones', groupId: 'grp-adrenal' },
+  'virology': { specialtyId: 'spec-virology', groupId: 'grp-virology-serology' },
+  'immunology': { specialtyId: 'spec-immunology', groupId: 'grp-rheuma' },
+  'microbiology': { specialtyId: 'spec-microbiology', groupId: 'grp-culture' },
+  'urine & stool': { specialtyId: 'spec-microbiology', groupId: 'grp-micro-general' },
+  'molecular (pcr)': { specialtyId: 'spec-molecular', groupId: 'grp-molecular-genetics' },
+  'toxicology': { specialtyId: 'spec-toxicology', groupId: 'grp-toxicology-all' },
+  'histopathology': { specialtyId: 'spec-pathology', groupId: 'grp-pathology-all' },
+};
+
+function isExplicitGeneralLabel(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === 'general' ||
+    lower === 'general laboratory tests' ||
+    lower === 'other tests' ||
+    lower === 'عام' ||
+    lower === 'فحوصات أخرى' ||
+    lower === 'أخرى'
+  );
+}
+
 function classifyFromCategoryText(cat: string): { specialtyId: string; groupId: string } | null {
-  if (!cat) return null;
-  if (cat.includes('سيرولوج') || cat.includes('serology')) {
+  if (!cat || !cat.trim()) return null;
+  const trimmed = cat.trim();
+  const normalized = normalizeSectionToEnglish(trimmed);
+  const normLower = normalized.toLowerCase();
+
+  // Exact match for all 24 canonical English sections & legacy short variants (zero collisions)
+  if (normLower !== 'general' || isExplicitGeneralLabel(trimmed)) {
+    const exactMatch = SECTION_TO_CANONICAL_CLASSIFICATION[normLower];
+    if (exactMatch) {
+      return exactMatch;
+    }
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('سيرولوج') || lower === 'serology') {
     return { specialtyId: 'spec-immunology', groupId: 'grp-infectious' };
   }
 
   for (const [groupId, meta] of Object.entries(CANONICAL_GROUP_KEYWORDS)) {
-    if (meta.keywords.some((kw) => cat.includes(kw))) {
+    if (meta.keywords.some((kw) => lower.includes(kw))) {
       return { specialtyId: meta.specialtyKey, groupId };
     }
   }
 
   for (const [specialtyId, keywords] of Object.entries(CANONICAL_SPECIALTY_KEYWORDS)) {
-    if (keywords.some((kw) => cat.includes(kw))) {
+    if (keywords.some((kw) => lower.includes(kw))) {
       const defaultGroup = CANONICAL_TEST_GROUPS.find((g) => g.specialtyId === specialtyId);
       return {
         specialtyId,
@@ -310,7 +863,7 @@ function classifyTestCanonicalUncached(
     }
   }
 
-  if (cat.includes('سيرولوج') || cat.includes('serology')) {
+  if (cat.includes('سيرولوج') || cat === 'serology') {
     return { specialtyId: 'spec-immunology', groupId: 'grp-infectious' };
   }
 
@@ -321,7 +874,7 @@ function classifyTestCanonicalUncached(
       'CA19-9', 'CA199', 'CA242', 'CA72-4', 'AFP', 'CGA', 'B2M', 'CYFRA-21',
       'CYFRA', 'HE4', 'ROMA', 'NSE', 'S100', 'CALCITONIN'
     ].some(c => matchCode(code, c)) ||
-    name.includes('أورام') || name.includes('tumor') || cat.includes('أورام')
+    name.includes('أورام') || name.includes('tumor') || cat.includes('أورام') || cat.includes('tumor')
   ) {
     return { specialtyId: 'spec-tumor', groupId: 'grp-tumor-all' };
   }
@@ -516,7 +1069,7 @@ function classifyTestCanonicalUncached(
       'CORTISOL', 'ACTH', 'PTH', 'GH', 'DHEA', 'DHEA-S', '17-OHP', 'RENIN-DIR',
       'ARR', 'U-CORT-24'
     ].some(c => matchCode(code, c)) ||
-    cat.includes('hormone') || cat.includes('هرمون')
+    cat.includes('hormone') || cat.includes('هرمون') || cat.includes('thyroid') || cat.includes('fertility') || cat.includes('pregnancy')
   ) {
     return { specialtyId: 'spec-hormones', groupId: 'grp-adrenal' };
   }
@@ -527,26 +1080,37 @@ function classifyTestCanonicalUncached(
       'CRP', 'ASO', 'RF', 'ANTI-CCP', 'CCP', 'ANA', 'ANA-PROFILE', 'C3', 'C4',
       'DSDNA', 'ACL-IGG', 'ACL-IGM', 'B2GP1-G', 'B2GP1-M'
     ].some(c => matchCode(code, c)) ||
-    name.includes('crp') || name.includes('روماتيزم') || name.includes('rheuma')
+    name.includes('crp') || name.includes('روماتيزم') || name.includes('rheuma') ||
+    cat.includes('autoimmune') || cat.includes('rheumat')
   ) {
     return { specialtyId: 'spec-immunology', groupId: 'grp-rheuma' };
   }
 
+  // 14b. Virology & Infectious Diseases (category fallback for remaining viral/infectious tests)
+  if (cat.includes('virolog') || cat.includes('infectious') || cat.includes('فيروس') || cat.includes('معدية')) {
+    return { specialtyId: 'spec-virology', groupId: 'grp-virology-serology' };
+  }
+
   // 15. Microbiology & Microscopy
+  if (code.includes('CULT') || name.includes('مزرعة') || name.includes('culture')) {
+    return { specialtyId: 'spec-microbiology', groupId: 'grp-culture' };
+  }
   if (
     ['GUE', 'GSE', 'SFA', 'URINE', 'STOOL', 'SEMEN', 'FOBT', 'CALPRO-STOOL', 'BENCE-JONES'].some(c => matchCode(code, c)) ||
-    cat.includes('مجهري') || cat.includes('microscop')
+    cat.includes('مجهري') || cat.includes('microscop') || cat.includes('urine') ||
+    cat.includes('body fluid') || cat.includes('parasit') || cat.includes('mycol')
   ) {
     return { specialtyId: 'spec-microbiology', groupId: 'grp-micro-general' };
   }
-  if (code.includes('CULT') || name.includes('مزرعة') || name.includes('culture') || cat.includes('microbiology')) {
+  if (cat.includes('microbiology') || cat.includes('culture')) {
     return { specialtyId: 'spec-microbiology', groupId: 'grp-culture' };
   }
 
   // 16. Blood Bank & Transfusion
   if (
     ['ABO', 'RH', 'WEAKD', 'RHPHENO', 'KELL', 'XM-MAJ', 'XM-MIN', 'AB-SCR', 'AB-ID'].some(c => matchCode(code, c)) ||
-    name.includes('blood group') || name.includes('فصيلة الدم') || name.includes('cross-match') || cat.includes('بنك الدم')
+    name.includes('blood group') || name.includes('فصيلة الدم') || name.includes('cross-match') ||
+    cat.includes('بنك الدم') || cat.includes('blood bank')
   ) {
     return { specialtyId: 'spec-bloodbank', groupId: 'grp-bloodbank-all' };
   }
@@ -554,7 +1118,8 @@ function classifyTestCanonicalUncached(
   // 17. Toxicology & Drug Monitoring
   if (
     ['DIGOX', 'LITH', 'VPA', 'CBZ', 'PHT', 'PHB', 'THEO', 'VANCO', 'CYCLO', 'TACRO', 'MTX', 'UDS', 'HEAVY-PANEL'].some(c => matchCode(code, c)) ||
-    code.startsWith('UDS-') || name.includes('toxicology') || name.includes('سموم') || name.includes('مخدرات') || cat.includes('السموم')
+    code.startsWith('UDS-') || name.includes('toxicology') || name.includes('سموم') || name.includes('مخدرات') ||
+    cat.includes('السموم') || cat.includes('toxicolog')
   ) {
     return { specialtyId: 'spec-toxicology', groupId: 'grp-toxicology-all' };
   }
@@ -562,7 +1127,8 @@ function classifyTestCanonicalUncached(
   // 18. Molecular Biology & Genetics
   if (
     ['KARYO', 'FISH', 'CMA', 'MLPA', 'WES', 'WGS', 'NIPT', 'PGT', 'BRCA', 'EGFR', 'KRAS', 'CFTR'].some(c => matchCode(code, c)) ||
-    code.startsWith('KARYO') || code.startsWith('FISH') || name.includes('mutation') || name.includes('وراثة') || name.includes('جين') || cat.includes('الوراثة')
+    code.startsWith('KARYO') || code.startsWith('FISH') || name.includes('mutation') || name.includes('وراثة') || name.includes('جين') ||
+    cat.includes('الوراثة') || cat.includes('molecular') || cat.includes('genetic') || cat.includes('newborn')
   ) {
     return { specialtyId: 'spec-molecular', groupId: 'grp-molecular-genetics' };
   }
@@ -570,7 +1136,8 @@ function classifyTestCanonicalUncached(
   // 19. Histopathology & Cytology
   if (
     ['HISTO-PATH', 'FROZEN', 'IHC', 'PAP', 'LBC', 'FNA', 'BIOPSY'].some(c => matchCode(code, c)) ||
-    code.startsWith('FNA-') || code.endsWith('-BX') || name.includes('biopsy') || name.includes('خزعة') || name.includes('أنسجة') || cat.includes('الأنسجة')
+    code.startsWith('FNA-') || code.endsWith('-BX') || name.includes('biopsy') || name.includes('خزعة') || name.includes('أنسجة') ||
+    cat.includes('الأنسجة') || cat.includes('histopath') || cat.includes('cytolog')
   ) {
     return { specialtyId: 'spec-pathology', groupId: 'grp-pathology-all' };
   }
@@ -578,7 +1145,8 @@ function classifyTestCanonicalUncached(
   // 20. Comprehensive Health & Wellness Panels
   if (
     code.startsWith('CHECKUP-') || code.startsWith('PANEL-') ||
-    name.includes('checkup') || name.includes('باقة') || cat.includes('باقات')
+    name.includes('checkup') || name.includes('باقة') ||
+    cat.includes('باقات') || cat.includes('wellness') || cat.includes('health panel')
   ) {
     return { specialtyId: 'spec-wellness', groupId: 'grp-wellness-all' };
   }
@@ -641,16 +1209,33 @@ export function classifyTestCanonical(test: GroupableTest): { specialtyId: strin
 
 export function getCanonicalGroupMeta(test: GroupableTest): TestGroupContext & { specialtyNameEn: string; specialtyNameAr: string } {
   const { specialtyId, groupId } = classifyTestCanonical(test);
-  const grp = CANONICAL_TEST_GROUPS_MAP.get(groupId) || CANONICAL_TEST_GROUPS[8];
+  const grp = CANONICAL_TEST_GROUPS_MAP.get(groupId) || CANONICAL_TEST_GROUPS_MAP.get('grp-biochem') || CANONICAL_TEST_GROUPS[8];
   const spec = CANONICAL_SPECIALTIES_MAP.get(specialtyId) || CANONICAL_SPECIALTIES[0];
+
+  const isCategoryUserEdited = Boolean(resolveTestField(test, 'categoryUserEdited'));
+  const rawCat = resolveTestField(test, 'category');
+  if (isCategoryUserEdited && rawCat && String(rawCat).trim()) {
+    const editedSectionName = normalizeSectionToEnglish(rawCat);
+    return {
+      ...grp,
+      nameEn: editedSectionName,
+      nameAr: null,
+      specialtyNameEn: editedSectionName,
+      specialtyNameAr: editedSectionName,
+    };
+  }
+
   return {
     ...grp,
     specialtyNameEn: spec.nameEn,
-    specialtyNameAr: spec.nameAr || spec.nameEn,
+    specialtyNameAr: spec.nameEn,
   };
 }
 
-function resolveTestField<T extends GroupableTest>(test: T, field: 'specialtyId' | 'groupId' | 'sortOrder' | 'category'): any {
+function resolveTestField<T extends GroupableTest>(
+  test: T,
+  field: 'specialtyId' | 'groupId' | 'sortOrder' | 'category' | 'categoryUserEdited'
+): any {
   if (test[field] !== undefined && test[field] !== null) {
     return test[field];
   }
@@ -658,6 +1243,17 @@ function resolveTestField<T extends GroupableTest>(test: T, field: 'specialtyId'
     return test.test[field];
   }
   return null;
+}
+
+function sortTestsByOrder<T extends GroupableTest>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const orderA = resolveTestField(a, 'sortOrder');
+    const orderB = resolveTestField(b, 'sortOrder');
+    if (orderA !== null && orderB !== null) return orderA - orderB;
+    if (orderA !== null) return -1;
+    if (orderB !== null) return 1;
+    return 0;
+  });
 }
 
 /**
@@ -676,13 +1272,14 @@ export function groupTests<T extends GroupableTest>(
   }
 
   // -------------------------------------------------------------
-  // Mode 1: Group By Category (Traditional / Backward-Compatible)
+  // Mode 1: Group By Category (English-Only Authoritative Section)
   // -------------------------------------------------------------
   if (style === 'category') {
     const categoryMap = new Map<string, T[]>();
 
     for (const t of tests) {
-      const cat = resolveTestField(t, 'category') || 'General Laboratory Tests';
+      const rawCat = resolveTestField(t, 'category');
+      const cat = normalizeSectionToEnglish(rawCat);
       if (!categoryMap.has(cat)) {
         categoryMap.set(cat, []);
       }
@@ -692,14 +1289,15 @@ export function groupTests<T extends GroupableTest>(
     const sections: GroupBucket<T>[] = [];
     let order = 1;
     categoryMap.forEach((catTests, catName) => {
+      const sorted = sortTestsByOrder(catTests);
       sections.push({
         id: null,
         nameEn: catName,
         nameAr: null,
         sortOrder: order++,
         groups: [],
-        directTests: [...catTests],
-        allTests: [...catTests],
+        directTests: sorted,
+        allTests: [...sorted],
       });
     });
 
@@ -727,6 +1325,13 @@ export function groupTests<T extends GroupableTest>(
   const groups = effectiveGroups.length > 0 ? effectiveGroups : CANONICAL_TEST_GROUPS;
 
   const specMap = new Map<string, SpecialtyContext>(specialties.map(s => [s.id, s]));
+  const specByNormalizedName = new Map<string, SpecialtyContext>();
+  for (const s of specialties) {
+    const normName = normalizeSectionToEnglish(s.nameEn).toLowerCase();
+    if (!specByNormalizedName.has(normName)) {
+      specByNormalizedName.set(normName, s);
+    }
+  }
   const groupMap = new Map<string, TestGroupContext>(groups.map(g => [g.id, g]));
 
   // Specialty ID -> { direct: T[]; groups: Map<groupId, T[]> }
@@ -738,9 +1343,49 @@ export function groupTests<T extends GroupableTest>(
     });
   }
 
+  // Dedicated buckets for user-edited detailed English sections that don't share an identical specialty header
+  const userSectionBuckets = new Map<string, { nameEn: string; sortOrder: number; tests: T[] }>();
   const otherTests: T[] = [];
 
   for (const t of tests) {
+    const isCategoryUserEdited = Boolean(resolveTestField(t, 'categoryUserEdited'));
+    const rawCat = resolveTestField(t, 'category');
+
+    // CRITICAL: When user explicitly edited the test's section, ignore stale inherited specialtyId/groupId
+    // and treat the normalized English category as authoritative so printed reports show the exact chosen section.
+    if (isCategoryUserEdited && rawCat && String(rawCat).trim()) {
+      const editedSectionName = normalizeSectionToEnglish(rawCat);
+      const editedKey = editedSectionName.toLowerCase();
+
+      // Check if an existing specialty explicitly matches the user's edited section name
+      const rawSId = resolveTestField(t, 'specialtyId');
+      const existingSpecForId = rawSId ? specMap.get(rawSId) : undefined;
+      const matchedSpec =
+        existingSpecForId && normalizeSectionToEnglish(existingSpecForId.nameEn).toLowerCase() === editedKey
+          ? existingSpecForId
+          : specByNormalizedName.get(editedKey);
+
+      if (matchedSpec && specialtyBuckets.has(matchedSpec.id)) {
+        specialtyBuckets.get(matchedSpec.id)!.direct.push(t);
+      } else {
+        let userBucket = userSectionBuckets.get(editedKey);
+        if (!userBucket) {
+          const inferred = classifyFromCategoryText(editedSectionName);
+          const inferredSpec = inferred ? specMap.get(inferred.specialtyId) || CANONICAL_SPECIALTIES_MAP.get(inferred.specialtyId) : undefined;
+          const baseOrder = inferredSpec?.sortOrder ?? 50;
+          const subOffset = (DETAILED_SECTION_SORT_INDEX.get(editedKey) ?? 99) / 100;
+          userBucket = {
+            nameEn: editedSectionName,
+            sortOrder: baseOrder + subOffset,
+            tests: [],
+          };
+          userSectionBuckets.set(editedKey, userBucket);
+        }
+        userBucket.tests.push(t);
+      }
+      continue;
+    }
+
     let sId = resolveTestField(t, 'specialtyId');
     let gId = resolveTestField(t, 'groupId');
     const canonical = classifyTestCanonical(t);
@@ -814,21 +1459,13 @@ export function groupTests<T extends GroupableTest>(
       const gTests = bucket.groups.get(grp.id) || [];
       if (gTests.length === 0) continue; // Omit empty groups
 
-      // Sort tests inside group by sortOrder, preserving original order as tie-breaker
-      const sortedGroupTests = [...gTests].sort((a, b) => {
-        const orderA = resolveTestField(a, 'sortOrder');
-        const orderB = resolveTestField(b, 'sortOrder');
-        if (orderA !== null && orderB !== null) return orderA - orderB;
-        if (orderA !== null) return -1;
-        if (orderB !== null) return 1;
-        return 0;
-      });
+      const sortedGroupTests = sortTestsByOrder(gTests);
 
       subGroupBuckets.push({
         id: grp.id,
         specialtyId: spec.id,
-        nameEn: grp.nameEn,
-        nameAr: grp.nameAr,
+        nameEn: normalizeSectionToEnglish(grp.nameEn),
+        nameAr: null,
         sortOrder: grp.sortOrder ?? 0,
         tests: sortedGroupTests,
       });
@@ -837,14 +1474,7 @@ export function groupTests<T extends GroupableTest>(
     }
 
     // Direct tests inside specialty
-    const sortedDirectTests = [...bucket.direct].sort((a, b) => {
-      const orderA = resolveTestField(a, 'sortOrder');
-      const orderB = resolveTestField(b, 'sortOrder');
-      if (orderA !== null && orderB !== null) return orderA - orderB;
-      if (orderA !== null) return -1;
-      if (orderB !== null) return 1;
-      return 0;
-    });
+    const sortedDirectTests = sortTestsByOrder(bucket.direct);
 
     allSpecTests.push(...sortedDirectTests);
 
@@ -855,8 +1485,8 @@ export function groupTests<T extends GroupableTest>(
 
     sections.push({
       id: spec.id,
-      nameEn: spec.nameEn,
-      nameAr: spec.nameAr,
+      nameEn: normalizeSectionToEnglish(spec.nameEn),
+      nameAr: null,
       sortOrder: spec.sortOrder ?? 0,
       groups: subGroupBuckets,
       directTests: sortedDirectTests,
@@ -864,12 +1494,29 @@ export function groupTests<T extends GroupableTest>(
     });
   }
 
-  // Append Other Tests section at the end if any tests are ungrouped
+  // Merge user-edited English section buckets in logical clinical order
+  if (userSectionBuckets.size > 0) {
+    userSectionBuckets.forEach((uBucket, key) => {
+      const sortedUserTests = sortTestsByOrder(uBucket.tests);
+      sections.push({
+        id: `user-section:${key}`,
+        nameEn: uBucket.nameEn,
+        nameAr: null,
+        sortOrder: uBucket.sortOrder,
+        groups: [],
+        directTests: sortedUserTests,
+        allTests: [...sortedUserTests],
+      });
+    });
+    sections.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  }
+
+  // Append General section at the end if any tests are ungrouped
   if (otherTests.length > 0) {
     sections.push({
       id: null,
-      nameEn: 'Other Tests',
-      nameAr: 'فحوصات أخرى',
+      nameEn: 'General',
+      nameAr: null,
       sortOrder: 9999,
       isOther: true,
       groups: [],

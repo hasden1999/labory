@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiRequest } from '../../lib/api';
+import { formatEnglishTime } from '../../lib/formatters';
 import { useAdmin } from '../../components/admin/AdminGuard';
 import {
   Users,
@@ -548,7 +549,7 @@ export default function AdminOverviewPage() {
                       {item.userName || 'غير معروف'}
                     </td>
                     <td style={{ padding: '12px', color: '#64748b', fontSize: '11.5px', direction: 'ltr', textAlign: 'right' }}>
-                      {new Date(item.createdAt).toLocaleTimeString('ar-IQ')}
+                      {formatEnglishTime(item.createdAt, true)}
                     </td>
                   </tr>
                 ))}

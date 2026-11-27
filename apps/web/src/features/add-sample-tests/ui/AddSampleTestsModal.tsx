@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   fetchCatalogTests,
+  getCachedCatalogTestsSync,
   addSampleTests,
   CatalogTestItem,
   AddSampleTestsPaymentMode,
@@ -23,6 +24,7 @@ import {
   isFastingGlucoseTest,
   isFastingInsulinTest,
   isHomaIrTest,
+  normalizeSectionToEnglish,
 } from '@lab-manager/domain';
 
 export interface AddSampleTestsModalProps {
@@ -46,16 +48,21 @@ export function AddSampleTestsModal({
   currency = 'د.ع',
   onSuccess,
 }: AddSampleTestsModalProps) {
-  const [catalogTests, setCatalogTests] = useState<CatalogTestItem[]>([]);
+  const [catalogTests, setCatalogTests] = useState<CatalogTestItem[]>(() => getCachedCatalogTestsSync());
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [visibleLimit, setVisibleLimit] = useState<number>(80);
   const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
   const [homaAutoIncludedMap, setHomaAutoIncludedMap] = useState<Record<string, string>>({});
   const [paymentMode, setPaymentMode] = useState<AddSampleTestsPaymentMode>('CASH');
+
+  useEffect(() => {
+    setVisibleLimit(80);
+  }, [searchQuery, selectedCategory]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -63,8 +70,16 @@ export function AddSampleTestsModal({
     setHomaAutoIncludedMap({});
     setSearchQuery('');
     setSelectedCategory('ALL');
+    setVisibleLimit(80);
     setPaymentMode('CASH');
     setError(null);
+
+    const instant = getCachedCatalogTestsSync();
+    if (instant.length > 0) {
+      setCatalogTests(instant);
+      setLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setLoading(true);
@@ -91,12 +106,14 @@ export function AddSampleTestsModal({
   }, [isOpen]);
 
   const existingSet = useMemo(() => new Set(existingTestIds.filter(Boolean)), [existingTestIds]);
+  const selectedSet = useMemo(() => new Set(selectedTestIds), [selectedTestIds]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
     catalogTests.forEach((t) => {
-      if (t.category && t.category.trim()) {
-        set.add(t.category.trim());
+      const eng = normalizeSectionToEnglish(t.category);
+      if (eng) {
+        set.add(eng);
       }
     });
     return ['ALL', ...Array.from(set)];
@@ -106,14 +123,16 @@ export function AddSampleTestsModal({
     const q = searchQuery.trim().toLowerCase();
     return catalogTests.filter((t) => {
       if (t.active === false) return false;
-      if (selectedCategory !== 'ALL' && (t.category || '').trim() !== selectedCategory) {
+      const engCat = normalizeSectionToEnglish(t.category);
+      if (selectedCategory !== 'ALL' && engCat !== selectedCategory) {
         return false;
       }
       if (!q) return true;
       const nameMatch = (t.name || '').toLowerCase().includes(q);
       const arMatch = (t.arabicName || '').toLowerCase().includes(q);
       const codeMatch = (t.code || '').toLowerCase().includes(q);
-      return nameMatch || arMatch || codeMatch;
+      const catMatch = engCat.toLowerCase().includes(q);
+      return nameMatch || arMatch || codeMatch || catMatch;
     });
   }, [catalogTests, searchQuery, selectedCategory]);
 
@@ -454,100 +473,125 @@ export function AddSampleTestsModal({
               لا توجد فحوصات مطابقة للبحث
             </div>
           ) : (
-            filteredTests.map((test) => {
-              const isAlreadyInSample = existingSet.has(test.id);
-              const isSelected = selectedTestIds.includes(test.id);
+            <>
+              {filteredTests.slice(0, visibleLimit).map((test) => {
+                const isAlreadyInSample = existingSet.has(test.id);
+                const isSelected = selectedSet.has(test.id);
 
-              return (
-                <div
-                  key={test.id}
-                  onClick={() => !isAlreadyInSample && toggleTestSelection(test.id)}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '10px',
-                    border: isAlreadyInSample
-                      ? '1px dashed var(--border-color, #cbd5e1)'
-                      : isSelected
-                        ? '2px solid #0f766e'
-                        : '1px solid var(--border-color, #e2e8f0)',
-                    backgroundColor: isAlreadyInSample
-                      ? 'var(--bg-input, #f1f5f9)'
-                      : isSelected
-                        ? 'rgba(15, 118, 110, 0.08)'
-                        : 'var(--bg-card, #ffffff)',
-                    opacity: isAlreadyInSample ? 0.65 : 1,
-                    cursor: isAlreadyInSample ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    gap: '6px',
-                    transition: 'all 0.12s ease',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: '13px',
-                          fontWeight: 800,
-                          color: 'var(--text-main, #0f172a)',
-                          wordBreak: 'break-word',
-                        }}
-                        dir="ltr"
-                      >
-                        {(() => {
-                          const displayName = formatTestDisplayName(test.name, test.code);
-                          return test.code ? `${test.code} - ${displayName}` : displayName;
-                        })()}
+                return (
+                  <div
+                    key={test.id}
+                    onClick={() => !isAlreadyInSample && toggleTestSelection(test.id)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      border: isAlreadyInSample
+                        ? '1px dashed var(--border-color, #cbd5e1)'
+                        : isSelected
+                          ? '2px solid #0f766e'
+                          : '1px solid var(--border-color, #e2e8f0)',
+                      backgroundColor: isAlreadyInSample
+                        ? 'var(--bg-input, #f1f5f9)'
+                        : isSelected
+                          ? 'rgba(15, 118, 110, 0.08)'
+                          : 'var(--bg-card, #ffffff)',
+                      opacity: isAlreadyInSample ? 0.65 : 1,
+                      cursor: isAlreadyInSample ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: '6px',
+                      transition: 'all 0.12s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: '13px',
+                            fontWeight: 800,
+                            color: 'var(--text-main, #0f172a)',
+                            wordBreak: 'break-word',
+                          }}
+                          dir="ltr"
+                        >
+                          {(() => {
+                            const displayName = formatTestDisplayName(test.name, test.code);
+                            return test.code ? `${test.code} - ${displayName}` : displayName;
+                          })()}
+                        </div>
                       </div>
+
+                      {isAlreadyInSample ? (
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            backgroundColor: '#e2e8f0',
+                            color: '#475569',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                          }}
+                        >
+                          مضاف مسبقاً ✓
+                        </span>
+                      ) : (
+                        <div
+                          style={{
+                            width: '20px',
+                            height: '20px',
+                            borderRadius: '6px',
+                            border: isSelected ? 'none' : '1.5px solid var(--border-color, #94a3b8)',
+                            backgroundColor: isSelected ? '#0f766e' : 'transparent',
+                            color: '#ffffff',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isSelected && <Check size={13} strokeWidth={3} />}
+                        </div>
+                      )}
                     </div>
 
-                    {isAlreadyInSample ? (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
                       <span
-                        style={{
-                          fontSize: '10.5px',
-                          fontWeight: 800,
-                          padding: '2px 7px',
-                          borderRadius: '999px',
-                          backgroundColor: '#e2e8f0',
-                          color: '#475569',
-                          whiteSpace: 'nowrap',
-                          flexShrink: 0,
-                        }}
+                        dir={effectivePriceOverrides[test.id] === 0 ? 'rtl' : 'ltr'}
+                        style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', fontWeight: 600 }}
                       >
-                        مضاف مسبقاً ✓
+                        {effectivePriceOverrides[test.id] === 0 ? 'مشمول ضمن HOMA-IR' : normalizeSectionToEnglish(test.category)}
                       </span>
-                    ) : (
-                      <div
-                        style={{
-                          width: '20px',
-                          height: '20px',
-                          borderRadius: '6px',
-                          border: isSelected ? 'none' : '1.5px solid var(--border-color, #94a3b8)',
-                          backgroundColor: isSelected ? '#0f766e' : 'transparent',
-                          color: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {isSelected && <Check size={13} strokeWidth={3} />}
-                      </div>
-                    )}
+                      <span style={{ fontSize: '12.5px', fontWeight: 900, color: effectivePriceOverrides[test.id] === 0 ? '#0d9488' : '#0f766e' }}>
+                        {(effectivePriceOverrides[test.id] !== undefined ? effectivePriceOverrides[test.id] : Number(test.price) || 0).toLocaleString('en-US')} {currency}
+                      </span>
+                    </div>
                   </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', fontWeight: 600 }}>
-                      {effectivePriceOverrides[test.id] === 0 ? 'مشمول ضمن HOMA-IR' : (test.category || 'عام')}
-                    </span>
-                    <span style={{ fontSize: '12.5px', fontWeight: 900, color: effectivePriceOverrides[test.id] === 0 ? '#0d9488' : '#0f766e' }}>
-                      {(effectivePriceOverrides[test.id] !== undefined ? effectivePriceOverrides[test.id] : Number(test.price) || 0).toLocaleString()} {currency}
-                    </span>
-                  </div>
+                );
+              })}
+              {filteredTests.length > visibleLimit && (
+                <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center', paddingTop: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 120)}
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color, #cbd5e1)',
+                      backgroundColor: 'var(--bg-input, #f8fafc)',
+                      color: '#0f766e',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    عرض المزيد من الفحوصات ({filteredTests.length - visibleLimit} متبقي) — أو استخدم البحث السريع أعلاه
+                  </button>
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
 
@@ -632,7 +676,7 @@ export function AddSampleTestsModal({
               <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-muted, #64748b)' }}>
                 مبلغ الإضافة:{' '}
                 <strong style={{ color: '#0f766e', fontSize: '15px' }}>
-                  {addedTotalAmount.toLocaleString()} {currency}
+                  {addedTotalAmount.toLocaleString('en-US')} {currency}
                 </strong>
               </div>
             </div>

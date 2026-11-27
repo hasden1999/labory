@@ -15,6 +15,7 @@ import {
   FileText
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { toEnglishDigits } from '../../lib/formatters';
 
 export interface AmhAnalysisData {
   resultValue: string;
@@ -83,7 +84,7 @@ export default function AmhFormModal({
   // Extract numerical age
   const numericAge = useMemo(() => {
     if (patientAge === undefined || patientAge === null) return null;
-    const match = String(patientAge).match(/(\d+)/);
+    const match = toEnglishDigits(String(patientAge)).match(/(\d+)/);
     return match ? parseInt(match[1], 10) : null;
   }, [patientAge]);
 
@@ -95,7 +96,7 @@ export default function AmhFormModal({
 
   // Compute calculated flag based on matched range
   const autoFlag = useMemo(() => {
-    const val = parseFloat(resultValue);
+    const val = parseFloat(toEnglishDigits(resultValue));
     if (isNaN(val) || !matchedBracket) return '';
     if (val < matchedBracket.low) return 'L';
     if (val > matchedBracket.high) return 'H';
@@ -113,7 +114,7 @@ export default function AmhFormModal({
         if (tr.startsWith('METHOD:')) {
           setAnalyzer(tr.replace('METHOD:', '').trim());
         } else if (tr.startsWith('RESULT:')) {
-          const raw = tr.replace('RESULT:', '').trim();
+          const raw = toEnglishDigits(tr.replace('RESULT:', '').trim());
           const parts = raw.split(/\s+/);
           if (parts[0] === 'L' || parts[0] === 'H') {
             setManualFlag(parts[0]);
@@ -129,7 +130,7 @@ export default function AmhFormModal({
       });
     } else {
       // Just plain string value (e.g. from table cell)
-      const clean = initialData.replace(/\[.*?\]/g, '').trim();
+      const clean = toEnglishDigits(initialData).replace(/\[.*?\]/g, '').trim();
       const matchFlag = clean.match(/^([LH])\s+(.+)$/i);
       if (matchFlag) {
         setManualFlag(matchFlag[1].toUpperCase());
@@ -158,17 +159,18 @@ export default function AmhFormModal({
   if (!isOpen) return null;
 
   const handleApply = () => {
+    const cleanResult = toEnglishDigits(resultValue).trim();
     const flagPrefix = manualFlag ? `${manualFlag} ` : '';
     const formatted = [
       '[ANTI-MULLERIAN HORMONE - AMH]',
       `METHOD: ${analyzer}`,
-      `RESULT: ${flagPrefix}${resultValue.trim()} ${unit}`,
+      `RESULT: ${flagPrefix}${cleanResult} ${unit}`,
       interpretation ? `INTERPRETATION: ${interpretation}` : '',
       notes ? `NOTES: ${notes.trim()}` : ''
     ].filter(Boolean).join('\n');
 
     onApply(formatted, {
-      resultValue: resultValue.trim(),
+      resultValue: cleanResult,
       unit,
       analyzer,
       flag: manualFlag,

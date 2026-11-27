@@ -8,7 +8,7 @@ import { useToast } from '../../../components/Toast';
 import { useConfirmDialog } from '../../../components/common/ConfirmModal';
 import { apiRequest } from '../../../lib/api';
 import { isGueTest, isGseTest, isCbcTest, isSfaTest } from '../../../lib/testClassifier';
-import { formatTestDisplayName } from '../../../lib/formatters';
+import { formatTestDisplayName, toEnglishDigits } from '../../../lib/formatters';
 
 interface CatalogCartPanelProps {
   workspace: UnifiedWorkspaceReturn;
@@ -39,6 +39,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     setSelectedCategory,
     filteredCatalog,
     categoryCounts = {},
+    isFavoriteTest,
+    toggleFavoriteTest,
     applyBundle,
     customPanels = [],
     applyPanel,
@@ -46,7 +48,17 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
   } = workspace;
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
+  const [visibleCatalogCount, setVisibleCatalogCount] = useState<number>(60);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setVisibleCatalogCount(60);
+  }, [selectedCategory, searchQuery]);
+
+  const displayedCatalog = useMemo(() => {
+    if (filteredCatalog.length <= visibleCatalogCount) return filteredCatalog;
+    return filteredCatalog.slice(0, visibleCatalogCount);
+  }, [filteredCatalog, visibleCatalogCount]);
 
   // Custom Panels Modal & Interaction State
   const [showAddPanelModal, setShowAddPanelModal] = useState(false);
@@ -64,7 +76,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
   const [savingPrice, setSavingPrice] = useState(false);
 
   const handleSavePrice = async (testId: string) => {
-    const cleanNum = tempPriceValue.replace(/[^0-9]/g, '');
+    const cleanNum = toEnglishDigits(tempPriceValue).replace(/[^0-9]/g, '');
     const num = parseInt(cleanNum, 10);
     if (isNaN(num) || num < 0) {
       toast.error('يرجى كتابة سعر صحيح');
@@ -140,7 +152,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
       const payload = {
         name: newPanelName.trim(),
         description: newPanelDescription.trim() || undefined,
-        price: Number(newPanelPrice) || 0,
+        price: Number(toEnglishDigits(newPanelPrice)) || 0,
         testIds: selectedTestIdsForNewPanel,
       };
 
@@ -498,7 +510,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                 e.currentTarget.style.color = 'var(--accent-cyan)';
               }}
             >
-              <span>+ {panel.name} {Number(panel.price || 0) > 0 ? `(${Number(panel.price).toLocaleString()} د.ع)` : ''}</span>
+              <span>+ {panel.name} {Number(panel.price || 0) > 0 ? `(${Number(panel.price).toLocaleString('en-US')} د.ع)` : ''}</span>
             </button>
             {hoveredCustomPanelId === panel.id && (
               <button
@@ -593,20 +605,36 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
           {RECEPTION_CATEGORIES.map((cat) => {
             const isActive = selectedCategory === cat.id;
             const count = categoryCounts[cat.id] ?? 0;
+            const isFavCat = Boolean(cat.isFavorite || cat.id === 'FAVORITES');
 
             return (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => setSelectedCategory(cat.id)}
+                title={
+                  isFavCat
+                    ? 'قائمة التحاليل المفضلة التي تختارها يدوياً بالضغط على النجمة بجانب أي تحليل'
+                    : cat.id === 'MOST_USED'
+                      ? 'قائمة ذكية يتم ترتيبها تلقائياً حسب الفحوصات الأكثر طلباً في المختبر'
+                      : undefined
+                }
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '8px 12px',
-                  background: isActive ? 'rgba(20, 184, 166, 0.15)' : 'transparent',
+                  background: isActive
+                    ? isFavCat
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : 'rgba(20, 184, 166, 0.15)'
+                    : 'transparent',
                   border: 'none',
-                  borderRight: isActive ? '3px solid var(--accent-teal)' : '3px solid transparent',
+                  borderRight: isActive
+                    ? isFavCat
+                      ? '3px solid #f59e0b'
+                      : '3px solid var(--accent-teal)'
+                    : '3px solid transparent',
                   cursor: 'pointer',
                   textAlign: 'right',
                   width: '100%',
@@ -615,11 +643,12 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   {cat.isStar && <Star size={13} fill="var(--accent-teal)" color="var(--accent-teal)" />}
+                  {isFavCat && <Star size={13} fill="#f59e0b" color="#f59e0b" />}
                   <span
                     style={{
                       fontSize: '12.5px',
                       fontWeight: isActive ? 700 : 500,
-                      color: isActive ? 'var(--accent-teal)' : 'var(--text-main)',
+                      color: isActive ? (isFavCat ? '#d97706' : 'var(--accent-teal)') : 'var(--text-main)',
                     }}
                   >
                     {cat.label}
@@ -645,7 +674,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   style={{
                     fontSize: '11px',
                     fontWeight: 600,
-                    color: isActive ? 'var(--accent-teal)' : 'var(--text-muted)',
+                    color: isActive ? (isFavCat ? '#d97706' : 'var(--accent-teal)') : 'var(--text-muted)',
                     direction: 'ltr',
                     unicodeBidi: 'isolate',
                   }}
@@ -693,17 +722,26 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                 style={{
                   fontSize: '10.5px',
                   fontWeight: 500,
-                  color: 'var(--accent-teal)',
+                  color: selectedCategory === 'FAVORITES' && !searchQuery.trim() ? '#d97706' : 'var(--accent-teal)',
                 }}
               >
-                مرتبة حسب الأهمية السريرية وتكرار الطلب في المختبر
+                {selectedCategory === 'FAVORITES' && !searchQuery.trim()
+                  ? 'قائمة تحاليلك المفضلة — اضغط على النجمة بجانب أي تحليل للإضافة أو الإزالة'
+                  : 'مرتبة حسب الأهمية السريرية وتكرار الطلب في المختبر'}
               </span>
               <span>Test</span>
             </div>
           </div>
 
-          {/* Tests List (Single-line rows) */}
+          {/* Tests List (Single-line rows with progressive windowing for fast mount) */}
           <div
+            onScroll={(e) => {
+              if (visibleCatalogCount >= filteredCatalog.length) return;
+              const el = e.currentTarget;
+              if (el.scrollHeight - el.scrollTop - el.clientHeight < 220) {
+                setVisibleCatalogCount((prev) => Math.min(filteredCatalog.length, prev + 60));
+              }
+            }}
             style={{
               flex: 1,
               overflowY: 'auto',
@@ -711,21 +749,46 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
             }}
           >
           {filteredCatalog.length === 0 ? (
-            <div
-              style={{
-                padding: '40px 20px',
-                textAlign: 'center',
-                color: 'var(--text-muted)',
-                fontSize: '13px',
-              }}
-            >
-              No matching tests found.
-            </div>
+            selectedCategory === 'FAVORITES' && !searchQuery.trim() ? (
+              <div
+                dir="rtl"
+                style={{
+                  padding: '44px 20px',
+                  textAlign: 'center',
+                  color: 'var(--text-muted)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <Star size={28} color="#f59e0b" fill="rgba(245, 158, 11, 0.16)" />
+                <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text-main)' }}>
+                  لا توجد تحاليل في قائمة المفضلة بعد
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', maxWidth: '300px', lineHeight: 1.6 }}>
+                  اضغط على أيقونة النجمة بجانب أي تحليل في الأقسام أو البحث لإضافته هنا للوصول السريع.
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: '40px 20px',
+                  textAlign: 'center',
+                  color: 'var(--text-muted)',
+                  fontSize: '13px',
+                }}
+              >
+                No matching tests found.
+              </div>
+            )
           ) : (
-            filteredCatalog.map((test, index) => {
+            <>
+            {displayedCatalog.map((test, index) => {
               const selected = isTestSelected(test);
               const dedicatedForm = hasDedicatedForm(test);
               const isHighlighted = index === highlightedIndex;
+              const isFav = isFavoriteTest ? isFavoriteTest(test) : false;
 
               return (
                 <div
@@ -767,6 +830,44 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                         flexShrink: 0,
                       }}
                     />
+                    {toggleFavoriteTest && (
+                      <button
+                        type="button"
+                        aria-label={isFav ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
+                        title={isFav ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavoriteTest(test);
+                        }}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: '2px',
+                          margin: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                          borderRadius: '4px',
+                          color: isFav ? '#f59e0b' : 'var(--text-dim)',
+                          opacity: isFav ? 1 : 0.65,
+                          transition: 'transform 0.12s ease, opacity 0.12s ease, color 0.12s ease',
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.opacity = '1';
+                          e.currentTarget.style.transform = 'scale(1.12)';
+                          if (!isFav) e.currentTarget.style.color = '#f59e0b';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.opacity = isFav ? '1' : '0.65';
+                          e.currentTarget.style.transform = 'scale(1)';
+                          if (!isFav) e.currentTarget.style.color = 'var(--text-dim)';
+                        }}
+                      >
+                        <Star size={14} fill={isFav ? '#f59e0b' : 'none'} color="currentColor" />
+                      </button>
+                    )}
                     {test.code && (
                       <span
                         style={{
@@ -836,8 +937,11 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                       >
                         <input
                           type="text"
+                          lang="en"
+                          dir="ltr"
+                          inputMode="numeric"
                           value={tempPriceValue}
-                          onChange={(e) => setTempPriceValue(e.target.value.replace(/[^0-9]/g, ''))}
+                          onChange={(e) => setTempPriceValue(toEnglishDigits(e.target.value).replace(/[^0-9]/g, ''))}
                           autoFocus
                           onKeyDown={async (e) => {
                             if (e.key === 'Enter') {
@@ -922,13 +1026,34 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                           e.currentTarget.style.backgroundColor = 'transparent';
                         }}
                       >
-                        {Number(test.price || 0).toLocaleString()} IQD
+                        {Number(test.price || 0).toLocaleString('en-US')} IQD
                       </span>
                     )}
                   </div>
                 </div>
               );
-            })
+            })}
+            {filteredCatalog.length > visibleCatalogCount && (
+              <div style={{ padding: '10px 16px', textAlign: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCatalogCount((prev) => Math.min(filteredCatalog.length, prev + 80))}
+                  style={{
+                    padding: '6px 14px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--accent-teal)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  عرض المزيد ({filteredCatalog.length - visibleCatalogCount} تحليل متبقٍ)
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
       </div>
@@ -1037,18 +1162,20 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   </label>
                   {sumOfSelectedPrices > 0 && (
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      مجموع الفحوصات الفردية: <strong style={{ color: 'var(--accent-teal)' }}>{sumOfSelectedPrices.toLocaleString()} د.ع</strong>
+                      مجموع الفحوصات الفردية: <strong style={{ color: 'var(--accent-teal)' }}>{sumOfSelectedPrices.toLocaleString('en-US')} د.ع</strong>
                     </span>
                   )}
                 </div>
                 <input
                   type="number"
+                  lang="en"
+                  dir="ltr"
                   min="0"
                   step="500"
                   required
                   placeholder="حدد سعر الباقة..."
                   value={newPanelPrice}
-                  onChange={(e) => setNewPanelPrice(e.target.value)}
+                  onChange={(e) => setNewPanelPrice(toEnglishDigits(e.target.value))}
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -1058,7 +1185,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                     color: 'var(--text-main)',
                     fontSize: '13px',
                     outline: 'none',
-                    direction: 'rtl',
+                    direction: 'ltr',
+                    textAlign: 'right',
                   }}
                 />
               </div>
@@ -1185,7 +1313,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {(Number(test.price) || 0).toLocaleString()} د.ع
+                            {(Number(test.price) || 0).toLocaleString('en-US')} د.ع
                           </span>
                         </div>
                       </div>

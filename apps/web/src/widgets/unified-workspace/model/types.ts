@@ -33,6 +33,11 @@ export interface UnifiedCartItem {
   code?: string;
   arabicName?: string | null;
   category: string;
+  categoryUserEdited?: boolean;
+  isUserEdited?: boolean;
+  specialtyId?: string | null;
+  groupId?: string | null;
+  sortOrder?: number | null;
   price: number;
   sampleType?: string;
   tubeType?: string | null;
@@ -75,6 +80,7 @@ export interface UnifiedInvoiceState {
   grossTotal: number;
   discountPercent: number;
   discountAmount: number;
+  discountMode: 'PERCENT' | 'CUSTOM_NET';
   netTotal: number;
   doctorCommission: number;
   paidAmount: number;
@@ -121,6 +127,9 @@ export interface UnifiedWorkspaceReturn {
   categoryCounts?: Record<string, number>;
   frequencyMap?: Record<string, number>;
   recordTestUsage?: (testId: string, testCode?: string) => void;
+  favoriteTestIds?: string[];
+  isFavoriteTest?: (test: any) => boolean;
+  toggleFavoriteTest?: (test: any) => boolean;
   applyBundle: (bundleKey: string) => void;
   customPanels?: any[];
   applyPanel?: (panel: any) => number;
@@ -138,6 +147,7 @@ export interface UnifiedWorkspaceReturn {
   invoice: UnifiedInvoiceState;
   setDiscountPercent: (percent: number) => void;
   setDiscountAmount: (amount: number) => void;
+  setNetTotal: (targetNetTotal: number) => void;
   setPaidAmount: (amount: number) => void;
   setPaymentMethod: (method: 'CASH' | 'DEBT' | 'CARD') => void;
 

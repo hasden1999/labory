@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import nextDynamic from 'next/dynamic';
 import {
   Save,
@@ -12,6 +12,7 @@ import {
   Loader2,
   CheckCircle2,
   Percent,
+  X,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
 const PrintPreviewModal = nextDynamic(
@@ -19,9 +20,21 @@ const PrintPreviewModal = nextDynamic(
   { ssr: false }
 );
 import { UnifiedWorkspaceReturn } from '../model/types';
+import { parseIraqiPriceInput } from '../lib/discountPricing';
 import { useToast } from '../../../components/Toast';
 import { useLab } from '../../../components/LabContext';
-import { apiRequest } from '../../../lib/api';
+import { apiRequest, getAuthToken } from '../../../lib/api';
+import {
+  buildPatientApiPayload,
+  buildSampleCreatePayload,
+  computePatientProfileFingerprint,
+  computeResultsFingerprint,
+  computeSampleSyncFingerprint,
+  evaluateIntakeAutoSaveAction,
+  IntakeAutoSaveReason,
+  IntakeFlushResult,
+  registerIntakeAutoSaveFlush,
+} from '../lib/intakeAutoSave';
 import {
   shareReportToWhatsApp,
   autoSendReportViaWhatsAppWeb,
@@ -33,6 +46,7 @@ import {
   buildWaLink,
   isOrderComplete,
 } from '../../../lib/orderHelpers';
+import { toEnglishDigits } from '../../../lib/formatters';
 
 export interface UnifiedActionBarProps {
   workspace: UnifiedWorkspaceReturn;
@@ -51,6 +65,8 @@ export default function UnifiedActionBar({
   const { labProfile } = useLab();
   const [savedSample, setSavedSample] = useState<any>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isAutoSaving, setIsAutoSaving] = useState(false);
+  const [autoSavedPatientId, setAutoSavedPatientId] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -59,8 +75,44 @@ export default function UnifiedActionBar({
     sampleNumber: string | number;
   } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [netPriceDraft, setNetPriceDraft] = useState<string>('');
+  const [isEditingNetPrice, setIsEditingNetPrice] = useState<boolean>(false);
+  const netPriceBeforeEditRef = React.useRef<{
+    mode: 'PERCENT' | 'CUSTOM_NET';
+    percent: number;
+    netTotal: number;
+  } | null>(null);
 
-  const { patient, selectedTests, results, invoice } = workspace;
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightSaveRef = useRef<Promise<any> | null>(null);
+  const lastSavedPatientFpRef = useRef<string | null>(null);
+  const lastSavedResultsFpRef = useRef<string | null>(null);
+  const lastSavedSampleFpRef = useRef<string | null>(null);
+  const knownPatientIdRef = useRef<string | null>(null);
+
+  const { patient, selectedTests, results, invoice, doctors } = workspace;
+
+  const commitNetPriceInput = useCallback(
+    (rawValue: string) => {
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        return;
+      }
+      const parsed = parseIraqiPriceInput(trimmed);
+      if (parsed === null) {
+        return;
+      }
+      if (parsed > invoice.grossTotal) {
+        workspace.setNetTotal(invoice.grossTotal);
+        toast.warning(
+          `السعر بعد الخصم لا يمكن أن يتجاوز الإجمالي (${invoice.grossTotal.toLocaleString('en-US')} د.ع)`
+        );
+        return;
+      }
+      workspace.setNetTotal(parsed);
+    },
+    [invoice.grossTotal, workspace, toast]
+  );
 
   // --------------------------------------------------------------------------
   // Validation States
@@ -77,6 +129,16 @@ export default function UnifiedActionBar({
 
   // Save is enabled ONLY with name + age + sex + at least 1 test
   const canSave = hasName && hasAge && hasSex && hasTests && !isProcessing;
+
+  const currentPatientFp = useMemo(() => computePatientProfileFingerprint(patient), [patient]);
+  const currentResultsFp = useMemo(
+    () => computeResultsFingerprint(selectedTests, results),
+    [selectedTests, results]
+  );
+  const currentSampleFp = useMemo(
+    () => computeSampleSyncFingerprint({ patient, selectedTests, results, invoice }),
+    [patient, selectedTests, results, invoice]
+  );
 
   // Calculate completeness for WhatsApp
   const resultsMap: Record<string, { resultValue: string }> = {};
@@ -106,6 +168,56 @@ export default function UnifiedActionBar({
   // Print enabled once an order is saved OR ready to be saved
   const canPrint = (Boolean(savedSample?.id) || canSave) && !isProcessing;
 
+  const latestRef = useRef({
+    patient,
+    selectedTests,
+    results,
+    invoice,
+    doctors,
+    savedSample,
+    isComplete,
+    hasPhone,
+    normalizedPhone,
+    currentPatientFp,
+    currentResultsFp,
+    currentSampleFp,
+  });
+  latestRef.current = {
+    patient,
+    selectedTests,
+    results,
+    invoice,
+    doctors,
+    savedSample,
+    isComplete,
+    hasPhone,
+    normalizedPhone,
+    currentPatientFp,
+    currentResultsFp,
+    currentSampleFp,
+  };
+
+  // Detect external existing-patient selection or reset so we don't fire redundant PATCHes
+  useEffect(() => {
+    const pid = patient.id || null;
+    if (!pid) {
+      knownPatientIdRef.current = null;
+      lastSavedPatientFpRef.current = null;
+      setAutoSavedPatientId(null);
+      return;
+    }
+    if (pid !== knownPatientIdRef.current) {
+      knownPatientIdRef.current = pid;
+      lastSavedPatientFpRef.current = currentPatientFp;
+      setAutoSavedPatientId(pid);
+      if (savedSample?.patientId && savedSample.patientId !== pid) {
+        setSavedSample(null);
+        lastSavedSampleFpRef.current = null;
+        lastSavedResultsFpRef.current = null;
+      }
+    }
+  }, [patient.id, currentPatientFp, savedSample?.patientId]);
+
   // --------------------------------------------------------------------------
   // Actions
   // --------------------------------------------------------------------------
@@ -128,27 +240,160 @@ export default function UnifiedActionBar({
     return null;
   }, [patient.priorVisits]);
 
-  // Helper: append new cart tests and sync entered results into an already-saved sample (zero duplicate patients/samples)
-  const syncIntoExistingSample = useCallback(
-    async (targetSampleId: string, existingTests: any[] = []): Promise<any | null> => {
-      const existingIds = new Set(
-        (existingTests || []).map((st: any) => String(st.testId || st.test?.id || ''))
-      );
-      const missingCartItems = selectedTests.filter((t) => !existingIds.has(String(t.id)));
-      let currentSample: any = savedSample?.id === targetSampleId ? savedSample : null;
+  // Helper: persist or update patient profile record silently (zero financial side effects)
+  const persistPatientProfile = useCallback(
+    async (targetPatient = latestRef.current.patient): Promise<string | null> => {
+      if (!targetPatient?.name?.trim()) return null;
+      const fp = computePatientProfileFingerprint(targetPatient);
+      const payload = buildPatientApiPayload(targetPatient, latestRef.current.doctors);
 
-      if (missingCartItems.length > 0) {
-        const priceOverrides: Record<string, number> = {};
-        for (const item of missingCartItems) {
-          if (item.autoIncludedBy || item.price === 0) {
-            priceOverrides[item.id] = Number(item.price) || 0;
+      if (!targetPatient.id) {
+        try {
+          const created = await apiRequest('/patients', 'POST', payload);
+          const createdId = created?.id ? String(created.id) : null;
+          if (createdId) {
+            knownPatientIdRef.current = createdId;
+            lastSavedPatientFpRef.current = fp;
+            setAutoSavedPatientId(createdId);
+            latestRef.current.patient = { ...latestRef.current.patient, id: createdId };
+            workspace.updatePatientField('id', createdId);
+          }
+          return createdId;
+        } catch (err: any) {
+          if (err?.status === 409 && err?.duplicatePatientId) {
+            const dupId = String(err.duplicatePatientId);
+            knownPatientIdRef.current = dupId;
+            lastSavedPatientFpRef.current = fp;
+            setAutoSavedPatientId(dupId);
+            latestRef.current.patient = { ...latestRef.current.patient, id: dupId };
+            workspace.updatePatientField('id', dupId);
+            return dupId;
+          }
+          throw err;
+        }
+      }
+
+      if (fp === lastSavedPatientFpRef.current) {
+        return targetPatient.id;
+      }
+
+      await apiRequest(`/patients/${encodeURIComponent(targetPatient.id)}`, 'PATCH', payload);
+      lastSavedPatientFpRef.current = fp;
+      setAutoSavedPatientId(targetPatient.id);
+      return targetPatient.id;
+    },
+    [workspace]
+  );
+
+  // Helper: append/remove cart tests, sync patient edits, sample metadata, and entered results into an already-saved sample
+  const syncIntoExistingSample = useCallback(
+    async (
+      targetSampleId: string,
+      existingTests: any[] = [],
+      options?: { syncTestsAndMeta?: boolean }
+    ): Promise<any | null> => {
+      const syncTestsAndMeta = options?.syncTestsAndMeta !== false;
+      const snap = latestRef.current;
+
+      if (snap.patient.id && snap.currentPatientFp !== lastSavedPatientFpRef.current) {
+        try {
+          await persistPatientProfile(snap.patient);
+        } catch (patErr) {
+          console.warn('[AutoSave] Patient profile sync note:', patErr);
+        }
+      }
+
+      let currentSample: any = snap.savedSample?.id === targetSampleId ? snap.savedSample : null;
+
+      if (syncTestsAndMeta) {
+        const baseTests =
+          Array.isArray(currentSample?.tests) && currentSample.tests.length > 0
+            ? currentSample.tests
+            : existingTests || [];
+        const existingIds = new Set(
+          baseTests.map((st: any) => String(st.testId || st.test?.id || ''))
+        );
+        const missingCartItems = snap.selectedTests.filter((t) => !existingIds.has(String(t.id)));
+
+        if (missingCartItems.length > 0) {
+          const priceOverrides: Record<string, number> = {};
+          for (const item of missingCartItems) {
+            if (item.autoIncludedBy || item.price === 0) {
+              priceOverrides[item.id] = Number(item.price) || 0;
+            }
+          }
+          currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}/tests`, 'POST', {
+            testIds: missingCartItems.map((t) => t.id),
+            paymentMode: snap.invoice.paymentMethod === 'DEBT' ? 'DEBT' : 'CASH',
+            ...(Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
+          });
+        } else if (!currentSample) {
+          currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}`);
+        }
+
+        // Remove tests that were deleted from cart (keeping at least 1 test per API constraint)
+        if (currentSample?.id && Array.isArray(currentSample.tests) && snap.selectedTests.length >= 1) {
+          const selectedIdSet = new Set(snap.selectedTests.map((t) => String(t.id)));
+          const removedRows = currentSample.tests.filter(
+            (st: any) => !selectedIdSet.has(String(st.testId || st.test?.id || ''))
+          );
+          for (const rm of removedRows) {
+            if ((currentSample.tests || []).length <= 1) break;
+            try {
+              const delRes = await apiRequest(
+                `/samples/${encodeURIComponent(currentSample.id)}/tests?sampleTestId=${encodeURIComponent(rm.id)}`,
+                'DELETE'
+              );
+              if (delRes?.sample?.id) {
+                currentSample = delRes.sample;
+              }
+            } catch (delErr) {
+              console.warn('[AutoSave] Removed test sync note:', delErr);
+            }
           }
         }
-        currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}/tests`, 'POST', {
-          testIds: missingCartItems.map((t) => t.id),
-          paymentMode: invoice.paymentMethod === 'DEBT' ? 'DEBT' : 'CASH',
-          ...(Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
-        });
+
+        // Sync sample-level metadata (doctor, notes, urgency, discount, payment) if modified
+        if (currentSample?.id) {
+          const matchedDoc =
+            snap.patient.doctorId && Array.isArray(snap.doctors)
+              ? snap.doctors.find((d) => String(d.id) === String(snap.patient.doctorId))
+              : undefined;
+          const nextDoctorId = snap.patient.doctorId || null;
+          const nextNotes = snap.patient.notes.trim() || null;
+          const nextUrgent = Boolean(snap.patient.isUrgent);
+          const nextDiscount = Number(snap.invoice.discountAmount || 0);
+          const nextDiscountPct = Number(snap.invoice.discountPercent || 0);
+          const nextPaid = Number(snap.invoice.paidAmount || 0);
+          const nextMethod = snap.invoice.paymentMethod;
+
+          const metaChanged =
+            (currentSample.doctorId || null) !== nextDoctorId ||
+            (currentSample.notes || null) !== nextNotes ||
+            Boolean(currentSample.isUrgent) !== nextUrgent ||
+            Number(currentSample.discount || 0) !== nextDiscount ||
+            Number(currentSample.discountPercent || 0) !== nextDiscountPct ||
+            Number(currentSample.paidAmount || 0) !== nextPaid ||
+            String(currentSample.paymentMethod || '') !== String(nextMethod);
+
+          if (metaChanged) {
+            try {
+              const patched = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}`, 'PATCH', {
+                doctorId: nextDoctorId,
+                referringDoctorName: snap.patient.doctorName || matchedDoc?.name || null,
+                notes: nextNotes,
+                isUrgent: nextUrgent,
+                discount: nextDiscount,
+                discountPercent: nextDiscountPct,
+                paidAmount: nextPaid,
+                paymentMethod: nextMethod,
+              });
+              if (patched?.id) currentSample = patched;
+            } catch (patchErr) {
+              console.warn('[AutoSave] Sample metadata sync note:', patchErr);
+            }
+          }
+        }
       } else if (!currentSample) {
         currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}`);
       }
@@ -159,9 +404,9 @@ export default function UnifiedActionBar({
             const testId = st.testId || st.test?.id;
             const testCode = (st.test?.code || '').toUpperCase().trim();
             const entered =
-              results[testId] ||
+              snap.results[testId] ||
               (testCode
-                ? Object.values(results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
+                ? Object.values(snap.results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
                 : undefined);
             if (!entered || String(entered.value || '').trim() === '') return null;
             return {
@@ -179,150 +424,475 @@ export default function UnifiedActionBar({
           const updated = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}/results`, 'PUT', {
             results: resultsPayload,
             tests: resultsPayload,
-            status: isComplete ? 'COMPLETED' : 'IN_PROGRESS',
-            markReady: isComplete,
+            status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+            markReady: snap.isComplete,
           });
           if (updated?.id) currentSample = updated;
         }
       }
 
       if (currentSample?.id) {
-        if (currentSample.patientId && !patient.id) {
+        if (currentSample.patientId && !snap.patient.id) {
+          knownPatientIdRef.current = currentSample.patientId;
+          latestRef.current.patient = { ...latestRef.current.patient, id: currentSample.patientId };
           workspace.updatePatientField('id', currentSample.patientId);
         }
+        lastSavedResultsFpRef.current = snap.currentResultsFp;
+        if (syncTestsAndMeta) {
+          lastSavedSampleFpRef.current = snap.currentSampleFp;
+        }
+        latestRef.current.savedSample = currentSample;
         setSavedSample(currentSample);
         if (onSavedSample) onSavedSample(currentSample);
       }
       return currentSample;
     },
-    [savedSample, selectedTests, invoice.paymentMethod, results, isComplete, patient.id, workspace, onSavedSample]
+    [persistPatientProfile, workspace, onSavedSample]
   );
 
-  // Save Order (F9)
-  const executeCreateNewSample = useCallback(async () => {
-    setIsProcessing(true);
-    workspace.setIsSaving(true);
+  // Save Order (F9) or Auto-Save Sample Creation
+  const executeCreateNewSample = useCallback(
+    async (options?: { silent?: boolean; throwOnError?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      setIsProcessing(true);
+      workspace.setIsSaving(true);
 
-    try {
-      const payload: any = {
-        patientId: patient.id || undefined,
-        patientName: patient.name.trim(),
-        patientPhone: patient.phone.trim() || undefined,
-        patientGender: patient.gender,
-        patientAge: typeof patient.ageYears === 'number' ? String(patient.ageYears) : undefined,
-        patientAgeMonths: typeof patient.ageMonths === 'number' ? String(patient.ageMonths) : undefined,
-        patientAgeDays: typeof patient.ageDays === 'number' ? String(patient.ageDays) : undefined,
-        patientBirthDate: patient.birthDate || undefined,
-        patientBirthDateEstimated: patient.birthDateEstimated,
-        doctorId: patient.doctorId || undefined,
-        referringDoctorName: patient.doctorName || undefined,
-        companyName: patient.companyName || undefined,
-        isUrgent: patient.isUrgent,
-        tests: selectedTests.map((t) => t.id),
-        testIds: selectedTests.map((t) => t.id),
-        discount: invoice.discountAmount || 0,
-        discountPercent: invoice.discountPercent || 0,
-        priceTotal: invoice.grossTotal,
-        paidAmount: invoice.paidAmount,
-        remainingAmount: invoice.remainingBalance,
-        paymentMethod: invoice.paymentMethod,
-        notes: patient.notes.trim() || undefined,
-      };
+      try {
+        const snap = latestRef.current;
 
-      const result = await apiRequest('/samples', 'POST', payload);
-      let finalSample = result;
+        // If patient profile already exists and was edited, sync it first so reference ranges use latest age/gender
+        if (snap.patient.id && snap.currentPatientFp !== lastSavedPatientFpRef.current) {
+          try {
+            await persistPatientProfile(snap.patient);
+          } catch (patErr) {
+            console.warn('[AutoSave] Pre-sample patient sync note:', patErr);
+          }
+        }
 
-      // Immediately bind resolved patientId so subsequent actions never create a duplicate Patient row
-      if (result?.patientId && !patient.id) {
-        workspace.updatePatientField('id', result.patientId);
+        const currentPatient = latestRef.current.patient;
+        const payload = buildSampleCreatePayload(
+          currentPatient,
+          snap.selectedTests,
+          snap.invoice,
+          snap.doctors
+        );
+
+        let result: any;
+        try {
+          result = await apiRequest('/samples', 'POST', payload);
+        } catch (postErr: any) {
+          if (silent && postErr?.status === 409 && postErr?.duplicate) {
+            lastSavedSampleFpRef.current = snap.currentSampleFp;
+            lastSavedResultsFpRef.current = snap.currentResultsFp;
+            return {
+              id: postErr.duplicateSampleId || null,
+              sampleNumber: postErr.duplicateSampleNumber || null,
+              patientId: currentPatient.id || null,
+              duplicate: true,
+            };
+          }
+          throw postErr;
+        }
+
+        let finalSample = result;
+
+        // Immediately bind resolved patientId so subsequent actions never create a duplicate Patient row
+        if (result?.patientId) {
+          knownPatientIdRef.current = result.patientId;
+          lastSavedPatientFpRef.current = computePatientProfileFingerprint(currentPatient);
+          setAutoSavedPatientId(result.patientId);
+          if (!currentPatient.id) {
+            latestRef.current.patient = { ...latestRef.current.patient, id: result.patientId };
+            workspace.updatePatientField('id', result.patientId);
+          }
+        }
+
+        // Persist results if any were entered
+        if (result?.id && result.tests && Array.isArray(result.tests)) {
+          const resultsPayload = result.tests.map((st: any) => {
+            const testId = st.testId || st.test?.id;
+            const testCode = (st.test?.code || '').toUpperCase().trim();
+            const entered =
+              snap.results[testId] ||
+              (testCode
+                ? Object.values(snap.results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
+                : undefined);
+            const selTest = snap.selectedTests.find(
+              (t) => t.id === testId || (testCode && (t.code || '').toUpperCase().trim() === testCode)
+            );
+            const prevVal = (selTest as any)?.previousValue;
+            const prevDate = (selTest as any)?.previousDate;
+            return {
+              sampleTestId: st.id,
+              testId: st.testId,
+              testCode: st.test?.code,
+              resultValue: entered ? entered.value : '',
+              isAbnormal: entered
+                ? entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC'
+                : false,
+              interpretation: entered ? entered.status : 'Normal',
+              previousValue: prevVal,
+              previousDate: prevDate,
+              includePrevious: Boolean(prevVal),
+            };
+          });
+
+          const hasAnyEnteredResult = resultsPayload.some(
+            (r: any) => String(r.resultValue ?? '').trim() !== ''
+          );
+
+          if (resultsPayload.length > 0 && hasAnyEnteredResult) {
+            try {
+              const updated = await apiRequest(`/samples/${result.id}/results`, 'PUT', {
+                results: resultsPayload,
+                tests: resultsPayload,
+                status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+                markReady: snap.isComplete,
+              });
+              if (updated && updated.id) {
+                finalSample = updated;
+              }
+            } catch (resErr) {
+              console.warn('Results sync note:', resErr);
+            }
+          }
+        }
+
+        lastSavedResultsFpRef.current = snap.currentResultsFp;
+        lastSavedSampleFpRef.current = snap.currentSampleFp;
+        latestRef.current.savedSample = finalSample;
+        setSavedSample(finalSample);
+        if (onSavedSample) onSavedSample(finalSample);
+
+        if (!silent) {
+          toast.success(`تم حفظ الطلب #${result.sampleNumber || result.id} بنجاح (F9)`);
+        }
+
+        // Auto-send via linked WhatsApp Web if enabled and all results are complete
+        if (snap.isComplete && labProfile?.whatsappAutoSendEnabled && snap.hasPhone) {
+          const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
+          const caption = `مرحباً ${currentPatient.name}، يسر (${currentLabName}) إرفاق نتائج تحاليلكم الطبية المعتمدة للعينة رقم (#${result.sampleNumber || result.id}). نتمنى لكم دوام الصحة والعافية.`;
+          toast.info('جارٍ إرسال النتيجة تلقائياً عبر واتساب ويب المربوط...');
+          autoSendReportViaWhatsAppWeb({
+            sampleId: result.id,
+            phone: snap.normalizedPhone,
+            caption,
+            format: waFormat,
+            paperSize: labProfile?.paperSize || 'A4',
+          }).then((waRes) => {
+            if (waRes.ok) {
+              toast.success(waRes.message, 'واتساب التلقائي');
+            } else {
+              toast.warning(waRes.message, 'واتساب التلقائي');
+            }
+          });
+        }
+
+        return finalSample;
+      } catch (err: any) {
+        if (!silent) {
+          toast.error(err.message || 'فشل حفظ الطلب');
+        }
+        if (options?.throwOnError) {
+          throw err;
+        }
+        return null;
+      } finally {
+        setIsProcessing(false);
+        workspace.setIsSaving(false);
+      }
+    },
+    [persistPatientProfile, labProfile, waFormat, onSavedSample, toast, workspace]
+  );
+
+  // Unified serialized auto-save / flush coordinator
+  const flushCurrentPatient = useCallback(
+    async (reason: IntakeAutoSaveReason): Promise<IntakeFlushResult> => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
       }
 
-      // Persist results if any were entered
-      if (result?.id && result.tests && Array.isArray(result.tests)) {
-        const resultsPayload = result.tests.map((st: any) => {
-          const testId = st.testId || st.test?.id;
-          const testCode = (st.test?.code || '').toUpperCase().trim();
-          const entered = results[testId] || (testCode ? Object.values(results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode) : undefined);
-          const selTest = selectedTests.find((t) => t.id === testId || (testCode && (t.code || '').toUpperCase().trim() === testCode));
-          const prevVal = (selTest as any)?.previousValue;
-          const prevDate = (selTest as any)?.previousDate;
-          return {
-            sampleTestId: st.id,
-            testId: st.testId,
-            testCode: st.test?.code,
-            resultValue: entered ? entered.value : '',
-            isAbnormal: entered ? entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC' : false,
-            interpretation: entered ? entered.status : 'Normal',
-            previousValue: prevVal,
-            previousDate: prevDate,
-            includePrevious: Boolean(prevVal),
-          };
-        });
-
-        if (resultsPayload.length > 0) {
-          try {
-            const updated = await apiRequest(`/samples/${result.id}/results`, 'PUT', {
-              results: resultsPayload,
-              tests: resultsPayload,
-              status: isComplete ? 'COMPLETED' : 'IN_PROGRESS',
-              markReady: isComplete,
-            });
-            if (updated && updated.id) {
-              finalSample = updated;
-            }
-          } catch (resErr) {
-            console.warn('Results sync note:', resErr);
-          }
+      if (inFlightSaveRef.current) {
+        try {
+          await inFlightSaveRef.current;
+        } catch {
+          // Ignore previous transient failure before re-evaluating latest snapshot
         }
       }
 
-      setSavedSample(finalSample);
-      if (onSavedSample) onSavedSample(finalSample);
+      const snap = latestRef.current;
+      const action = evaluateIntakeAutoSaveAction({
+        patient: snap.patient,
+        selectedTests: snap.selectedTests,
+        savedSampleId: snap.savedSample?.id || null,
+        lastSavedPatientFp: lastSavedPatientFpRef.current,
+        lastSavedResultsFp: lastSavedResultsFpRef.current,
+        lastSavedSampleFp: lastSavedSampleFpRef.current,
+        currentPatientFp: snap.currentPatientFp,
+        currentResultsFp: snap.currentResultsFp,
+        currentSampleFp: snap.currentSampleFp,
+        reason,
+      });
 
-      toast.success(`تم حفظ الطلب #${result.sampleNumber || result.id} بنجاح (F9)`);
-
-      // Auto-send via linked WhatsApp Web if enabled and all results are complete
-      if (isComplete && labProfile?.whatsappAutoSendEnabled && hasPhone) {
-        const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
-        const caption = `مرحباً ${patient.name}، يسر (${currentLabName}) إرفاق نتائج تحاليلكم الطبية المعتمدة للعينة رقم (#${result.sampleNumber || result.id}). نتمنى لكم دوام الصحة والعافية.`;
-        toast.info('جارٍ إرسال النتيجة تلقائياً عبر واتساب ويب المربوط...');
-        autoSendReportViaWhatsAppWeb({
-          sampleId: result.id,
-          phone: normalizedPhone,
-          caption,
-          format: waFormat,
-          paperSize: labProfile?.paperSize || 'A4',
-        }).then((waRes) => {
-          if (waRes.ok) {
-            toast.success(waRes.message, 'واتساب التلقائي');
-          } else {
-            toast.warning(waRes.message, 'واتساب التلقائي');
-          }
-        });
+      if (action === 'NONE') {
+        return { saved: false, kind: 'none' };
       }
 
-      return finalSample;
-    } catch (err: any) {
-      toast.error(err.message || 'فشل حفظ الطلب');
-      return null;
-    } finally {
-      setIsProcessing(false);
-      workspace.setIsSaving(false);
+      if (action === 'NEEDS_NAME_WARNING') {
+        return { saved: false, kind: 'warning' };
+      }
+
+      const run = async (): Promise<IntakeFlushResult> => {
+        setIsAutoSaving(true);
+        try {
+          if (action === 'SAVE_PATIENT_CREATE' || action === 'SAVE_PATIENT_UPDATE') {
+            const patientId = await persistPatientProfile(latestRef.current.patient);
+            if (reason === 'navigation' && patientId) {
+              toast.success(`تم حفظ بيانات المريض (${latestRef.current.patient.name.trim()}) تلقائياً`);
+            }
+            return { saved: Boolean(patientId), kind: 'patient', patientId };
+          }
+
+          if (action === 'SAVE_SAMPLE_CREATE') {
+            const created = await executeCreateNewSample({ silent: true, throwOnError: true });
+            if (reason === 'navigation' && created) {
+              toast.success(
+                `تم حفظ المريض (${latestRef.current.patient.name.trim()}) — العينة #${created.sampleNumber || created.id} تلقائياً`
+              );
+            }
+            return {
+              saved: Boolean(created),
+              kind: 'sample',
+              patientId: created?.patientId || latestRef.current.patient.id,
+              sampleId: created?.id || null,
+              sampleNumber: created?.sampleNumber || null,
+            };
+          }
+
+          if (action === 'SAVE_SAMPLE_LIVE_SYNC' || action === 'SAVE_SAMPLE_SYNC') {
+            const targetSample = latestRef.current.savedSample;
+            if (!targetSample?.id) return { saved: false, kind: 'none' };
+            const synced = await syncIntoExistingSample(
+              targetSample.id,
+              targetSample.tests || [],
+              { syncTestsAndMeta: action === 'SAVE_SAMPLE_SYNC' }
+            );
+            if (reason === 'navigation' && synced?.id) {
+              toast.success(
+                `تم حفظ تحديثات المريض (${latestRef.current.patient.name.trim()}) — العينة #${synced.sampleNumber || synced.id} تلقائياً`
+              );
+            }
+            return {
+              saved: Boolean(synced?.id),
+              kind: 'sample',
+              patientId: synced?.patientId || latestRef.current.patient.id,
+              sampleId: synced?.id || targetSample.id,
+              sampleNumber: synced?.sampleNumber || targetSample.sampleNumber || null,
+            };
+          }
+
+          return { saved: false, kind: 'none' };
+        } catch (err: any) {
+          if (reason !== 'debounce') {
+            console.warn(`[AutoSave:${reason}] Save failed:`, err);
+          }
+          return {
+            saved: false,
+            kind: 'error',
+            errorMessage: err?.message || 'تعذر الحفظ التلقائي للمريض الحالي',
+          };
+        } finally {
+          setIsAutoSaving(false);
+        }
+      };
+
+      const promise = run();
+      inFlightSaveRef.current = promise;
+      try {
+        return await promise;
+      } finally {
+        if (inFlightSaveRef.current === promise) {
+          inFlightSaveRef.current = null;
+        }
+      }
+    },
+    [persistPatientProfile, executeCreateNewSample, syncIntoExistingSample, toast]
+  );
+
+  // Debounced live auto-save as soon as patient info is entered (or results edited on saved sample)
+  useEffect(() => {
+    if (isProcessing) return;
+    const action = evaluateIntakeAutoSaveAction({
+      patient,
+      selectedTests,
+      savedSampleId: savedSample?.id || null,
+      lastSavedPatientFp: lastSavedPatientFpRef.current,
+      lastSavedResultsFp: lastSavedResultsFpRef.current,
+      lastSavedSampleFp: lastSavedSampleFpRef.current,
+      currentPatientFp,
+      currentResultsFp,
+      currentSampleFp,
+      reason: 'debounce',
+    });
+
+    if (action === 'NONE') return;
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
     }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void flushCurrentPatient('debounce');
+    }, 900);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [
     patient,
     selectedTests,
-    results,
-    invoice,
-    isComplete,
-    hasPhone,
-    normalizedPhone,
-    labProfile,
-    waFormat,
-    onSavedSample,
-    toast,
-    workspace,
+    savedSample?.id,
+    currentPatientFp,
+    currentResultsFp,
+    currentSampleFp,
+    isProcessing,
+    flushCurrentPatient,
   ]);
+
+  // Register navigation flush coordinator + pagehide keepalive fallback
+  useEffect(() => {
+    const unregister = registerIntakeAutoSaveFlush(
+      (reason) => flushCurrentPatient(reason),
+      () => {
+        if (inFlightSaveRef.current) return true;
+        const snap = latestRef.current;
+        const action = evaluateIntakeAutoSaveAction({
+          patient: snap.patient,
+          selectedTests: snap.selectedTests,
+          savedSampleId: snap.savedSample?.id || null,
+          lastSavedPatientFp: lastSavedPatientFpRef.current,
+          lastSavedResultsFp: lastSavedResultsFpRef.current,
+          lastSavedSampleFp: lastSavedSampleFpRef.current,
+          currentPatientFp: snap.currentPatientFp,
+          currentResultsFp: snap.currentResultsFp,
+          currentSampleFp: snap.currentSampleFp,
+          reason: 'navigation',
+        });
+        return action !== 'NONE' && action !== 'NEEDS_NAME_WARNING';
+      }
+    );
+
+    const handlePageHide = () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (inFlightSaveRef.current) return;
+
+      const snap = latestRef.current;
+      const action = evaluateIntakeAutoSaveAction({
+        patient: snap.patient,
+        selectedTests: snap.selectedTests,
+        savedSampleId: snap.savedSample?.id || null,
+        lastSavedPatientFp: lastSavedPatientFpRef.current,
+        lastSavedResultsFp: lastSavedResultsFpRef.current,
+        lastSavedSampleFp: lastSavedSampleFpRef.current,
+        currentPatientFp: snap.currentPatientFp,
+        currentResultsFp: snap.currentResultsFp,
+        currentSampleFp: snap.currentSampleFp,
+        reason: 'unload',
+      });
+
+      if (action === 'NONE' || action === 'NEEDS_NAME_WARNING') return;
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token = getAuthToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      try {
+        const deviceToken = localStorage.getItem('labryo_device_token');
+        if (deviceToken) headers['x-device-token'] = deviceToken;
+      } catch {}
+
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || '/api').replace(/\/$/, '');
+
+      try {
+        if (action === 'SAVE_PATIENT_CREATE') {
+          const body = JSON.stringify(buildPatientApiPayload(snap.patient, snap.doctors));
+          void fetch(`${baseUrl}/patients`, { method: 'POST', headers, body, keepalive: true });
+        } else if (action === 'SAVE_PATIENT_UPDATE' && snap.patient.id) {
+          const body = JSON.stringify(buildPatientApiPayload(snap.patient, snap.doctors));
+          void fetch(`${baseUrl}/patients/${encodeURIComponent(snap.patient.id)}`, {
+            method: 'PATCH',
+            headers,
+            body,
+            keepalive: true,
+          });
+        } else if (action === 'SAVE_SAMPLE_CREATE') {
+          const body = JSON.stringify(
+            buildSampleCreatePayload(snap.patient, snap.selectedTests, snap.invoice, snap.doctors)
+          );
+          void fetch(`${baseUrl}/samples`, { method: 'POST', headers, body, keepalive: true });
+        } else if (
+          (action === 'SAVE_SAMPLE_SYNC' || action === 'SAVE_SAMPLE_LIVE_SYNC') &&
+          snap.savedSample?.id
+        ) {
+          if (snap.patient.id && snap.currentPatientFp !== lastSavedPatientFpRef.current) {
+            const pBody = JSON.stringify(buildPatientApiPayload(snap.patient, snap.doctors));
+            void fetch(`${baseUrl}/patients/${encodeURIComponent(snap.patient.id)}`, {
+              method: 'PATCH',
+              headers,
+              body: pBody,
+              keepalive: true,
+            });
+          }
+          if (Array.isArray(snap.savedSample.tests)) {
+            const resultsPayload = snap.savedSample.tests
+              .map((st: any) => {
+                const tid = st.testId || st.test?.id;
+                const entered = snap.results[tid];
+                if (!entered || String(entered.value || '').trim() === '') return null;
+                return {
+                  sampleTestId: st.id,
+                  testId: st.testId,
+                  testCode: st.test?.code,
+                  resultValue: entered.value,
+                  isAbnormal:
+                    entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC',
+                  interpretation: entered.status || 'Normal',
+                };
+              })
+              .filter(Boolean);
+            if (resultsPayload.length > 0) {
+              const rBody = JSON.stringify({
+                results: resultsPayload,
+                tests: resultsPayload,
+                status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+                markReady: snap.isComplete,
+              });
+              void fetch(`${baseUrl}/samples/${encodeURIComponent(snap.savedSample.id)}/results`, {
+                method: 'PUT',
+                headers,
+                body: rBody,
+                keepalive: true,
+              });
+            }
+          }
+        }
+      } catch {
+        // Best-effort unload flush
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      unregister();
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushCurrentPatient]);
 
   const handleSave = useCallback(async () => {
     if (!canSave) {
@@ -333,12 +903,26 @@ export default function UnifiedActionBar({
       return null;
     }
 
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (inFlightSaveRef.current) {
+      try {
+        await inFlightSaveRef.current;
+      } catch {}
+    }
+
+    const activeSample = latestRef.current.savedSample;
+
     // If this session already saved a sample, update it instead of creating a duplicate visit/patient
-    if (savedSample?.id) {
+    if (activeSample?.id) {
       setIsProcessing(true);
       workspace.setIsSaving(true);
       try {
-        const synced = await syncIntoExistingSample(savedSample.id, savedSample.tests || []);
+        const synced = await syncIntoExistingSample(activeSample.id, activeSample.tests || [], {
+          syncTestsAndMeta: true,
+        });
         if (synced?.id) {
           toast.success(`تم تحديث العينة #${synced.sampleNumber || synced.id} بنجاح بدون تكرار`);
         }
@@ -366,7 +950,6 @@ export default function UnifiedActionBar({
     hasAge,
     hasSex,
     hasTests,
-    savedSample,
     syncIntoExistingSample,
     findSameDayExistingVisit,
     executeCreateNewSample,
@@ -609,35 +1192,84 @@ export default function UnifiedActionBar({
   ]);
 
   // Execute safe reset for starting a fresh patient
-  const executeNewPatientReset = useCallback(() => {
-    workspace.resetPatient();
-    setSavedSample(null);
-    setPreviewUrl(null);
-    setIsProcessing(false);
-    workspace.setIsSaving(false);
-
-    // Focus patient name input
-    setTimeout(() => {
-      const nameInput = document.querySelector('input[name="patientName"]') as HTMLInputElement | null;
-      if (nameInput) {
-        nameInput.focus();
-        nameInput.select();
+  const executeNewPatientReset = useCallback(
+    (customToast?: { type: 'success' | 'info'; message: string }) => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
       }
-    }, 60);
+      knownPatientIdRef.current = null;
+      lastSavedPatientFpRef.current = null;
+      lastSavedResultsFpRef.current = null;
+      lastSavedSampleFpRef.current = null;
+      latestRef.current.savedSample = null;
+      setAutoSavedPatientId(null);
 
-    toast.info('جاهز لإدخال مريض جديد (F1)');
-  }, [workspace, toast]);
+      workspace.resetPatient();
+      setSavedSample(null);
+      setPreviewUrl(null);
+      setIsEditingNetPrice(false);
+      setNetPriceDraft('');
+      netPriceBeforeEditRef.current = null;
+      setIsProcessing(false);
+      workspace.setIsSaving(false);
 
-  // New Patient (F1)
-  const handleNewPatient = useCallback(() => {
-    const hasUnsaved = (hasName || hasTests) && !savedSample;
-    if (hasUnsaved) {
+      // Focus patient name input
+      setTimeout(() => {
+        const nameInput = document.querySelector('input[name="patientName"]') as HTMLInputElement | null;
+        if (nameInput) {
+          nameInput.focus();
+          nameInput.select();
+        }
+      }, 60);
+
+      if (customToast) {
+        if (customToast.type === 'success') {
+          toast.success(customToast.message);
+        } else {
+          toast.info(customToast.message);
+        }
+      } else {
+        toast.info('جاهز لإدخال مريض جديد (F1)');
+      }
+    },
+    [workspace, toast]
+  );
+
+  // New Patient (F1): automatically saves current patient/order before starting a fresh patient
+  const handleNewPatient = useCallback(async () => {
+    const patientNameBeforeSave = latestRef.current.patient.name.trim();
+    const flushRes = await flushCurrentPatient('new-patient');
+
+    if (flushRes.kind === 'warning') {
       setShowResetConfirm(true);
       return;
     }
 
+    if (flushRes.kind === 'error') {
+      toast.error(flushRes.errorMessage || 'تعذر حفظ المريض الحالي قبل الانتقال لمريض جديد');
+      return;
+    }
+
+    if (flushRes.saved && flushRes.kind === 'sample') {
+      const label = flushRes.sampleNumber ? ` (#${flushRes.sampleNumber})` : '';
+      executeNewPatientReset({
+        type: 'success',
+        message: `تم حفظ المريض (${patientNameBeforeSave})${label} تلقائياً — جاهز لمريض جديد`,
+      });
+      return;
+    }
+
+    if (flushRes.saved && flushRes.kind === 'patient') {
+      executeNewPatientReset({
+        type: 'success',
+        message: `تم حفظ بيانات المريض (${patientNameBeforeSave}) تلقائياً — جاهز لمريض جديد`,
+      });
+      return;
+    }
+
     executeNewPatientReset();
-  }, [hasName, hasTests, savedSample, executeNewPatientReset]);
+  }, [flushCurrentPatient, executeNewPatientReset, toast]);
 
   // --------------------------------------------------------------------------
   // Keyboard Shortcuts Listener (F1, F7, F8, F9, F10)
@@ -960,17 +1592,17 @@ export default function UnifiedActionBar({
 
       {/* 2. Middle & Left Side: Discount Control + Status + Test Count + Total */}
       <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-        {/* Interactive Discount Slider & Quick Pills */}
+        {/* Interactive Discount Controls: Quick Percent Presets + Direct Post-Discount Price Input */}
         {invoice.canSeePrices && invoice.grossTotal > 0 && (
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '7px',
               backgroundColor: 'var(--bg-card-subtle)',
               border: '1px solid var(--border-color)',
               borderRadius: '8px',
-              padding: '3px 10px',
+              padding: '3px 9px',
               height: '38px',
             }}
           >
@@ -982,12 +1614,20 @@ export default function UnifiedActionBar({
             {/* Quick Preset Buttons */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
               {[0, 10, 20, 25, 50, 100].map((pct) => {
-                const isActive = invoice.discountPercent === pct;
+                const isActive =
+                  pct === 0
+                    ? invoice.discountAmount === 0
+                    : pct === 100
+                      ? invoice.discountAmount >= invoice.grossTotal && invoice.grossTotal > 0
+                      : invoice.discountMode === 'PERCENT' && invoice.discountPercent === pct;
                 return (
                   <button
                     key={pct}
                     type="button"
-                    onClick={() => workspace.setDiscountPercent(pct)}
+                    onClick={() => {
+                      setIsEditingNetPrice(false);
+                      workspace.setDiscountPercent(pct);
+                    }}
                     style={{
                       padding: '2px 5px',
                       fontSize: '11px',
@@ -1006,36 +1646,144 @@ export default function UnifiedActionBar({
               })}
             </div>
 
-            {/* Range Slider & Discount Amount */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={invoice.discountPercent}
-                onChange={(e) => workspace.setDiscountPercent(Number(e.target.value))}
-                title={`نسبة الخصم: ${invoice.discountPercent}%`}
+            {/* Divider */}
+            <span
+              aria-hidden="true"
+              style={{
+                width: '1px',
+                height: '20px',
+                backgroundColor: 'var(--border-color)',
+                flexShrink: 0,
+              }}
+            />
+
+            {/* Direct Post-Discount Net Price Input */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <label
+                htmlFor="labryo-net-price-input"
                 style={{
-                  width: '85px',
-                  height: '4px',
-                  accentColor: 'var(--accent-teal)',
-                  cursor: 'pointer',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: invoice.discountMode === 'CUSTOM_NET' ? 'var(--accent-teal)' : 'var(--text-muted)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                بعد الخصم:
+              </label>
+              <input
+                id="labryo-net-price-input"
+                type="text"
+                lang="en"
+                inputMode="numeric"
+                aria-label="السعر بعد الخصم"
+                title="اكتب السعر النهائي المطلوب بعد الخصم مباشرة (بالدينار العراقي)"
+                value={isEditingNetPrice ? netPriceDraft : invoice.netTotal.toLocaleString('en-US')}
+                onFocus={(e) => {
+                  netPriceBeforeEditRef.current = {
+                    mode: invoice.discountMode,
+                    percent: invoice.discountPercent,
+                    netTotal: invoice.netTotal,
+                  };
+                  setIsEditingNetPrice(true);
+                  setNetPriceDraft(String(invoice.netTotal));
+                  requestAnimationFrame(() => e.target.select());
+                }}
+                onChange={(e) => {
+                  const raw = toEnglishDigits(e.target.value);
+                  setNetPriceDraft(raw);
+                  if (!raw.trim()) return;
+                  const parsed = parseIraqiPriceInput(raw);
+                  if (parsed !== null && parsed <= invoice.grossTotal) {
+                    workspace.setNetTotal(parsed);
+                  }
+                }}
+                onBlur={() => {
+                  if (isEditingNetPrice) {
+                    commitNetPriceInput(netPriceDraft);
+                    setIsEditingNetPrice(false);
+                    netPriceBeforeEditRef.current = null;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitNetPriceInput(netPriceDraft);
+                    setIsEditingNetPrice(false);
+                    netPriceBeforeEditRef.current = null;
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    const prevSnap = netPriceBeforeEditRef.current;
+                    netPriceBeforeEditRef.current = null;
+                    setIsEditingNetPrice(false);
+                    if (prevSnap) {
+                      if (prevSnap.mode === 'PERCENT') {
+                        workspace.setDiscountPercent(prevSnap.percent);
+                      } else {
+                        workspace.setNetTotal(prevSnap.netTotal);
+                      }
+                      setNetPriceDraft(String(prevSnap.netTotal));
+                    }
+                    e.currentTarget.blur();
+                  }
+                }}
+                style={{
+                  width: '86px',
+                  height: '26px',
+                  padding: '0 7px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  color: invoice.discountMode === 'CUSTOM_NET' ? 'var(--accent-teal)' : 'var(--text-main)',
+                  backgroundColor: 'var(--bg-input)',
+                  border:
+                    invoice.discountMode === 'CUSTOM_NET'
+                      ? '1.5px solid var(--accent-teal)'
+                      : '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  outline: 'none',
+                  textAlign: 'center',
+                  direction: 'ltr',
+                  unicodeBidi: 'isolate',
+                  boxSizing: 'border-box',
                 }}
               />
               {invoice.discountAmount > 0 && (
-                <span
-                  style={{
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    color: '#f59e0b',
-                    direction: 'ltr',
-                    unicodeBidi: 'isolate',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  -{invoice.discountAmount.toLocaleString()} د.ع
-                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                  <span
+                    title={`قيمة الخصم: ${invoice.discountAmount.toLocaleString('en-US')} د.ع (${invoice.discountPercent}%)`}
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      color: '#f59e0b',
+                      direction: 'ltr',
+                      unicodeBidi: 'isolate',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    -{invoice.discountAmount.toLocaleString('en-US')} ({invoice.discountPercent}%)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="إلغاء الخصم"
+                    title="إلغاء الخصم وإعادة السعر الأصلي"
+                    onClick={() => {
+                      setIsEditingNetPrice(false);
+                      workspace.setDiscountPercent(0);
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: '2px',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      borderRadius: '4px',
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1043,13 +1791,21 @@ export default function UnifiedActionBar({
 
         {/* Real Status Indicator */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' }}>
-          {savedSample ? (
+          {isAutoSaving || isProcessing ? (
+            <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <Loader2 size={13} className="animate-spin" />
+              {isAutoSaving ? 'جارٍ الحفظ التلقائي...' : 'جارٍ حفظ الطلب...'}
+            </span>
+          ) : savedSample ? (
             <span style={{ color: 'var(--accent-teal)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <CheckCircle2 size={14} color="var(--accent-teal)" />
               تم الحفظ على هذا الجهاز (#{savedSample.sampleNumber || savedSample.id})
             </span>
-          ) : isProcessing ? (
-            <span style={{ color: 'var(--text-muted)' }}>جارٍ حفظ الطلب...</span>
+          ) : autoSavedPatientId ? (
+            <span style={{ color: '#059669', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <CheckCircle2 size={14} color="#059669" />
+              تم حفظ بيانات المريض تلقائياً
+            </span>
           ) : (
             <span style={{ color: 'var(--text-muted)' }}>جاهز</span>
           )}
@@ -1092,7 +1848,7 @@ export default function UnifiedActionBar({
                 unicodeBidi: 'isolate',
               }}
             >
-              {invoice.grossTotal.toLocaleString()}
+              {invoice.grossTotal.toLocaleString('en-US')}
             </span>
           )}
           <span
@@ -1104,7 +1860,7 @@ export default function UnifiedActionBar({
               unicodeBidi: 'isolate',
             }}
           >
-            {invoice.netTotal.toLocaleString()} د.ع
+            {invoice.netTotal.toLocaleString('en-US')} د.ع
           </span>
         </div>
       </div>
@@ -1113,7 +1869,7 @@ export default function UnifiedActionBar({
         <ConfirmModal
           isOpen={showResetConfirm}
           title="بدء مريض جديد"
-          message="هل تريد إلغاء البيانات الحالية غير المحفوظة والبدء بمريض جديد؟"
+          message="لم يتم إدخال اسم المريض بعد. هل تريد مسح الفحوصات المختارة والبدء بمريض جديد؟"
           confirmText="نعم، بدء مريض جديد"
           cancelText="إلغاء والعودة"
           onConfirm={() => {

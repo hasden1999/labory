@@ -22,6 +22,7 @@ import { useToast } from '../Toast';
 import MultiEntryCombobox, { MultiEntryItem, SingleCombobox, generateUniqueId } from '../common/MultiEntryCombobox';
 import { DEFAULT_CLINICAL_TEMPLATES, ClinicalTemplates } from '../../lib/clinicalTemplatesConfig';
 import { applyReplacements } from '../../lib/clinicalIntelligence';
+import { toEnglishDigits } from '../../lib/formatters';
 
 export interface ParasiteEntry {
   id: string;
@@ -668,11 +669,13 @@ export default function GseModal({
 
   function parseRangeMax(val: string): number {
     if (!val) return 0;
-    if (val.includes('-')) {
-      const parts = val.split('-').map((s) => parseInt(s.trim(), 10));
-      return Math.max(...parts.filter((n) => !isNaN(n)));
+    const clean = toEnglishDigits(val);
+    if (clean.includes('-')) {
+      const parts = clean.split('-').map((s) => parseInt(s.trim(), 10));
+      const nums = parts.filter((n) => !isNaN(n));
+      return nums.length > 0 ? Math.max(...nums) : 0;
     }
-    return parseInt(val, 10) || 0;
+    return parseInt(clean, 10) || 0;
   }
 
   const isAbnormal =

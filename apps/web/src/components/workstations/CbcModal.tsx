@@ -227,18 +227,19 @@ export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MIN
   }
 
   // 5-Part Relative Percentages
+  const parseNum = (v?: string | null) => parseFloat(toEnglishDigits(v || ''));
   const has5Part = !!(data.neutrophils || data.lymphocytes || data.monocytes || data.eosinophils || data.basophils);
   if (has5Part) {
-    const n = parseFloat(data.neutrophils) || 0;
-    const l = parseFloat(data.lymphocytes) || 0;
-    const m = parseFloat(data.monocytes) || 0;
-    const e = parseFloat(data.eosinophils) || 0;
-    const b = parseFloat(data.basophils) || 0;
+    const n = parseNum(data.neutrophils) || 0;
+    const l = parseNum(data.lymphocytes) || 0;
+    const m = parseNum(data.monocytes) || 0;
+    const e = parseNum(data.eosinophils) || 0;
+    const b = parseNum(data.basophils) || 0;
     const diffSum = Math.round((n + l + m + e + b) * 10) / 10;
     parts.push(`DIFFERENTIAL: Neut: ${data.neutrophils || '-'}% | Lymph: ${data.lymphocytes || '-'}% | Mono: ${data.monocytes || '-'}% | Eos: ${data.eosinophils || '-'}% | Baso: ${data.basophils || '-'}% (Sum: ${diffSum}%)`);
 
     // 5-Part Absolute Counts
-    const wbcVal = parseFloat(data.wbc) || 0;
+    const wbcVal = parseNum(data.wbc) || 0;
     const nAbs = data.neutrophilsAbs || (wbcVal > 0 && n > 0 ? ((wbcVal * n) / 100).toFixed(2) : '-');
     const lAbs = data.lymphocytesAbs || (wbcVal > 0 && l > 0 ? ((wbcVal * l) / 100).toFixed(2) : '-');
     const mAbs = data.monocytesAbs || (wbcVal > 0 && m > 0 ? ((wbcVal * m) / 100).toFixed(2) : '-');
@@ -248,8 +249,8 @@ export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MIN
   }
 
   // Diagnostic Indices
-  const rbcVal = parseFloat(data.rbc);
-  const mcvVal = parseFloat(data.mcv);
+  const rbcVal = parseNum(data.rbc);
+  const mcvVal = parseNum(data.mcv);
   if (rbcVal > 0 && mcvVal > 0) {
     const mentzer = calculateMentzerIndex(mcvVal, rbcVal);
     if (mentzer) {
@@ -262,10 +263,10 @@ export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MIN
   }
 
   // NLR and PLR Ratios
-  const wbcVal = parseFloat(data.wbc) || 0;
-  const nVal = parseFloat(data.neutrophils) || parseFloat(data.graPct || '0') || 0;
-  const lVal = parseFloat(data.lymphocytes) || parseFloat(data.lymPct || '0') || 0;
-  const pltNum = parseFloat(data.plt);
+  const wbcVal = parseNum(data.wbc) || 0;
+  const nVal = parseNum(data.neutrophils) || parseNum(data.graPct) || 0;
+  const lVal = parseNum(data.lymphocytes) || parseNum(data.lymPct) || 0;
+  const pltNum = parseNum(data.plt);
   if (wbcVal > 0 && nVal > 0 && lVal > 0) {
     const nAbsNum = (wbcVal * nVal) / 100;
     const lAbsNum = (wbcVal * lVal) / 100;
@@ -712,9 +713,11 @@ export default function CbcModal({
     return deviceFields.find((f) => f.key === fieldKey);
   };
 
+  const parseNum = (v?: string | null) => parseFloat(toEnglishDigits(v || ''));
+
   const isParamOutOfRange = (fieldKey: string, rawVal?: string): boolean => {
     if (!rawVal || !rawVal.trim()) return false;
-    const num = parseFloat(rawVal);
+    const num = parseNum(rawVal);
     if (isNaN(num)) return false;
     const meta = getFieldMeta(fieldKey);
     if (!meta) return false;
@@ -725,10 +728,11 @@ export default function CbcModal({
 
   // Safe Keystroke for Erythroid Indices (Auto-fill only if indices are empty)
   const handleErythroidChange = (field: 'rbc' | 'hgb' | 'hct', val: string) => {
-    const nextData = { ...data, [field]: val };
-    const rbcNum = parseFloat(field === 'rbc' ? val : data.rbc);
-    const hgbNum = parseFloat(field === 'hgb' ? val : data.hgb);
-    const hctNum = parseFloat(field === 'hct' ? val : data.hct);
+    const cleanVal = toEnglishDigits(val);
+    const nextData = { ...data, [field]: cleanVal };
+    const rbcNum = parseNum(field === 'rbc' ? cleanVal : data.rbc);
+    const hgbNum = parseNum(field === 'hgb' ? cleanVal : data.hgb);
+    const hctNum = parseNum(field === 'hct' ? cleanVal : data.hct);
 
     if (rbcNum > 0 && hctNum > 0 && hgbNum > 0) {
       if (!nextData.mcv) nextData.mcv = ((hctNum * 10) / rbcNum).toFixed(1);
@@ -739,56 +743,58 @@ export default function CbcModal({
   };
 
   const setField = (field: keyof CbcAnalysisData, value: string) => {
+    const cleanValue = toEnglishDigits(value);
     setData((prev) => {
-      const next = { ...prev, [field]: value };
-      const wbcNum = parseFloat(field === 'wbc' ? value : prev.wbc) || 0;
+      const next = { ...prev, [field]: cleanValue };
+      const wbcNum = parseNum(field === 'wbc' ? cleanValue : prev.wbc) || 0;
+      const numVal = parseNum(cleanValue);
 
       // Sync 3-Part and 5-Part values
       if (field === 'graPct') {
-        next.neutrophils = value;
-        if (wbcNum > 0 && parseFloat(value) >= 0) {
-          const abs = ((wbcNum * parseFloat(value)) / 100).toFixed(2);
+        next.neutrophils = cleanValue;
+        if (wbcNum > 0 && numVal >= 0) {
+          const abs = ((wbcNum * numVal) / 100).toFixed(2);
           next.graAbs = abs;
           next.neutrophilsAbs = abs;
         }
       } else if (field === 'lymPct') {
-        next.lymphocytes = value;
-        if (wbcNum > 0 && parseFloat(value) >= 0) {
-          const abs = ((wbcNum * parseFloat(value)) / 100).toFixed(2);
+        next.lymphocytes = cleanValue;
+        if (wbcNum > 0 && numVal >= 0) {
+          const abs = ((wbcNum * numVal) / 100).toFixed(2);
           next.lymAbs = abs;
           next.lymphocytesAbs = abs;
         }
       } else if (field === 'midPct') {
-        next.monocytes = value;
-        if (wbcNum > 0 && parseFloat(value) >= 0) {
-          const abs = ((wbcNum * parseFloat(value)) / 100).toFixed(2);
+        next.monocytes = cleanValue;
+        if (wbcNum > 0 && numVal >= 0) {
+          const abs = ((wbcNum * numVal) / 100).toFixed(2);
           next.midAbs = abs;
           next.monocytesAbs = abs;
         }
       } else if (field === 'neutrophils') {
-        next.graPct = value;
-        if (wbcNum > 0 && parseFloat(value) >= 0) {
-          const abs = ((wbcNum * parseFloat(value)) / 100).toFixed(2);
+        next.graPct = cleanValue;
+        if (wbcNum > 0 && numVal >= 0) {
+          const abs = ((wbcNum * numVal) / 100).toFixed(2);
           next.neutrophilsAbs = abs;
           next.graAbs = abs;
         }
       } else if (field === 'lymphocytes') {
-        next.lymPct = value;
-        if (wbcNum > 0 && parseFloat(value) >= 0) {
-          const abs = ((wbcNum * parseFloat(value)) / 100).toFixed(2);
+        next.lymPct = cleanValue;
+        if (wbcNum > 0 && numVal >= 0) {
+          const abs = ((wbcNum * numVal) / 100).toFixed(2);
           next.lymphocytesAbs = abs;
           next.lymAbs = abs;
         }
       } else if (field === 'wbc') {
         if (wbcNum > 0) {
-          if (next.graPct) next.graAbs = ((wbcNum * (parseFloat(next.graPct) || 0)) / 100).toFixed(2);
-          if (next.lymPct) next.lymAbs = ((wbcNum * (parseFloat(next.lymPct) || 0)) / 100).toFixed(2);
-          if (next.midPct) next.midAbs = ((wbcNum * (parseFloat(next.midPct) || 0)) / 100).toFixed(2);
-          if (next.neutrophils) next.neutrophilsAbs = ((wbcNum * (parseFloat(next.neutrophils) || 0)) / 100).toFixed(2);
-          if (next.lymphocytes) next.lymphocytesAbs = ((wbcNum * (parseFloat(next.lymphocytes) || 0)) / 100).toFixed(2);
-          if (next.monocytes) next.monocytesAbs = ((wbcNum * (parseFloat(next.monocytes) || 0)) / 100).toFixed(2);
-          if (next.eosinophils) next.eosinophilsAbs = ((wbcNum * (parseFloat(next.eosinophils) || 0)) / 100).toFixed(2);
-          if (next.basophils) next.basophilsAbs = ((wbcNum * (parseFloat(next.basophils) || 0)) / 100).toFixed(2);
+          if (next.graPct) next.graAbs = ((wbcNum * (parseNum(next.graPct) || 0)) / 100).toFixed(2);
+          if (next.lymPct) next.lymAbs = ((wbcNum * (parseNum(next.lymPct) || 0)) / 100).toFixed(2);
+          if (next.midPct) next.midAbs = ((wbcNum * (parseNum(next.midPct) || 0)) / 100).toFixed(2);
+          if (next.neutrophils) next.neutrophilsAbs = ((wbcNum * (parseNum(next.neutrophils) || 0)) / 100).toFixed(2);
+          if (next.lymphocytes) next.lymphocytesAbs = ((wbcNum * (parseNum(next.lymphocytes) || 0)) / 100).toFixed(2);
+          if (next.monocytes) next.monocytesAbs = ((wbcNum * (parseNum(next.monocytes) || 0)) / 100).toFixed(2);
+          if (next.eosinophils) next.eosinophilsAbs = ((wbcNum * (parseNum(next.eosinophils) || 0)) / 100).toFixed(2);
+          if (next.basophils) next.basophilsAbs = ((wbcNum * (parseNum(next.basophils) || 0)) / 100).toFixed(2);
         }
       }
       return next;
@@ -796,26 +802,26 @@ export default function CbcModal({
   };
 
   // Calculate Differential Sum
-  const neutVal = parseFloat(data.neutrophils) || 0;
-  const lymphVal = parseFloat(data.lymphocytes) || 0;
-  const monoVal = parseFloat(data.monocytes) || 0;
-  const eosVal = parseFloat(data.eosinophils) || 0;
-  const basoVal = parseFloat(data.basophils) || 0;
-  const totalWbcNum = parseFloat(data.wbc) || 0;
+  const neutVal = parseNum(data.neutrophils) || 0;
+  const lymphVal = parseNum(data.lymphocytes) || 0;
+  const monoVal = parseNum(data.monocytes) || 0;
+  const eosVal = parseNum(data.eosinophils) || 0;
+  const basoVal = parseNum(data.basophils) || 0;
+  const totalWbcNum = parseNum(data.wbc) || 0;
 
   const diffValidation = validateDifferentialSum(neutVal, lymphVal, monoVal, eosVal, basoVal);
   const diffSum = diffValidation.sum;
   const isDiffValid = diffValidation.isValid;
 
   // Calculate Mentzer Index
-  const rbcNum = parseFloat(data.rbc) || 0;
-  const mcvNum = parseFloat(data.mcv) || 0;
+  const rbcNum = parseNum(data.rbc) || 0;
+  const mcvNum = parseNum(data.mcv) || 0;
   const mentzer = rbcNum > 0 && mcvNum > 0 ? calculateMentzerIndex(mcvNum, rbcNum) : null;
 
   // Panic Flag Evaluations
-  const hgbPanic = evaluatePanicFlag('HGB', parseFloat(data.hgb) || 0);
-  const pltPanic = evaluatePanicFlag('PLT', parseFloat(data.plt) || 0);
-  const wbcPanic = evaluatePanicFlag('WBC', parseFloat(data.wbc) || 0);
+  const hgbPanic = evaluatePanicFlag('HGB', parseNum(data.hgb) || 0);
+  const pltPanic = evaluatePanicFlag('PLT', parseNum(data.plt) || 0);
+  const wbcPanic = evaluatePanicFlag('WBC', parseNum(data.wbc) || 0);
   const hasCriticalPanic = hgbPanic.isPanic || pltPanic.isPanic || wbcPanic.isPanic;
 
   const isAbnormal =
@@ -1045,9 +1051,9 @@ export default function CbcModal({
   };
 
   const handleAutoComputeIndices = () => {
-    const rbcN = parseFloat(data.rbc);
-    const hgbN = parseFloat(data.hgb);
-    const hctN = parseFloat(data.hct);
+    const rbcN = parseNum(data.rbc);
+    const hgbN = parseNum(data.hgb);
+    const hctN = parseNum(data.hct);
     if (rbcN > 0 && hctN > 0 && hgbN > 0) {
       const indices = calculateCbcIndices(rbcN, hgbN, hctN);
       if (indices.mcv !== undefined && indices.mch !== undefined && indices.mchc !== undefined) {
@@ -1999,10 +2005,12 @@ export default function CbcModal({
                           <td style={{ padding: '6px 10px' }}>
                             <input
                               type="number"
+                              lang="en"
                               step="any"
                               value={field.refMin ?? ''}
                               onChange={(e) => {
-                                const val = e.target.value === '' ? undefined : parseFloat(e.target.value);
+                                const clean = toEnglishDigits(e.target.value);
+                                const val = clean === '' ? undefined : parseFloat(clean);
                                 handleUpdateCustomizerRange(idx, field.key, val, field.refMax);
                               }}
                               style={{
@@ -2021,10 +2029,12 @@ export default function CbcModal({
                           <td style={{ padding: '6px 10px' }}>
                             <input
                               type="number"
+                              lang="en"
                               step="any"
                               value={field.refMax ?? ''}
                               onChange={(e) => {
-                                const val = e.target.value === '' ? undefined : parseFloat(e.target.value);
+                                const clean = toEnglishDigits(e.target.value);
+                                const val = clean === '' ? undefined : parseFloat(clean);
                                 handleUpdateCustomizerRange(idx, field.key, field.refMin, val);
                               }}
                               style={{

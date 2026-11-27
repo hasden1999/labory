@@ -1,3 +1,5 @@
+import { toEnglishDigits } from './formatters';
+
 /**
  * Single entry point for sharing a medical report image/PDF to a patient's WhatsApp chat.
  *
@@ -175,7 +177,7 @@ export async function shareReportPdfNative(
 }
 
 function normalizePhone(raw: string): string {
-  let clean = (raw || '').replace(/[^0-9]/g, '');
+  let clean = toEnglishDigits(raw || '').replace(/[^0-9]/g, '');
   if (clean.startsWith('07') && clean.length === 11) return '964' + clean.slice(1);
   if (clean.startsWith('7') && clean.length === 10) return '964' + clean;
   return clean;
@@ -473,8 +475,8 @@ export async function shareReportToWhatsApp({
           mode: 'desktop',
           message:
             imagesBase64.length > 1
-              ? `تم فتح محادثة المريض في واتساب وإرسال ${imagesBase64.length} صور مستقلة لكل تحليل بنجاح ✓`
-              : 'تم فتح محادثة المريض في واتساب وإدراج الصورة والنص بنجاح ✓',
+              ? `تم فتح محادثة المريض في واتساب وإرفاق ${imagesBase64.length} صور منفصلة للتقرير — راجعها واضغط إرسال ✓`
+              : 'تم فتح محادثة المريض في واتساب وإرفاق صورة التقرير والنص — اضغط إرسال ✓',
         };
       }
       return { ok: false, mode: 'desktop', message: `تعذر فتح تطبيق واتساب لسطح المكتب (${res?.error || 'سبب غير معروف'}).` };

@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import dynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import { apiRequest } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
@@ -26,23 +27,39 @@ import {
   Terminal,
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
-import MindrayBc30Simulator from '../../components/devices/MindrayBc30Simulator';
 import type { DeviceWorkbenchTabId } from '../../components/devices/DeviceWorkbenchTabs';
+
+const MindrayBc30Simulator = dynamic(
+  () => import('../../components/devices/MindrayBc30Simulator'),
+  { ssr: false }
+);
 
 const DeviceWorkbenchTabs = dynamic(
   () => import('../../components/devices/DeviceWorkbenchTabs'),
   { ssr: false }
 );
 
+interface DevicesViewSnapshot {
+  devices: any[];
+  serverIp: string;
+  listenerPort: number;
+  items: any[];
+  alerts: { expiredCount: number; expiringSoonCount: number; lowStockCount: number };
+  pendingInboxCount: number;
+}
+
+let _devicesViewSnapshot: DevicesViewSnapshot | null = null;
+
 function UnifiedDevicesInventoryView() {
+  const router = useRouter();
   const toast = useToast();
   const { labProfile } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
   // Devices State
-  const [devices, setDevices] = useState<any[]>([]);
-  const [serverIp, setServerIp] = useState<string>('192.168.1.100');
-  const [listenerPort, setListenerPort] = useState<number>(5000);
+  const [devices, setDevices] = useState<any[]>(() => _devicesViewSnapshot?.devices ?? []);
+  const [serverIp, setServerIp] = useState<string>(() => _devicesViewSnapshot?.serverIp ?? '192.168.1.100');
+  const [listenerPort, setListenerPort] = useState<number>(() => _devicesViewSnapshot?.listenerPort ?? 5000);
   const [simulatingId, setSimulatingId] = useState<string | null>(null);
   const [guideDevice, setGuideDevice] = useState<{ name: string; preset?: DevicePreset } | null>(null);
   const [showMindraySimulator, setShowMindraySimulator] = useState(false);
@@ -60,8 +77,10 @@ function UnifiedDevicesInventoryView() {
   const [savingDevice, setSavingDevice] = useState(false);
 
   // Inventory State
-  const [items, setItems] = useState<any[]>([]);
-  const [alerts, setAlerts] = useState<any>({ expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 });
+  const [items, setItems] = useState<any[]>(() => _devicesViewSnapshot?.items ?? []);
+  const [alerts, setAlerts] = useState<any>(
+    () => _devicesViewSnapshot?.alerts ?? { expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 }
+  );
   const [invFilter, setInvFilter] = useState<'ALL' | 'LOW' | 'EXPIRED'>('ALL');
   const [invSearch, setInvSearch] = useState('');
 
@@ -76,12 +95,13 @@ function UnifiedDevicesInventoryView() {
   const [expiryDate, setExpiryDate] = useState('');
   const [savingItem, setSavingItem] = useState(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => _devicesViewSnapshot === null);
   const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<'OVERVIEW' | DeviceWorkbenchTabId>('OVERVIEW');
-  const [pendingInboxCount, setPendingInboxCount] = useState<number>(0);
+  const [pendingInboxCount, setPendingInboxCount] = useState<number>(() => _devicesViewSnapshot?.pendingInboxCount ?? 0);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent?: unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoading(true);
     try {
       const [devRes, invRes, alertsRes, inboxRes] = await Promise.all([
         apiRequest('/devices').catch(() => []),
@@ -90,18 +110,27 @@ function UnifiedDevicesInventoryView() {
         apiRequest('/devices/incoming-results?status=PENDING&limit=100').catch(() => ({ pendingGroupsCount: 0, pendingCount: 0 })),
       ]);
 
+      let nextDevices: any[] = [];
+      let nextServerIp = _devicesViewSnapshot?.serverIp ?? '192.168.1.100';
+      let nextListenerPort = _devicesViewSnapshot?.listenerPort ?? 5000;
       if (Array.isArray(devRes)) {
-        setDevices(devRes);
+        nextDevices = devRes;
       } else if (devRes && typeof devRes === 'object') {
-        setDevices(Array.isArray(devRes.devices) ? devRes.devices : []);
-        if (devRes.serverIp) setServerIp(devRes.serverIp);
-        if (devRes.listenerPort) setListenerPort(Number(devRes.listenerPort));
+        nextDevices = Array.isArray(devRes.devices) ? devRes.devices : [];
+        if (devRes.serverIp) nextServerIp = devRes.serverIp;
+        if (devRes.listenerPort) nextListenerPort = Number(devRes.listenerPort);
       }
+      setDevices(nextDevices);
+      setServerIp(nextServerIp);
+      setListenerPort(nextListenerPort);
 
-      setItems(Array.isArray(invRes) ? invRes : []);
-      setAlerts(alertsRes || { expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 });
+      const nextItems = Array.isArray(invRes) ? invRes : [];
+      const nextAlerts = alertsRes || { expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 };
+      setItems(nextItems);
+      setAlerts(nextAlerts);
+      let nextBadge = 0;
       if (inboxRes && typeof inboxRes === 'object') {
-        const nextBadge =
+        nextBadge =
           typeof (inboxRes as any).pendingGroupsCount === 'number'
             ? (inboxRes as any).pendingGroupsCount
             : typeof (inboxRes as any).pendingCount === 'number'
@@ -109,15 +138,23 @@ function UnifiedDevicesInventoryView() {
             : 0;
         setPendingInboxCount(nextBadge);
       }
+      _devicesViewSnapshot = {
+        devices: nextDevices,
+        serverIp: nextServerIp,
+        listenerPort: nextListenerPort,
+        items: nextItems,
+        alerts: nextAlerts,
+        pendingInboxCount: nextBadge,
+      };
     } catch (err: any) {
-      toast.error(err.message || 'تعذر تحميل بيانات الأجهزة والمخزون');
+      if (!isSilent) toast.error(err.message || 'تعذر تحميل بيانات الأجهزة والمخزون');
     } finally {
-      setLoading(false);
+      if (!isSilent) setLoading(false);
     }
   }, [toast]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll(_devicesViewSnapshot !== null);
   }, [loadAll]);
 
   const activePreset = useMemo(
@@ -953,7 +990,7 @@ function UnifiedDevicesInventoryView() {
                         <td style={{ padding: '10px 8px' }}>
                           <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>{item.name}</div>
                           <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                            التكلفة: {Number(item.costPerUnit || 0).toLocaleString()} {currency}
+                            التكلفة: {Number(item.costPerUnit || 0).toLocaleString('en-US')} {currency}
                           </div>
                         </td>
 
@@ -1397,7 +1434,7 @@ function UnifiedDevicesInventoryView() {
           onClose={() => setShowMindraySimulator(false)}
           onOpenSampleInReception={(sId) => {
             setShowMindraySimulator(false);
-            window.location.href = `/patients?sampleNumber=${sId}`;
+            router.push(`/patients?sampleNumber=${encodeURIComponent(String(sId))}`);
           }}
         />
       )}

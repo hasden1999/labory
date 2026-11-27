@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../../../lib/api';
+import { formatEnglishDateTime } from '../../../lib/formatters';
 import {
   ClipboardList,
   Search,
@@ -229,7 +230,7 @@ export default function AdminAuditPage() {
                       }}
                     >
                       <td style={{ padding: '12px 16px', color: '#64748b', direction: 'ltr', textAlign: 'right', fontFamily: 'monospace' }}>
-                        {new Date(log.createdAt).toLocaleString('ar-IQ')}
+                        {formatEnglishDateTime(log.createdAt)}
                       </td>
                       <td style={{ padding: '12px 16px' }}>
                         <span

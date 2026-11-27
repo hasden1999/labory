@@ -3,6 +3,7 @@ import {
   LEGACY_TEST_ID_ALIASES,
   type TestItem,
 } from './catalogData';
+import { normalizeSectionToEnglish } from '../../../domain/src/index';
 
 export interface MinimalTestRow {
   id: string;
@@ -130,19 +131,87 @@ export function findCatalogTestMatch<T extends MinimalTestRow>(
   return undefined;
 }
 
+function buildNormalizedDeletedKeySet(
+  userDeletedIds: ReadonlySet<string>,
+  aliases: Record<string, string>
+): Set<string> {
+  const keys = new Set<string>();
+  if (!userDeletedIds || userDeletedIds.size === 0) return keys;
+  userDeletedIds.forEach((raw) => {
+    if (!raw) return;
+    keys.add(raw);
+    const norm = normalizeCatalogKey(raw);
+    if (norm) keys.add(norm);
+    const aliased = aliases[raw];
+    if (aliased) {
+      keys.add(aliased);
+      const aliasedNorm = normalizeCatalogKey(aliased);
+      if (aliasedNorm) keys.add(aliasedNorm);
+    }
+  });
+  return keys;
+}
+
+function isCatalogItemDeletedByUser(
+  catalogItem: TestItem,
+  deletedKeys: ReadonlySet<string>,
+  reverseAliases: ReadonlyMap<string, string[]>,
+  aliases: Record<string, string>
+): boolean {
+  if (deletedKeys.size === 0) return false;
+
+  if (deletedKeys.has(catalogItem.id)) return true;
+  const idNorm = normalizeCatalogKey(catalogItem.id);
+  if (idNorm && deletedKeys.has(idNorm)) return true;
+
+  const mappedTarget = aliases[catalogItem.id];
+  if (mappedTarget) {
+    if (deletedKeys.has(mappedTarget)) return true;
+    const targetNorm = normalizeCatalogKey(mappedTarget);
+    if (targetNorm && deletedKeys.has(targetNorm)) return true;
+  }
+
+  const legacyIds = reverseAliases.get(catalogItem.id);
+  if (legacyIds) {
+    for (const oldId of legacyIds) {
+      if (deletedKeys.has(oldId)) return true;
+      const oldNorm = normalizeCatalogKey(oldId);
+      if (oldNorm && deletedKeys.has(oldNorm)) return true;
+    }
+  }
+
+  const codeKey = normalizeCatalogKey(catalogItem.code);
+  if (codeKey && (deletedKeys.has(catalogItem.code) || deletedKeys.has(codeKey))) {
+    return true;
+  }
+
+  const nameKey = normalizeCatalogKey(catalogItem.name);
+  if (nameKey && (deletedKeys.has(catalogItem.name) || deletedKeys.has(nameKey))) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Computes the non-destructive set of catalog items missing from existing DB/store rows.
- * Never re-inserts a test whose ID, legacy alias, code, or exact name already exists (even if inactive).
+ * Never re-inserts a test whose ID, legacy alias, code, or exact name already exists (even if inactive)
+ * or is present in `userDeletedIds`.
  */
 export function computeMissingCatalogTests<T extends MinimalTestRow>(
   existingTests: readonly T[],
   catalog: readonly TestItem[] = INITIAL_TESTS_CATALOG,
-  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES
+  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES,
+  userDeletedIds: ReadonlySet<string> = new Set()
 ): TestItem[] {
   const indexes = buildTestLookupIndexes(existingTests, aliases);
+  const deletedKeys = buildNormalizedDeletedKeySet(userDeletedIds, aliases);
   const toInsert: TestItem[] = [];
 
   for (const catalogItem of catalog) {
+    if (isCatalogItemDeletedByUser(catalogItem, deletedKeys, indexes.reverseAliases, aliases)) {
+      continue;
+    }
     const existing = findCatalogTestMatch(catalogItem, indexes, aliases);
     if (!existing) {
       const copy = JSON.parse(JSON.stringify(catalogItem)) as TestItem;
@@ -193,14 +262,19 @@ export function reconcileStoreTestsInMemory<T extends MinimalTestRow>(
   storeTests: T[],
   catalog: readonly TestItem[] = INITIAL_TESTS_CATALOG,
   needsCatalogUpgrade = true,
-  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES
+  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES,
+  userDeletedIds: ReadonlySet<string> = new Set()
 ): { changed: boolean; insertedTests: TestItem[]; updatedExistingTests: T[] } {
   const indexes = buildTestLookupIndexes(storeTests, aliases);
+  const deletedKeys = buildNormalizedDeletedKeySet(userDeletedIds, aliases);
   const insertedTests: TestItem[] = [];
   const updatedExistingTests: T[] = [];
   let changed = false;
 
   for (const catalogItem of catalog) {
+    if (isCatalogItemDeletedByUser(catalogItem, deletedKeys, indexes.reverseAliases, aliases)) {
+      continue;
+    }
     const found = findCatalogTestMatch(catalogItem, indexes, aliases);
     if (!found) {
       const cloned = JSON.parse(JSON.stringify(catalogItem)) as T;
@@ -295,7 +369,7 @@ export function toCatalogDbRecord(t: any) {
     code: t.code || null,
     name: t.name,
     arabicName: t.arabicName || null,
-    category: t.category || 'عام',
+    category: normalizeSectionToEnglish(t.category),
     price: Number(t.price) || 0,
     costEstimate: toNullableNumber(t.costEstimate) ?? toNullableNumber(t.cost) ?? 0,
     refRangeLow: toNullableNumber(t.refRangeLow),
@@ -379,14 +453,16 @@ function referenceRangesDiffer(existingRanges: any[], targetRanges: any[]): bool
 
 /**
  * Computes non-destructive normal-range updates for SQLite `TestCatalog` & `ReferenceRange` rows.
- * Skips inactive tests and any test in `userEditedTestIds` (never overwrites customer customizations).
+ * Skips inactive tests and any test in `userEditedTestIds` or `userRangeEditedIds`
+ * or marked `isUserEdited === true` (never overwrites customer customizations).
  */
 export function computeCatalogRangeUpdates<T extends MinimalTestRow>(
   existingTests: readonly T[],
   existingRangesByTestId: ReadonlyMap<string, any[]>,
   userEditedTestIds: ReadonlySet<string>,
   catalog: readonly TestItem[] = INITIAL_TESTS_CATALOG,
-  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES
+  aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES,
+  userRangeEditedIds: ReadonlySet<string> = new Set()
 ): CatalogRangeUpdateItem[] {
   const indexes = buildTestLookupIndexes(existingTests, aliases);
   const updates: CatalogRangeUpdateItem[] = [];
@@ -398,7 +474,15 @@ export function computeCatalogRangeUpdates<T extends MinimalTestRow>(
     seenDbIds.add(existing.id);
 
     if (existing.active === false) continue;
+    if (existing.isUserEdited === true) continue;
     if (userEditedTestIds.has(existing.id)) continue;
+    if (userRangeEditedIds.has(existing.id)) continue;
+    if (
+      Array.isArray(existing.referenceRanges) &&
+      existing.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited))
+    ) {
+      continue;
+    }
 
     const currentRanges = existingRangesByTestId.get(existing.id) || [];
     if (currentRanges.some((rr) => Boolean(rr?.isUserEdited))) continue;

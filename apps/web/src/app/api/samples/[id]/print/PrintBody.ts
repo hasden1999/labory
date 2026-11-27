@@ -15,7 +15,7 @@ import {
   groupTests,
   CANONICAL_SPECIALTIES,
   CANONICAL_TEST_GROUPS,
-  getCanonicalGroupMeta,
+  normalizeSectionToEnglish,
 } from '@lab-manager/domain';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import {
@@ -36,6 +36,7 @@ import {
   isGseTest,
   isAmhTest,
   isBhcgTest,
+  isCultureTest,
   isGeneralTest,
   detectSpecializedClinicalForm,
   SpecializedClinicalFormType,
@@ -63,6 +64,7 @@ export {
   isGseTest,
   isAmhTest,
   isBhcgTest,
+  isCultureTest,
   isGeneralTest,
   LIPID_CATALOG_IDS,
   normalizeLipidUnit,
@@ -93,48 +95,7 @@ export function getReportEnglishTestName(test: any): string {
 }
 
 export function getReportEnglishCategory(cat: string): string {
-  if (!cat) return 'General Laboratory Tests';
-  const trimmed = String(cat).trim();
-
-  const parenMatch = trimmed.match(/\(([A-Za-z0-9\s&,.'\/\-+]+)\)/);
-  if (parenMatch && parenMatch[1].trim().length > 1) {
-    return parenMatch[1].trim();
-  }
-
-  const map: Record<string, string> = {
-    'وظائف الكبد والمرارة': 'Liver & Biliary Function',
-    'وظائف الكبد': 'Liver Function Tests',
-    'أمراض الدم والتخثر': 'Hematology & Coagulation',
-    'الكيمياء السريرية والسكري': 'Clinical Chemistry & Diabetes',
-    'الكيمياء السريرية': 'Clinical Chemistry',
-    'وظائف الكلى والأملاح': 'Renal Function & Electrolytes',
-    'وظائف الكلى': 'Renal Function Tests',
-    'دهون الدم وصحة القلب': 'Lipid Profile & Cardiac Markers',
-    'دهون الدم': 'Lipid Profile',
-    'الغدة الدرقية والهرمونات': 'Thyroid & Hormones',
-    'الغدة الدرقية': 'Thyroid Profile',
-    'المعادن والفيتامينات': 'Minerals & Vitamins',
-    'المناعة والأمصال': 'Immunology & Serology',
-    'الفحوصات السيرولوجية': 'Serology',
-    'سيرولوجي': 'Serology',
-    'Serology': 'Serology',
-    'الفحص المجهري العام': 'General Microscopy',
-    'دلالات الأورام': 'Tumor Markers',
-    'أمراض المناعة الذاتية والروماتيزم': 'Autoimmune & Rheumatology',
-    'السموم والمخدرات': 'Toxicology & Drug Screening',
-    'تحاليل عامة': 'General Laboratory Tests',
-    'عام': 'General',
-    'CHEMISTRY': 'Clinical Chemistry',
-  };
-
-  if (map[trimmed]) return map[trimmed];
-  for (const [k, v] of Object.entries(map)) {
-    if (trimmed.includes(k)) return v;
-  }
-  if (!/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(trimmed)) {
-    return trimmed;
-  }
-  return 'General Laboratory Tests';
+  return normalizeSectionToEnglish(cat);
 }
 
 export function getReportEnglishSampleType(sampleType: string): string {
@@ -497,6 +458,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
   const gseTests = allTests.filter(isGseTest);
   const amhTests = allTests.filter(isAmhTest);
   const bhcgTests = allTests.filter(isBhcgTest);
+  const cultureTests = allTests.filter(isCultureTest);
   const detectFormType = (t: any): SpecializedClinicalFormType | null => {
     const detected = detectSpecializedClinicalForm(t);
     if (detected) return detected;
@@ -525,6 +487,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
   const shouldRenderSfa = sfaTests.length > 0 && (sec === 'all' || sec === 'sfa' || sec === 'semen');
   const shouldRenderAmh = amhTests.length > 0 && (sec === 'all' || sec === 'amh');
   const shouldRenderBhcg = bhcgTests.length > 0 && (sec === 'all' || sec === 'bhcg' || sec === 'hcg');
+  const shouldRenderCulture = cultureTests.length > 0 && (sec === 'all' || sec === 'culture' || sec === 'microbiology');
   const shouldRenderSpecializedClinical =
     specializedClinicalTests.length > 0 &&
     (sec === 'all' ||
@@ -688,27 +651,56 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       let testRef: string;
       const printScope = (settings as any).printRangeScope || 'ALL';
       const rRanges = t.test?.referenceRanges || [];
+      const isTestUserEdited = Boolean(t.test?.isUserEdited || t.isUserEdited);
+      const hasArabicChars = (s: string) => /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s);
 
       const formatSingleRangeRowHtml = (r: any, isMatchedRow = false): string => {
-        const isNumericRow = r.valueType !== 'text';
+        const isVerbatimRow = Boolean(r?.isUserEdited || isTestUserEdited);
         const effLow = r.low ?? r.min;
         const effHigh = r.high ?? r.max;
-        const isPlainNumericText = !r.text || /^[<>=\d.\s\-–—to]+$/i.test(String(r.text).trim());
+        const explicitText = r.text !== undefined && r.text !== null ? String(r.text).trim() : '';
+
+        const rowHighlight = isMatchedRow && rRanges.length > 1
+          ? 'background:rgba(2,132,199,0.08);border-radius:3px;padding:1px 4px;color:#0f172a;'
+          : '';
+        const matchDot = isMatchedRow && rRanges.length > 1
+          ? '<span style="color:#0284c7;font-weight:900;margin-right:3px;">&#9656;</span>'
+          : '';
+
+        if (isVerbatimRow) {
+          const verbatimVal =
+            explicitText !== ''
+              ? explicitText
+              : effLow != null && effHigh != null
+                ? `${effLow} - ${effHigh}`
+                : effHigh != null
+                  ? `< ${effHigh}`
+                  : effLow != null
+                    ? `> ${effLow}`
+                    : '';
+          const rawLbl = r.label !== undefined && r.label !== null ? String(r.label).trim() : '';
+          const isPlaceholderLbl = !rawLbl || rawLbl.toLowerCase() === 'default';
+          const valDir = hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
+          const valDirCss = valDir === 'ltr' ? 'direction:ltr;' : '';
+
+          if (isPlaceholderLbl) {
+            return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 600};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+          }
+          const rowDir = hasArabicChars(rawLbl) || hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
+          const rowDirCss = rowDir === 'ltr' ? 'direction:ltr;' : '';
+          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(rawLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+        }
+
         const rawTxt =
-          isNumericRow && effLow != null && effHigh != null && isPlainNumericText
-            ? `${effLow} - ${effHigh}`
-            : isNumericRow && effLow != null && effHigh == null && isPlainNumericText
-              ? `>= ${effLow}`
-              : isNumericRow && effHigh != null && effLow == null && isPlainNumericText
-                ? `<= ${effHigh}`
-                : r.text ||
-                  (effLow != null && effHigh != null
-                    ? `${effLow} - ${effHigh}`
-                    : effLow != null
-                      ? `>= ${effLow}`
-                      : effHigh != null
-                        ? `<= ${effHigh}`
-                        : '');
+          explicitText !== ''
+            ? explicitText
+            : effLow != null && effHigh != null
+              ? `${effLow} - ${effHigh}`
+              : effLow != null
+                ? `>= ${effLow}`
+                : effHigh != null
+                  ? `<= ${effHigh}`
+                  : '';
         const rawLbl = r.label ? String(r.label).trim() : '';
         const isGeneralRaw =
           !rawLbl ||
@@ -742,13 +734,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           }
         }
 
-        const rowHighlight = isMatchedRow && rRanges.length > 1
-          ? 'background:rgba(2,132,199,0.08);border-radius:3px;padding:1px 4px;color:#0f172a;'
-          : '';
-        const matchDot = isMatchedRow && rRanges.length > 1
-          ? '<span style="color:#0284c7;font-weight:900;margin-right:3px;">&#9656;</span>'
-          : '';
-
         if (!engLbl) {
           return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 600};">${escapeHtml(cleanVal || '-')}</span></div>`;
         }
@@ -768,16 +753,23 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         effectiveValue
       );
 
-      const formatFreeRangeLineHtml = (lineStr: string, isMatchedLine = false): string => {
-        const engLine = translateRefRangeToEnglish(lineStr);
-        if (!engLine) return '';
-        const colonIdx = engLine.indexOf(':');
+      const formatFreeRangeLineHtml = (lineStr: string, isMatchedLine = false, verbatim = false): string => {
         const hl = isMatchedLine
           ? 'background:rgba(2,132,199,0.08);border-radius:3px;padding:1px 4px;color:#0f172a;'
           : '';
         const dot = isMatchedLine
           ? '<span style="color:#0284c7;font-weight:900;margin-right:3px;">&#9656;</span>'
           : '';
+        if (verbatim) {
+          const rawTrimmed = String(lineStr ?? '').trim();
+          if (!rawTrimmed) return '';
+          const lineDir = hasArabicChars(rawTrimmed) ? 'auto' : 'ltr';
+          const lineDirCss = lineDir === 'ltr' ? 'direction:ltr;' : '';
+          return `<div dir="${lineDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${lineDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(rawTrimmed)}</span></div>`;
+        }
+        const engLine = translateRefRangeToEnglish(lineStr);
+        if (!engLine) return '';
+        const colonIdx = engLine.indexOf(':');
         if (colonIdx > 0) {
           const lbl = engLine.substring(0, colonIdx).trim();
           const val = engLine.substring(colonIdx + 1).trim();
@@ -790,7 +782,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         if (resolved.matchedRange) {
           testRef = formatSingleRangeRowHtml(resolved.matchedRange, false);
         } else {
-          const raw = resolved.rangeText || '-';
+          const raw =
+            (isTestUserEdited && t.test?.refRangeText && String(t.test.refRangeText).trim() !== ''
+              ? t.test.refRangeText
+              : resolved.rangeText) || '-';
           let segments = String(raw)
             .split(/\r?\n|\||;/)
             .map((s) => s.trim())
@@ -810,9 +805,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               }
               return false;
             });
-            testRef = formatFreeRangeLineHtml(matchedSeg || segments[0], false);
+            testRef = formatFreeRangeLineHtml(
+              matchedSeg || (isTestUserEdited ? String(raw) : segments[0]),
+              false,
+              isTestUserEdited
+            );
           } else {
-            testRef = formatFreeRangeLineHtml(raw, false) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
+            testRef = formatFreeRangeLineHtml(raw, false, isTestUserEdited) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
           }
         }
       } else {
@@ -838,32 +837,40 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           }
         } else {
           const raw =
-            t.test?.refRangeText ||
+            (t.test?.refRangeText && String(t.test.refRangeText).trim() !== '' ? t.test.refRangeText : null) ??
             (t.test?.refRangeLow != null && t.test?.refRangeHigh != null
               ? `${t.test.refRangeLow} - ${t.test.refRangeHigh}`
-              : t.refRangeText ||
-                (t.refRangeLow != null && t.refRangeHigh != null
-                  ? `${t.refRangeLow} - ${t.refRangeHigh}`
-                  : '-'));
-          let segments = String(raw)
-            .split(/\r?\n|\||;/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (segments.length < 2 && /\s+\/\s+/.test(String(raw))) {
-            segments = String(raw).split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
-          }
-          if (segments.length > 1) {
-            const hasEnteredVal = effectiveValue !== undefined && effectiveValue !== null && String(effectiveValue).trim() !== '';
-            const matchedNorm = translateRefRangeToEnglish(resolved.rangeText || '').toLowerCase();
-            testRef = segments
-              .map((seg) => {
-                const segNorm = translateRefRangeToEnglish(seg).toLowerCase();
-                const isMatched = hasEnteredVal && Boolean(matchedNorm) && (segNorm === matchedNorm || segNorm.endsWith(matchedNorm));
-                return formatFreeRangeLineHtml(seg, isMatched);
-              })
-              .join('');
+              : t.test?.refRangeHigh != null && t.test?.refRangeLow == null
+                ? `< ${t.test.refRangeHigh}`
+                : t.test?.refRangeLow != null && t.test?.refRangeHigh == null
+                  ? `> ${t.test.refRangeLow}`
+                  : t.refRangeText ||
+                    (t.refRangeLow != null && t.refRangeHigh != null
+                      ? `${t.refRangeLow} - ${t.refRangeHigh}`
+                      : '-'));
+          if (isTestUserEdited) {
+            testRef = formatFreeRangeLineHtml(String(raw), false, true) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
           } else {
-            testRef = formatFreeRangeLineHtml(raw, false) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
+            let segments = String(raw)
+              .split(/\r?\n|\||;/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (segments.length < 2 && /\s+\/\s+/.test(String(raw))) {
+              segments = String(raw).split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
+            }
+            if (segments.length > 1) {
+              const hasEnteredVal = effectiveValue !== undefined && effectiveValue !== null && String(effectiveValue).trim() !== '';
+              const matchedNorm = translateRefRangeToEnglish(resolved.rangeText || '').toLowerCase();
+              testRef = segments
+                .map((seg) => {
+                  const segNorm = translateRefRangeToEnglish(seg).toLowerCase();
+                  const isMatched = hasEnteredVal && Boolean(matchedNorm) && (segNorm === matchedNorm || segNorm.endsWith(matchedNorm));
+                  return formatFreeRangeLineHtml(seg, isMatched, false);
+                })
+                .join('');
+            } else {
+              testRef = formatFreeRangeLineHtml(raw, false, false) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
+            }
           }
         }
       }
@@ -871,39 +878,6 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       let displayValue = effectiveValue
         ? `<span style="font-weight:${isAbnormal ? 900 : (resultValueFontWeight === 'bold' ? 800 : 500)};color:${resColor};">${escapeHtml(toEnglishDigits(effectiveValue))}${arrowHtml}</span>`
         : '<span style="color:#94a3b8;">Pending</span>';
-
-      if (typeof t.resultValue === 'string' && (t.resultValue.includes('MICROBIOLOGY') || t.resultValue.includes('ANTIBIOGRAM:'))) {
-        const clean = t.resultValue.replace(/\[.*?MICROBIOLOGY.*?\]/gi, '').trim();
-        const lines = clean.split('\n').filter(Boolean);
-        let metaHtml = '';
-        let antiHtml = '';
-        let notesHtml = '';
-        lines.forEach((line: string) => {
-          const cleanLine = line.trim();
-          if (cleanLine.startsWith('ANTIBIOGRAM:')) {
-            const itemsStr = cleanLine.replace('ANTIBIOGRAM:', '').trim();
-            if (!itemsStr.includes('No active')) {
-              const items = itemsStr.split('|').map(p => p.trim());
-              antiHtml = `
-                <div style="margin-top: 6px;">
-                  <div style="font-size: 11px; font-weight: 800; color: #0d9488; border-bottom: 1px solid #e2e8f0; padding-bottom: 2px; margin-bottom: 4px;">ANTIBIOTIC SENSITIVITY PROFILE</div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; font-size: 11px;">
-                    ${items.map(item => {
-                      return `<div style="background: #f8fafc; color: ${textColor}; font-weight: 700; padding: 3px 6px; border-radius: 4px; border: 1px solid #e2e8f0;">${escapeHtml(item)}</div>`;
-                    }).join('')}
-                  </div>
-                </div>`;
-            } else {
-              antiHtml = `<div style="font-size: 11px; color: #64748b; margin-top: 4px;">${escapeHtml(itemsStr)}</div>`;
-            }
-          } else if (cleanLine.startsWith('NOTES:')) {
-            // Bottom note/report blocks removed from printed reports per user requirement
-          } else {
-            metaHtml += `<div style="background: #ffffff; padding: 3px 6px; border-radius: 4px; border: 1px solid #e2e8f0; font-size: 11px; margin-bottom: 3px;">${escapeHtml(cleanLine)}</div>`;
-          }
-        });
-        displayValue = `<div style="text-align: left; background: #f0fdfa; padding: 8px 12px; border-radius: 8px; border: 1px solid #99f6e4; max-width: 520px; margin: 4px 0;">${metaHtml}${antiHtml}${notesHtml}</div>`;
-      }
 
       const isZebraActive = Boolean(tableZebraStriping || settings?.tableZebraStriping || settings?.tableStyle === 'zebra'); const rowBg = isZebraActive && rowIdx % 2 === 1 ? '#edf2f7' : 'transparent'; const zebraCellCss = isZebraActive && rowIdx % 2 === 1 ? 'background-color: #edf2f7; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;' : '';
       const borderStyle = tableRowBorders ? `border-bottom: 1px solid ${borderColor};` : '';
@@ -1020,55 +994,143 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       if (groupingStyle === 'specialty') {
         const dbSpecialties = Array.isArray(store.specialties) ? store.specialties : [];
         const dbGroups = Array.isArray(store.testGroups) ? store.testGroups : [];
-        const specById = new Map(CANONICAL_SPECIALTIES.map((s) => [s.id, s]));
+
+        const CANONICAL_SPEC_ALIAS_MAP: Record<string, string> = {
+          'clinical chemistry': 'spec-chemistry',
+          'clinical chemistry & diabetes': 'spec-chemistry',
+          'biochemistry': 'spec-chemistry',
+          'chemistry': 'spec-chemistry',
+          'hematology': 'spec-hematology',
+          'hematology & coagulation': 'spec-hematology',
+          'coagulation': 'spec-hematology',
+          'hormones': 'spec-hormones',
+          'hormones & endocrinology': 'spec-hormones',
+          'thyroid & hormones': 'spec-hormones',
+          'virology': 'spec-virology',
+          'virology & infectious diseases': 'spec-virology',
+          'infectious diseases & virology': 'spec-virology',
+          'immunology': 'spec-immunology',
+          'immunology & serology': 'spec-immunology',
+          'serology': 'spec-immunology',
+          'molecular biology & genetics': 'spec-molecular',
+          'molecular & genetics': 'spec-molecular',
+          'molecular (pcr)': 'spec-molecular',
+          'microbiology': 'spec-microbiology',
+          'microbiology & clinical microscopy': 'spec-microbiology',
+          'microbiology & cultures': 'spec-microbiology',
+          'tumor markers': 'spec-tumor',
+          'toxicology': 'spec-toxicology',
+          'toxicology & tdm': 'spec-toxicology',
+          'toxicology & drugs': 'spec-toxicology',
+          'blood bank': 'spec-bloodbank',
+          'blood bank & transfusion': 'spec-bloodbank',
+          'histopathology': 'spec-pathology',
+          'histopathology & cytology': 'spec-pathology',
+          'health & wellness panels': 'spec-wellness',
+          'wellness & health panels': 'spec-wellness',
+        };
+
+        const specById = new Map(CANONICAL_SPECIALTIES.map((s) => [s.id, { ...s, nameAr: null }]));
+        const legacySpecIdRemap = new Map<string, string>();
         for (const s of dbSpecialties) {
-          if (s && s.id) specById.set(s.id, s);
+          if (!s || !s.id) continue;
+          const engName = normalizeSectionToEnglish(s.nameEn || s.nameAr);
+          const aliasTargetId = CANONICAL_SPEC_ALIAS_MAP[engName.toLowerCase()];
+          if (specById.has(s.id)) {
+            const canonicalSpec = specById.get(s.id)!;
+            specById.set(s.id, {
+              ...canonicalSpec,
+              sortOrder: s.sortOrder ?? canonicalSpec.sortOrder,
+              nameEn: aliasTargetId === s.id ? canonicalSpec.nameEn : engName,
+              nameAr: null,
+            });
+          } else if (aliasTargetId && specById.has(aliasTargetId)) {
+            // Merge legacy DB specialty (e.g. "Biochemistry") into canonical specialty ("Clinical Chemistry")
+            legacySpecIdRemap.set(String(s.id), aliasTargetId);
+          } else {
+            specById.set(s.id, {
+              ...s,
+              nameEn: engName,
+              nameAr: null,
+            });
+          }
         }
-        const grpById = new Map(CANONICAL_TEST_GROUPS.map((g) => [g.id, g]));
+
+        const grpById = new Map(CANONICAL_TEST_GROUPS.map((g) => [g.id, { ...g, nameAr: null }]));
         for (const g of dbGroups) {
-          if (g && g.id) grpById.set(g.id, g);
+          if (!g || !g.id) continue;
+          const remappedSpecId = legacySpecIdRemap.get(String(g.specialtyId)) || g.specialtyId;
+          grpById.set(g.id, {
+            ...g,
+            specialtyId: remappedSpecId,
+            nameEn: normalizeSectionToEnglish(g.nameEn || g.nameAr),
+            nameAr: null,
+          });
         }
+
+        const testsForGrouping = generalWithLipid.map((t: any) => {
+          const isCategoryUserEdited = Boolean(t.categoryUserEdited || t.test?.categoryUserEdited);
+          const rawSpecId = t.specialtyId ?? t.test?.specialtyId ?? null;
+          const mappedSpecId =
+            !isCategoryUserEdited && rawSpecId && legacySpecIdRemap.has(String(rawSpecId))
+              ? legacySpecIdRemap.get(String(rawSpecId))
+              : rawSpecId;
+          return {
+            ...t,
+            categoryUserEdited: isCategoryUserEdited,
+            ...(mappedSpecId !== rawSpecId ? { specialtyId: mappedSpecId } : {}),
+            test: t.test
+              ? {
+                  ...t.test,
+                  categoryUserEdited: isCategoryUserEdited,
+                  ...(mappedSpecId !== rawSpecId ? { specialtyId: mappedSpecId } : {}),
+                }
+              : t.test,
+          };
+        });
+
         const specialties = Array.from(specById.values());
         const groups = Array.from(grpById.values());
-        const grouped = groupTests(generalWithLipid, 'specialty', { specialties, groups });
+        const grouped = groupTests(testsForGrouping, 'specialty', { specialties, groups });
 
         grouped.sections.forEach((sec) => {
+          const secTitle = normalizeSectionToEnglish(sec.nameEn);
           renderItems.push({
             type: 'header',
             weight: 1.5,
-            categoryName: sec.nameEn,
+            categoryName: secTitle,
             html: `
               <tr style="background: ${headerBgColor}15; page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
                 <td colspan="${effectiveColumns.length}" style="padding: 7px 12px; font-weight: 900; font-size: ${testNameFontSize + 1}px; color: ${headerBgColor}; border-top: 2px solid ${headerBgColor}; border-bottom: 1.5px solid ${borderColor}; text-transform: uppercase; letter-spacing: 0.5px;">
-                  🏥 ${escapeHtml(sec.nameEn)}
+                  🏥 ${escapeHtml(secTitle)}
                 </td>
               </tr>
             `,
           });
 
           sec.groups.forEach((grp) => {
+            const grpTitle = normalizeSectionToEnglish(grp.nameEn);
             renderItems.push({
               type: 'header',
               weight: 1.0,
-              categoryName: grp.nameEn,
+              categoryName: grpTitle,
               html: `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
                   <td colspan="${effectiveColumns.length}" style="padding: 5px 16px; font-weight: 800; font-size: ${testNameFontSize}px; color: #334155; border-bottom: 1px solid ${borderColor};">
-                    📁 ${escapeHtml(grp.nameEn)}
+                    📁 ${escapeHtml(grpTitle)}
                   </td>
                 </tr>
               `,
             });
-            grp.tests.forEach((t) => pushTestToRenderItems(t, grp.nameEn));
+            grp.tests.forEach((t) => pushTestToRenderItems(t, grpTitle));
           });
 
-          sec.directTests.forEach((t) => pushTestToRenderItems(t, sec.nameEn));
+          sec.directTests.forEach((t) => pushTestToRenderItems(t, secTitle));
         });
       } else {
         const categories: { [key: string]: any[] } = {};
         generalWithLipid.forEach((t: any) => {
-          const grpMeta = getCanonicalGroupMeta(t.test || t);
-          const cat = grpMeta?.nameEn || getReportEnglishCategory(t.test?.category || 'General Laboratory Tests');
+          const cat = normalizeSectionToEnglish(t.test?.category || t.category || 'General');
           if (!categories[cat]) categories[cat] = [];
           categories[cat].push(t);
         });
@@ -1931,9 +1993,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
       const isReactive = !cleanVal.startsWith('<') && !isNaN(numMatch) && numMatch >= 25;
       const isBorderline = !cleanVal.startsWith('<') && !isNaN(numMatch) && numMatch >= 5 && numMatch < 25;
-      const badgeColor = isReactive ? '#be123c' : isBorderline ? '#d97706' : '#0f766e';
-      const badgeBg = isReactive ? '#fff1f2' : isBorderline ? '#fffbeb' : '#f0fdf4';
-      const badgeBorder = isReactive ? '#fecdd3' : isBorderline ? '#fde68a' : '#bbf7d0';
+      const accentColor = primaryCol || '#0284c7';
+      const valueInkColor = isReactive ? accentColor : '#0f172a';
+      const statusInkColor = isReactive ? accentColor : '#0f172a';
+      const bhcgRowPad = isA5 ? '3.5px 10px' : '5.5px 12px';
+      const bhcgHeadPad = isA5 ? '4.5px 10px' : '6px 12px';
+      const bhcgSecPad = isA5 ? '4px 10px' : '5px 12px';
+      const bhcgFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : specialFormFontSize;
 
       const effectiveStatus = statusText
         ? translateRefRangeToEnglish(statusText) || statusText
@@ -1951,19 +2017,20 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
       const bhcgRowsHtml = bhcgRanges.map((r, idx) => {
         const isMatched = idx === matchedIdx;
-        const bg = isMatched ? '#fff1f2' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
+        const bg = isMatched ? '#f1f5f9' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
         const fontWt = isMatched ? '800' : '600';
-        const txtCol = isMatched ? '#be123c' : '#1e293b';
+        const txtCol = isMatched ? '#0f172a' : '#1e293b';
+        const matchedLeftBorder = isMatched ? `border-left: 3px solid ${accentColor};` : '';
         return `
-          <tr style="background: ${bg}; border-bottom: 1px solid #cbd5e1;">
-            <td style="padding: 6px 14px; font-weight: ${fontWt}; color: ${txtCol}; text-align: left; border-right: 1px solid #cbd5e1; font-size: ${specialFormFontSize - 0.5}px;">
+          <tr style="background: ${bg}; border-bottom: 1px solid #e2e8f0;">
+            <td style="padding: ${bhcgRowPad}; ${matchedLeftBorder} font-weight: ${fontWt}; color: ${txtCol}; text-align: left; border-right: 1px solid #e2e8f0; font-size: ${bhcgFontSize - 0.5}px;">
               ${r.week}
-              ${isMatched ? `&nbsp;<span style="font-size: 9px; background: #be123c; color: #ffffff; padding: 1.5px 6px; border-radius: 3px; font-weight: 800; letter-spacing: 0.3px;">&#10003; PATIENT BRACKET</span>` : ''}
+              ${isMatched ? `&nbsp;<span style="font-size: 9px; background: ${accentColor}; color: #ffffff; padding: 1.5px 6px; border-radius: 3px; font-weight: 800; letter-spacing: 0.3px;">&#10003; PATIENT BRACKET</span>` : ''}
             </td>
-            <td style="padding: 6px 14px; font-weight: ${fontWt}; color: ${txtCol}; text-align: center; border-right: 1px solid #cbd5e1; font-family: monospace; font-size: ${specialFormFontSize}px;">
-              ${r.range} <span style="font-size: 10px; color: #64748b; font-weight: 600;">${escapeHtml(unit)}</span>
+            <td style="padding: ${bhcgRowPad}; font-weight: ${fontWt}; color: ${isMatched ? accentColor : txtCol}; text-align: center; border-right: 1px solid #e2e8f0; font-family: monospace; font-size: ${bhcgFontSize}px;">
+              ${r.range} <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; color: #64748b; font-weight: 600;">${escapeHtml(unit)}</span>
             </td>
-            <td style="padding: 6px 14px; font-weight: ${isMatched ? '700' : '500'}; color: ${isMatched ? '#be123c' : '#475569'}; text-align: left; font-size: ${specialFormFontSize - 1}px;">
+            <td style="padding: ${bhcgRowPad}; font-weight: ${isMatched ? '700' : '500'}; color: ${isMatched ? '#0f172a' : '#475569'}; text-align: left; font-size: ${Math.max(8.5, bhcgFontSize - 1)}px;">
               ${r.phase}
             </td>
           </tr>
@@ -1977,65 +2044,65 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
 
-            <!-- Full-Width Model B Clinical Workstation Report for Total Beta-HCG -->
-            <div style="margin-top: 8px; margin-bottom: 14px; text-align: left;" dir="ltr">
+            <!-- Full-Width Clinical Report for Total Beta-HCG (Harmonized with Primary Form Color & G.U.E. Style) -->
+            <div style="margin-top: ${isA5 ? '4px' : '6px'}; margin-bottom: ${isA5 ? '8px' : '12px'}; text-align: left;" dir="ltr">
               <!-- Top Clinical Banner -->
-              <div style="background: linear-gradient(135deg, #881337 0%, #be123c 100%); color: #ffffff; padding: 8px 16px; border-radius: 6px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
+              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div>
-                  <div style="font-size: ${specialFormFontSize + 1.5}px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase;">
+                  <div style="font-size: ${specialFormFontSize + 1}px; font-weight: 800; letter-spacing: 0.3px; text-transform: uppercase;">
                     QUANTITATIVE SERUM BETA-HCG ASSAY (Total &beta;-HCG)
                   </div>
-                  <div style="font-size: 10px; opacity: 0.9; font-weight: 600;">
-                    Reproductive Endocrinology &amp; Gestational Trophoblastic Evaluation
+                  <div style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; opacity: 0.92; font-weight: 600;">
+                    Reproductive Endocrinology &amp; Quantitative Pregnancy Report
                   </div>
                 </div>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <span style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3); padding: 2.5px 9px; border-radius: 4px; font-size: 9.5px; font-weight: 800;">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
+                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: 2px 8px; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700;">
                     SPECIMEN: ${escapeHtml(specimen.toUpperCase())}
                   </span>
-                  <span style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3); padding: 2.5px 9px; border-radius: 4px; font-size: 9.5px; font-weight: 800;">
+                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: 2px 8px; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700;">
                     METHOD: ${escapeHtml(method)}
                   </span>
                 </div>
               </div>
 
               <!-- Section 1: Quantitative Assay & Diagnostic Summary Cards -->
-              <div style="margin-bottom: 12px;">
-                <div style="background: #f1f5f9; color: #0f172a; padding: 5px 12px; font-weight: 900; font-size: ${specialFormFontSize - 1}px; border-left: 4px solid #be123c; border-radius: 0 4px 4px 0; margin-bottom: 8px; letter-spacing: 0.4px;">
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};">
+                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px; border-bottom: 1px solid #cbd5e1; text-align: left;">
                   1. QUANTITATIVE ASSAY RESULT &amp; DIAGNOSTIC SUMMARY
                 </div>
-                <div style="display: grid; grid-template-columns: 1.15fr 1.35fr 1.1fr; gap: 10px;">
+                <div style="display: grid; grid-template-columns: 1.15fr 1.35fr 1.1fr; gap: ${isA5 ? '6px' : '10px'}; padding: ${isA5 ? '7px 10px' : '10px 12px'}; background: #ffffff;">
                   <!-- Quantitative Value Box -->
-                  <div style="background: ${badgeBg}; border: 1.5px solid ${badgeBorder}; border-radius: 6px; padding: 10px 14px; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 3px;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Quantitative Total &beta;-HCG
                     </div>
-                    <div style="display: flex; align-items: baseline; gap: 6px;">
-                      <span style="font-size: ${specialFormFontSize + 9}px; font-weight: 900; color: ${badgeColor}; font-family: monospace; line-height: 1.1;">
+                    <div style="display: flex; align-items: baseline; gap: 5px;">
+                      <span style="font-size: ${isA5 ? bhcgFontSize + 5 : bhcgFontSize + 7}px; font-weight: 900; color: ${valueInkColor}; font-family: monospace; line-height: 1.1;">
                         ${escapeHtml(cleanVal)}
                       </span>
-                      <span style="font-size: ${specialFormFontSize - 0.5}px; font-weight: 800; color: #334155;">
+                      <span style="font-size: ${Math.max(9, bhcgFontSize - 1)}px; font-weight: 700; color: #475569;">
                         ${escapeHtml(unit)}
                       </span>
                     </div>
                   </div>
 
                   <!-- Diagnostic Impression Box -->
-                  <div style="background: #ffffff; border: 1px solid #cbd5e1; border-left: 4px solid ${badgeColor}; border-radius: 6px; padding: 10px 14px; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 3px;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Diagnostic Impression / Status
                     </div>
-                    <div style="font-size: ${specialFormFontSize}px; font-weight: 800; color: ${badgeColor}; line-height: 1.3;">
+                    <div style="font-size: ${bhcgFontSize}px; font-weight: 800; color: ${statusInkColor}; line-height: 1.3;">
                       ${escapeHtml(effectiveStatus)}
                     </div>
                   </div>
 
                   <!-- Gestational Age Bracket Box -->
-                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 3px;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Gestational Age (Since LMP*)
                     </div>
-                    <div style="font-size: ${specialFormFontSize + 0.5}px; font-weight: 800; color: #0f172a; line-height: 1.3;">
+                    <div style="font-size: ${bhcgFontSize + 0.5}px; font-weight: 800; color: #0f172a; line-height: 1.3;">
                       ${escapeHtml(effectiveWeeks)}
                     </div>
                   </div>
@@ -2043,32 +2110,37 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               </div>
 
               <!-- Section 2: Full-Width Gestational Reference Table -->
-              <div>
-                <div style="background: #f1f5f9; color: #0f172a; padding: 5px 12px; font-weight: 900; font-size: ${specialFormFontSize - 1}px; border-left: 4px solid #0f172a; border-radius: 0 4px 4px 0; margin-bottom: 8px; letter-spacing: 0.4px; display: flex; justify-content: space-between; align-items: center;">
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
                   <span>2. GESTATIONAL AGE &amp; DEMOGRAPHIC REFERENCE INTERVALS (SINCE LMP*)</span>
-                  <span style="font-size: 9.5px; font-weight: 700; color: #475569;">WHO / Standardized International Reference</span>
+                  <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 600; color: #64748b;">WHO / Standardized International Reference</span>
                 </div>
-                <div style="border: 1px solid #94a3b8; border-radius: 6px; overflow: hidden;">
-                  <table style="width: 100%; border-collapse: collapse;">
-                    <thead>
-                      <tr style="background: #1e293b; color: #ffffff;">
-                        <th style="padding: 7px 14px; font-weight: 800; font-size: ${specialFormFontSize - 1}px; text-align: left; border-right: 1px solid #475569; width: 38%;">
-                          GESTATIONAL AGE (WEEKS SINCE LMP*)
-                        </th>
-                        <th style="padding: 7px 14px; font-weight: 800; font-size: ${specialFormFontSize - 1}px; text-align: center; border-right: 1px solid #475569; width: 34%;">
-                          REFERENCE INTERVAL (${escapeHtml(unit)})
-                        </th>
-                        <th style="padding: 7px 14px; font-weight: 800; font-size: ${specialFormFontSize - 1}px; text-align: left; width: 28%;">
-                          PHYSIOLOGICAL STAGE
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${bhcgRowsHtml}
-                    </tbody>
-                  </table>
-                </div>
+                <table style="width: 100%; border-collapse: collapse;">
+                  <thead>
+                    <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; border-right: 1px solid #cbd5e1; width: 38%; letter-spacing: 0.3px;">
+                        GESTATIONAL AGE (WEEKS SINCE LMP*)
+                      </th>
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: center; border-right: 1px solid #cbd5e1; width: 34%; letter-spacing: 0.3px;">
+                        REFERENCE INTERVAL (${escapeHtml(unit)})
+                      </th>
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; width: 28%; letter-spacing: 0.3px;">
+                        PHYSIOLOGICAL STAGE
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${bhcgRowsHtml}
+                  </tbody>
+                </table>
               </div>
+
+              ${notesText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-top: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, bhcgFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(notesText))}</span>
+                </div>
+              ` : ''}
             </div>
           </div>
 
@@ -2080,7 +2152,343 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     }
   }
 
-  // 7. Specialized Clinical Forms (BLOOD_FILM, BODY_FLUID, STONE_ANALYSIS, COAG_PROFILE, OGTT_CURVE)
+  // 7.5 Dedicated Microbiology Culture & Antibiogram Full-Width Page (Model 1: Executive Clinical Banner & Dual-Column Antibiogram)
+  if (shouldRenderCulture) {
+    const inferCultureSpecimen = (t: any): string => {
+      const combined = `${t?.test?.code || t?.code || ''} ${t?.test?.name || t?.name || ''} ${t?.test?.sampleType || t?.sampleType || ''}`.toLowerCase();
+      if (combined.includes('urine') || combined.includes('ucult') || combined.includes('بول') || combined.includes('ادرار') || combined.includes('إدرار')) return 'Clean Catch Midstream Urine';
+      if (combined.includes('blood') || combined.includes('bcult') || combined.includes('دم')) return 'Venous Blood Culture';
+      if (combined.includes('wound') || combined.includes('pus') || combined.includes('absc') || combined.includes('جرح') || combined.includes('قيح')) return 'Wound / Pus Swab';
+      if (combined.includes('stool') || combined.includes('scult') || combined.includes('خروج') || combined.includes('براز')) return 'Stool Specimen';
+      if (combined.includes('sputum') || combined.includes('bal') || combined.includes('قشع') || combined.includes('بلغم')) return 'Sputum';
+      if (combined.includes('vaginal') || combined.includes('hvs') || combined.includes('cerv') || combined.includes('مهبل')) return 'High Vaginal Swab (HVS)';
+      if (combined.includes('throat') || combined.includes('حلق') || combined.includes('بلعوم')) return 'Throat Swab';
+      if (combined.includes('semen') || combined.includes('seminal') || combined.includes('منوي')) return 'Seminal Fluid';
+      if (combined.includes('ear') || combined.includes('أذن') || combined.includes('اذن')) return 'Ear Swab';
+      if (combined.includes('eye') || combined.includes('conjunctiv') || combined.includes('عين')) return 'Eye / Conjunctival Swab';
+      if (combined.includes('csf') || combined.includes('cerebrospinal') || combined.includes('نخاع') || combined.includes('شوكي')) return 'Cerebrospinal Fluid (CSF)';
+      if (combined.includes('pleural')) return 'Pleural Fluid';
+      if (combined.includes('ascitic') || combined.includes('peritoneal')) return 'Ascitic Fluid';
+      if (combined.includes('synovial')) return 'Synovial Fluid';
+      if (combined.includes('urethral')) return 'Urethral Swab';
+      const rawSampleType = t?.test?.sampleType || t?.sampleType || '';
+      return rawSampleType ? getReportEnglishSampleType(rawSampleType) : 'Clinical Specimen';
+    };
+
+    const renderCultureSirBadge = (interp: 'S' | 'I' | 'R', compact = false): string => {
+      const pad = compact ? '1px 6px' : '1.5px 7px';
+      const fs = compact ? '9.5px' : '10.5px';
+      if (interp === 'S') {
+        return `<span style="display:inline-block; background:#dcfce7; color:#166534; border:1px solid #86efac; font-weight:900; font-size:${fs}; padding:${pad}; border-radius:4px; min-width:24px; text-align:center;">S</span>`;
+      }
+      if (interp === 'I') {
+        return `<span style="display:inline-block; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; font-weight:900; font-size:${fs}; padding:${pad}; border-radius:4px; min-width:24px; text-align:center;">I</span>`;
+      }
+      return `<span style="display:inline-block; background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; font-weight:900; font-size:${fs}; padding:${pad}; border-radius:4px; min-width:24px; text-align:center;">R</span>`;
+    };
+
+    for (const cult of cultureTests) {
+      const rawVal = cult.resultValue ? String(cult.resultValue).trim() : '';
+      const testTitle = escapeHtml(getReportEnglishTestName(cult.test || cult).toUpperCase());
+
+      let specimen = '';
+      let gramStain = '';
+      let colonyCount = '';
+      let organism = '';
+      let notesText = '';
+      const antibiogram: Array<{ name: string; disk: string; zoneMm?: string; interp: 'S' | 'I' | 'R' }> = [];
+
+      const parseAntibiogramListString = (antiStr: string) => {
+        if (!antiStr || /no\s+active/i.test(antiStr)) return;
+        const items = antiStr.split('|').map((s) => toEnglishDigits(s.trim())).filter(Boolean);
+        items.forEach((item) => {
+          const withDiskMatch = item.match(/^(.*?)\s*\(([^)]+)\)\s*:\s*([SIR])(?:\s*\[(\d+(?:\.\d+)?)\s*mm\])?/i);
+          if (withDiskMatch) {
+            antibiogram.push({
+              name: withDiskMatch[1].trim(),
+              disk: withDiskMatch[2].trim().replace(/\bug\b/gi, 'µg'),
+              interp: withDiskMatch[3].toUpperCase() as 'S' | 'I' | 'R',
+              zoneMm: withDiskMatch[4] ? withDiskMatch[4].trim() : undefined,
+            });
+            return;
+          }
+          const plainMatch = item.match(/^([^:]+):\s*([SIR])(?:\s*\[(\d+(?:\.\d+)?)\s*mm\])?/i);
+          if (plainMatch) {
+            antibiogram.push({
+              name: plainMatch[1].trim(),
+              disk: '',
+              interp: plainMatch[2].toUpperCase() as 'S' | 'I' | 'R',
+              zoneMm: plainMatch[3] ? plainMatch[3].trim() : undefined,
+            });
+          }
+        });
+      };
+
+      if (rawVal.startsWith('{')) {
+        try {
+          const obj = JSON.parse(rawVal) || {};
+          if (obj.specimen) specimen = String(obj.specimen).trim();
+          if (obj.gramStain) gramStain = String(obj.gramStain).trim();
+          if (obj.colonyCount) colonyCount = String(obj.colonyCount).trim();
+          if (obj.organism) organism = String(obj.organism).trim();
+          if (obj.notes) notesText = String(obj.notes).trim();
+          if (Array.isArray(obj.antibiogram)) {
+            obj.antibiogram.forEach((a: any) => {
+              const interp = String(a?.interpretation || a?.interp || '').toUpperCase();
+              if (interp === 'S' || interp === 'I' || interp === 'R') {
+                antibiogram.push({
+                  name: String(a.antibiotic || a.name || '').trim(),
+                  disk: String(a.diskContent || a.disk || '').trim().replace(/\bug\b/gi, 'µg'),
+                  zoneMm: a.zoneMm != null && String(a.zoneMm).trim() !== '' ? toEnglishDigits(String(a.zoneMm).trim()) : undefined,
+                  interp,
+                });
+              }
+            });
+          } else if (typeof obj.antibiogram === 'string') {
+            parseAntibiogramListString(obj.antibiogram);
+          }
+        } catch {
+          organism = rawVal;
+        }
+      } else if (
+        /\[.*?MICROBIOLOGY.*?\]/i.test(rawVal) ||
+        /^(SPECIMEN|GRAM_STAIN|COLONY_COUNT|ORGANISM|ANTIBIOGRAM):/im.test(rawVal)
+      ) {
+        const clean = rawVal.replace(/\[.*?MICROBIOLOGY.*?\]/gi, '').trim();
+        const lines = clean.split(/\r?\n/);
+        let inNotes = false;
+        const noteLines: string[] = [];
+        for (const line of lines) {
+          const tr = line.trim();
+          if (!tr) continue;
+          if (/^SPECIMEN\s*:/i.test(tr)) {
+            inNotes = false;
+            specimen = tr.replace(/^SPECIMEN\s*:/i, '').trim();
+          } else if (/^GRAM_STAIN\s*:/i.test(tr)) {
+            inNotes = false;
+            gramStain = tr.replace(/^GRAM_STAIN\s*:/i, '').trim();
+          } else if (/^COLONY_COUNT\s*:/i.test(tr)) {
+            inNotes = false;
+            colonyCount = tr.replace(/^COLONY_COUNT\s*:/i, '').trim();
+          } else if (/^ORGANISM\s*:/i.test(tr)) {
+            inNotes = false;
+            organism = tr.replace(/^ORGANISM\s*:/i, '').trim();
+          } else if (/^ANTIBIOGRAM\s*:/i.test(tr)) {
+            inNotes = false;
+            parseAntibiogramListString(tr.replace(/^ANTIBIOGRAM\s*:/i, '').trim());
+          } else if (/^NOTES?\s*:/i.test(tr)) {
+            inNotes = true;
+            const firstNote = tr.replace(/^NOTES?\s*:/i, '').trim();
+            if (firstNote) noteLines.push(firstNote);
+          } else if (inNotes) {
+            noteLines.push(tr);
+          }
+        }
+        notesText = noteLines.join(' ').trim();
+      } else if (rawVal) {
+        organism = rawVal;
+      }
+
+      specimen = toEnglishDigits(translateQualitativeResult(specimen || inferCultureSpecimen(cult)));
+      organism = toEnglishDigits(translateQualitativeResult(organism || 'Pending'));
+      gramStain = toEnglishDigits(translateQualitativeResult(gramStain || ''));
+      colonyCount = toEnglishDigits(translateQualitativeResult(colonyCount || ''));
+
+      const orgLower = organism.toLowerCase();
+      const colLower = colonyCount.toLowerCase();
+      const isSterile =
+        antibiogram.length === 0 &&
+        (/no\s+(?:bacterial\s+|pathogenic\s+|significant\s+)?growth|sterile|^negative$|^nil$|no\s+organism/i.test(orgLower) ||
+          /no\s+(?:bacterial\s+)?growth|sterile/i.test(colLower));
+      const isPositive = !isSterile && organism !== 'Pending' && organism !== '-';
+
+      if (!colonyCount) {
+        colonyCount = isSterile ? 'No growth after 48 hours at 37°C' : '-';
+      }
+      if (!gramStain) {
+        gramStain = isSterile ? 'No microorganisms seen' : '-';
+      }
+
+      // Sort antibiotics clinically: Sensitive (S) -> Intermediate (I) -> Resistant (R)
+      const interpOrder: Record<'S' | 'I' | 'R', number> = { S: 0, I: 1, R: 2 };
+      const sortedAntibiogram = antibiogram
+        .map((item, idx) => ({ item, idx }))
+        .sort((a, b) => interpOrder[a.item.interp] - interpOrder[b.item.interp] || a.idx - b.idx)
+        .map((x) => x.item);
+
+      const sCount = sortedAntibiogram.filter((a) => a.interp === 'S').length;
+      const iCount = sortedAntibiogram.filter((a) => a.interp === 'I').length;
+      const rCount = sortedAntibiogram.filter((a) => a.interp === 'R').length;
+      const hasAnyZone = sortedAntibiogram.some((a) => Boolean(a.zoneMm));
+
+      const accentColor = primaryCol || '#0284c7';
+      const cultFontSize = isA5 ? Math.max(9, specialFormFontSize - 1.5) : Math.max(11, specialFormFontSize - 0.5);
+      const cultSecPad = isA5 ? '4px 10px' : '5.5px 12px';
+      const cultCellPad = isA5 ? '3.5px 7px' : '5.5px 10px';
+      const cultMetaPad = isA5 ? '6px 10px' : '8px 12px';
+
+      const half = Math.ceil(sortedAntibiogram.length / 2);
+      const leftCol = sortedAntibiogram.slice(0, half);
+      const rightCol = sortedAntibiogram.slice(half);
+
+      let dualRowsHtml = '';
+      for (let i = 0; i < half; i++) {
+        const L = leftCol[i];
+        const R = rightCol[i];
+        const rowBg = i % 2 === 1 ? '#f8fafc' : '#ffffff';
+        const renderHalfCells = (entry: typeof L | undefined, withRightDivider: boolean) => {
+          const dividerCss = withRightDivider ? 'border-right: 2px solid #cbd5e1;' : '';
+          if (!entry) {
+            return `<td colspan="${hasAnyZone ? 3 : 2}" style="background:#f8fafc; ${dividerCss}"></td>`;
+          }
+          const diskHtml = entry.disk
+            ? ` <span style="font-size:${Math.max(8, cultFontSize - 2)}px; color:#64748b; font-weight:600;">(${escapeHtml(entry.disk)})</span>`
+            : '';
+          const zoneCellHtml = hasAnyZone
+            ? `<td style="padding:${cultCellPad}; text-align:center; font-family:monospace; font-weight:700; color:#475569; white-space:nowrap;">${entry.zoneMm ? `${escapeHtml(entry.zoneMm)} mm` : '-'}</td>`
+            : '';
+          return `
+            <td style="padding:${cultCellPad}; font-weight:700; color:#0f172a;">${escapeHtml(entry.name)}${diskHtml}</td>
+            ${zoneCellHtml}
+            <td style="padding:${cultCellPad}; text-align:center; ${dividerCss}">${renderCultureSirBadge(entry.interp, isA5)}</td>
+          `;
+        };
+
+        dualRowsHtml += `
+          <tr style="background:${rowBg}; border-bottom:1px solid #e2e8f0; page-break-inside:avoid;">
+            ${renderHalfCells(L, true)}
+            ${renderHalfCells(R, false)}
+          </tr>
+        `;
+      }
+
+      const antibiogramSectionHtml = sortedAntibiogram.length > 0
+        ? `
+          <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};">
+            <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+              <span>2. ANTIMICROBIAL SUSCEPTIBILITY PROFILE (ANTIBIOGRAM)</span>
+              <div style="display: flex; gap: 10px; font-size: ${Math.max(8.5, cultFontSize - 1.5)}px;">
+                <span style="color:#166534;">&#9679; Sensitive (S): <strong>${sCount}</strong></span>
+                <span style="color:#92400e;">&#9679; Intermediate (I): <strong>${iCount}</strong></span>
+                <span style="color:#991b1b;">&#9679; Resistant (R): <strong>${rCount}</strong></span>
+              </div>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: ${cultFontSize}px;">
+              <thead>
+                <tr style="background: #0f172a; color: #ffffff; font-size: ${Math.max(8.5, cultFontSize - 1.5)}px; letter-spacing: 0.3px;">
+                  <th style="padding: ${isA5 ? '4.5px 7px' : '6px 10px'}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
+                  ${hasAnyZone ? `<th style="padding: ${isA5 ? '4.5px 5px' : '6px 6px'}; text-align: center; width: 9%;">ZONE</th>` : ''}
+                  <th style="padding: ${isA5 ? '4.5px 6px' : '6px 8px'}; text-align: center; width: 10%; border-right: 2px solid #475569;">RESULT</th>
+                  <th style="padding: ${isA5 ? '4.5px 7px' : '6px 10px'}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
+                  ${hasAnyZone ? `<th style="padding: ${isA5 ? '4.5px 5px' : '6px 6px'}; text-align: center; width: 9%;">ZONE</th>` : ''}
+                  <th style="padding: ${isA5 ? '4.5px 6px' : '6px 8px'}; text-align: center; width: 10%;">RESULT</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${dualRowsHtml}
+              </tbody>
+            </table>
+            <div style="background: #f8fafc; padding: ${isA5 ? '4px 10px' : '5px 12px'}; border-top: 1px solid #cbd5e1; font-size: ${Math.max(8, cultFontSize - 2)}px; color: #475569; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+              <span><strong>Legend:</strong> <strong>S</strong> = Susceptible (Therapeutically Effective) &nbsp;|&nbsp; <strong>I</strong> = Intermediate (Dose-Dependent) &nbsp;|&nbsp; <strong>R</strong> = Resistant (Ineffective)</span>
+              <span style="white-space: nowrap; font-weight: 700;">CLSI Breakpoints</span>
+            </div>
+          </div>
+        `
+        : isSterile
+          ? `
+            <div style="border: 1.5px solid #86efac; background: #f0fdf4; border-radius: 8px; padding: ${isA5 ? '12px 14px' : '18px 20px'}; text-align: center; margin-bottom: ${isA5 ? '7px' : '10px'};">
+              <div style="display:inline-block; background:#16a34a; color:#ffffff; font-size:${Math.max(9, cultFontSize - 1)}px; font-weight:800; padding:3px 12px; border-radius:999px; letter-spacing:0.5px; margin-bottom:6px;">
+                &#10003; STERILE CULTURE &mdash; NO BACTERIAL GROWTH
+              </div>
+              <div style="font-size: ${cultFontSize + 2}px; font-weight: 900; color: #14532d; margin-bottom: 4px;">
+                ${escapeHtml(organism)}
+              </div>
+              <div style="font-size: ${cultFontSize}px; color: #166534; font-weight: 600;">
+                Incubation Protocol: ${escapeHtml(colonyCount)} &bull; Antibiogram susceptibility testing not required.
+              </div>
+            </div>
+          `
+          : `
+            <div style="border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 7px; padding: ${isA5 ? '8px 12px' : '12px 16px'}; text-align: center; color: #475569; font-size: ${cultFontSize}px; font-weight: 600; margin-bottom: ${isA5 ? '7px' : '10px'};">
+              Antimicrobial susceptibility panel not performed for this isolate.
+            </div>
+          `;
+
+      renderedPages.push(`
+        <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
+          ${renderWatermark()}
+          <div class="report-main-content">
+            ${renderPrintHeader(headerParams)}
+            ${renderPatientMetaBox(patientBoxParams)}
+
+            <!-- Full-Width Clinical Report for Microbiology Culture & Antibiogram (Model 1) -->
+            <div style="margin-top: ${isA5 ? '4px' : '6px'}; margin-bottom: ${isA5 ? '8px' : '12px'}; text-align: left;" dir="ltr">
+              <!-- Top Full-Width Clinical Banner -->
+              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '9px 15px'}; border-radius: 7px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                <div>
+                  <div style="font-size: ${isA5 ? specialFormFontSize + 0.5 : specialFormFontSize + 1.5}px; font-weight: 900; letter-spacing: 0.4px; text-transform: uppercase;">
+                    MICROBIOLOGY CULTURE &amp; ANTIBIOGRAM REPORT
+                  </div>
+                  <div style="font-size: ${Math.max(8.5, specialFormFontSize - 2)}px; opacity: 0.92; font-weight: 600;">
+                    Clinical Bacteriology &amp; Antimicrobial Susceptibility &bull; ${testTitle}
+                  </div>
+                </div>
+                <div style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3); padding: 3px 10px; border-radius: 5px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 800; white-space: nowrap;">
+                  CLSI / KIRBY-BAUER STANDARD
+                </div>
+              </div>
+
+              <!-- Section 1: Specimen & Bacteriological Isolation Summary -->
+              <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '11px'};">
+                <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+                  <span>1. SPECIMEN &amp; BACTERIOLOGICAL ISOLATION SUMMARY</span>
+                  <span style="color: ${isPositive ? '#dc2626' : isSterile ? '#15803d' : '#475569'}; font-weight: 900;">
+                    &#9679; ${isPositive ? 'POSITIVE ISOLATION' : isSterile ? 'STERILE / NO GROWTH' : 'CULTURE REPORT'}
+                  </span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; background: #ffffff; font-size: ${cultFontSize}px;">
+                  <div style="padding: ${cultMetaPad}; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0;">
+                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Specimen Source</div>
+                    <div style="font-weight: 800; color: #0f172a; margin-top: 2px;">${escapeHtml(specimen)}</div>
+                  </div>
+                  <div style="padding: ${cultMetaPad}; border-bottom: 1px solid #e2e8f0;">
+                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Colony Count &amp; Incubation</div>
+                    <div style="font-weight: 800; color: #0f172a; margin-top: 2px;">${escapeHtml(colonyCount)}</div>
+                  </div>
+                  <div style="padding: ${cultMetaPad}; border-right: 1px solid #e2e8f0;">
+                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Direct Gram Stain &amp; Microscopy</div>
+                    <div style="font-weight: 700; color: #1e293b; margin-top: 2px;">${escapeHtml(gramStain)}</div>
+                  </div>
+                  <div style="padding: ${cultMetaPad}; background: ${isPositive ? '#fef2f2' : isSterile ? '#f0fdf4' : '#f8fafc'}; border-left: 3.5px solid ${isPositive ? '#dc2626' : isSterile ? '#16a34a' : accentColor};">
+                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: ${isPositive ? '#991b1b' : isSterile ? '#166534' : '#475569'}; text-transform: uppercase; letter-spacing: 0.3px;">Isolated Microorganism</div>
+                    <div style="font-size: ${cultFontSize + 1.5}px; font-weight: 900; color: ${isPositive ? '#dc2626' : isSterile ? '#15803d' : '#0f172a'}; font-style: ${isPositive ? 'italic' : 'normal'}; margin-top: 2px;">
+                      ${escapeHtml(organism)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Section 2: Antibiogram or Sterile Confirmation -->
+              ${antibiogramSectionHtml}
+
+              ${notesText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a;">Microbiologist Remarks &amp; Clinical Notes:</strong>
+                  <span style="unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(notesText))}</span>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+
+          <div class="report-footer-pinned">
+            ${renderFooter(safeFooter, safeLabName)}
+          </div>
+        </div>
+      `);
+    }
+  }
+
+  // 8. Specialized Clinical Forms (BLOOD_FILM, BODY_FLUID, STONE_ANALYSIS, COAG_PROFILE, OGTT_CURVE)
   if (shouldRenderSpecializedClinical) {
     for (const spTest of specializedClinicalTests) {
       const formType = detectFormType(spTest);

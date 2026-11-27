@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   FileText,
@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useToast } from '../../../components/Toast';
+import {
+  flushIntakeBeforeNavigation,
+  hasPendingIntakeChanges,
+  hasRegisteredIntakeFlush,
+} from '../lib/intakeAutoSave';
 
 interface ReceptionHeaderProps {
   workspace: UnifiedWorkspaceReturn;
@@ -22,6 +27,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
   const toast = useToast();
   const [currentDate, setCurrentDate] = useState<string>('');
   const [isClientBrowser, setIsClientBrowser] = useState(false);
+  const isNavigatingRef = useRef(false);
 
   useEffect(() => {
     // Format date like '8 Oct 2026'
@@ -45,7 +51,10 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         setIsClientBrowser(true);
       }
     }
-  }, []);
+    try {
+      router.prefetch('/patients');
+    } catch {}
+  }, [router]);
 
   const handleSendReports = () => {
     window.dispatchEvent(
@@ -65,8 +74,23 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
     );
   };
 
+  const navigateWithAutoSave = async (targetPath: string) => {
+    if (!hasRegisteredIntakeFlush() || !hasPendingIntakeChanges()) {
+      router.push(targetPath);
+      return;
+    }
+    if (isNavigatingRef.current) return;
+    isNavigatingRef.current = true;
+    try {
+      await flushIntakeBeforeNavigation();
+    } finally {
+      isNavigatingRef.current = false;
+      router.push(targetPath);
+    }
+  };
+
   const handlePatientLog = () => {
-    router.push('/patients');
+    void navigateWithAutoSave('/patients');
   };
 
   return (
@@ -232,7 +256,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         {isClientBrowser && (
           <button
             type="button"
-            onClick={() => router.push('/connect?install=1')}
+            onClick={() => void navigateWithAutoSave('/connect?install=1')}
             style={{
               display: 'flex',
               alignItems: 'center',

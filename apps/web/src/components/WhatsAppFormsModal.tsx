@@ -216,9 +216,7 @@ export default function WhatsAppFormsModal({
       await handleDirectShareToWhatsApp(forms[0]);
       return;
     }
-    let clean = (customPhone || '').replace(/[^0-9]/g, '');
-    if (clean.startsWith('07') && clean.length === 11) clean = '964' + clean.substring(1);
-    else if (clean.startsWith('7') && clean.length === 10) clean = '964' + clean;
+    const clean = normalizeIraqiPhone(customPhone || '');
 
     const desktopUrl = clean ? `whatsapp://send?phone=${clean}` : 'whatsapp://';
     try {

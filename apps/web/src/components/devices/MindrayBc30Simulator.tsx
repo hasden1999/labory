@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { useToast } from '../Toast';
-import { toEnglishDigits } from '../../lib/formatters';
+import { toEnglishDigits, formatEnglishTime } from '../../lib/formatters';
 
 // -------------------------------------------------------------
 // Audio Synthesis (Web Audio API - No External Files Required)
@@ -552,7 +552,7 @@ export default function MindrayBc30Simulator({
     }
 
     // 3. Log to Terminal
-    const logTime = new Date().toLocaleTimeString();
+    const logTime = formatEnglishTime(new Date(), true);
     const newLogs: Hl7FrameLog[] = [
       { id: `tx-msh-${Date.now()}`, time: logTime, direction: 'TX', segment: 'MSH', text: msh },
       { id: `tx-pid-${Date.now()}`, time: logTime, direction: 'TX', segment: 'PID', text: pid },

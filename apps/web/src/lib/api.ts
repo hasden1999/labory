@@ -39,8 +39,8 @@ interface ApiCacheEntry {
 
 const _apiGetCache = new Map<string, ApiCacheEntry>();
 const _apiInflight = new Map<string, Promise<any>>();
-const SWR_FRESH_TTL_MS = 4000;
-const MAX_CACHE_ENTRIES = 120;
+const SWR_FRESH_TTL_MS = 15_000;
+const MAX_CACHE_ENTRIES = 160;
 
 const STATIC_CATALOG_PREFIXES = ['/tests', '/panels', '/catalog'];
 

@@ -11,9 +11,22 @@ import {
   UnifiedWorkspaceReturn,
 } from './types';
 import { deriveTubeBadges } from '../lib/tubeBadges';
-import { orderCatalogByImportance, getMostUsedTests, normalizeCategory, matchesReceptionCategory, RECEPTION_CATEGORIES } from '../lib/catalogOrdering';
+import {
+  orderCatalogByImportance,
+  getMostUsedTests,
+  getFavoriteTests,
+  normalizeCategory,
+  matchesReceptionCategory,
+  RECEPTION_CATEGORIES,
+} from '../lib/catalogOrdering';
+import {
+  computeDiscountFromNetTotal,
+  computeDiscountFromPercent,
+} from '../lib/discountPricing';
 import { catalogCache } from '../../../lib/catalogCache';
 import { apiRequest } from '../../../lib/api';
+import { useLab } from '../../../components/LabContext';
+import { useToast } from '../../../components/Toast';
 import {
   computeAgeBreakdown,
   normalizeAgeToBirthDate,
@@ -33,6 +46,7 @@ import { toEnglishDigits } from '../../../lib/formatters';
 import { evaluateQualitativeResult } from '../../../lib/qualitativeResultOptions';
 
 const VIEW_MODE_STORAGE_KEY = 'labryo_intake_view_mode';
+const FAVORITE_TESTS_STORAGE_KEY = 'labryo_favorite_test_ids';
 
 const INITIAL_PATIENT: UnifiedPatientState = {
   id: null,
@@ -294,6 +308,191 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return (catalogCache.getDoctors() as any[]) || [];
   });
   const [userRole, setUserRole] = useState<string>('OWNER');
+  const { labProfile, isServerSynced, updateLabProfile } = useLab();
+  const toast = useToast();
+
+  // Laboratory Favorites list (instant localStorage cache + synced via /api/settings)
+  const [favoriteTestIds, setFavoriteTestIds] = useState<string[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(FAVORITE_TESTS_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            return Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
+          }
+        }
+      } catch {}
+    }
+    return [];
+  });
+
+  const favoriteIdsRef = useRef<string[]>(favoriteTestIds);
+  const favSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const favSyncSeqRef = useRef<number>(0);
+  const inFlightFavSyncCountRef = useRef<number>(0);
+  const pendingFavSyncRef = useRef<{ ids: string[]; seq: number } | null>(null);
+
+  useEffect(() => {
+    favoriteIdsRef.current = favoriteTestIds;
+  }, [favoriteTestIds]);
+
+  const flushPendingFavoritesKeepalive = useCallback(() => {
+    if (favSyncTimerRef.current) {
+      clearTimeout(favSyncTimerRef.current);
+      favSyncTimerRef.current = null;
+    }
+    const snapshot = pendingFavSyncRef.current;
+    if (!snapshot) return;
+    pendingFavSyncRef.current = null;
+    try {
+      if (typeof window !== 'undefined' && typeof fetch === 'function') {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const authToken = localStorage.getItem('lab_token');
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        const deviceToken = localStorage.getItem('labryo_device_token');
+        if (deviceToken) headers['x-device-token'] = deviceToken;
+        const baseUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
+        const url = baseUrl.endsWith('/') ? `${baseUrl}settings` : `${baseUrl}/settings`;
+        void fetch(url, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ favoriteTestIds: snapshot.ids }),
+          keepalive: true,
+        }).catch(() => {});
+      }
+    } catch {}
+  }, []);
+
+  // Synchronize Favorites from server settings (initial load + LAN SSE updates)
+  useEffect(() => {
+    if (!isServerSynced) return;
+    if (pendingFavSyncRef.current !== null || inFlightFavSyncCountRef.current > 0) return;
+    const remoteFavs = Array.isArray(labProfile?.favoriteTestIds)
+      ? Array.from(new Set(labProfile.favoriteTestIds.map((v) => String(v ?? '').trim()).filter(Boolean)))
+      : [];
+    const current = favoriteIdsRef.current;
+    const isSame =
+      current.length === remoteFavs.length &&
+      current.every((val, idx) => val === remoteFavs[idx]);
+    if (!isSame) {
+      favoriteIdsRef.current = remoteFavs;
+      setFavoriteTestIds(remoteFavs);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(remoteFavs));
+        } catch {}
+      }
+    }
+  }, [isServerSynced, labProfile?.favoriteTestIds]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const handleBeforeUnload = () => {
+        flushPendingFavoritesKeepalive();
+      };
+      window.addEventListener('pagehide', handleBeforeUnload);
+      window.addEventListener('beforeunload', handleBeforeUnload);
+      return () => {
+        window.removeEventListener('pagehide', handleBeforeUnload);
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+        flushPendingFavoritesKeepalive();
+      };
+    }
+    return () => {
+      flushPendingFavoritesKeepalive();
+    };
+  }, [flushPendingFavoritesKeepalive]);
+
+  const favoriteIdSet = useMemo(() => {
+    return new Set(favoriteTestIds.map((v) => String(v)));
+  }, [favoriteTestIds]);
+
+  const favoriteUpperSet = useMemo(() => {
+    return new Set(favoriteTestIds.map((v) => String(v).toUpperCase().trim()));
+  }, [favoriteTestIds]);
+
+  const isFavoriteTest = useCallback(
+    (test: any): boolean => {
+      if (!test) return false;
+      const id = String(test.id ?? '').trim();
+      if (id && favoriteIdSet.has(id)) return true;
+      const code = String(test.code ?? '').toUpperCase().trim();
+      return Boolean(code && favoriteUpperSet.has(code));
+    },
+    [favoriteIdSet, favoriteUpperSet]
+  );
+
+  const toggleFavoriteTest = useCallback(
+    (test: any): boolean => {
+      if (!test || !test.id) return false;
+      const id = String(test.id).trim();
+      const codeUpper = String(test.code ?? '').toUpperCase().trim();
+      const current = favoriteIdsRef.current;
+      const exists = current.some(
+        (entry) => entry === id || (Boolean(codeUpper) && entry.toUpperCase().trim() === codeUpper)
+      );
+
+      const next = exists
+        ? current.filter(
+            (entry) => entry !== id && (!codeUpper || entry.toUpperCase().trim() !== codeUpper)
+          )
+        : [...current, id];
+
+      favoriteIdsRef.current = next;
+      setFavoriteTestIds(next);
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {}
+      }
+
+      // Keep LabContext immediately synchronized across client-side navigation (/ -> /patients -> /)
+      void updateLabProfile({ favoriteTestIds: next }, false);
+
+      const seq = ++favSyncSeqRef.current;
+      pendingFavSyncRef.current = { ids: next, seq };
+      if (favSyncTimerRef.current) {
+        clearTimeout(favSyncTimerRef.current);
+      }
+      favSyncTimerRef.current = setTimeout(() => {
+        favSyncTimerRef.current = null;
+        const snapshot = pendingFavSyncRef.current;
+        if (!snapshot) return;
+        if (pendingFavSyncRef.current?.seq === snapshot.seq) {
+          pendingFavSyncRef.current = null;
+        }
+        inFlightFavSyncCountRef.current += 1;
+        apiRequest('/settings', 'PATCH', { favoriteTestIds: snapshot.ids })
+          .then((res: any) => {
+            if (snapshot.seq === favSyncSeqRef.current && Array.isArray(res?.favoriteTestIds)) {
+              const confirmed: string[] = Array.from(
+                new Set(res.favoriteTestIds.map((v: any) => String(v ?? '').trim()).filter(Boolean))
+              );
+              favoriteIdsRef.current = confirmed;
+              setFavoriteTestIds(confirmed);
+              if (typeof window !== 'undefined') {
+                try {
+                  localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(confirmed));
+                } catch {}
+              }
+              void updateLabProfile({ favoriteTestIds: confirmed }, false);
+            }
+          })
+          .catch((err) => {
+            console.warn('Failed to sync favorite tests to server:', err);
+            toast.error('تعذر حفظ المفضلة على الخادم — يرجى التحقق من الاتصال');
+          })
+          .finally(() => {
+            inFlightFavSyncCountRef.current = Math.max(0, inFlightFavSyncCountRef.current - 1);
+          });
+      }, 180);
+
+      return !exists;
+    },
+    [updateLabProfile, toast]
+  );
 
   // Intelligent dynamic test frequency learning map (from samples + local clicks)
   const [frequencyMap, setFrequencyMap] = useState<Record<string, number>>(() => {
@@ -308,6 +507,14 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
   const freqPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingFreqMapRef = useRef<Record<string, number> | null>(null);
+  const liveFreqMapRef = useRef<Record<string, number>>(frequencyMap);
+  const hasDeferredFreqUpdateRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!hasDeferredFreqUpdateRef.current) {
+      liveFreqMapRef.current = frequencyMap;
+    }
+  }, [frequencyMap]);
 
   useEffect(() => {
     return () => {
@@ -324,32 +531,33 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     };
   }, []);
 
+  // Track usage in ref + debounced localStorage so clicking tests never re-sorts the 1,378-item catalog mid-selection
   const recordTestUsage = useCallback((testId: string, testCode?: string) => {
     if (!testId && !testCode) return;
-    setFrequencyMap((prev) => {
-      const next = { ...prev };
-      if (testId) next[testId] = (next[testId] || 0) + 1;
-      if (testCode) {
-        const cUpper = testCode.toUpperCase().trim();
-        next[cUpper] = (next[cUpper] || 0) + 1;
+    const base = liveFreqMapRef.current || {};
+    const next: Record<string, number> = { ...base };
+    if (testId) next[testId] = (next[testId] || 0) + 1;
+    if (testCode) {
+      const cUpper = testCode.toUpperCase().trim();
+      next[cUpper] = (next[cUpper] || 0) + 1;
+    }
+    liveFreqMapRef.current = next;
+    hasDeferredFreqUpdateRef.current = true;
+    if (typeof window !== 'undefined') {
+      pendingFreqMapRef.current = next;
+      if (freqPersistTimerRef.current) {
+        clearTimeout(freqPersistTimerRef.current);
       }
-      if (typeof window !== 'undefined') {
-        pendingFreqMapRef.current = next;
-        if (freqPersistTimerRef.current) {
-          clearTimeout(freqPersistTimerRef.current);
-        }
-        freqPersistTimerRef.current = setTimeout(() => {
-          freqPersistTimerRef.current = null;
-          const snapshot = pendingFreqMapRef.current;
-          pendingFreqMapRef.current = null;
-          if (!snapshot) return;
-          try {
-            localStorage.setItem('labryo_test_frequencies', JSON.stringify(snapshot));
-          } catch {}
-        }, 500);
-      }
-      return next;
-    });
+      freqPersistTimerRef.current = setTimeout(() => {
+        freqPersistTimerRef.current = null;
+        const snapshot = pendingFreqMapRef.current;
+        pendingFreqMapRef.current = null;
+        if (!snapshot) return;
+        try {
+          localStorage.setItem('labryo_test_frequencies', JSON.stringify(snapshot));
+        } catch {}
+      }, 500);
+    }
   }, []);
 
   const refreshPanels = useCallback(async () => {
@@ -385,11 +593,74 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   }, []);
 
   useEffect(() => {
+    const syncSelectedCartMetadata = (latestTests: any[]) => {
+      if (!Array.isArray(latestTests) || latestTests.length === 0) return;
+      const byId = new Map<string, any>();
+      for (let i = 0; i < latestTests.length; i++) {
+        const t = latestTests[i];
+        if (t && t.id) byId.set(String(t.id), t);
+      }
+      setSelectedTests((prev) => {
+        if (prev.length === 0) return prev;
+        let changed = false;
+        const next = prev.map((item) => {
+          const fresh = byId.get(String(item.id));
+          if (!fresh) return item;
+          const nextCategory = fresh.category || item.category || 'General';
+          const nextCatEdited = Boolean(fresh.categoryUserEdited);
+          const nextUserEdited = Boolean(fresh.isUserEdited);
+          const nextSpecId = fresh.specialtyId ?? null;
+          const nextGroupId = fresh.groupId ?? null;
+          const nextSortOrder = fresh.sortOrder ?? null;
+          const nextTubeType = fresh.tubeType ?? item.tubeType ?? null;
+          const nextRefText = fresh.refRangeText ?? item.refRangeText;
+          const nextRefLow = fresh.refRangeLow ?? item.refRangeLow;
+          const nextRefHigh = fresh.refRangeHigh ?? item.refRangeHigh;
+          const nextUnit = fresh.unit ?? item.unit;
+          const nextRanges = fresh.referenceRanges ?? item.referenceRanges;
+          if (
+            item.category === nextCategory &&
+            Boolean(item.categoryUserEdited) === nextCatEdited &&
+            Boolean(item.isUserEdited) === nextUserEdited &&
+            (item.specialtyId ?? null) === nextSpecId &&
+            (item.groupId ?? null) === nextGroupId &&
+            (item.sortOrder ?? null) === nextSortOrder &&
+            (item.tubeType ?? null) === nextTubeType &&
+            item.refRangeText === nextRefText &&
+            item.refRangeLow === nextRefLow &&
+            item.refRangeHigh === nextRefHigh &&
+            item.unit === nextUnit &&
+            item.referenceRanges === nextRanges
+          ) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            category: nextCategory,
+            categoryUserEdited: nextCatEdited,
+            isUserEdited: nextUserEdited,
+            specialtyId: nextSpecId,
+            groupId: nextGroupId,
+            sortOrder: nextSortOrder,
+            tubeType: nextTubeType,
+            refRangeText: nextRefText,
+            refRangeLow: nextRefLow,
+            refRangeHigh: nextRefHigh,
+            unit: nextUnit,
+            referenceRanges: nextRanges,
+          };
+        });
+        return changed ? next : prev;
+      });
+    };
+
     // 0ms cached tests + subscribe to catalog updates
     const unsubscribe = catalogCache.subscribe(() => {
       const tests = catalogCache.getTests();
       if (Array.isArray(tests) && tests.length > 0) {
         setCatalogTests((prev) => (prev === tests ? prev : tests));
+        syncSelectedCartMetadata(tests);
       }
       const panels = catalogCache.getPanels();
       if (Array.isArray(panels)) {
@@ -407,6 +678,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     catalogCache.refresh().then((res) => {
       if (res?.tests && Array.isArray(res.tests) && res.tests.length > 0) {
         setCatalogTests((prev) => (prev === res.tests ? prev : res.tests));
+        syncSelectedCartMetadata(res.tests);
       }
       if (res?.panels && Array.isArray(res.panels)) {
         setCustomPanels((prev) => (prev === res.panels ? prev : res.panels));
@@ -526,8 +798,14 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         code: sourceTest.code,
         arabicName: sourceTest.arabicName,
         category: sourceTest.category || 'General',
+        categoryUserEdited: Boolean(sourceTest.categoryUserEdited),
+        isUserEdited: Boolean(sourceTest.isUserEdited),
+        specialtyId: sourceTest.specialtyId ?? null,
+        groupId: sourceTest.groupId ?? null,
+        sortOrder: sourceTest.sortOrder ?? null,
         price: overrides?.price !== undefined ? overrides.price : Number(sourceTest.price) || 0,
         sampleType: sourceTest.sampleType,
+        tubeType: sourceTest.tubeType ?? null,
         unit: sourceTest.unit,
         refRangeLow: sourceTest.refRangeLow,
         refRangeHigh: sourceTest.refRangeHigh,
@@ -657,6 +935,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
+    if (hasDeferredFreqUpdateRef.current) {
+      hasDeferredFreqUpdateRef.current = false;
+      setFrequencyMap(liveFreqMapRef.current);
+    }
   }, []);
 
   // Static category counts across catalog tests (independent of frequencyMap, cached across mounts)
@@ -710,13 +992,18 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return getMostUsedTests(catalogTests, frequencyMap);
   }, [catalogTests, frequencyMap]);
 
+  const favoriteTests = useMemo(() => {
+    return getFavoriteTests(catalogTests, favoriteTestIds);
+  }, [catalogTests, favoriteTestIds]);
+
   // Category counts across catalog tests
   const categoryCounts = useMemo(() => {
     return {
       ...staticCategoryCounts,
       MOST_USED: mostUsedTests.length,
+      FAVORITES: favoriteTests.length,
     };
-  }, [staticCategoryCounts, mostUsedTests]);
+  }, [staticCategoryCounts, mostUsedTests, favoriteTests]);
 
   // Filtered Catalog
   const filteredCatalog = useMemo(() => {
@@ -737,6 +1024,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       return mostUsedTests;
     }
 
+    if (selectedCategory === 'FAVORITES') {
+      return favoriteTests;
+    }
+
     if (selectedCategory && selectedCategory !== 'ALL') {
       const catKey = selectedCategory.toUpperCase();
       list = list.filter((t) => matchesReceptionCategory(t, catKey));
@@ -744,7 +1035,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
     // Prioritize top clinical and frequent tests at the head of the list
     return orderCatalogByImportance(list, frequencyMap, 50, selectedCategory);
-  }, [catalogTests, selectedCategory, searchQuery, frequencyMap, mostUsedTests]);
+  }, [catalogTests, selectedCategory, searchQuery, frequencyMap, mostUsedTests, favoriteTests]);
 
   // Apply Quick Bundles (O(1) code map lookups instead of linear catalog scans)
   const applyBundle = useCallback((bundleKey: string) => {
@@ -791,8 +1082,14 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           code: test.code,
           arabicName: test.arabicName,
           category: test.category || 'General',
+          categoryUserEdited: Boolean(test.categoryUserEdited),
+          isUserEdited: Boolean(test.isUserEdited),
+          specialtyId: test.specialtyId ?? null,
+          groupId: test.groupId ?? null,
+          sortOrder: test.sortOrder ?? null,
           price: Number(test.price) || 0,
           sampleType: test.sampleType,
+          tubeType: test.tubeType ?? null,
           unit: test.unit,
           refRangeLow: test.refRangeLow,
           refRangeHigh: test.refRangeHigh,
@@ -907,12 +1204,18 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           code: test.code,
           arabicName: test.arabicName,
           category: test.category || 'General',
+          categoryUserEdited: Boolean(test.categoryUserEdited),
+          isUserEdited: Boolean(test.isUserEdited),
+          specialtyId: test.specialtyId ?? null,
+          groupId: test.groupId ?? null,
+          sortOrder: test.sortOrder ?? null,
           price: assignedPrice,
           panelId: hasCustomPrice ? String(panel.id) : undefined,
           panelName: hasCustomPrice ? String(panel.name || 'باقة') : undefined,
           panelPrice: hasCustomPrice ? targetPanelPrice : undefined,
           originalPrice: Number(test.price) || 0,
           sampleType: test.sampleType,
+          tubeType: test.tubeType ?? null,
           unit: test.unit,
           refRangeLow: test.refRangeLow,
           refRangeHigh: test.refRangeHigh,
@@ -1234,25 +1537,27 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     }, 0);
   }, [selectedTests]);
 
-  // Discount Control State
+  // Discount Control State (supports both percentage presets and direct post-discount net price)
   const [discountPercentState, setDiscountPercentState] = useState<number>(0);
   const [customDiscountAmount, setCustomDiscountAmount] = useState<number | null>(null);
 
-  const discountAmount = useMemo(() => {
-    if (grossTotal <= 0) return 0;
-    if (customDiscountAmount !== null) {
-      return Math.min(grossTotal, Math.max(0, customDiscountAmount));
+  const discountMode: 'PERCENT' | 'CUSTOM_NET' =
+    customDiscountAmount !== null ? 'CUSTOM_NET' : 'PERCENT';
+
+  const discountPricing = useMemo(() => {
+    if (grossTotal <= 0) {
+      return { netTotal: 0, discountAmount: 0, discountPercent: 0 };
     }
-    return Math.round((grossTotal * discountPercentState) / 100);
+    if (customDiscountAmount !== null) {
+      const clampedDiscount = Math.min(grossTotal, Math.max(0, Math.round(customDiscountAmount)));
+      return computeDiscountFromNetTotal(grossTotal, grossTotal - clampedDiscount);
+    }
+    return computeDiscountFromPercent(grossTotal, discountPercentState);
   }, [grossTotal, discountPercentState, customDiscountAmount]);
 
-  const activeDiscountPercent = useMemo(() => {
-    if (grossTotal <= 0) return 0;
-    if (customDiscountAmount !== null) {
-      return Math.round((discountAmount / grossTotal) * 100);
-    }
-    return discountPercentState;
-  }, [grossTotal, discountAmount, customDiscountAmount, discountPercentState]);
+  const discountAmount = discountPricing.discountAmount;
+  const activeDiscountPercent = discountPricing.discountPercent;
+  const netTotal = discountPricing.netTotal;
 
   const setDiscountPercent = useCallback((pct: number) => {
     setCustomDiscountAmount(null);
@@ -1261,13 +1566,27 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
   const setDiscountAmount = useCallback((amt: number) => {
     const clamped = Math.max(0, Math.round(amt));
+    if (clamped <= 0) {
+      setCustomDiscountAmount(null);
+      setDiscountPercentState(0);
+      return;
+    }
     setCustomDiscountAmount(clamped);
   }, []);
 
-  // Net total: Gross total minus discount
-  const netTotal = useMemo(() => {
-    return Math.max(0, grossTotal - discountAmount);
-  }, [grossTotal, discountAmount]);
+  const setNetTotal = useCallback(
+    (targetNetTotal: number) => {
+      const computed = computeDiscountFromNetTotal(grossTotal, targetNetTotal);
+      if (computed.discountAmount <= 0) {
+        setCustomDiscountAmount(null);
+        setDiscountPercentState(0);
+        return;
+      }
+      setCustomDiscountAmount(computed.discountAmount);
+      setDiscountPercentState(computed.discountPercent);
+    },
+    [grossTotal]
+  );
 
   // Doctor Commission
   const doctorCommission = useMemo(() => {
@@ -1295,6 +1614,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       grossTotal,
       discountPercent: activeDiscountPercent,
       discountAmount,
+      discountMode,
       netTotal,
       doctorCommission,
       paidAmount,
@@ -1306,6 +1626,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     grossTotal,
     activeDiscountPercent,
     discountAmount,
+    discountMode,
     netTotal,
     doctorCommission,
     paidAmount,
@@ -1347,6 +1668,9 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     categoryCounts,
     frequencyMap,
     recordTestUsage,
+    favoriteTestIds,
+    isFavoriteTest,
+    toggleFavoriteTest,
     applyBundle,
     customPanels,
     applyPanel,
@@ -1364,6 +1688,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     invoice,
     setDiscountPercent,
     setDiscountAmount,
+    setNetTotal,
     setPaidAmount,
     setPaymentMethod,
 
@@ -1396,6 +1721,9 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     categoryCounts,
     frequencyMap,
     recordTestUsage,
+    favoriteTestIds,
+    isFavoriteTest,
+    toggleFavoriteTest,
     applyBundle,
     customPanels,
     applyPanel,
@@ -1408,6 +1736,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     invoice,
     setDiscountPercent,
     setDiscountAmount,
+    setNetTotal,
     setPaidAmount,
     setPaymentMethod,
     tubeBadges,

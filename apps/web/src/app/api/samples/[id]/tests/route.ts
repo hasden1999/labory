@@ -4,7 +4,6 @@ import {
   ensureDbReady,
   isSqlitePrimaryEnabled,
   lookupSampleByIdOrNumber,
-  paySampleRemainingSql,
   removeSampleTestSql,
   updateSampleTestIncludePreviousSql,
 } from '../../../../../lib/repos';
@@ -23,37 +22,17 @@ export async function POST(request: Request, { params }: { params: { id: string 
       return NextResponse.json({ message: 'يرجى اختيار فحص واحد على الأقل لإضافته' }, { status: 400 });
     }
 
-    const sample = await lookupSampleByIdOrNumber(params.id);
-    if (!sample) {
-      return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
-    }
-
-    const existingTestIds = new Set((sample.tests || []).map((t: any) => t.testId || t.test?.id));
-    const newTestIds = testIds.filter((tid: string) => !existingTestIds.has(tid));
-
-    if (newTestIds.length === 0) {
-      const duplicateTestNames = (sample.tests || [])
-        .filter((st: any) => testIds.includes(st.testId) || (st.test?.id && testIds.includes(st.test.id)))
-        .map((st: any) => st.test?.name || 'فحص')
-        .join('، ');
-      return NextResponse.json(
-        {
-          code: 'DUPLICATE_TEST',
-          message: `⚠️ تنبيه: الفحص (${duplicateTestNames}) تم اختياره مسبقاً لهذا المريض في نفس الزيارة!`,
-        },
-        { status: 409 }
-      );
-    }
-
-    const prevNetTotal = Math.max(0, Number(sample.priceTotal || 0) - Number(sample.discount || 0));
-
-    let updated = await withAuditActor(request, () =>
-      addSampleTestsSql(sample.id, {
-        testIds: newTestIds,
+    const resolvedPaymentMode: 'CASH' | 'DEBT' = paymentMode === 'CASH' ? 'CASH' : 'DEBT';
+    const updated = await withAuditActor(request, () =>
+      addSampleTestsSql(params.id, {
+        testIds,
         discountPercent: discountPercent !== undefined ? Number(discountPercent) : undefined,
         extraDiscount: extraDiscount !== undefined ? Number(extraDiscount) : undefined,
         priceOverrides:
           priceOverrides && typeof priceOverrides === 'object' ? priceOverrides : undefined,
+        paymentMode: resolvedPaymentMode,
+        rejectAllDuplicates: true,
+        includeDeltaCheck: false,
       })
     );
 
@@ -61,29 +40,9 @@ export async function POST(request: Request, { params }: { params: { id: string 
       return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
     }
 
-    // Adding new tests to a finalized sample always reopens its workflow status
-    if (['READY', 'DELIVERED', 'COMPLETED'].includes(sample.status) && updated.status !== 'IN_PROGRESS') {
+    // Defensive guard: adding new tests to a finalized sample always reopens its workflow status
+    if (['READY', 'DELIVERED', 'COMPLETED'].includes(updated.status)) {
       updated.status = 'IN_PROGRESS';
-    }
-
-    if (paymentMode === 'CASH') {
-      const nextNetTotal = Math.max(0, Number(updated.priceTotal || 0) - Number(updated.discount || 0));
-      const addedNet = Math.max(0, nextNetTotal - prevNetTotal);
-      if (addedNet > 0 && Number(updated.remainingAmount || 0) > 0) {
-        const payAmt = Math.min(addedNet, Number(updated.remainingAmount || 0));
-        const payRes = await withAuditActor(request, () =>
-          paySampleRemainingSql(sample.id, {
-            amount: payAmt,
-            paymentMethod: 'CASH',
-            notes: `قبض فوري لإضافة فحوصات للعينة #${sample.sampleNumber}`,
-          })
-        );
-        if (payRes?.sample) {
-          updated = payRes.sample;
-        } else {
-          updated = (await lookupSampleByIdOrNumber(sample.id)) || updated;
-        }
-      }
     }
 
     if (isSqlitePrimaryEnabled()) {
@@ -95,6 +54,15 @@ export async function POST(request: Request, { params }: { params: { id: string 
 
     return NextResponse.json(updated);
   } catch (err: any) {
+    if (err?.code === 'DUPLICATE_TEST') {
+      return NextResponse.json(
+        {
+          code: 'DUPLICATE_TEST',
+          message: err.message,
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ message: err.message || 'فشل إضافة الفحوصات' }, { status: 500 });
   }
 }

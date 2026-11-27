@@ -4,7 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, Edit2, Check, ArrowUp, ArrowDown, FolderPlus, Layers, Activity } from 'lucide-react';
 import { useToast } from '../Toast';
 import ConfirmModal from '../ConfirmModal';
-import { formatTestDisplayName } from '../../lib/formatters';
+import { formatTestDisplayName, toEnglishDigits } from '../../lib/formatters';
+import { apiRequest } from '../../lib/api';
+import { catalogCache } from '../../lib/catalogCache';
 
 interface TestItem {
   id: string;
@@ -67,12 +69,14 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
   const fetchData = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/specialties');
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
+      const json = await apiRequest('/specialties', 'GET', undefined, { forceRevalidate: true });
+      if (json && Array.isArray(json.specialties)) {
+        setData({
+          specialties: json.specialties,
+          unassignedTests: Array.isArray(json.unassignedTests) ? json.unassignedTests : [],
+        });
       }
-    } catch (err) {
+    } catch {
       toast.error('تعذر تحميل بيانات الاختصاصات');
     } finally {
       setLoading(false);
@@ -94,45 +98,33 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
       return;
     }
     try {
+      const sortOrderNum = Number(toEnglishDigits(specForm.sortOrder)) || 0;
       if (editingSpecialtyId) {
-        const res = await fetch('/api/specialties', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'specialty',
-            id: editingSpecialtyId,
-            nameEn: specForm.nameEn,
-            nameAr: specForm.nameAr,
-            sortOrder: specForm.sortOrder,
-          }),
+        await apiRequest('/specialties', 'PUT', {
+          type: 'specialty',
+          id: editingSpecialtyId,
+          nameEn: specForm.nameEn.trim(),
+          nameAr: null,
+          sortOrder: sortOrderNum,
         });
-        if (res.ok) {
-          toast.success('تم تحديث الاختصاص بنجاح');
-          setEditingSpecialtyId(null);
-          fetchData();
-          onChanged?.();
-        }
+        toast.success('تم تحديث الاختصاص بنجاح');
+        setEditingSpecialtyId(null);
       } else {
-        const res = await fetch('/api/specialties', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'specialty',
-            nameEn: specForm.nameEn,
-            nameAr: specForm.nameAr,
-            sortOrder: specForm.sortOrder,
-          }),
+        await apiRequest('/specialties', 'POST', {
+          type: 'specialty',
+          nameEn: specForm.nameEn.trim(),
+          nameAr: null,
+          sortOrder: sortOrderNum,
         });
-        if (res.ok) {
-          toast.success('تمت إضافة الاختصاص بنجاح');
-          setShowAddSpecialty(false);
-          setSpecForm({ nameEn: '', nameAr: '', sortOrder: 0 });
-          fetchData();
-          onChanged?.();
-        }
+        toast.success('تمت إضافة الاختصاص بنجاح');
+        setShowAddSpecialty(false);
+        setSpecForm({ nameEn: '', nameAr: '', sortOrder: 0 });
       }
-    } catch {
-      toast.error('فشلت العملية');
+      void catalogCache.invalidate();
+      await fetchData();
+      onChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'فشلت العملية');
     }
   };
 
@@ -143,63 +135,51 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
       return;
     }
     try {
+      const sortOrderNum = Number(toEnglishDigits(groupForm.sortOrder)) || 0;
       if (editingGroupId) {
-        const res = await fetch('/api/specialties', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'group',
-            id: editingGroupId,
-            nameEn: groupForm.nameEn,
-            nameAr: groupForm.nameAr,
-            sortOrder: groupForm.sortOrder,
-          }),
+        await apiRequest('/specialties', 'PUT', {
+          type: 'group',
+          id: editingGroupId,
+          nameEn: groupForm.nameEn.trim(),
+          nameAr: null,
+          sortOrder: sortOrderNum,
         });
-        if (res.ok) {
-          toast.success('تم تحديث المجموعة بنجاح');
-          setEditingGroupId(null);
-          fetchData();
-          onChanged?.();
-        }
+        toast.success('تم تحديث المجموعة بنجاح');
+        setEditingGroupId(null);
       } else {
-        const res = await fetch('/api/specialties', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'group',
-            specialtyId,
-            nameEn: groupForm.nameEn,
-            nameAr: groupForm.nameAr,
-            sortOrder: groupForm.sortOrder,
-          }),
+        await apiRequest('/specialties', 'POST', {
+          type: 'group',
+          specialtyId,
+          nameEn: groupForm.nameEn.trim(),
+          nameAr: null,
+          sortOrder: sortOrderNum,
         });
-        if (res.ok) {
-          toast.success('تمت إضافة المجموعة بنجاح');
-          setAddingGroupIdForSpec(null);
-          setGroupForm({ nameEn: '', nameAr: '', sortOrder: 0 });
-          fetchData();
-          onChanged?.();
-        }
+        toast.success('تمت إضافة المجموعة بنجاح');
+        setAddingGroupIdForSpec(null);
+        setGroupForm({ nameEn: '', nameAr: '', sortOrder: 0 });
       }
-    } catch {
-      toast.error('فشلت العملية');
+      void catalogCache.invalidate();
+      await fetchData();
+      onChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'فشلت العملية');
     }
   };
 
   const handleDelete = async () => {
     if (!deleteConfirm) return;
     try {
-      const res = await fetch(`/api/specialties?id=${deleteConfirm.id}&type=${deleteConfirm.type}`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        toast.success('تم الحذف بنجاح');
-        setDeleteConfirm(null);
-        fetchData();
-        onChanged?.();
-      }
-    } catch {
-      toast.error('فشل الحذف');
+      await apiRequest(
+        `/specialties?id=${encodeURIComponent(deleteConfirm.id)}&type=${encodeURIComponent(deleteConfirm.type)}`,
+        'DELETE'
+      );
+      toast.success('تم الحذف بنجاح');
+      setDeleteConfirm(null);
+      void catalogCache.invalidate();
+      await fetchData();
+      onChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'فشل الحذف');
     }
   };
 
@@ -250,35 +230,27 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
           {showAddSpecialty && (
             <form onSubmit={handleSaveSpecialty} className="p-4 bg-slate-800/80 border border-teal-500/30 rounded-xl space-y-3">
               <h4 className="text-xs font-bold text-teal-400">إضافة اختصاص جديد</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">الاسم بالإنجليزية (إجباري)</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">اسم القسم بالإنجليزية (English Section Name)</label>
                   <input
                     type="text"
                     required
                     value={specForm.nameEn}
                     onChange={(e) => setSpecForm({ ...specForm, nameEn: e.target.value })}
-                    placeholder="e.g. Biochemistry"
+                    placeholder="e.g. Clinical Chemistry & Diabetes"
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500"
                     dir="ltr"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">الاسم بالعربية (اختياري)</label>
-                  <input
-                    type="text"
-                    value={specForm.nameAr}
-                    onChange={(e) => setSpecForm({ ...specForm, nameAr: e.target.value })}
-                    placeholder="مثال: الكيمياء الحيوية"
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">الترتيب</label>
                   <input
                     type="number"
+                    lang="en"
+                    dir="ltr"
                     value={specForm.sortOrder}
-                    onChange={(e) => setSpecForm({ ...specForm, sortOrder: Number(e.target.value) })}
+                    onChange={(e) => setSpecForm({ ...specForm, sortOrder: Number(toEnglishDigits(e.target.value)) || 0 })}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500"
                   />
                 </div>
@@ -311,7 +283,6 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                   </span>
                   <div>
                     <span className="font-bold text-white text-sm" dir="ltr">{spec.nameEn}</span>
-                    {spec.nameAr && <span className="text-xs text-slate-400 mr-2">({spec.nameAr})</span>}
                   </div>
                   <span className="text-[11px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full font-mono">
                     {spec.totalTestCount} فحص
@@ -322,6 +293,7 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                   <button
                     onClick={() => {
                       setAddingGroupIdForSpec(spec.id);
+                      setEditingGroupId(null);
                       setGroupForm({ nameEn: '', nameAr: '', sortOrder: spec.groups.length + 1 });
                     }}
                     className="flex items-center gap-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1 rounded-lg transition"
@@ -333,7 +305,7 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                   <button
                     onClick={() => {
                       setEditingSpecialtyId(spec.id);
-                      setSpecForm({ nameEn: spec.nameEn, nameAr: spec.nameAr || '', sortOrder: spec.sortOrder });
+                      setSpecForm({ nameEn: spec.nameEn, nameAr: '', sortOrder: spec.sortOrder });
                     }}
                     className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-slate-800"
                     title="تعديل الاختصاص"
@@ -353,7 +325,7 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
               {/* Edit Specialty Inline Form */}
               {editingSpecialtyId === spec.id && (
                 <form onSubmit={handleSaveSpecialty} className="p-3 bg-slate-900 border border-teal-500/30 rounded-lg space-y-2">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
                       required
@@ -363,15 +335,11 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                       dir="ltr"
                     />
                     <input
-                      type="text"
-                      value={specForm.nameAr}
-                      onChange={(e) => setSpecForm({ ...specForm, nameAr: e.target.value })}
-                      className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
-                    />
-                    <input
                       type="number"
+                      lang="en"
+                      dir="ltr"
                       value={specForm.sortOrder}
-                      onChange={(e) => setSpecForm({ ...specForm, sortOrder: Number(e.target.value) })}
+                      onChange={(e) => setSpecForm({ ...specForm, sortOrder: Number(toEnglishDigits(e.target.value)) || 0 })}
                       className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
                     />
                   </div>
@@ -386,27 +354,22 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
               {addingGroupIdForSpec === spec.id && (
                 <form onSubmit={(e) => handleSaveGroup(spec.id, e)} className="p-3 bg-slate-900 border border-cyan-500/30 rounded-lg space-y-2">
                   <h5 className="text-[11px] font-bold text-cyan-400">إضافة مجموعة جديدة إلى {spec.nameEn}</h5>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
                       required
                       value={groupForm.nameEn}
                       onChange={(e) => setGroupForm({ ...groupForm, nameEn: e.target.value })}
-                      placeholder="e.g. Lipid profile"
+                      placeholder="e.g. Lipid Profile"
                       className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
                       dir="ltr"
                     />
                     <input
-                      type="text"
-                      value={groupForm.nameAr}
-                      onChange={(e) => setGroupForm({ ...groupForm, nameAr: e.target.value })}
-                      placeholder="مثال: دهون الدم"
-                      className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
-                    />
-                    <input
                       type="number"
+                      lang="en"
+                      dir="ltr"
                       value={groupForm.sortOrder}
-                      onChange={(e) => setGroupForm({ ...groupForm, sortOrder: Number(e.target.value) })}
+                      onChange={(e) => setGroupForm({ ...groupForm, sortOrder: Number(toEnglishDigits(e.target.value)) || 0 })}
                       className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
                     />
                   </div>
@@ -428,14 +391,14 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                             #{grp.sortOrder}
                           </span>
                           <span className="text-xs font-semibold text-slate-200" dir="ltr">{grp.nameEn}</span>
-                          {grp.nameAr && <span className="text-[11px] text-slate-400">({grp.nameAr})</span>}
                           <span className="text-[10px] text-slate-500">({grp.testCount} فحص)</span>
                         </div>
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => {
                               setEditingGroupId(grp.id);
-                              setGroupForm({ nameEn: grp.nameEn, nameAr: grp.nameAr || '', sortOrder: grp.sortOrder });
+                              setAddingGroupIdForSpec(null);
+                              setGroupForm({ nameEn: grp.nameEn, nameAr: '', sortOrder: grp.sortOrder });
                             }}
                             className="p-1 text-slate-400 hover:text-white rounded"
                             title="تعديل المجموعة"
@@ -451,6 +414,33 @@ export default function SpecialtiesManagerModal({ isOpen, onClose, onChanged }: 
                           </button>
                         </div>
                       </div>
+
+                      {editingGroupId === grp.id && (
+                        <form onSubmit={(e) => handleSaveGroup(spec.id, e)} className="p-2.5 bg-slate-950 border border-cyan-500/30 rounded-lg space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              required
+                              value={groupForm.nameEn}
+                              onChange={(e) => setGroupForm({ ...groupForm, nameEn: e.target.value })}
+                              className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
+                              dir="ltr"
+                            />
+                            <input
+                              type="number"
+                              lang="en"
+                              dir="ltr"
+                              value={groupForm.sortOrder}
+                              onChange={(e) => setGroupForm({ ...groupForm, sortOrder: Number(toEnglishDigits(e.target.value)) || 0 })}
+                              className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button type="button" onClick={() => setEditingGroupId(null)} className="text-xs text-slate-400">إلغاء</button>
+                            <button type="submit" className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded text-xs">تحديث</button>
+                          </div>
+                        </form>
+                      )}
 
                       {/* Tests badges inside group */}
                       <div className="flex flex-wrap gap-1.5 pt-1">

@@ -14,6 +14,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useLab } from '../LabContext';
+import { formatEnglishDateTime } from '../../lib/formatters';
 import { formatSupervisorsInline, resolveLabSupervisors } from '../../lib/supervisors';
 
 interface RemoteSupportModalProps {
@@ -38,7 +39,7 @@ export default function RemoteSupportModal({ isOpen, onClose }: RemoteSupportMod
 
   const copyDiagnosticInfo = () => {
     const supLabel = formatSupervisorsInline(resolveLabSupervisors(labProfile), true) || labProfile?.doctorName || '-';
-    const info = `نظام: Labryo LIMS (${installedVer})\nالمختبر: ${labProfile?.labName || '-'}\nالمشرف: ${supLabel}\nالمضيف: ${currentHost}\nالتاريخ: ${new Date().toLocaleString('ar-IQ')}`;
+    const info = `نظام: Labryo LIMS (${installedVer})\nالمختبر: ${labProfile?.labName || '-'}\nالمشرف: ${supLabel}\nالمضيف: ${currentHost}\nالتاريخ: ${formatEnglishDateTime(new Date())}`;
     navigator.clipboard.writeText(info).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);

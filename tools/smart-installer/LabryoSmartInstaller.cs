@@ -185,8 +185,13 @@ namespace Labryo.SmartInstaller
         public string UsbDir;
         public string OfflineFile;
         public string OfflineFileName;
+        public string OfflineVersion;
         public string OfflineSha256File;
         public int OfflineCandidateCount;
+
+        public string OnlineVersion;
+        public string OnlineFilename;
+        public bool OnlinePreferredOverOffline;
     }
 
     internal static class SystemInspector
@@ -289,6 +294,7 @@ namespace Labryo.SmartInstaller
                 profile.ModeLabel = Constants.ModeOfflineAr;
                 profile.OfflineFile = offline.FilePath;
                 profile.OfflineFileName = Path.GetFileName(offline.FilePath);
+                profile.OfflineVersion = offline.VersionText;
                 profile.OfflineSha256File = offline.Sha256SidecarPath;
             }
             else
@@ -297,6 +303,7 @@ namespace Labryo.SmartInstaller
                 profile.ModeLabel = Constants.ModeOnlineAr;
                 profile.OfflineFile = null;
                 profile.OfflineFileName = null;
+                profile.OfflineVersion = null;
                 profile.OfflineSha256File = null;
             }
 
@@ -451,6 +458,7 @@ namespace Labryo.SmartInstaller
     internal sealed class OfflineScanResult
     {
         public string FilePath;
+        public string VersionText;
         public string Sha256SidecarPath;
         public int CandidateCount;
     }
@@ -527,7 +535,7 @@ namespace Labryo.SmartInstaller
                 c.FullPath = fullPath;
                 c.FileName = fileName;
                 c.Priority = priority;
-                c.ParsedVersion = ExtractVersion(fileName);
+                c.ParsedVersion = ExtractBestFileVersion(fullPath, fileName);
                 try
                 {
                     c.LastWriteUtc = File.GetLastWriteTimeUtc(fullPath);
@@ -556,6 +564,7 @@ namespace Labryo.SmartInstaller
 
             CandidateFile best = candidates[0];
             result.FilePath = best.FullPath;
+            result.VersionText = FormatVersion(best.ParsedVersion);
 
             string sidecar = best.FullPath + ".sha256";
             if (File.Exists(sidecar))
@@ -617,8 +626,49 @@ namespace Labryo.SmartInstaller
             }
         }
 
-        private static Version ExtractVersion(string fileName)
+        public static Version ExtractBestFileVersion(string fullPath, string fileName)
         {
+            Version fromName = ExtractVersion(fileName);
+            Version fromPe = new Version(0, 0, 0, 0);
+            try
+            {
+                if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath))
+                {
+                    FileVersionInfo fvi = FileVersionInfo.GetVersionInfo(fullPath);
+                    if (fvi != null)
+                    {
+                        Version prodVer = ExtractVersion(fvi.ProductVersion ?? string.Empty);
+                        Version fileVer = ExtractVersion(fvi.FileVersion ?? string.Empty);
+                        fromPe = prodVer.CompareTo(fileVer) >= 0 ? prodVer : fileVer;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore non-PE files (e.g. unit test mocks)
+            }
+            return fromPe.CompareTo(fromName) > 0 ? fromPe : fromName;
+        }
+
+        public static string FormatVersion(Version v)
+        {
+            if (v == null || (v.Major == 0 && v.Minor == 0 && v.Build == 0 && v.Revision == 0))
+            {
+                return string.Empty;
+            }
+            if (v.Revision > 0)
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}", v.Major, v.Minor, v.Build, v.Revision);
+            }
+            return string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}", v.Major, v.Minor, v.Build);
+        }
+
+        public static Version ExtractVersion(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return new Version(0, 0, 0, 0);
+            }
             Match m = SemverRegex.Match(fileName);
             if (m.Success)
             {
@@ -804,6 +854,54 @@ namespace Labryo.SmartInstaller
 
         public static ChannelReleaseInfo FetchChannelFromManifest(string manifestUrl, string channel)
         {
+            return FetchChannelFromManifest(manifestUrl, channel, 20000);
+        }
+
+        public static ChannelReleaseInfo TryFetchChannelFromManifest(string manifestUrl, string channel, int timeoutMs)
+        {
+            try
+            {
+                return FetchChannelFromManifest(manifestUrl, channel, timeoutMs);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static bool ApplyOnlineManifestComparison(SystemProfile profile, ChannelReleaseInfo onlineRelease)
+        {
+            if (profile == null || onlineRelease == null)
+            {
+                return false;
+            }
+
+            profile.OnlineVersion = onlineRelease.Version;
+            profile.OnlineFilename = onlineRelease.Filename;
+            profile.OnlinePreferredOverOffline = false;
+
+            if (profile.Mode == "offline" && !string.IsNullOrEmpty(profile.OfflineFileName))
+            {
+                Version onlineVer = OfflineInstallerScanner.ExtractVersion(onlineRelease.Version);
+                Version offlineVer = !string.IsNullOrEmpty(profile.OfflineVersion)
+                    ? OfflineInstallerScanner.ExtractVersion(profile.OfflineVersion)
+                    : OfflineInstallerScanner.ExtractVersion(profile.OfflineFileName);
+
+                Version zero = new Version(0, 0, 0, 0);
+                if (onlineVer.CompareTo(zero) > 0 && onlineVer.CompareTo(offlineVer) > 0)
+                {
+                    profile.Mode = "online";
+                    profile.ModeLabel = Constants.ModeOnlineAr;
+                    profile.OnlinePreferredOverOffline = true;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static ChannelReleaseInfo FetchChannelFromManifest(string manifestUrl, string channel, int timeoutMs)
+        {
             if (!IsAllowedUrl(manifestUrl))
             {
                 throw new InvalidOperationException("رابط بيان الإصدار غير آمن أو غير صالح: " + manifestUrl);
@@ -811,14 +909,15 @@ namespace Labryo.SmartInstaller
 
             NativeWin32.ConfigureTls12();
 
+            int effectiveTimeout = timeoutMs > 0 ? timeoutMs : 20000;
             string jsonText;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(manifestUrl);
             req.Method = "GET";
             req.UserAgent = Constants.UserAgent;
             req.Accept = "application/json";
             req.AllowAutoRedirect = true;
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
+            req.Timeout = effectiveTimeout;
+            req.ReadWriteTimeout = effectiveTimeout;
             req.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
 
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
@@ -1429,7 +1528,9 @@ namespace Labryo.SmartInstaller
     {
         private readonly SystemProfile _profile;
         private readonly string _manifestUrl;
+        private readonly ManualResetEvent _onlineCheckDone = new ManualResetEvent(false);
 
+        private Label _lblModeValue;
         private Label _lblStatus;
         private Label _lblDetail;
         private ProgressBar _progressBar;
@@ -1440,6 +1541,7 @@ namespace Labryo.SmartInstaller
         private volatile bool _isBusy;
         private volatile bool _cancelRequested;
         private Thread _workerThread;
+        private Thread _onlineCheckThread;
 
         public SmartInstallerForm(SystemProfile profile, string manifestUrl)
         {
@@ -1555,18 +1657,16 @@ namespace Labryo.SmartInstaller
                 : _profile.EditionLabel + " (Universal LTS)";
             AddInfoRow(decisionCard, "النسخة المختارة:", editionDetail, 38, Color.FromArgb(13, 76, 92));
 
-            string modeDetail = (_profile.Mode == "offline")
-                ? _profile.ModeLabel + " — " + _profile.OfflineFileName
-                : _profile.ModeLabel + " (GitHub Releases — TLS 1.2 + SHA-256)";
-            AddInfoRow(decisionCard, "وضع التثبيت:", modeDetail, 64, Color.FromArgb(30, 64, 175));
+            string modeDetail = FormatModeDetail();
+            _lblModeValue = AddInfoRow(decisionCard, "وضع التثبيت:", modeDetail, 64, Color.FromArgb(30, 64, 175));
 
             Controls.Add(decisionCard);
 
             // 4. Progress & Status Area
             _lblStatus = new Label();
             _lblStatus.Text = (_profile.Mode == "offline")
-                ? Constants.OfflineFoundMessageAr
-                : "جاهز لتحميل النسخة المناسبة والتحقق من سلامتها عبر بصمة SHA-256.";
+                ? "تم العثور على ملف محلي — جاري التحقق من توفر إصدار أحدث على الإنترنت..."
+                : "جاري التحقق من أحدث إصدار رسمي على GitHub Releases...";
             _lblStatus.Font = CreateUiFont(9.5f, FontStyle.Bold);
             _lblStatus.ForeColor = Color.FromArgb(15, 23, 42);
             _lblStatus.Location = new Point(22, 352);
@@ -1627,7 +1727,114 @@ namespace Labryo.SmartInstaller
             _btnCancel.Click += OnCancelClicked;
             Controls.Add(_btnCancel);
 
+            Shown += OnFormShown;
             FormClosing += OnFormClosing;
+        }
+
+        private string FormatModeDetail()
+        {
+            if (_profile.Mode == "offline")
+            {
+                return _profile.ModeLabel + " — " + _profile.OfflineFileName;
+            }
+            if (!string.IsNullOrEmpty(_profile.OnlineVersion))
+            {
+                if (_profile.OnlinePreferredOverOffline && !string.IsNullOrEmpty(_profile.OfflineVersion))
+                {
+                    return string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0} — v{1} (أحدث من المحلي v{2})",
+                        _profile.ModeLabel,
+                        _profile.OnlineVersion,
+                        _profile.OfflineVersion);
+                }
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} — v{1} (GitHub Releases — SHA-256)",
+                    _profile.ModeLabel,
+                    _profile.OnlineVersion);
+            }
+            return _profile.ModeLabel + " (GitHub Releases — TLS 1.2 + SHA-256)";
+        }
+
+        private void OnFormShown(object sender, EventArgs e)
+        {
+            _onlineCheckThread = new Thread(CheckOnlineManifestInBackground);
+            _onlineCheckThread.IsBackground = true;
+            _onlineCheckThread.Start();
+        }
+
+        private void CheckOnlineManifestInBackground()
+        {
+            try
+            {
+                ChannelReleaseInfo online = OnlineReleaseClient.TryFetchChannelFromManifest(_manifestUrl, _profile.Channel, 6000);
+                if (online != null)
+                {
+                    bool switchedToOnline = OnlineReleaseClient.ApplyOnlineManifestComparison(_profile, online);
+                    UpdateDecisionFromOnlineCheckSafe(switchedToOnline, true);
+                }
+                else
+                {
+                    UpdateDecisionFromOnlineCheckSafe(false, false);
+                }
+            }
+            catch
+            {
+                UpdateDecisionFromOnlineCheckSafe(false, false);
+            }
+            finally
+            {
+                try { _onlineCheckDone.Set(); } catch { }
+            }
+        }
+
+        private void UpdateDecisionFromOnlineCheckSafe(bool switchedToOnline, bool onlineReachable)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed) return;
+                    if (_lblModeValue != null)
+                    {
+                        _lblModeValue.Text = FormatModeDetail();
+                    }
+                    if (_isBusy) return;
+
+                    if (switchedToOnline)
+                    {
+                        _lblStatus.Text = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "تم اكتشاف إصدار أحدث (v{0}) — سيتم تحميله بدل المحلي القديم (v{1}).",
+                            _profile.OnlineVersion,
+                            _profile.OfflineVersion ?? string.Empty);
+                        _lblStatus.ForeColor = Color.FromArgb(22, 101, 52);
+                    }
+                    else if (_profile.Mode == "offline")
+                    {
+                        _lblStatus.Text = onlineReachable && !string.IsNullOrEmpty(_profile.OfflineVersion)
+                            ? string.Format(CultureInfo.InvariantCulture, "الملف المحلي مطابق لأحدث إصدار (v{0}) — وضع بدون إنترنت.", _profile.OfflineVersion)
+                            : Constants.OfflineFoundMessageAr;
+                        _lblStatus.ForeColor = Color.FromArgb(15, 23, 42);
+                    }
+                    else if (onlineReachable && !string.IsNullOrEmpty(_profile.OnlineVersion))
+                    {
+                        _lblStatus.Text = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "جاهز لتحميل أحدث إصدار (v{0}) والتحقق من سلامته عبر SHA-256.",
+                            _profile.OnlineVersion);
+                        _lblStatus.ForeColor = Color.FromArgb(15, 23, 42);
+                    }
+                    else
+                    {
+                        _lblStatus.Text = "جاهز لتحميل النسخة المناسبة والتحقق من سلامتها عبر بصمة SHA-256.";
+                        _lblStatus.ForeColor = Color.FromArgb(15, 23, 42);
+                    }
+                });
+            }
+            catch { }
         }
 
         private static Panel CreateCardPanel(Point location, Size size)
@@ -1640,7 +1847,7 @@ namespace Labryo.SmartInstaller
             return p;
         }
 
-        private static void AddInfoRow(Panel parent, string labelText, string valueText, int y, Color valueColor)
+        private static Label AddInfoRow(Panel parent, string labelText, string valueText, int y, Color valueColor)
         {
             Label lbl = new Label();
             lbl.Text = labelText;
@@ -1660,6 +1867,7 @@ namespace Labryo.SmartInstaller
             val.Size = new Size(326, 20);
             val.AutoEllipsis = true;
             parent.Controls.Add(val);
+            return val;
         }
 
         private static Font CreateUiFont(float size, FontStyle style)
@@ -1714,6 +1922,12 @@ namespace Labryo.SmartInstaller
         {
             try
             {
+                if (!_onlineCheckDone.WaitOne(0))
+                {
+                    UpdateUiSafe("جاري التحقق من توفر إصدار أحدث على الإنترنت...", string.Empty, 5, Color.FromArgb(13, 76, 92));
+                    _onlineCheckDone.WaitOne(6500);
+                }
+
                 if (_profile.Mode == "offline" && !string.IsNullOrEmpty(_profile.OfflineFile) && File.Exists(_profile.OfflineFile))
                 {
                     UpdateUiSafe(Constants.OfflineFoundMessageAr, _profile.OfflineFileName, 15, Color.FromArgb(13, 76, 92));
@@ -1882,15 +2096,22 @@ namespace Labryo.SmartInstaller
             {
                 WriteUtf8Stdout(
                     "Labryo LIMS Smart Installer CLI Options:\n" +
-                    "  --inspect-json [--usb-dir=<dir>] [--manifest-url=<url>]\n" +
-                    "  --test-decision --os-major=<N> --os-minor=<N> [--os-build=<N>] --is64=<true|false> [--usb-dir=<dir>] [--verify-offline]\n" +
+                    "  --inspect-json [--usb-dir=<dir>] [--manifest-url=<url>] [--check-online]\n" +
+                    "  --test-decision --os-major=<N> --os-minor=<N> [--os-build=<N>] --is64=<true|false> [--usb-dir=<dir>] [--verify-offline] [--check-online --manifest-url=<url>]\n" +
                     "  --test-verify-download --manifest-url=<url> [--os-major=<N> --os-minor=<N> --is64=<true|false>] [--download-dir=<dir>] [--no-cache]\n");
                 return 0;
             }
 
+            bool checkOnline = flags.ContainsKey("check-online");
+
             if (isInspect)
             {
                 SystemProfile host = SystemInspector.DetectCurrentHost(usbDir);
+                if (checkOnline)
+                {
+                    ChannelReleaseInfo online = OnlineReleaseClient.TryFetchChannelFromManifest(manifestUrl, host.Channel, 6000);
+                    OnlineReleaseClient.ApplyOnlineManifestComparison(host, online);
+                }
                 Dictionary<string, object> payload = ProfileToDictionary(host, manifestUrl, tls12Enabled);
                 WriteUtf8Stdout(MiniJson.Stringify(payload) + "\n");
                 return 0;
@@ -1904,6 +2125,11 @@ namespace Labryo.SmartInstaller
                 bool is64 = ParseBoolFlag(flags, "is64", true);
 
                 SystemProfile sim = SystemInspector.BuildSimulatedProfile(major, minor, build, is64, usbDir);
+                if (checkOnline)
+                {
+                    ChannelReleaseInfo online = OnlineReleaseClient.TryFetchChannelFromManifest(manifestUrl, sim.Channel, 6000);
+                    OnlineReleaseClient.ApplyOnlineManifestComparison(sim, online);
+                }
                 Dictionary<string, object> payload = ProfileToDictionary(sim, manifestUrl, tls12Enabled);
 
                 if (flags.ContainsKey("verify-offline") && !string.IsNullOrEmpty(sim.OfflineFile) && !string.IsNullOrEmpty(sim.OfflineSha256File))
@@ -2018,8 +2244,12 @@ namespace Labryo.SmartInstaller
             dict["usbDir"] = p.UsbDir;
             dict["offlineFile"] = p.OfflineFile;
             dict["offlineFileName"] = p.OfflineFileName;
+            dict["offlineVersion"] = p.OfflineVersion;
             dict["offlineSha256File"] = p.OfflineSha256File;
             dict["offlineCandidateCount"] = p.OfflineCandidateCount;
+            dict["onlineVersion"] = p.OnlineVersion;
+            dict["onlineFilename"] = p.OnlineFilename;
+            dict["onlinePreferredOverOffline"] = p.OnlinePreferredOverOffline;
             dict["manifestUrl"] = manifestUrl;
             dict["tls12Enabled"] = tls12Enabled;
             return dict;

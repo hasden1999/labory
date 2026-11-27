@@ -132,6 +132,86 @@ interface GeneratePdfOptions {
   showPrevious?: boolean;
 }
 
+export interface RenderHtmlToPdfOptions {
+  paperSize?: 'A4' | 'A5' | string;
+  baseUrl?: string;
+  requestUrl?: string | URL;
+  timeoutMs?: number;
+}
+
+/**
+ * Renders an HTML document into an authentic vector PDF buffer using Electron's
+ * pooled hidden BrowserWindow renderer when available, with Puppeteer fallback.
+ */
+export async function renderHtmlToPdfBuffer(
+  rawHtml: string,
+  options?: RenderHtmlToPdfOptions
+): Promise<Buffer> {
+  let parsedBase: string | undefined = options?.baseUrl;
+  let fallbackPort: string | undefined;
+  if (!parsedBase && options?.requestUrl) {
+    try {
+      const u = new URL(String(options.requestUrl));
+      parsedBase = `${u.protocol}//${u.host}`;
+      fallbackPort = u.port || undefined;
+    } catch {}
+  }
+
+  const safeBaseUrl = resolveSafePuppeteerBaseUrl(parsedBase, fallbackPort);
+  let html = String(rawHtml || '');
+  if (!html.includes('<base ')) {
+    html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
+  }
+
+  const effectivePaper = String(options?.paperSize || 'A4').toUpperCase();
+  const pdfFormat = effectivePaper === 'A5' ? 'A5' : 'A4';
+  const timeoutMs = options?.timeoutMs || 25000;
+
+  // Fast path: when running inside Electron desktop, delegate directly to pooled hidden BrowserWindow
+  // over authenticated loopback micro-server (zero 2nd Chromium launch, <300-600ms warm).
+  const electronCfg = resolveElectronRenderConfig();
+  if (electronCfg) {
+    try {
+      return await renderPdfViaElectron(html, {
+        paperSize: pdfFormat,
+        baseUrl: safeBaseUrl,
+        timeoutMs,
+        config: electronCfg,
+      });
+    } catch (electronErr: any) {
+      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+        throw electronErr;
+      }
+      console.warn(
+        '[PDFGenerator] Electron pooled renderer unavailable, falling back to Puppeteer:',
+        electronErr?.message || electronErr
+      );
+    }
+  }
+
+  const browser = await getSharedBrowser();
+  const page = await browser.newPage();
+
+  try {
+    page.setDefaultTimeout(timeoutMs);
+    await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20000) });
+
+    // Ensure all web fonts are loaded
+    await page.evaluateHandle('document.fonts.ready').catch(() => {});
+
+    const pdfUint8Array = await page.pdf({
+      format: pdfFormat,
+      printBackground: true,
+      preferCSSPageSize: true,
+      margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
+    });
+
+    return Buffer.from(pdfUint8Array);
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 /**
  * Generates an authentic vector PDF representation of the medical report
  * using Puppeteer and the exact same HTML/CSS template engine as print/route.ts.
@@ -184,59 +264,13 @@ export async function generatePuppeteerPdf(
     throw new Error('لا توجد نتائج مدخلة للفحوصات المحددة لتوليد ملف PDF.');
   }
 
-  let html = await printResponse.text();
+  const html = await printResponse.text();
   const candidateBaseUrl = options?.baseUrl || `${urlObj.protocol}//${urlObj.host}`;
-  const safeBaseUrl = resolveSafePuppeteerBaseUrl(candidateBaseUrl, urlObj.port);
-
-  // Inject strictly validated loopback <base href="..."> so local fonts and assets resolve safely
-  if (!html.includes('<base ')) {
-    html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
-  }
-
   const effectivePaper = String(options?.paperSize || urlObj.searchParams.get('paperSize') || 'A4').toUpperCase();
-  const pdfFormat = effectivePaper === 'A5' ? 'A5' : 'A4';
 
-  // Fast path: when running inside Electron desktop, delegate directly to pooled hidden BrowserWindow
-  // over authenticated loopback micro-server (zero 2nd Chromium launch, <300-600ms warm).
-  const electronCfg = resolveElectronRenderConfig();
-  if (electronCfg) {
-    try {
-      return await renderPdfViaElectron(html, {
-        paperSize: pdfFormat,
-        baseUrl: safeBaseUrl,
-        timeoutMs: 25000,
-        config: electronCfg,
-      });
-    } catch (electronErr: any) {
-      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
-        throw electronErr;
-      }
-      console.warn(
-        '[PDFGenerator] Electron pooled renderer unavailable, falling back to Puppeteer:',
-        electronErr?.message || electronErr
-      );
-    }
-  }
-
-  const browser = await getSharedBrowser();
-  const page = await browser.newPage();
-
-  try {
-    page.setDefaultTimeout(25000);
-    await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 20000 });
-
-    // Ensure all web fonts are loaded
-    await page.evaluateHandle('document.fonts.ready').catch(() => {});
-
-    const pdfUint8Array = await page.pdf({
-      format: pdfFormat,
-      printBackground: true,
-      preferCSSPageSize: true,
-      margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
-    });
-
-    return Buffer.from(pdfUint8Array);
-  } finally {
-    await page.close().catch(() => {});
-  }
+  return renderHtmlToPdfBuffer(html, {
+    paperSize: effectivePaper,
+    baseUrl: candidateBaseUrl,
+    requestUrl: urlObj,
+  });
 }

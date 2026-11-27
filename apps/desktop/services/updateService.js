@@ -650,8 +650,8 @@ class UpdateService {
         }
       }
 
-      // 2. Backup lab_store.json and lab_store.json.bak asynchronously
-      const jsonFiles = ['lab_store.json', 'lab_store.json.bak'];
+      // 2. Backup lab_store.json, lab_store.json.bak, and config_lock_snapshot.json asynchronously
+      const jsonFiles = ['lab_store.json', 'lab_store.json.bak', 'config_lock_snapshot.json'];
       for (const f of jsonFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
@@ -659,6 +659,19 @@ class UpdateService {
           copiedFiles++;
         }
       }
+
+      // 3. Backup Electron userData display-zoom.json preference alongside DB snapshot
+      try {
+        const userDataDir = app.getPath('userData');
+        const zoomPrefPath = path.join(userDataDir, 'display-zoom.json');
+        if (fs.existsSync(zoomPrefPath)) {
+          await copyAtomicAsync(
+            zoomPrefPath,
+            path.join(backupsDir, `pre_update_${dateStr}_display-zoom.json`)
+          );
+          copiedFiles++;
+        }
+      } catch {}
 
       this.pruneOldPreUpdateBackups(backupsDir, 5);
       this.log(`Pre-update backup completed safely in: ${backupsDir} (${copiedFiles} files secured).`);

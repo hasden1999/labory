@@ -112,6 +112,10 @@ export interface LabSettings {
   showRangeBar?: boolean;
   patientLayout?: 'grid' | 'cards' | 'compact';
   headerStyle?: string;
+  favoriteTestIds?: string[];
+  settingsRevision?: number;
+  cbcConfig?: Record<string, any>;
+  printerPrefs?: Record<string, any>;
 }
 
 export interface LicenseStore {

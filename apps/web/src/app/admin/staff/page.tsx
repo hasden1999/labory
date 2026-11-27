@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../../../lib/api';
+import { formatEnglishDate } from '../../../lib/formatters';
 import { useToast } from '../../../components/Toast';
 import {
   Users,
@@ -302,7 +303,7 @@ export default function AdminStaffPage() {
                         <div>
                           <div>{staff.name}</div>
                           <div style={{ fontSize: '11px', color: '#64748b' }}>
-                            أضيف في {new Date(staff.createdAt).toLocaleDateString('ar-IQ')}
+                            أضيف في {formatEnglishDate(staff.createdAt)}
                           </div>
                         </div>
                       </div>

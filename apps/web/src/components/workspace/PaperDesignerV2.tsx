@@ -7,6 +7,7 @@ import { apiRequest } from '../../lib/api';
 import PrintPreviewModal from '../common/PrintPreviewModal';
 import {
   FileText,
+  FileDown,
   Printer,
   Sparkles,
   CheckCircle2,
@@ -104,6 +105,9 @@ export const CBC_LAYOUT_TEMPLATES_LIST = [
     accentColor: '#be123c',
   },
 ];
+
+const _previewHtmlCache = new Map<string, { html: string; pageCount: number }>();
+const MAX_PREVIEW_HTML_CACHE = 12;
 
 export default function PaperDesignerV2() {
   const toast = useToast();
@@ -229,7 +233,8 @@ export default function PaperDesignerV2() {
   );
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'ALL' | 'ROYAL' | 'INTERNATIONAL' | 'MODERN' | 'COMPACT' | 'SPECIALIZED' | 'STATIONERY'>('ALL');
   const [extractedColors, setExtractedColors] = useState<string[]>([]);
-  const [previewSimulationMode, setPreviewSimulationMode] = useState<'normal' | 'dense' | 'blank' | 'unlined'>('normal');
+  const [previewSimulationMode, setPreviewSimulationMode] = useState<'normal' | 'dense' | 'blank' | 'unlined' | 'letterhead'>('normal');
+  const [isExportingBlankPdf, setIsExportingBlankPdf] = useState<boolean>(false);
   const [livePreviewHtml, setLivePreviewHtml] = useState<string>('');
   const [livePreviewPageCount, setLivePreviewPageCount] = useState<number>(1);
   const [livePreviewLoading, setLivePreviewLoading] = useState<boolean>(false);
@@ -943,6 +948,63 @@ export default function PaperDesignerV2() {
     setPreviewModalUrl(url);
   };
 
+  const exportBlankFormPdf = async (mode: 'blank' | 'unlined' | 'letterhead') => {
+    if (isExportingBlankPdf) return;
+    setIsExportingBlankPdf(true);
+    try {
+      try {
+        const payload = buildSettingsPayload();
+        await updateLabProfile(payload as any, false);
+        await apiRequest('/settings', 'POST', payload);
+      } catch {
+        // Proceed with current server settings if background sync fails
+      }
+      const tpl = HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate;
+      const modeQuery =
+        mode === 'letterhead'
+          ? 'mode=letterhead'
+          : mode === 'unlined'
+            ? 'mode=blank&unlined=1'
+            : 'mode=blank&lines=1';
+      const url = `/api/templates/blank/print?${modeQuery}&template=${encodeURIComponent(tpl)}&headerStyle=${encodeURIComponent(headerStyle)}&paperSize=${paperSize}&format=pdf&download=1&_t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(errText || `فشل تصدير ملف PDF (${res.status})`);
+      }
+      const blob = await res.blob();
+      const safeLab = String(labName || 'Labryo')
+        .replace(/[\\/:*?"<>|\s]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || 'Labryo';
+      const prefix =
+        mode === 'letterhead'
+          ? 'فورمة_جاهزة_CBC'
+          : mode === 'unlined'
+            ? 'فورمة_بدون_خطوط'
+            : 'فورمة_مسطرة';
+      const fileName = `${prefix}_${safeLab}_${paperSize}.pdf`;
+
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement('a');
+        a.href = objectUrl;
+        a.download = fileName;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      }
+      toast.success(`تم تصدير الفورمة بنجاح (${fileName}) ✓`, 'تصدير PDF');
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر تصدير الفورمة كملف PDF', 'خطأ التصدير');
+    } finally {
+      setIsExportingBlankPdf(false);
+    }
+  };
+
   // Debounced auto-save to ensure Live Preview and Server settings never drift apart
   useEffect(() => {
     if (!isServerSynced || hydratedVersion === 0) {
@@ -1010,8 +1072,22 @@ export default function PaperDesignerV2() {
     return () => window.removeEventListener('resize', updateWidth);
   }, []);
 
-  // Fetch exact 1:1 print HTML from server preview renderer whenever design changes
+  // Fetch exact 1:1 print HTML from server preview renderer whenever design changes (with instant in-memory cache)
   useEffect(() => {
+    const payloadSettings = buildSettingsPayload();
+    const cacheKey = JSON.stringify({
+      simulationMode: previewSimulationMode,
+      settings: payloadSettings,
+    });
+    const cached = _previewHtmlCache.get(cacheKey);
+    if (cached && previewRetryTick === 0) {
+      setLivePreviewHtml(cached.html);
+      setLivePreviewPageCount(cached.pageCount);
+      setLivePreviewError(null);
+      setLivePreviewLoading(false);
+      return;
+    }
+
     let cancelled = false;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -1022,7 +1098,7 @@ export default function PaperDesignerV2() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            settings: buildSettingsPayload(),
+            settings: payloadSettings,
             simulationMode: previewSimulationMode,
           }),
           signal: controller.signal,
@@ -1037,8 +1113,15 @@ export default function PaperDesignerV2() {
         }
         const data = await res.json();
         if (!cancelled && data?.html) {
-          setLivePreviewHtml(String(data.html));
-          setLivePreviewPageCount(Number(data.pageCount) || 1);
+          const nextHtml = String(data.html);
+          const nextPageCount = Number(data.pageCount) || 1;
+          if (_previewHtmlCache.size >= MAX_PREVIEW_HTML_CACHE) {
+            const oldestKey = _previewHtmlCache.keys().next().value;
+            if (oldestKey !== undefined) _previewHtmlCache.delete(oldestKey);
+          }
+          _previewHtmlCache.set(cacheKey, { html: nextHtml, pageCount: nextPageCount });
+          setLivePreviewHtml(nextHtml);
+          setLivePreviewPageCount(nextPageCount);
           setLivePreviewError(null);
         }
       } catch (err: any) {
@@ -1051,7 +1134,7 @@ export default function PaperDesignerV2() {
       } finally {
         if (!cancelled) setLivePreviewLoading(false);
       }
-    }, 180);
+    }, 220);
 
     return () => {
       cancelled = true;
@@ -4007,16 +4090,18 @@ export default function PaperDesignerV2() {
           </span>
 
           {/* Simulation Switcher Pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'var(--bg-input-deep)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'var(--bg-input-deep)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--border-color)', flexWrap: 'wrap' }}>
             {[
-              { id: 'normal', label: 'عادي (5)' },
-              { id: 'dense', label: 'كثيف (25+)' },
-              { id: 'blank', label: 'مسطرة' },
-              { id: 'unlined', label: 'بدون خطوط' },
+              { id: 'normal', label: 'عادي (5)', title: 'معاينة تقرير اعتيادي (5 فحوصات)' },
+              { id: 'dense', label: 'كثيف (25+)', title: 'معاينة تقرير كثيف متعدد الصفحات' },
+              { id: 'blank', label: 'مسطرة', title: 'فورمة فارغة مسطرة للكتابة اليدوية' },
+              { id: 'unlined', label: 'بدون خطوط', title: 'فورمة فارغة بدون سطور مع شريط عناوين الجدول' },
+              { id: 'letterhead', label: 'فورمة جاهزة (CBC)', title: 'ورقة مروّسة جاهزة بدون شريط الجدول وبيانات المريض — مثالية للطباعة المسبقة وطباعة نتائج CBC مباشرة عليها' },
             ].map((sim) => (
               <button
                 key={sim.id}
                 type="button"
+                title={sim.title}
                 onClick={() => setPreviewSimulationMode(sim.id as any)}
                 style={{
                   padding: '3px 7px',
@@ -4035,7 +4120,7 @@ export default function PaperDesignerV2() {
             ))}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
             {/* Zoom Controls */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--bg-input-deep)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
               {([
@@ -4067,7 +4152,11 @@ export default function PaperDesignerV2() {
               type="button"
               onClick={() => {
                 const tpl = HEADER_STYLE_TO_TEMPLATE_MAP[headerStyle] || reportTemplate;
-                if (previewSimulationMode === 'blank') {
+                if (previewSimulationMode === 'letterhead') {
+                  void openLivePrintPreview(
+                    `/api/templates/blank/print?mode=letterhead&template=${tpl}&headerStyle=${headerStyle}&paperSize=${paperSize}&_t=${Date.now()}`
+                  );
+                } else if (previewSimulationMode === 'blank') {
                   void openLivePrintPreview(
                     `/api/templates/blank/print?mode=blank&template=${tpl}&headerStyle=${headerStyle}&paperSize=${paperSize}&_t=${Date.now()}`
                   );
@@ -4082,22 +4171,56 @@ export default function PaperDesignerV2() {
               className="btn-secondary"
               style={{ padding: '4px 8px', fontSize: '10.5px', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
               title={
-                previewSimulationMode === 'unlined'
-                  ? 'طباعة الفورمة الفارغة بدون خطوط'
-                  : previewSimulationMode === 'blank'
-                    ? 'طباعة الفورمة الفارغة المسطرة'
-                    : 'فتح واجهة الطباعة الفعلية للمعاينة والطباعة'
+                previewSimulationMode === 'letterhead'
+                  ? 'معاينة وطباعة الفورمة الجاهزة (بدون شريط الجدول — جاهزة لنتائج CBC)'
+                  : previewSimulationMode === 'unlined'
+                    ? 'طباعة الفورمة الفارغة بدون خطوط'
+                    : previewSimulationMode === 'blank'
+                      ? 'طباعة الفورمة الفارغة المسطرة'
+                      : 'فتح واجهة الطباعة الفعلية للمعاينة والطباعة'
               }
             >
               <Printer size={12} />
               <span>
-                {previewSimulationMode === 'unlined'
-                  ? 'طباعة بدون خطوط'
-                  : previewSimulationMode === 'blank'
-                    ? 'طباعة فورمة مسطرة'
-                    : 'تجربة الطباعة'}
+                {previewSimulationMode === 'letterhead'
+                  ? 'طباعة فورمة جاهزة'
+                  : previewSimulationMode === 'unlined'
+                    ? 'طباعة بدون خطوط'
+                    : previewSimulationMode === 'blank'
+                      ? 'طباعة فورمة مسطرة'
+                      : 'تجربة الطباعة'}
               </span>
             </button>
+
+            {(previewSimulationMode === 'letterhead' || previewSimulationMode === 'unlined' || previewSimulationMode === 'blank') && (
+              <button
+                type="button"
+                disabled={isExportingBlankPdf}
+                onClick={() => void exportBlankFormPdf(previewSimulationMode)}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: '#0f766e',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  cursor: isExportingBlankPdf ? 'wait' : 'pointer',
+                  opacity: isExportingBlankPdf ? 0.75 : 1,
+                }}
+                title="تصدير وحفظ الفورمة الحالية كملف PDF جاهز للطباعة أو المطبعة"
+              >
+                {isExportingBlankPdf ? (
+                  <RefreshCw size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                ) : (
+                  <FileDown size={12} />
+                )}
+                <span>{isExportingBlankPdf ? 'جاري التصدير...' : 'تصدير PDF'}</span>
+              </button>
+            )}
           </div>
         </div>
 

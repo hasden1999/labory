@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { useConfirmDialog } from '../common/ConfirmModal';
+import { formatEnglishTime } from '../../lib/formatters';
 
 interface NetworkSettingsPanelProps {
   labProfile: any;
@@ -1079,7 +1080,7 @@ export default function NetworkSettingsPanel({
                     {diagnostics.logs.map((log: any) => (
                       <tr key={log.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                         <td style={{ padding: '7px 12px', color: 'var(--text-dim)', fontFamily: 'monospace' }}>
-                          {new Date(log.timestamp).toLocaleTimeString('ar-IQ')}
+                          {formatEnglishTime(log.timestamp, true)}
                         </td>
                         <td style={{ padding: '7px 12px' }}>
                           <span

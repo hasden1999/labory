@@ -3,6 +3,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { WifiOff, RefreshCw } from 'lucide-react';
+import { invalidateApiCache } from '../lib/api';
+import { catalogCache } from '../lib/catalogCache';
 
 interface NetworkSyncContextType {
   status: 'CONNECTED' | 'CONNECTING' | 'OFFLINE';
@@ -208,7 +210,29 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
           // Dispatch global window event so any screen/hook can react to specific updates
           window.dispatchEvent(new CustomEvent('labryo:event', { detail: parsed }));
           if (parsed.type) {
-            window.dispatchEvent(new CustomEvent(`labryo:${String(parsed.type).toLowerCase()}`, { detail: parsed }));
+            const evtType = String(parsed.type).toLowerCase();
+            if (evtType === 'sample' || evtType === 'patient' || evtType === 'result') {
+              invalidateApiCache('/samples');
+              invalidateApiCache('/patients');
+              invalidateApiCache('/financials');
+              invalidateApiCache('/doctors');
+            } else if (evtType === 'financial' || evtType === 'expense' || evtType === 'debt') {
+              invalidateApiCache('/financials');
+              invalidateApiCache('/expenses');
+              invalidateApiCache('/debts');
+              invalidateApiCache('/samples');
+            } else if (evtType === 'device' || evtType === 'inventory') {
+              invalidateApiCache('/devices');
+              invalidateApiCache('/inventory');
+            } else if (evtType === 'setting') {
+              invalidateApiCache('/settings');
+              invalidateApiCache('/doctors');
+              invalidateApiCache('/tests');
+              invalidateApiCache('/specialties');
+              invalidateApiCache('/panels');
+              void catalogCache.invalidate().catch(() => {});
+            }
+            window.dispatchEvent(new CustomEvent(`labryo:${evtType}`, { detail: parsed }));
           }
         } catch {}
       });

@@ -41,18 +41,24 @@ export async function GET(req: NextRequest) {
     req.nextUrl.searchParams.get('token') ||
     null;
 
-  const isLoopback = !token && isStrictLoopbackAccessRequest(req);
+  const isLoopback = isStrictLoopbackAccessRequest(req);
   let activeDevice: PairedDevice | undefined;
 
-  if (!isLoopback) {
+  if (token) {
     const check = isDeviceTokenActive(token);
-    if (!check.active || !check.device) {
+    if (check.active && check.device) {
+      activeDevice = check.device;
+    } else if (!isLoopback) {
       return new Response(JSON.stringify({ success: false, error: 'غير مصرح للوصول للبث المباشر' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    activeDevice = check.device;
+  } else if (!isLoopback) {
+    return new Response(JSON.stringify({ success: false, error: 'غير مصرح للوصول للبث المباشر' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   const clientId = `${activeDevice ? activeDevice.id : 'loopback'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

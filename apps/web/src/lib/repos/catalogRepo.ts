@@ -1,6 +1,8 @@
 import crypto from 'crypto';
+import { normalizeSectionToEnglish } from '@lab-manager/domain';
 import { withSqliteRetry } from '../sqliteLock';
 import { ensureSqliteCatalogSynced } from '../sqliteSync';
+import { scheduleConfigLockSnapshotCapture } from '../configLockSnapshot';
 import {
   clampLimit,
   ensureDbReady,
@@ -42,45 +44,143 @@ export interface DuplicateGroupReport {
   duplicates: Array<{ id: string; code: string | null; name: string; sampleType: string | null; usageCount: number }>;
 }
 
-const CATEGORY_OVERRIDES_KV_KEY = 'catalog:userCategoryEditedIds';
+export const CATEGORY_OVERRIDES_KV_KEY = 'catalog:userCategoryEditedIds';
+export const RANGE_OVERRIDES_KV_KEY = 'catalog:userRangeEditedIds';
+export const DELETED_TESTS_KV_KEY = 'catalog:userDeletedIds';
 
-async function getUserCategoryEditedIds(client: any): Promise<Set<string>> {
+async function readKvIdSet(client: any, key: string): Promise<Set<string>> {
   try {
     if (!client?.systemKV?.findUnique) return new Set();
-    const row = await client.systemKV.findUnique({ where: { key: CATEGORY_OVERRIDES_KV_KEY } });
+    const row = await client.systemKV.findUnique({ where: { key } });
     if (!row?.valueJson) return new Set();
     const parsed = JSON.parse(row.valueJson);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    return Array.isArray(parsed) ? new Set(parsed.map(String).filter(Boolean)) : new Set();
   } catch {
     return new Set();
   }
 }
 
-async function markUserCategoryEditedId(tx: any, testId: string): Promise<void> {
+async function addIdsToKvSet(tx: any, key: string, idsToAdd: string[]): Promise<void> {
+  const cleaned = idsToAdd.map((x) => String(x || '').trim()).filter(Boolean);
+  if (cleaned.length === 0) return;
   try {
     if (!tx?.systemKV?.findUnique || !tx?.systemKV?.upsert) return;
-    const row = await tx.systemKV.findUnique({ where: { key: CATEGORY_OVERRIDES_KV_KEY } });
-    const ids = row?.valueJson ? JSON.parse(row.valueJson) : [];
-    const set = new Set<string>(Array.isArray(ids) ? ids.map(String) : []);
-    if (set.has(testId)) return;
-    set.add(testId);
+    const row = await tx.systemKV.findUnique({ where: { key } });
+    const parsed = row?.valueJson ? JSON.parse(row.valueJson) : [];
+    const set = new Set<string>(Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : []);
+    let changed = false;
+    for (const id of cleaned) {
+      if (!set.has(id)) {
+        set.add(id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const serialized = JSON.stringify(Array.from(set));
     await tx.systemKV.upsert({
-      where: { key: CATEGORY_OVERRIDES_KV_KEY },
-      update: { valueJson: JSON.stringify(Array.from(set)) },
-      create: { key: CATEGORY_OVERRIDES_KV_KEY, valueJson: JSON.stringify(Array.from(set)) },
+      where: { key },
+      update: { valueJson: serialized },
+      create: { key, valueJson: serialized },
     });
   } catch {
     // Best-effort tracking in SystemKV
   }
 }
 
-function formatCatalogTest(row: any, editedCategoryIds?: Set<string>): any {
+export async function getUserCategoryEditedIds(client: any): Promise<Set<string>> {
+  return readKvIdSet(client, CATEGORY_OVERRIDES_KV_KEY);
+}
+
+export async function getUserRangeEditedIds(client: any): Promise<Set<string>> {
+  return readKvIdSet(client, RANGE_OVERRIDES_KV_KEY);
+}
+
+export async function getUserDeletedIds(client: any): Promise<Set<string>> {
+  return readKvIdSet(client, DELETED_TESTS_KV_KEY);
+}
+
+async function markUserCategoryEditedId(tx: any, testId: string): Promise<void> {
+  await addIdsToKvSet(tx, CATEGORY_OVERRIDES_KV_KEY, [testId]);
+}
+
+async function markUserRangeEditedId(tx: any, testId: string): Promise<void> {
+  await addIdsToKvSet(tx, RANGE_OVERRIDES_KV_KEY, [testId]);
+}
+
+async function markUserDeletedId(tx: any, testId: string): Promise<void> {
+  await addIdsToKvSet(tx, DELETED_TESTS_KV_KEY, [testId]);
+}
+
+async function resolveUniqueReferenceRangeId(
+  tx: any,
+  testId: string,
+  rawId: unknown,
+  index: number,
+  usedIds: Set<string>
+): Promise<string> {
+  const candidate = typeof rawId === 'string' ? rawId.trim() : '';
+  const isTempId =
+    !candidate ||
+    candidate.startsWith('new_r_') ||
+    candidate.startsWith('temp_') ||
+    usedIds.has(candidate);
+
+  if (!isTempId) {
+    try {
+      const collision = await tx.referenceRange.findUnique({
+        where: { id: candidate },
+        select: { id: true },
+      });
+      if (!collision) {
+        usedIds.add(candidate);
+        return candidate;
+      }
+    } catch {
+      // Fall through to fresh collision-proof UUID
+    }
+  }
+
+  let fresh = `rr-${testId}-${index}-${crypto.randomUUID().slice(0, 8)}`;
+  while (usedIds.has(fresh)) {
+    fresh = `rr-${testId}-${index}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  usedIds.add(fresh);
+  return fresh;
+}
+
+function formatCatalogTest(
+  row: any,
+  editedCategoryIds?: Set<string>,
+  editedRangeIds?: Set<string>
+): any {
+  const idStr = String(row.id);
+  const formattedRanges = Array.isArray(row.referenceRanges)
+    ? row.referenceRanges.map((rr: any) => ({
+        id: String(rr.id),
+        testId: String(rr.testId),
+        label: String(rr.label || 'Default'),
+        sex: String(rr.sex || 'any'),
+        ageMin: rr.ageMin != null ? Number(rr.ageMin) : null,
+        ageMax: rr.ageMax != null ? Number(rr.ageMax) : null,
+        ageUnit: String(rr.ageUnit || 'years'),
+        low: rr.low != null ? Number(rr.low) : null,
+        high: rr.high != null ? Number(rr.high) : null,
+        text: rr.text ?? null,
+        unit: rr.unit ?? null,
+        note: rr.note ?? null,
+        source: rr.source ?? null,
+        sourceUrl: rr.sourceUrl ?? null,
+        isUserEdited: Boolean(rr.isUserEdited),
+        sortOrder: Number(rr.sortOrder ?? 0),
+      }))
+    : [];
+
   return {
-    id: String(row.id),
+    id: idStr,
     code: row.code ?? null,
     name: String(row.name || ''),
     arabicName: row.arabicName ?? null,
-    category: String(row.category || 'عام'),
+    category: normalizeSectionToEnglish(row.category),
     price: Number(row.price ?? 0),
     costEstimate: Number(row.costEstimate ?? 0),
     cost: Number(row.costEstimate ?? 0),
@@ -100,30 +200,16 @@ function formatCatalogTest(row: any, editedCategoryIds?: Set<string>): any {
     active: row.active !== false,
     specialtyId: row.specialtyId ?? null,
     groupId: row.groupId ?? null,
-    categoryUserEdited: Boolean(row.categoryUserEdited || editedCategoryIds?.has(String(row.id))),
+    categoryUserEdited: Boolean(row.categoryUserEdited || editedCategoryIds?.has(idStr)),
+    isUserEdited: Boolean(
+      row.isUserEdited ||
+        editedRangeIds?.has(idStr) ||
+        formattedRanges.some((rr: any) => Boolean(rr?.isUserEdited))
+    ),
     sortOrder: row.sortOrder != null ? Number(row.sortOrder) : null,
     specialty: row.specialty ?? undefined,
     group: row.group ?? undefined,
-    referenceRanges: Array.isArray(row.referenceRanges)
-      ? row.referenceRanges.map((rr: any) => ({
-          id: String(rr.id),
-          testId: String(rr.testId),
-          label: String(rr.label || 'Default'),
-          sex: String(rr.sex || 'any'),
-          ageMin: rr.ageMin != null ? Number(rr.ageMin) : null,
-          ageMax: rr.ageMax != null ? Number(rr.ageMax) : null,
-          ageUnit: String(rr.ageUnit || 'years'),
-          low: rr.low != null ? Number(rr.low) : null,
-          high: rr.high != null ? Number(rr.high) : null,
-          text: rr.text ?? null,
-          unit: rr.unit ?? null,
-          note: rr.note ?? null,
-          source: rr.source ?? null,
-          sourceUrl: rr.sourceUrl ?? null,
-          isUserEdited: Boolean(rr.isUserEdited),
-          sortOrder: Number(rr.sortOrder ?? 0),
-        }))
-      : [],
+    referenceRanges: formattedRanges,
   };
 }
 
@@ -248,7 +334,7 @@ export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Prom
   } else {
     const client = await ensureDbReady();
     await ensureSqliteCatalogSynced(client);
-    const [rows, editedCategoryIds] = await Promise.all([
+    const [rows, editedCategoryIds, editedRangeIds] = await Promise.all([
       withSqliteRetry(
         () =>
           client.testCatalog.findMany({
@@ -260,14 +346,20 @@ export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Prom
         'catalog-tests-list'
       ),
       getUserCategoryEditedIds(client),
+      getUserRangeEditedIds(client),
     ]);
-    allTests = rows.map((r: any) => formatCatalogTest(r, editedCategoryIds));
+    allTests = rows.map((r: any) => formatCatalogTest(r, editedCategoryIds, editedRangeIds));
     mem.tests = { data: allTests, expiresAt: Date.now() + CATALOG_MEM_CACHE_TTL_MS };
   }
 
   let filtered = allTests;
   if (filters.activeOnly) filtered = filtered.filter((t: any) => t.active !== false);
-  if (filters.category && filters.category !== 'ALL') filtered = filtered.filter((t: any) => t.category === filters.category);
+  if (filters.category && filters.category !== 'ALL') {
+    const targetCategory = normalizeSectionToEnglish(filters.category);
+    filtered = filtered.filter(
+      (t: any) => t.category === filters.category || t.category === targetCategory
+    );
+  }
   if (filters.specialtyId) filtered = filtered.filter((t: any) => t.specialtyId === filters.specialtyId);
   if (filters.groupId) filtered = filtered.filter((t: any) => t.groupId === filters.groupId);
   const search = filters.search?.trim().toLowerCase();
@@ -288,11 +380,12 @@ export async function getCatalogTestByIdOrCodeSql(idOrCode: string): Promise<any
 
   const client = await ensureDbReady();
   await ensureSqliteCatalogSynced(client);
-  const [row, editedCategoryIds] = await Promise.all([
+  const [row, editedCategoryIds, editedRangeIds] = await Promise.all([
     withSqliteRetry(
       () =>
         client.testCatalog.findFirst({
           where: { OR: [{ id: key }, { code: key }] },
+          orderBy: { active: 'desc' },
           include: {
             referenceRanges: { orderBy: { sortOrder: 'asc' } },
             specialty: true,
@@ -302,9 +395,10 @@ export async function getCatalogTestByIdOrCodeSql(idOrCode: string): Promise<any
       'catalog-test-lookup'
     ),
     getUserCategoryEditedIds(client),
+    getUserRangeEditedIds(client),
   ]);
 
-  return row ? formatCatalogTest(row, editedCategoryIds) : null;
+  return row ? formatCatalogTest(row, editedCategoryIds, editedRangeIds) : null;
 }
 
 export async function createTestSql(data: Record<string, any>): Promise<any> {
@@ -312,19 +406,34 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
   if (!name) throw new Error('اسم الفحص مطلوب');
 
   const client = await ensureDbReady();
-  const id = data.id ? String(data.id) : `test-${crypto.randomUUID()}`;
+  const requestedId = data.id ? String(data.id).trim() : '';
   const ranges: ReferenceRangeInput[] = Array.isArray(data.referenceRanges) ? data.referenceRanges : [];
+  const normalizedCategory = normalizeSectionToEnglish(data.category);
 
   const created = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
+        // If requestedId already exists (e.g. a soft-deleted historical row with active: false),
+        // preserve that historical row untouched so SampleTest references stay intact,
+        // and create the new active test with a fresh unique ID.
+        let id = requestedId || `test-${crypto.randomUUID()}`;
+        if (requestedId) {
+          const existingRow = await tx.testCatalog.findUnique({
+            where: { id: requestedId },
+            select: { id: true },
+          });
+          if (existingRow) {
+            id = `test-${crypto.randomUUID()}`;
+          }
+        }
+
         await tx.testCatalog.create({
           data: {
             id,
             code: data.code != null && String(data.code).trim() !== '' ? String(data.code).trim() : null,
             name,
             arabicName: data.arabicName ?? null,
-            category: String(data.category || 'عام'),
+            category: normalizedCategory,
             price: Number(data.price ?? 0),
             costEstimate: Number(data.costEstimate ?? data.cost ?? 0),
             refRangeLow: parseNullableNum(data.refRangeLow),
@@ -346,12 +455,14 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
           },
         });
 
+        const usedRangeIds = new Set<string>();
         for (let i = 0; i < ranges.length; i++) {
           const rr = ranges[i];
           if (!rr) continue;
+          const rangeId = await resolveUniqueReferenceRangeId(tx, id, rr.id, i, usedRangeIds);
           await tx.referenceRange.create({
             data: {
-              id: rr.id || `rr-${id}-${i}-${crypto.randomBytes(3).toString('hex')}`,
+              id: rangeId,
               testId: id,
               label: String(rr.label || 'Default'),
               sex: String(rr.sex || 'any'),
@@ -365,13 +476,16 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
               note: rr.note ?? null,
               source: rr.source ?? null,
               sourceUrl: rr.sourceUrl ?? null,
-              isUserEdited: Boolean(rr.isUserEdited),
+              isUserEdited: rr.isUserEdited !== false,
               sortOrder: rr.sortOrder != null ? Math.trunc(Number(rr.sortOrder)) : i,
             },
           });
         }
 
+        // Always lock both category & normal ranges on user-created / re-added tests
+        // so canonical catalog sync / printing never overwrites customer definitions.
         await markUserCategoryEditedId(tx, id);
+        await markUserRangeEditedId(tx, id);
 
         return tx.testCatalog.findUniqueOrThrow({
           where: { id },
@@ -382,7 +496,8 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
   );
 
   await refreshGlobalCatalogCache();
-  return formatCatalogTest({ ...created, categoryUserEdited: true });
+  scheduleConfigLockSnapshotCapture(client);
+  return formatCatalogTest({ ...created, categoryUserEdited: true, isUserEdited: true });
 }
 
 export async function updateTestSql(id: string, data: Record<string, any>): Promise<any | null> {
@@ -397,7 +512,12 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
         if (data.code !== undefined) patch.code = data.code ? String(data.code).trim() : null;
         if (data.name !== undefined) patch.name = String(data.name).trim();
         if (data.arabicName !== undefined) patch.arabicName = data.arabicName ?? null;
-        if (data.category !== undefined) patch.category = String(data.category || 'عام');
+
+        let normalizedCategory: string | undefined;
+        if (data.category !== undefined) {
+          normalizedCategory = normalizeSectionToEnglish(data.category);
+          patch.category = normalizedCategory;
+        }
         if (data.price !== undefined) patch.price = Number(data.price);
         if (data.costEstimate !== undefined || data.cost !== undefined) {
           patch.costEstimate = Number(data.costEstimate ?? data.cost ?? 0);
@@ -423,24 +543,57 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
           patch.sortOrder = data.sortOrder != null ? Math.trunc(Number(data.sortOrder)) : null;
         }
 
+        // If user explicitly changed the English section without specifying specialtyId/groupId,
+        // clear stale legacy specialtyId/groupId so printing & grouping obey the new section.
+        if (
+          normalizedCategory !== undefined &&
+          data.specialtyId === undefined &&
+          data.groupId === undefined
+        ) {
+          const existingNormCategory = normalizeSectionToEnglish(existing.category);
+          if (normalizedCategory !== existingNormCategory || normalizedCategory !== existing.category) {
+            patch.specialtyId = null;
+            patch.groupId = null;
+          }
+        }
+
         if (Object.keys(patch).length > 0) {
           await tx.testCatalog.update({ where: { id }, data: patch });
         }
 
-        const categoryWasChanged =
-          data.category !== undefined && String(data.category || 'عام') !== existing.category;
-        if (categoryWasChanged) {
+        // Whenever category is explicitly submitted, lock it in SystemKV so auto-mapping never overrides it.
+        if (data.category !== undefined) {
           await markUserCategoryEditedId(tx, id);
+        }
+
+        const rangeFieldTouched =
+          Array.isArray(data.referenceRanges) ||
+          data.refRangeText !== undefined ||
+          data.normalRange !== undefined ||
+          data.refRangeLow !== undefined ||
+          data.refRangeHigh !== undefined ||
+          data.normalMaleLow !== undefined ||
+          data.normalMaleHigh !== undefined ||
+          data.normalFemaleLow !== undefined ||
+          data.normalFemaleHigh !== undefined ||
+          data.criticalLow !== undefined ||
+          data.criticalHigh !== undefined ||
+          data.isUserEdited === true;
+
+        if (rangeFieldTouched) {
+          await markUserRangeEditedId(tx, id);
         }
 
         if (Array.isArray(data.referenceRanges)) {
           await tx.referenceRange.deleteMany({ where: { testId: id } });
+          const usedRangeIds = new Set<string>();
           for (let i = 0; i < data.referenceRanges.length; i++) {
             const rr = data.referenceRanges[i];
             if (!rr) continue;
+            const rangeId = await resolveUniqueReferenceRangeId(tx, id, rr.id, i, usedRangeIds);
             await tx.referenceRange.create({
               data: {
-                id: rr.id || `rr-${id}-${i}-${crypto.randomBytes(3).toString('hex')}`,
+                id: rangeId,
                 testId: id,
                 label: String(rr.label || 'Default'),
                 sex: String(rr.sex || 'any'),
@@ -454,7 +607,7 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
                 note: rr.note ?? null,
                 source: rr.source ?? null,
                 sourceUrl: rr.sourceUrl ?? null,
-                isUserEdited: Boolean(rr.isUserEdited),
+                isUserEdited: rr.isUserEdited !== false,
                 sortOrder: rr.sortOrder != null ? Math.trunc(Number(rr.sortOrder)) : i,
               },
             });
@@ -470,24 +623,43 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
   );
 
   if (!updated) return null;
-  const editedCategoryIds = await getUserCategoryEditedIds(client);
+  const [editedCategoryIds, editedRangeIds] = await Promise.all([
+    getUserCategoryEditedIds(client),
+    getUserRangeEditedIds(client),
+  ]);
   await refreshGlobalCatalogCache();
-  return formatCatalogTest(updated, editedCategoryIds);
+  scheduleConfigLockSnapshotCapture(client);
+  return formatCatalogTest(updated, editedCategoryIds, editedRangeIds);
 }
 
 export async function deleteTestSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
   const removed = await withSqliteRetry(
-    async () => {
-      const existing = await client.testCatalog.findUnique({ where: { id }, select: { id: true } });
-      if (!existing) return false;
-      await client.testCatalog.delete({ where: { id } });
-      return true;
-    },
+    async () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.testCatalog.findUnique({
+          where: { id },
+          select: { id: true, code: true, name: true },
+        });
+        if (!existing) return false;
+
+        // Soft-delete instead of hard-delete so historical SampleTest records (which have
+        // onDelete: Cascade in schema.prisma) are NEVER wiped, and record `id` in
+        // catalog:userDeletedIds so ensureSqliteCatalogSynced never resurrects it.
+        await tx.testCatalog.update({
+          where: { id: existing.id },
+          data: { active: false },
+        });
+        await markUserDeletedId(tx, existing.id);
+        return true;
+      }),
     'catalog-test-delete'
   );
 
-  if (removed) await refreshGlobalCatalogCache();
+  if (removed) {
+    await refreshGlobalCatalogCache();
+    scheduleConfigLockSnapshotCapture(client);
+  }
   return removed;
 }
 
@@ -817,24 +989,34 @@ export async function updateTestSpecialtySql(
   sortOrder?: number | null
 ): Promise<any> {
   const client = await ensureDbReady();
-  const existing = await withSqliteRetry(() => client.testCatalog.findUnique({ where: { id: testId } }), 'catalog-test-spec-find');
-  if (!existing) throw new Error('الفحص غير موجود');
-
   const updated = await withSqliteRetry(
     () =>
-      client.testCatalog.update({
-        where: { id: testId },
-        data: {
-          specialtyId: specialtyId || null,
-          groupId: groupId || null,
-          sortOrder: sortOrder !== undefined ? sortOrder : existing.sortOrder,
-        },
+      client.$transaction(async (tx) => {
+        const existing = await tx.testCatalog.findUnique({ where: { id: testId } });
+        if (!existing) throw new Error('الفحص غير موجود');
+
+        const row = await tx.testCatalog.update({
+          where: { id: testId },
+          data: {
+            specialtyId: specialtyId || null,
+            groupId: groupId || null,
+            sortOrder: sortOrder !== undefined ? sortOrder : existing.sortOrder,
+          },
+          include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } },
+        });
+        await markUserCategoryEditedId(tx, testId);
+        return row;
       }),
     'catalog-test-spec-update'
   );
 
+  const [editedCategoryIds, editedRangeIds] = await Promise.all([
+    getUserCategoryEditedIds(client),
+    getUserRangeEditedIds(client),
+  ]);
   await refreshGlobalCatalogCache();
-  return formatCatalogTest(updated);
+  scheduleConfigLockSnapshotCapture(client);
+  return formatCatalogTest(updated, editedCategoryIds, editedRangeIds);
 }
 
 /**

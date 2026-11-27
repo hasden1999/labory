@@ -21,7 +21,7 @@ function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
   return Math.min(max, Math.max(min, num));
 }
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroupTest, evaluateClinicalResult } from '../../../../../lib/formatters';
-import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, isHomaIrTest } from '@lab-manager/domain';
+import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, isHomaIrTest, normalizeSectionToEnglish } from '@lab-manager/domain';
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
@@ -78,48 +78,7 @@ function getReportEnglishTestName(test: any): string {
 }
 
 function getReportEnglishCategory(cat: string): string {
-  if (!cat) return 'General Laboratory Tests';
-  const trimmed = String(cat).trim();
-
-  const parenMatch = trimmed.match(/\(([A-Za-z0-9\s&,.'\/\-+]+)\)/);
-  if (parenMatch && parenMatch[1].trim().length > 1) {
-    return parenMatch[1].trim();
-  }
-
-  const map: Record<string, string> = {
-    'وظائف الكبد والمرارة': 'Liver & Biliary Function',
-    'وظائف الكبد': 'Liver Function Tests',
-    'أمراض الدم والتخثر': 'Hematology & Coagulation',
-    'الكيمياء السريرية والسكري': 'Clinical Chemistry & Diabetes',
-    'الكيمياء السريرية': 'Clinical Chemistry',
-    'وظائف الكلى والأملاح': 'Renal Function & Electrolytes',
-    'وظائف الكلى': 'Renal Function Tests',
-    'دهون الدم وصحة القلب': 'Lipid Profile & Cardiac Markers',
-    'دهون الدم': 'Lipid Profile',
-    'الغدة الدرقية والهرمونات': 'Thyroid & Hormones',
-    'الغدة الدرقية': 'Thyroid Profile',
-    'المعادن والفيتامينات': 'Minerals & Vitamins',
-    'المناعة والأمصال': 'Immunology & Serology',
-    'الفحوصات السيرولوجية': 'Serology',
-    'سيرولوجي': 'Serology',
-    'Serology': 'Serology',
-    'الفحص المجهري العام': 'General Microscopy',
-    'دلالات الأورام': 'Tumor Markers',
-    'أمراض المناعة الذاتية والروماتيزم': 'Autoimmune & Rheumatology',
-    'السموم والمخدرات': 'Toxicology & Drug Screening',
-    'تحاليل عامة': 'General Laboratory Tests',
-    'عام': 'General',
-    'CHEMISTRY': 'Clinical Chemistry',
-  };
-
-  if (map[trimmed]) return map[trimmed];
-  for (const [k, v] of Object.entries(map)) {
-    if (trimmed.includes(k)) return v;
-  }
-  if (!/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(trimmed)) {
-    return trimmed;
-  }
-  return 'General Laboratory Tests';
+  return normalizeSectionToEnglish(cat);
 }
 
 function getReportEnglishSampleType(sampleType: string): string {
@@ -275,7 +234,7 @@ function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: number[], wi
   `;
 }
 
-import { isCbcTest, isSfaTest, isGueTest, isGseTest, isAmhTest, isBhcgTest, isGeneralTest } from '../../../../../lib/testClassifier';
+import { isCbcTest, isSfaTest, isGueTest, isGseTest, isAmhTest, isBhcgTest, isCultureTest, isGeneralTest } from '../../../../../lib/testClassifier';
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
   const rawSample = await lookupSampleByIdOrNumber(params.id);
@@ -343,6 +302,45 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const showPreviousParam = searchParams.get('showPrevious') === 'true' || searchParams.get('showPrevious') === '1';
   const forceHidePrevious = !showPreviousParam && (hidePreviousParam || (settings as any)?.showPreviousResults === false);
 
+  const isActiveCatalogTest = (ct: any) => ct && ct.active !== false && ct.isActive !== false;
+  const activeSqlCatalogTests = catalogTests.filter(isActiveCatalogTest);
+  const activeMemTests = memTests.filter(isActiveCatalogTest);
+
+  const findBestCatalogMatch = (
+    allList: any[],
+    activeList: any[],
+    tid: string | undefined,
+    tcode: string,
+    tname: string
+  ) => {
+    const matchById = (ct: any) => Boolean(tid && ct && ct.id === tid);
+    const matchByCode = (ct: any) => {
+      if (!tcode || !ct) return false;
+      const c = String(ct.code || '').toUpperCase().trim();
+      return (
+        c === tcode ||
+        (tcode === 'HDLC' && c === 'HDL') ||
+        (tcode === 'LDLC' && c === 'LDL')
+      );
+    };
+    const matchByName = (ct: any) =>
+      Boolean(tname && ct && String(ct.name || '').toLowerCase().trim() === tname);
+
+    // STRICT priority order:
+    // 1) Exact ID match (active or inactive — guarantees exact test reference)
+    // 2) Active code match
+    // 3) Active normalized name match
+    // 4) Inactive code/name fallback ONLY if 1–3 didn't match
+    return (
+      allList.find(matchById) ||
+      activeList.find(matchByCode) ||
+      activeList.find(matchByName) ||
+      allList.find(matchByCode) ||
+      allList.find(matchByName) ||
+      undefined
+    );
+  };
+
   // Enrich sample.tests with live catalog test definitions (especially referenceRanges) from catalogTests
   const sample = {
     ...rawSample,
@@ -351,14 +349,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
       const tid = baseSt.testId || baseSt.test?.id;
       const tcode = String(baseSt.test?.code || baseSt.code || '').toUpperCase().trim();
       const tname = String(baseSt.test?.name || baseSt.name || '').toLowerCase().trim();
-      const matchCatalogEntry = (ct: any) =>
-        (tid && ct.id === tid) ||
-        (tcode && String(ct.code || '').toUpperCase().trim() === tcode) ||
-        (tcode === 'HDLC' && String(ct.code || '').toUpperCase().trim() === 'HDL') ||
-        (tcode === 'LDLC' && String(ct.code || '').toUpperCase().trim() === 'LDL') ||
-        (tname && String(ct.name || '').toLowerCase().trim() === tname);
-      const sqlCatalogMatch = catalogTests.find(matchCatalogEntry);
-      const memCatalogMatch = memTests.find(matchCatalogEntry);
+      const sqlCatalogMatch = findBestCatalogMatch(catalogTests, activeSqlCatalogTests, tid, tcode, tname);
+      const memCatalogMatch = findBestCatalogMatch(memTests, activeMemTests, tid, tcode, tname);
       const catalogMatch =
         memCatalogMatch && (isSyntheticMemSample || memCatalogMatch.isUserEdited === true)
           ? memCatalogMatch
@@ -371,36 +363,72 @@ export async function GET(request: Request, { params }: { params: { id: string }
           (tcode === 'LDLC' && String(ct.code || '').toUpperCase().trim() === 'LDL')
       );
       if (!catalogMatch && !initialMatch) return baseSt;
-      const isCustomEdited =
+
+      const isExplicitlyUserEdited =
         Boolean(catalogMatch?.isUserEdited) ||
         (Array.isArray(catalogMatch?.referenceRanges) &&
-          catalogMatch.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited)));
-      const fallbackRanges = !isCustomEdited && Array.isArray(initialMatch?.referenceRanges) && initialMatch.referenceRanges.length > 0
-        ? initialMatch.referenceRanges
-        : [];
+          catalogMatch.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited))) ||
+        Boolean(catalogMatch && (!initialMatch || catalogMatch.id !== initialMatch.id));
+
+      const hasOwnCatalogRange = Boolean(
+        catalogMatch &&
+          ((Array.isArray(catalogMatch.referenceRanges) && catalogMatch.referenceRanges.length > 0) ||
+            (typeof catalogMatch.refRangeText === 'string' && catalogMatch.refRangeText.trim() !== '') ||
+            catalogMatch.refRangeLow != null ||
+            catalogMatch.refRangeHigh != null)
+      );
+
+      // Block INITIAL_TESTS_CATALOG from overwriting any user-edited, newly added/recreated, or populated SQLite catalog test
+      const isCustomEdited = isExplicitlyUserEdited || hasOwnCatalogRange;
+      const fallbackRanges =
+        !isCustomEdited && Array.isArray(initialMatch?.referenceRanges) && initialMatch.referenceRanges.length > 0
+          ? initialMatch.referenceRanges
+          : [];
+
+      const resolvedReferenceRanges =
+        Array.isArray(catalogMatch?.referenceRanges) && catalogMatch.referenceRanges.length > 0
+          ? catalogMatch.referenceRanges
+          : isCustomEdited
+            ? []
+            : fallbackRanges.length > 0
+              ? fallbackRanges
+              : baseSt.test?.referenceRanges || [];
+
+      const resolvedRefRangeText = isCustomEdited
+        ? (catalogMatch?.refRangeText ?? catalogMatch?.referenceRange ?? null)
+        : (catalogMatch?.refRangeText ?? initialMatch?.refRangeText ?? baseSt.test?.refRangeText ?? null);
+
+      const resolvedRefRangeLow = isCustomEdited
+        ? (catalogMatch?.refRangeLow ?? null)
+        : (catalogMatch?.refRangeLow ?? initialMatch?.refRangeLow ?? baseSt.test?.refRangeLow ?? null);
+
+      const resolvedRefRangeHigh = isCustomEdited
+        ? (catalogMatch?.refRangeHigh ?? null)
+        : (catalogMatch?.refRangeHigh ?? initialMatch?.refRangeHigh ?? baseSt.test?.refRangeHigh ?? null);
+
+      const resolvedCategoryUserEdited = Boolean(
+        catalogMatch?.categoryUserEdited || baseSt.test?.categoryUserEdited
+      );
+
       return {
         ...baseSt,
+        ...(isCustomEdited
+          ? {
+              refRangeText: resolvedRefRangeText,
+              refRangeLow: resolvedRefRangeLow,
+              refRangeHigh: resolvedRefRangeHigh,
+            }
+          : {}),
         test: {
           ...(baseSt.test || {}),
           ...(catalogMatch || initialMatch || {}),
-          referenceRanges:
-            Array.isArray(catalogMatch?.referenceRanges) && catalogMatch.referenceRanges.length > 0
-              ? catalogMatch.referenceRanges
-              : isCustomEdited && Array.isArray(catalogMatch?.referenceRanges)
-                ? []
-                : fallbackRanges.length > 0
-                  ? fallbackRanges
-                  : baseSt.test?.referenceRanges || [],
-          refRangeText: isCustomEdited
-            ? (catalogMatch?.refRangeText ?? catalogMatch?.referenceRange ?? null)
-            : (catalogMatch?.refRangeText ?? initialMatch?.refRangeText ?? baseSt.test?.refRangeText ?? null),
-          refRangeLow: isCustomEdited
-            ? (catalogMatch?.refRangeLow ?? null)
-            : (catalogMatch?.refRangeLow ?? initialMatch?.refRangeLow ?? baseSt.test?.refRangeLow ?? null),
-          refRangeHigh: isCustomEdited
-            ? (catalogMatch?.refRangeHigh ?? null)
-            : (catalogMatch?.refRangeHigh ?? initialMatch?.refRangeHigh ?? baseSt.test?.refRangeHigh ?? null),
+          referenceRanges: resolvedReferenceRanges,
+          refRangeText: resolvedRefRangeText,
+          refRangeLow: resolvedRefRangeLow,
+          refRangeHigh: resolvedRefRangeHigh,
           unit: catalogMatch?.unit || initialMatch?.unit || baseSt.test?.unit || baseSt.unit || '',
+          categoryUserEdited: resolvedCategoryUserEdited,
+          isUserEdited: isExplicitlyUserEdited,
         },
       };
     }),
@@ -532,6 +560,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
     targetTestsToCheck = targetTestsToCheck.filter(isAmhTest);
   } else if (sectionParam === 'bhcg' || sectionParam === 'hcg') {
     targetTestsToCheck = targetTestsToCheck.filter(isBhcgTest);
+  } else if (sectionParam === 'culture' || sectionParam === 'microbiology') {
+    targetTestsToCheck = targetTestsToCheck.filter(isCultureTest);
   } else if (sectionParam === 'general' || sectionParam === 'chemistry') {
     targetTestsToCheck = targetTestsToCheck.filter(isGeneralTest);
   }

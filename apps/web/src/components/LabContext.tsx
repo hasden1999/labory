@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
+import { hydrateCbcConfigFromServer } from '../lib/cbcDeviceConfig';
 import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors';
 
 export type { LabSupervisor };
@@ -112,6 +113,10 @@ export interface LabProfile {
   patientLayout?: 'grid' | 'cards' | 'compact' | 'classic_box';
   headerStyle?: 'dual_wing' | 'gradient_banner' | 'minimal_pure' | 'regal_box' | 'compact_strip' | 'gold_frame' | 'smart_digital' | 'accredited_badge' | 'bauhaus_grid' | 'aurora_wave' | 'executive_dark' | 'vertical_accent' | 'glass_capsule' | 'default' | string;
   tableStyle?: 'zebra' | 'grid' | 'clean_lines' | 'compact';
+  favoriteTestIds?: string[];
+  settingsRevision?: number;
+  cbcConfig?: Record<string, any>;
+  printerPrefs?: Record<string, any>;
 }
 
 export interface FormTableColumn {
@@ -219,6 +224,7 @@ const DEFAULT_LAB_PROFILE: LabProfile = {
   patientLayout: 'grid',
   headerStyle: 'default',
   tableStyle: 'clean_lines',
+  favoriteTestIds: [],
 };
 
 interface LabContextType {
@@ -310,6 +316,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
   const [showSetupModal, setShowSetupModal] = useState(false);
   const [isServerSynced, setIsServerSynced] = useState(false);
   const latestProfileRef = useRef<LabProfile>(DEFAULT_LAB_PROFILE);
+  const syncSeqRef = useRef<number>(0);
 
   useEffect(() => {
     const isClientDevice =
@@ -348,85 +355,118 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
     }
 
     const syncFromServer = () => {
-      fetch('/api/settings', { cache: 'no-store' })
+      const seq = ++syncSeqRef.current;
+      const headers: Record<string, string> = {};
+      if (typeof window !== 'undefined') {
+        try {
+          const deviceToken = localStorage.getItem('labryo_device_token');
+          if (deviceToken) headers['x-device-token'] = deviceToken;
+          const authToken = localStorage.getItem('lab_token');
+          if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        } catch {}
+      }
+
+      fetch('/api/settings', { cache: 'no-store', headers })
         .then((res) => (res.ok ? res.json() : null))
         .then((remote) => {
-          if (remote) {
-            const isConfig = Boolean(
-              isClientDevice ||
-              remote.isConfigured === true ||
-              localConfigured ||
-              (typeof window !== 'undefined' && localStorage.getItem('lab_setup_completed') === 'true') ||
-              (remote.labName && remote.labName.trim().length > 0) ||
-              hasConfiguredSupervisor(remote)
-            );
+          // Only accept authoritative responses matching the latest sequence; never mark synced on error/null
+          if (!remote || typeof remote !== 'object') return;
+          if (seq !== syncSeqRef.current) return;
 
-            if (isConfig && typeof window !== 'undefined') {
-              try {
-                if (localStorage.getItem('lab_setup_completed') !== 'true') {
-                  localStorage.setItem('lab_setup_completed', 'true');
-                }
-              } catch {}
-            }
+          const prev = latestProfileRef.current;
+          if (
+            typeof prev.settingsRevision === 'number' &&
+            typeof remote.settingsRevision === 'number' &&
+            remote.settingsRevision < prev.settingsRevision
+          ) {
+            return;
+          }
 
-            const prev = latestProfileRef.current;
-            const merged: LabProfile = {
-              ...prev,
-              ...remote,
-              authMode: normalizeAuthMode(remote.authMode, prev.authMode || 'SINGLE_USER'),
-              labLicense: sanitizePlaceholderLicense(remote.labLicense ?? prev.labLicense),
-              enableWatermark:
-                remote.enableWatermark !== undefined
-                  ? Boolean(remote.enableWatermark)
-                  : remote.watermarkEnabled !== undefined
-                    ? Boolean(remote.watermarkEnabled)
-                    : prev.enableWatermark,
-              isConfigured: isConfig,
-              tableColumns:
-                remote.tableColumns && Array.isArray(remote.tableColumns) && remote.tableColumns.length > 0
-                  ? remote.tableColumns
-                  : prev.tableColumns || DEFAULT_TABLE_COLUMNS,
-            };
+          const isConfig = Boolean(
+            isClientDevice ||
+            remote.isConfigured === true ||
+            localConfigured ||
+            (typeof window !== 'undefined' && localStorage.getItem('lab_setup_completed') === 'true') ||
+            (remote.labName && remote.labName.trim().length > 0) ||
+            hasConfiguredSupervisor(remote)
+          );
 
-            // Skip redundant React state updates and synchronous localStorage writes when unchanged
-            if (!areValuesDeepEqual(prev, merged)) {
-              latestProfileRef.current = merged;
-              setLabProfile(merged);
-              saveProfileToLocalStorageSafe(merged);
-            }
+          if (isConfig && typeof window !== 'undefined') {
+            try {
+              if (localStorage.getItem('lab_setup_completed') !== 'true') {
+                localStorage.setItem('lab_setup_completed', 'true');
+              }
+            } catch {}
+          }
 
-            // Auto open Onboarding Setup Wizard ONLY on main server PC if not yet configured
-            if (!isConfig && !isClientDevice) {
-              setShowSetupModal(true);
-            } else if (isClientDevice) {
-              setShowSetupModal(false);
-            }
+          hydrateCbcConfigFromServer(remote);
+
+          const merged: LabProfile = {
+            ...prev,
+            ...remote,
+            authMode: normalizeAuthMode(remote.authMode, prev.authMode || 'SINGLE_USER'),
+            labLicense: sanitizePlaceholderLicense(remote.labLicense ?? prev.labLicense),
+            logoUrl: remote.logoUrl !== undefined ? (remote.logoUrl || '') : prev.logoUrl,
+            watermarkImage: remote.watermarkImage !== undefined ? (remote.watermarkImage || '') : prev.watermarkImage,
+            customLetterheadUrl:
+              remote.customLetterheadUrl !== undefined
+                ? (remote.customLetterheadUrl || '')
+                : prev.customLetterheadUrl,
+            enableWatermark:
+              remote.enableWatermark !== undefined
+                ? Boolean(remote.enableWatermark)
+                : remote.watermarkEnabled !== undefined
+                  ? Boolean(remote.watermarkEnabled)
+                  : prev.enableWatermark,
+            isConfigured: isConfig,
+            tableColumns:
+              remote.tableColumns && Array.isArray(remote.tableColumns) && remote.tableColumns.length > 0
+                ? remote.tableColumns
+                : prev.tableColumns || DEFAULT_TABLE_COLUMNS,
+          };
+
+          // Skip redundant React state updates and synchronous localStorage writes when unchanged
+          if (!areValuesDeepEqual(prev, merged)) {
+            latestProfileRef.current = merged;
+            setLabProfile(merged);
+            saveProfileToLocalStorageSafe(merged);
+          }
+
+          setIsServerSynced(true);
+
+          // Auto open Onboarding Setup Wizard ONLY on main server PC if not yet configured
+          if (!isConfig && !isClientDevice) {
+            setShowSetupModal(true);
+          } else if (isClientDevice) {
+            setShowSetupModal(false);
           }
         })
-        .catch(() => {})
-        .finally(() => {
-          setIsServerSynced(true);
+        .catch(() => {
+          // Intentionally keep isServerSynced unchanged on network/server failure so stale localStorage never masks DB state
         });
     };
 
     // 2. Sync from backend settings API
     syncFromServer();
 
-    // 3. Re-sync automatically when server settings update via SSE or after device pairing
+    // 3. Re-sync automatically when server settings update via SSE, reconnect, or after device pairing
     const handleSettingEvent = () => syncFromServer();
     if (typeof window !== 'undefined') {
       window.addEventListener('labryo:setting', handleSettingEvent);
       window.addEventListener('labryo:device-paired', handleSettingEvent);
+      window.addEventListener('labryo:sync-reconnect', handleSettingEvent);
     }
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('labryo:setting', handleSettingEvent);
         window.removeEventListener('labryo:device-paired', handleSettingEvent);
+        window.removeEventListener('labryo:sync-reconnect', handleSettingEvent);
       }
     };
   }, []);
 
   const updateLabProfile = useCallback(async (newFields: Partial<LabProfile>, syncRemote = true) => {
+    const localSeq = ++syncSeqRef.current;
     const prev = latestProfileRef.current;
     const updated: LabProfile = {
       ...prev,
@@ -446,13 +486,44 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {}
 
-    // Sync to backend API
+    // Sync ONLY the partial changed fields to backend API (never overwrite DB with a full local snapshot)
     if (syncRemote) {
       try {
-        await apiRequest('/settings', 'POST', {
-          ...updated,
+        const serverUpdated = await apiRequest<Partial<LabProfile>>('/settings', 'PATCH', {
+          ...newFields,
           isConfigured: true,
         });
+        if (serverUpdated && typeof serverUpdated === 'object' && localSeq === syncSeqRef.current) {
+          const current = latestProfileRef.current;
+          const mergedServer: LabProfile = {
+            ...current,
+            ...serverUpdated,
+            authMode: normalizeAuthMode(serverUpdated.authMode, current.authMode || 'SINGLE_USER'),
+            labLicense: sanitizePlaceholderLicense(serverUpdated.labLicense ?? current.labLicense),
+            logoUrl: serverUpdated.logoUrl !== undefined ? (serverUpdated.logoUrl || '') : current.logoUrl,
+            watermarkImage:
+              serverUpdated.watermarkImage !== undefined
+                ? (serverUpdated.watermarkImage || '')
+                : current.watermarkImage,
+            customLetterheadUrl:
+              serverUpdated.customLetterheadUrl !== undefined
+                ? (serverUpdated.customLetterheadUrl || '')
+                : current.customLetterheadUrl,
+            isConfigured: true,
+            tableColumns:
+              serverUpdated.tableColumns &&
+              Array.isArray(serverUpdated.tableColumns) &&
+              serverUpdated.tableColumns.length > 0
+                ? serverUpdated.tableColumns
+                : current.tableColumns || DEFAULT_TABLE_COLUMNS,
+          };
+          if (!areValuesDeepEqual(current, mergedServer)) {
+            latestProfileRef.current = mergedServer;
+            setLabProfile(mergedServer);
+            saveProfileToLocalStorageSafe(mergedServer);
+          }
+          setIsServerSynced(true);
+        }
       } catch (err) {
         console.warn('Failed to sync settings to server:', err);
       }
@@ -462,6 +533,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
   const dismissSetupWizard = useCallback(async () => {
     setShowSetupModal(false);
     try {
+      syncSeqRef.current += 1;
       const updated: LabProfile = { ...latestProfileRef.current, isConfigured: true };
       latestProfileRef.current = updated;
       setLabProfile(updated);
@@ -469,7 +541,7 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem('lab_setup_completed', 'true');
         saveProfileToLocalStorageSafe(updated);
       }
-      await apiRequest('/settings', 'POST', {
+      await apiRequest('/settings', 'PATCH', {
         isConfigured: true,
       });
     } catch (e) {

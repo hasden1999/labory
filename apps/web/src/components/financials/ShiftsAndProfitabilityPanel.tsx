@@ -30,6 +30,7 @@ import {
   type ShiftZReportInput,
 } from '../../lib/csvExport';
 import { formatEnglishDate, formatEnglishDateTime, toEnglishDigits } from '../../lib/formatters';
+import { normalizeSectionToEnglish } from '@lab-manager/domain';
 import { useLab } from '../LabContext';
 import { useToast } from '../Toast';
 
@@ -428,6 +429,7 @@ export default function ShiftsAndProfitabilityPanel({
           (r) =>
             r.name.toLowerCase().includes(q) ||
             (r.code || '').toLowerCase().includes(q) ||
+            normalizeSectionToEnglish(r.category).toLowerCase().includes(q) ||
             (r.category || '').toLowerCase().includes(q)
         )
       : profRows;
@@ -481,7 +483,7 @@ export default function ShiftsAndProfitabilityPanel({
     const rows = filteredAndSortedProf.map((r) => [
       r.code || '',
       r.name,
-      r.category || 'عام',
+      normalizeSectionToEnglish(r.category),
       Number(r.count || 0),
       Number(r.totalRevenue || 0),
       Number(r.totalCost || 0),
@@ -1989,8 +1991,8 @@ export default function ShiftsAndProfitabilityPanel({
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                          {row.category || 'عام'}
+                        <div dir="ltr" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px', textAlign: 'right' }}>
+                          {normalizeSectionToEnglish(row.category)}
                         </div>
                       </td>
                       <td style={{ padding: '10px 10px', textAlign: 'center', fontWeight: 800, color: 'var(--text-main)' }}>

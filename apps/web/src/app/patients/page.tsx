@@ -122,6 +122,17 @@ function parseRefRangeBounds(refStr: string): { low?: number; high?: number } {
   return {};
 }
 
+interface PatientsViewSnapshot {
+  filter: 'ALL' | 'TODAY' | 'PENDING' | 'DEBT';
+  samples: any[];
+  totalSamples: number;
+  totalPages: number;
+  serverStats: { todayCount: number; pendingCount: number; debtTotal: number };
+  selectedSampleId: string | null;
+}
+
+let _patientsViewSnapshot: PatientsViewSnapshot | null = null;
+
 function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?: 'ALL' | 'TODAY' | 'PENDING' | 'DEBT' }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -130,6 +141,9 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const { confirm, confirmModal } = useConfirmDialog();
   const isMountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const hasInitialSnapshotRef = useRef(
+    Boolean(_patientsViewSnapshot && _patientsViewSnapshot.filter === defaultFilter && _patientsViewSnapshot.samples.length > 0)
+  );
   const currency = labProfile?.currency || 'د.ع';
 
   useEffect(() => {
@@ -142,13 +156,16 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     };
   }, [router]);
 
-  const [samples, setSamples] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialSnap =
+    _patientsViewSnapshot && _patientsViewSnapshot.filter === defaultFilter ? _patientsViewSnapshot : null;
+
+  const [samples, setSamples] = useState<any[]>(() => initialSnap?.samples ?? []);
+  const [loading, setLoading] = useState<boolean>(() => !initialSnap || initialSnap.samples.length === 0);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'TODAY' | 'PENDING' | 'DEBT'>(defaultFilter);
   const [mobileView, setMobileView] = useState<'LIST' | 'DETAIL'>('LIST');
 
-  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
+  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(() => initialSnap?.selectedSampleId ?? null);
   const [editedResults, setEditedResults] = useState<Record<string, string>>({});
   const [homaOverrides, setHomaOverrides] = useState<Record<string, boolean>>({});
   const [openPatientsHomaCalcKey, setOpenPatientsHomaCalcKey] = useState<string | null>(null);
@@ -179,13 +196,15 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
   // Server-side Pagination & Search State
   const [page, setPage] = useState<number>(1);
-  const [totalSamples, setTotalSamples] = useState<number>(0);
-  const [totalPages, setTotalPages] = useState<number>(1);
-  const [serverStats, setServerStats] = useState<{ todayCount: number; pendingCount: number; debtTotal: number }>({
-    todayCount: 0,
-    pendingCount: 0,
-    debtTotal: 0,
-  });
+  const [totalSamples, setTotalSamples] = useState<number>(() => initialSnap?.totalSamples ?? 0);
+  const [totalPages, setTotalPages] = useState<number>(() => initialSnap?.totalPages ?? 1);
+  const [serverStats, setServerStats] = useState<{ todayCount: number; pendingCount: number; debtTotal: number }>(() =>
+    initialSnap?.serverStats ?? {
+      todayCount: 0,
+      pendingCount: 0,
+      debtTotal: 0,
+    }
+  );
   const [debouncedQuery, setDebouncedQuery] = useState<string>('');
   const [activePatientVisits, setActivePatientVisits] = useState<FlattenedVisit[] | null>(null);
   const [historyTick, setHistoryTick] = useState<number>(0);
@@ -288,22 +307,47 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       }
 
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
+      const nextTotal = typeof data?.total === 'number' ? data.total : list.length;
+      const nextTotalPages = typeof data?.totalPages === 'number' ? Math.max(1, data.totalPages) : 1;
+      const nextStats = data?.stats
+        ? {
+            todayCount: Number(data.stats.todayCount || 0),
+            pendingCount: Number(data.stats.pendingCount || 0),
+            debtTotal: Number(data.stats.debtTotal || 0),
+          }
+        : null;
+
       setSamples(list);
-      setTotalSamples(typeof data?.total === 'number' ? data.total : list.length);
-      setTotalPages(typeof data?.totalPages === 'number' ? Math.max(1, data.totalPages) : 1);
-      if (data?.stats) {
-        setServerStats({
-          todayCount: Number(data.stats.todayCount || 0),
-          pendingCount: Number(data.stats.pendingCount || 0),
-          debtTotal: Number(data.stats.debtTotal || 0),
-        });
+      setTotalSamples(nextTotal);
+      setTotalPages(nextTotalPages);
+      if (nextStats) {
+        setServerStats(nextStats);
       }
 
+      let resolvedSelectedId: string | null = null;
       setSelectedSampleId((prev) => {
-        if (targetSelectId) return targetSelectId;
-        if (prev && list.some((s: any) => s.id === prev)) return prev;
-        return list.length > 0 ? list[0].id : null;
+        if (targetSelectId) {
+          resolvedSelectedId = targetSelectId;
+          return targetSelectId;
+        }
+        if (prev && list.some((s: any) => s.id === prev)) {
+          resolvedSelectedId = prev;
+          return prev;
+        }
+        resolvedSelectedId = list.length > 0 ? list[0].id : null;
+        return resolvedSelectedId;
       });
+
+      if (page === 1 && !debouncedQuery) {
+        _patientsViewSnapshot = {
+          filter: activeFilter,
+          samples: list,
+          totalSamples: nextTotal,
+          totalPages: nextTotalPages,
+          serverStats: nextStats ?? _patientsViewSnapshot?.serverStats ?? { todayCount: 0, pendingCount: 0, debtTotal: 0 },
+          selectedSampleId: resolvedSelectedId ?? (list.length > 0 ? list[0].id : null),
+        };
+      }
       setHistoryTick((t) => t + 1);
     } catch (err: any) {
       if (!isSilent && isMountedRef.current && seq === loadSeqRef.current) {
@@ -315,6 +359,11 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   }, [page, activeFilter, debouncedQuery, searchParams, toast]);
 
   useEffect(() => {
+    if (hasInitialSnapshotRef.current) {
+      hasInitialSnapshotRef.current = false;
+      void loadData(true);
+      return;
+    }
     loadData();
   }, [loadData]);
 
@@ -385,7 +434,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         .replace(/[\u064B-\u065F]/g, '')
         .replace(/\s+/g, ' ')
         .toLowerCase();
-    const normalizePhoneDigits = (raw: string) => String(raw || '').replace(/[^0-9]/g, '');
+    const normalizePhoneDigits = (raw: string) => toEnglishDigits(raw).replace(/[^0-9]/g, '');
 
     const grouped: Array<FlattenedVisit & { _patientGroupKey: string; _groupSampleIds: string[]; _groupHasDebt: boolean; _groupVisitCount: number }> = [];
     const keyToIdx = new Map<string, number>();
@@ -441,9 +490,17 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   }, [visits, activePatientVisits, selectedSampleId]);
 
   const activePatientId = activeVisit?.patient?.id || activeVisit?.rawSample?.patientId || null;
+  const activePatientKnownVisitCount = Number(
+    activeVisit?.patient?.visitCount ?? activeVisit?.rawSample?.patientVisitCount ?? 0
+  );
 
   useEffect(() => {
     if (!activePatientId) {
+      setActivePatientVisits(null);
+      return;
+    }
+    // Skip redundant /patients/:id waterfall for single-visit patients unless the history modal is opened
+    if (activePatientKnownVisitCount > 0 && activePatientKnownVisitCount <= 1 && !showPatientHistoryModal) {
       setActivePatientVisits(null);
       return;
     }
@@ -463,7 +520,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     return () => {
       cancelled = true;
     };
-  }, [activePatientId, historyTick, mapSampleToVisit]);
+  }, [activePatientId, activePatientKnownVisitCount, showPatientHistoryModal, historyTick, mapSampleToVisit]);
 
   const currentPatientVisits = useMemo(() => {
     if (!activeVisit) return [];
@@ -675,7 +732,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         return next;
       });
       toast.success('تم حذف الفحص وتحديث حساب الزيارة بنجاح');
-      await loadData();
+      void loadData(true);
     } catch (err: any) {
       toast.error(err.message || 'تعذر حذف الفحص من الزيارة');
     } finally {
@@ -774,6 +831,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   }, [activeVisit?.sampleId, applyVisitHomaAutoCalc]);
 
   const handleResultChange = (testKey: string, val: string, manualOverride?: boolean) => {
+    const cleanVal = toEnglishDigits(val);
     const visitTests = activeVisit?.tests || [];
     const targetTest = visitTests.find((st: any) => (st.testId || st.id) === testKey);
     const isHomaTarget = targetTest ? isHomaIrTest(targetTest) : false;
@@ -781,13 +839,13 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     let nextOverrides = homaOverrides;
     if (isHomaTarget) {
       const resolvedOverride =
-        typeof manualOverride === 'boolean' ? manualOverride : val.trim() !== '';
+        typeof manualOverride === 'boolean' ? manualOverride : cleanVal.trim() !== '';
       nextOverrides = { ...homaOverrides, [testKey]: resolvedOverride };
       setHomaOverrides(nextOverrides);
     }
 
     setEditedResults((prev) => {
-      const updated = { ...prev, [testKey]: val };
+      const updated = { ...prev, [testKey]: cleanVal };
       const shouldRecalc =
         isHomaTarget ||
         (targetTest && (isFastingGlucoseTest(targetTest) || isFastingInsulinTest(targetTest)));
@@ -1361,7 +1419,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             <CreditCard size={15} color="#dc2626" />
             <span style={{ color: 'var(--text-muted)' }}>ديون غير مسددة:</span>
             <strong style={{ color: '#dc2626', fontSize: '14px' }}>
-              {stats.debtTotal.toLocaleString()} {currency}
+              {stats.debtTotal.toLocaleString('en-US')} {currency}
             </strong>
           </div>
 
@@ -2027,8 +2085,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                       }}
                     >
                       {activeVisit.remainingAmount > 0
-                        ? `${activeVisit.remainingAmount.toLocaleString()} ${currency}`
-                        : `مسدد بالكامل (${activeVisit.finalAmount.toLocaleString()} ${currency})`}
+                        ? `${activeVisit.remainingAmount.toLocaleString('en-US')} ${currency}`
+                        : `مسدد بالكامل (${activeVisit.finalAmount.toLocaleString('en-US')} ${currency})`}
                     </div>
                   </div>
                 </div>
@@ -2425,7 +2483,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                     const isManualHoma = Boolean(homaOverrides[key]);
                                     const pHelper = patientsHomaInputs[key] || { fbs: '', insulin: '' };
                                     const updatePatientsHomaHelper = (field: 'fbs' | 'insulin', v: string) => {
-                                      const nextHelper = { ...pHelper, [field]: v };
+                                      const nextHelper = { ...pHelper, [field]: toEnglishDigits(v) };
                                       setPatientsHomaInputs((prev) => ({ ...prev, [key]: nextHelper }));
                                       const fbsNum = parseFloat(nextHelper.fbs);
                                       const insNum = parseFloat(nextHelper.insulin);
@@ -2535,6 +2593,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                           >
                                             <input
                                               type="number"
+                                              lang="en"
                                               step="any"
                                               placeholder="FBS"
                                               value={pHelper.fbs}
@@ -2553,6 +2612,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                             <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>×</span>
                                             <input
                                               type="number"
+                                              lang="en"
                                               step="any"
                                               placeholder="Ins"
                                               value={pHelper.insulin}
@@ -2951,7 +3011,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             <div style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600 }}>
               المريض: <strong style={{ color: 'var(--text-main)' }}>{activeVisit.patient?.name}</strong> | المتبقي:{' '}
               <strong style={{ color: '#dc2626' }}>
-                {activeVisit.remainingAmount.toLocaleString()} {currency}
+                {activeVisit.remainingAmount.toLocaleString('en-US')} {currency}
               </strong>
             </div>
             <div>
@@ -3381,7 +3441,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                             color: visitItem.remainingAmount > 0 ? '#dc2626' : '#15803d',
                           }}
                         >
-                          {visitItem.remainingAmount > 0 ? `متبقي: ${visitItem.remainingAmount.toLocaleString()} ${currency}` : 'مسدد'}
+                          {visitItem.remainingAmount > 0 ? `متبقي: ${visitItem.remainingAmount.toLocaleString('en-US')} ${currency}` : 'مسدد'}
                         </span>
                       </div>
                     </div>
@@ -3539,7 +3599,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             }
             const modeText = paymentMode === 'CASH' ? 'تم قبض المبلغ نقداً' : 'تمت إضافة المبلغ للمتبقي (الذمة)';
             toast.success(`تمت إضافة (${addedCount}) فحص جديد للزيارة بنجاح • ${modeText}`);
-            await loadData();
+            void loadData(true);
           }}
         />
       )}
