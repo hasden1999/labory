@@ -147,6 +147,8 @@ async function testMainJsBehavioralAndSecurity() {
     );
 
     // Occupied by non-Labryo wildcard listener -> must detect EADDRINUSE and fall back cleanly
+    // Pass an explicit ephemeral free fallback port so running a live Labryo instance on :8080
+    // never causes false-positive reuse in FALLBACK_PORTS.
     const occupiedSockets = new Set<net.Socket>();
     const occupiedServer = net.createServer((sock) => {
       occupiedSockets.add(sock);
@@ -154,9 +156,10 @@ async function testMainJsBehavioralAndSecurity() {
       sock.end();
     });
     const occupiedPort = await listenServer(occupiedServer, 0, '0.0.0.0');
+    const freeFallbackPort = await getFreeEphemeralPort();
     try {
-      const fbRes = await mainExports.resolveAvailablePort(occupiedPort);
-      assert.notStrictEqual(fbRes.port, occupiedPort, 'Occupied external port must trigger fallback port selection');
+      const fbRes = await mainExports.resolveAvailablePort(occupiedPort, [freeFallbackPort]);
+      assert.strictEqual(fbRes.port, freeFallbackPort, 'Occupied external port must trigger fallback port selection');
       assert.strictEqual(fbRes.alreadyRunning, false);
     } finally {
       await closeServer(occupiedServer, occupiedSockets);
@@ -529,6 +532,17 @@ function testInstallersAndBuilderConfigs() {
     '!**/*.key',
     '!**/backups/**',
     '!**/whatsapp_auth/**',
+    '!**/outbox_media/**',
+    '!**/device_bridge_spool.ndjson',
+    '!**/config_lock_snapshot.json',
+    '!**/pre_update_*',
+    '!**/*.db.lock',
+    '!**/display-zoom.json',
+    '!**/network_server_id.txt',
+    '!**/network_devices.json',
+    '!**/updater_settings.json',
+    '!**/upgrade_report.json',
+    '!**/*.labbak',
   ];
 
   const legacyFilter: string[] = legacyCfg.extraResources?.[0]?.filter || [];

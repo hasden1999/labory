@@ -785,15 +785,260 @@ async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopD
   console.log('🎉 نجح فحص الدخان بنسبة 100%! المحرك المدمج سليم وجاهز للحزم النهائي.');
 }
 
+// -------------------------------------------------------------
+// Wave 1 Release Safety Guard: 4/5-File Version Parity + Clean Git + Matching Tag
+// -------------------------------------------------------------
+const SEMVER_VERSION_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const RELEASE_TAG_REGEX = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+function readWorkspaceVersions(rootDir) {
+  const versions = {};
+  const rootPkgPath = path.join(rootDir, 'package.json');
+  const desktopPkgPath = path.join(rootDir, 'apps', 'desktop', 'package.json');
+  const webPkgPath = path.join(rootDir, 'apps', 'web', 'package.json');
+  const coreVersionPath = path.join(rootDir, 'packages', 'core', 'src', 'version.ts');
+  const webRuntimeVersionPath = path.join(rootDir, 'apps', 'web', 'src', 'lib', 'appVersion.ts');
+
+  const readJsonVersion = (filePath, label) => {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`❌ ملف الإصدار مفقود: ${label} (${filePath})`);
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    const ver = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+    if (!ver) {
+      throw new Error(`❌ حقل version مفقود أو فارغ في: ${label}`);
+    }
+    return ver;
+  };
+
+  const readTsConstVersion = (filePath, constName, label) => {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`❌ ملف الإصدار مفقود: ${label} (${filePath})`);
+    }
+    const src = fs.readFileSync(filePath, 'utf-8');
+    const regex = new RegExp(`export\\s+const\\s+${constName}\\s*=\\s*['"]([^'"]+)['"]`);
+    const match = src.match(regex);
+    if (!match || !match[1]) {
+      throw new Error(`❌ تعذر استخراج ${constName} من: ${label}`);
+    }
+    return match[1].trim();
+  };
+
+  versions['package.json'] = readJsonVersion(rootPkgPath, 'package.json');
+  versions['apps/desktop/package.json'] = readJsonVersion(desktopPkgPath, 'apps/desktop/package.json');
+  versions['apps/web/package.json'] = readJsonVersion(webPkgPath, 'apps/web/package.json');
+  versions['packages/core/src/version.ts'] = readTsConstVersion(
+    coreVersionPath,
+    'APP_VERSION',
+    'packages/core/src/version.ts'
+  );
+
+  // Forward-compatible 5th version file (added in Step 4 for Edge-safe runtime/middleware)
+  if (fs.existsSync(webRuntimeVersionPath)) {
+    versions['apps/web/src/lib/appVersion.ts'] = readTsConstVersion(
+      webRuntimeVersionPath,
+      'APP_RUNTIME_VERSION',
+      'apps/web/src/lib/appVersion.ts'
+    );
+  }
+
+  return versions;
+}
+
+function defaultGitRunner(args, cwd) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  }).trim();
+}
+
+function assertReleaseGitAndVersionGuard({
+  rootDir = path.resolve(__dirname, '..'),
+  isPublishMode = false,
+  expectedVersion = null,
+  expectedTag = null,
+  legacyOnly = false,
+  verifyRemoteTag = true,
+  remoteName = 'origin',
+  gitRunner = defaultGitRunner,
+} = {}) {
+  const normalizedExpectedVersion = expectedVersion
+    ? String(expectedVersion).trim().replace(/^v/i, '')
+    : null;
+
+  let resolvedVersion = normalizedExpectedVersion;
+  let workspaceVersions = null;
+
+  if (!legacyOnly) {
+    workspaceVersions = readWorkspaceVersions(rootDir);
+    const uniqueVersions = Array.from(new Set(Object.values(workspaceVersions)));
+    if (uniqueVersions.length !== 1) {
+      const summary = Object.entries(workspaceVersions)
+        .map(([k, v]) => `  - ${k}: ${v}`)
+        .join('\n');
+      throw new Error(
+        `❌ فشل حارس تطابق الإصدارات! يوجد تعارض بين ملفات الإصدار في المستودع:\n${summary}`
+      );
+    }
+    const wsVersion = uniqueVersions[0];
+    if (!SEMVER_VERSION_REGEX.test(wsVersion)) {
+      throw new Error(`❌ صيغة رقم الإصدار غير صالحة (SemVer مطلوب): "${wsVersion}"`);
+    }
+    if (normalizedExpectedVersion && wsVersion !== normalizedExpectedVersion) {
+      throw new Error(
+        `❌ عدم تطابق الإصدار: ملفات المشروع تحمل "${wsVersion}" بينما الإصدار المطلوب "${normalizedExpectedVersion}".`
+      );
+    }
+    resolvedVersion = wsVersion;
+  } else {
+    if (!resolvedVersion) {
+      throw new Error('❌ وضع --legacy-only يتطلب تمرير expectedVersion صريح (مثل 2.4.6).');
+    }
+    if (!SEMVER_VERSION_REGEX.test(resolvedVersion)) {
+      throw new Error(`❌ صيغة رقم إصدار legacy غير صالحة (SemVer مطلوب): "${resolvedVersion}"`);
+    }
+  }
+
+  const resolvedTag = expectedTag ? String(expectedTag).trim() : `v${resolvedVersion}`;
+  if (!RELEASE_TAG_REGEX.test(resolvedTag)) {
+    throw new Error(`❌ صيغة وسم الإصدار (Git Tag) غير صالحة: "${resolvedTag}"`);
+  }
+  const tagVersionPart = resolvedTag.replace(/^v/i, '');
+  if (tagVersionPart !== resolvedVersion) {
+    throw new Error(
+      `❌ عدم تطابق بين وسم الإصدار "${resolvedTag}" ورقم الإصدار "${resolvedVersion}".`
+    );
+  }
+
+  if (!isPublishMode) {
+    return {
+      ok: true,
+      version: resolvedVersion,
+      tag: resolvedTag,
+      isPublishMode: false,
+      legacyOnly: Boolean(legacyOnly),
+      versions: workspaceVersions,
+      headSha: null,
+      tagSha: null,
+      remoteTagVerified: false,
+    };
+  }
+
+  // Publish / release mode: require completely clean Git working tree
+  let statusOut = '';
+  try {
+    statusOut = gitRunner(['status', '--porcelain', '--untracked-files=all'], rootDir);
+  } catch (err) {
+    throw new Error(`❌ تعذر فحص حالة مستودع Git قبل النشر: ${err.message}`);
+  }
+  if (statusOut && statusOut.trim().length > 0) {
+    const dirtyLines = statusOut
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter(Boolean);
+    const preview = dirtyLines.slice(0, 10).join('\n  ');
+    throw new Error(
+      `❌ مرفوض النشر من شجرة عمل غير نظيفة (Dirty Git Tree: ${dirtyLines.length} ملف)! يرجى عمل commit أولاً:\n  ${preview}`
+    );
+  }
+
+  let headSha = '';
+  try {
+    headSha = gitRunner(['rev-parse', 'HEAD'], rootDir);
+  } catch (err) {
+    throw new Error(`❌ تعذر قراءة Git HEAD قبل النشر: ${err.message}`);
+  }
+
+  let tagSha = '';
+  try {
+    tagSha = gitRunner(['rev-parse', '--verify', `refs/tags/${resolvedTag}^{commit}`], rootDir);
+  } catch {
+    throw new Error(
+      `❌ مرفوض النشر: وسم Git المطابق "${resolvedTag}" غير موجود محلياً! أنشئه أولاً: git tag -a ${resolvedTag} -m "Release ${resolvedTag}"`
+    );
+  }
+
+  if (!legacyOnly && tagSha !== headSha) {
+    throw new Error(
+      `❌ مرفوض النشر: وسم "${resolvedTag}" يشير إلى (${tagSha.slice(0, 8)}) بينما HEAD الحالي هو (${headSha.slice(0, 8)})!`
+    );
+  }
+
+  let remoteTagVerified = false;
+  if (verifyRemoteTag) {
+    let lsRemoteOut = '';
+    try {
+      lsRemoteOut = gitRunner(
+        ['ls-remote', '--tags', remoteName, `refs/tags/${resolvedTag}`, `refs/tags/${resolvedTag}^{}`],
+        rootDir
+      );
+    } catch (err) {
+      throw new Error(
+        `❌ مرفوض النشر: تعذر التحقق من وجود الوسم "${resolvedTag}" على الـ remote (${remoteName}): ${err.message}`
+      );
+    }
+
+    const lines = String(lsRemoteOut || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    let remoteCommitSha = '';
+    const peeledLine = lines.find((l) => l.endsWith(`refs/tags/${resolvedTag}^{}`));
+    const directLine = lines.find((l) => l.endsWith(`refs/tags/${resolvedTag}`));
+    if (peeledLine) {
+      remoteCommitSha = peeledLine.split(/\s+/)[0];
+    } else if (directLine) {
+      remoteCommitSha = directLine.split(/\s+/)[0];
+    }
+
+    if (!remoteCommitSha) {
+      throw new Error(
+        `❌ مرفوض النشر: الوسم "${resolvedTag}" غير مدفوع (unpushed) إلى "${remoteName}"! نفّذ أولاً: git push ${remoteName} ${resolvedTag}`
+      );
+    }
+    if (remoteCommitSha !== tagSha) {
+      throw new Error(
+        `❌ مرفوض النشر: الوسم "${resolvedTag}" على "${remoteName}" (${remoteCommitSha.slice(0, 8)}) لا يطابق المحلي (${tagSha.slice(0, 8)})!`
+      );
+    }
+    remoteTagVerified = true;
+  }
+
+  return {
+    ok: true,
+    version: resolvedVersion,
+    tag: resolvedTag,
+    isPublishMode: true,
+    legacyOnly: Boolean(legacyOnly),
+    versions: workspaceVersions,
+    headSha,
+    tagSha,
+    remoteTagVerified,
+  };
+}
+
 async function run() {
   const rootDir = path.resolve(__dirname, '..');
   const webDir = path.join(rootDir, 'apps', 'web');
   const desktopDir = path.join(rootDir, 'apps', 'desktop');
   const engineDir = path.join(desktopDir, 'engine');
+  const shouldPublish = process.argv.includes('--publish') || process.argv.includes('--release');
 
-  logStep('0/5', 'التحقق الصارم من رقم الإصدار وتوافقه مع السيرفر...');
+  logStep('0/5', 'حارس أمان الإصدارات (تطابق ملفات الإصدار + نظافة Git + مطابقة الوسم)...');
+  const guardResult = assertReleaseGitAndVersionGuard({
+    rootDir,
+    isPublishMode: shouldPublish,
+    verifyRemoteTag: true,
+  });
+  console.log(
+    `  ✅ اجتاز حارس الإصدارات: v${guardResult.version} (${Object.keys(guardResult.versions || {}).length} ملفات متطابقة${shouldPublish ? `, Git نظيف, الوسم ${guardResult.tag} متطابق ومدفوع` : ''})`
+  );
+
   const allowSame = process.argv.includes('--allow-same-version') ? ' --allow-same-version' : '';
-  execSync(`node tools/verify_build_version.js${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
+  execSync(`node tools/verify_build_version.js --strict${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
 
   const bundleNodeExe = process.argv.includes('--bundle-node');
   let foundNode = null;
@@ -899,12 +1144,24 @@ async function run() {
         entry === 'lab.db' ||
         entry === 'lab.db-wal' ||
         entry === 'lab.db-shm' ||
+        entry === 'lab.db.lock' ||
+        entry.endsWith('.db.lock') ||
         entry === 'clinical_templates.json' ||
         entry === 'network_devices.json' ||
+        entry === 'network_server_id.txt' ||
+        entry === 'config_lock_snapshot.json' ||
+        entry === 'display-zoom.json' ||
+        entry === 'updater_settings.json' ||
+        entry === 'upgrade_report.json' ||
+        entry === 'device_bridge_spool.ndjson' ||
+        entry === 'outbox_media' ||
         entry === '.hwid_seal.json' ||
         entry === 'backups' ||
         entry === 'secrets' ||
         entry === 'whatsapp_auth' ||
+        entry.startsWith('pre_update_') ||
+        entry.endsWith('.ndjson') ||
+        entry.endsWith('.labbak') ||
         entry.endsWith('.key');
       if (!isSensitive) continue;
       fs.rmSync(path.join(dataDir, entry), { recursive: true, force: true });
@@ -1096,7 +1353,6 @@ async function run() {
 
   console.log('جاري تشغيل electron-builder لحزم تطبيق سطح المكتب بنظام NSIS...');
 
-  const shouldPublish = process.argv.includes('--publish') || process.argv.includes('--release');
   if (shouldPublish && !process.env.GH_TOKEN) {
     try {
       const envPath = path.join(rootDir, '.env');
@@ -1180,6 +1436,8 @@ async function run() {
 }
 
 module.exports = {
+  readWorkspaceVersions,
+  assertReleaseGitAndVersionGuard,
   sanitizeSeedDatabaseFile,
   prepareSanitizedSeedDatabase,
   pruneEngineContents,

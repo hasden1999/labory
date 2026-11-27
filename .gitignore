@@ -99,13 +99,28 @@ PROJECT_CONTEXT.md
 apps/desktop/engine-legacy/
 apps/desktop/dist-legacy/
 
-# Security, Secrets, Encrypted Backups & Runtime State (Phase 0 Hardening)
+# Security, Secrets, Encrypted Backups & Runtime State (Phase 0 Hardening + Wave 1 Parity)
+.env.*
+!.env.example
 **/secrets/
 *.key
 *.labbak
 **/whatsapp_auth/
+**/outbox_media/
+**/device_bridge_spool.ndjson
+**/lab_store*.json
+**/lab_store*.ndjson
+**/lab_store*.bak
+**/pre_update_*
+**/display-zoom.json
+*.db.lock
+**/network_devices.json
+**/network_server_id.txt
+**/updater_settings.json
+**/upgrade_report.json
 apps/web/data/network_server_id.txt
 **/config_lock_snapshot.json
+tests/upgrade/fixtures/real/
 
 # Generated Desktop Engine, Code Health & UI Test Artifacts
 apps/desktop/engine/

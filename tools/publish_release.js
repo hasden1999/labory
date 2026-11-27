@@ -1,3 +1,14 @@
+#!/usr/bin/env node
+// DEPRECATED & DISABLED (Wave 1 Release Safety Guard):
+// Legacy single-purpose release script with hardcoded v2.1.4 Mindray notes and zero git/version guards.
+// Kept non-destructively for audit history; MUST NOT be executed.
+console.error(
+  '❌ [DEPRECATED] tools/publish_release.js معطّل نهائياً لأسباب أمان الإصدارات.\n' +
+    'استخدم خط النشر الرسمي المحروس بدلاً منه:\n' +
+    '  node tools/deploy/publish_desktop_release.js --modern-only --publish'
+);
+process.exit(1);
+
 const fs = require('fs');
 const path = require('path');
 const https = require('https');

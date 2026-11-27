@@ -2,6 +2,18 @@
 
 جميع التغييرات الموثقة هنا خضعت لاختبارات انحدار صارمة وتم فحصها لضمان استقرار النظام وبيانات المختبر الطبية بنسبة 100%.
 
+## [Unreleased] - Wave 1 (Release Guards, Hygiene & Test Readiness)
+
+- **تحصين خط الإصدار والبناء ونظافة المستودع (`.github/workflows/release.yml`, `.gitignore`, `tools/build-standalone-installer.js`, `tools/build-legacy-installer.js`, `tools/deploy/publish_desktop_release.js`, `tools/verify_build_version.js`, `tools/publish_release.js`, `apps/desktop/package.json`, `apps/desktop/electron-builder-legacy.json`, `tests/unit/releaseGuard.test.ts`):**
+  - تعطيل التشغيل التلقائي على وسوم `v*.*.*` في `.github/workflows/release.yml` (تحويله إلى `workflow_dispatch` مع حارس فشل فوري يوجّه إلى خط البناء والنشر المحلي الرسمي نحو `hasden1999/lab-releases`) لمنع نشر حزم غير مطهّرة على المستودع المصدري `labory`.
+  - إضافة وتصدير حارس `assertReleaseGitAndVersionGuard` في `tools/build-standalone-installer.js` وربطه في `run()` وفي `tools/deploy/publish_desktop_release.js:runCli()` (بما يشمل `npm run deploy:publish`) لفرض تطابق الإصدار عبر كافة ملفات الإصدار (`package.json`, `apps/{desktop,web}/package.json`, `packages/core/src/version.ts` وتلقائياً `apps/web/src/lib/appVersion.ts` عند وجوده) ومنع النشر من شجرة `Git` غير نظيفة أو بدون وسم `vX.Y.Z` مطابق ومدفوع على `origin` مع دعم إصدارات `beta` التجريبية ووضع `--legacy-only`.
+  - ترقية `tools/verify_build_version.js` للتحقق من `packages/core/src/version.ts` (و`appVersion.ts` إن وُجد) وإضافة وضع `--strict` بدون تعديل صامت، وتعطيل سكربت `tools/publish_release.js` القديم بشكل غير تدميري.
+  - سد فجوات `.gitignore` وفلاتر تنظيف المثبّتَين (`isSensitive` و`extraResources.filter`) لكل من `.env.*` (باستثناء `.env.example`) و`outbox_media/` و`device_bridge_spool.ndjson` و`lab_store*` و`pre_update_*` و`display-zoom.json` و`*.db.lock` و`config_lock_snapshot.json` و`network_devices.json` و`network_server_id.txt` و`updater_settings.json` و`upgrade_report.json` و`*.labbak` و`tests/upgrade/fixtures/real/`.
+- **إصلاح جاهزية حزم الاختبارات بصفر استبعادات (`apps/desktop/main.js`, `tools/run_test_suite.mjs`, `tests/unit/desktopResilienceAndUpdater.test.ts`, `tests/unit/previewHeaderSelection.test.ts`, `packages/domain/src/__tests__/sevenModifications.test.ts`):**
+  - إضافة معامل اختياري `fallbackPorts = FALLBACK_PORTS` في `resolveAvailablePort` (`apps/desktop/main.js`) لمنع فشل `desktopResilienceAndUpdater.test.ts` عند تشغيل نسخة Labryo الحية على المنفذ `8080`.
+  - تفعيل `previewHeaderSelection.test.ts` (عزل `DATABASE_URL` بدون نسخ `apps/web/prisma/lab.db` الحي وتمرير `enableWatermark: false`) وإضافة `letterheadBlankFormExport.test.ts` و`previewHeaderSelection.test.ts` إلى `needsTempSqliteDb` في `tools/run_test_suite.mjs`.
+  - تحويل `packages/domain/src/__tests__/sevenModifications.test.ts` من `vitest` إلى `node:assert/strict` (11 اختباراً) وإزالة كافة الاستبعادات (`test:domain` `4/4`، `test:unit` بدون استبعاد).
+
 ## [2.5.2] - 2026-11-27
 
 - **ترقية فورمة الزرع والحساسية (`Culture & Antibiogram`) إلى تقرير سريري مستقل بعرض الورقة الكامل — النموذج الأول (`testClassifier.ts`, `PrintBody.ts`, `api/samples/[id]/print/route.ts`, `api/whatsapp/send-result/route.ts`, `tests/unit/specialFormsAndPrint.test.ts`):**

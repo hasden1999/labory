@@ -1164,7 +1164,7 @@ async function isPortFreeFast(port) {
 }
 
 // Find an available port if 8080 is locked by an unkillable third-party service (e.g. XAMPP/Oracle/System)
-async function resolveAvailablePort(preferredPort = 8080) {
+async function resolveAvailablePort(preferredPort = 8080, fallbackPorts = FALLBACK_PORTS) {
   // 0. Fast path (<2ms): if preferredPort is completely free on loopback & wildcard, spawn immediately!
   if (await isPortFreeFast(preferredPort)) {
     return { port: preferredPort, alreadyRunning: false };
@@ -1188,7 +1188,7 @@ async function resolveAvailablePort(preferredPort = 8080) {
   }
 
   // 4. Preferred port is still occupied by an unkillable external app -> pick first free fallback port
-  for (const candidate of FALLBACK_PORTS) {
+  for (const candidate of fallbackPorts) {
     if (candidate === preferredPort) continue;
     if (await isPortFreeFast(candidate)) {
       console.log(`[Desktop] Port ${preferredPort} busy by external app; falling back to free port ${candidate}`);

@@ -1,16 +1,38 @@
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-preview-header-'));
-const sourceDb = path.resolve(process.cwd(), 'apps', 'web', 'prisma', 'lab.db');
-const tempDb = path.join(tempDir, 'lab.db');
-if (fs.existsSync(sourceDb)) {
-  fs.copyFileSync(sourceDb, tempDb);
+const require = createRequire(import.meta.url);
+const ownsTempDir = !process.env.DATABASE_URL;
+const tempDir = ownsTempDir
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-preview-header-'))
+  : (process.env.LABRYO_DATA_DIR || os.tmpdir());
+
+if (ownsTempDir) {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const prismaCli = require.resolve('prisma/build/index.js', { paths: [rootDir] });
+  const schemaPath = path.join(rootDir, 'apps', 'web', 'prisma', 'schema.prisma');
+  const tempDb = path.join(tempDir, 'isolated.db');
+  const pushUrl = `file:${tempDb.replace(/\\/g, '/')}`;
+  const pushRes = spawnSync(
+    process.execPath,
+    [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
+    {
+      cwd: rootDir,
+      env: { ...process.env, DATABASE_URL: pushUrl },
+      encoding: 'utf8',
+      windowsHide: true,
+    }
+  );
+  if (pushRes.status !== 0) {
+    throw new Error(`Failed to bootstrap temp SQLite DB: ${pushRes.stdout || ''}\n${pushRes.stderr || ''}`);
+  }
+  process.env.LABRYO_DATA_DIR = tempDir;
+  process.env.DATABASE_URL = `${pushUrl}?connection_limit=1&busy_timeout=5000`;
 }
-process.env.LABRYO_DATA_DIR = tempDir;
-process.env.DATABASE_URL = `file:${tempDb.replace(/\\/g, '/')}?connection_limit=1&busy_timeout=5000`;
 
 async function run() {
   console.log('🧪 Running Preview & Blank Header Selection Tests...');
@@ -31,6 +53,8 @@ async function run() {
     showDoctorInfo: true,
     useLetterheadBackground: false,
     customLetterheadUrl: '',
+    enableWatermark: false,
+    watermarkEnabled: false,
   };
 
   // 1. Even if legacy letterheadMode === 'PREPRINTED' is present while headerMode === 'DIGITAL',
@@ -178,9 +202,11 @@ run()
     process.exit(1);
   })
   .finally(() => {
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore Windows SQLite file lock on temp dir cleanup
+    if (ownsTempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore Windows SQLite file lock on temp dir cleanup
+      }
     }
   });

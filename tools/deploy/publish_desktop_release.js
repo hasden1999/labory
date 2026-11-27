@@ -15,6 +15,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const https = require('node:https');
 const { execSync, execFileSync } = require('node:child_process');
+const { assertReleaseGitAndVersionGuard } = require('../build-standalone-installer');
 
 const rootDir = path.resolve(__dirname, '../..');
 const desktopDir = path.join(rootDir, 'apps', 'desktop');
@@ -679,6 +680,21 @@ async function runCli() {
   console.log(`  [LIS-RELEASE] معالجة وتوزيع إصدار المختبر: ${VERSION} (${TAG}) | الوضع: ${parsedArgs.mode}`);
   console.log('======================================================');
 
+  // 0. حارس أمان الإصدارات قبل البناء والنشر (تطابق ملفات الإصدار + نظافة Git + مطابقة الوسم المدفوع)
+  if (!parsedArgs.legacyOnly) {
+    const guardRes = assertReleaseGitAndVersionGuard({
+      rootDir,
+      isPublishMode: parsedArgs.shouldPublish,
+      expectedVersion: VERSION,
+      expectedTag: TAG,
+      legacyOnly: false,
+      verifyRemoteTag: true,
+    });
+    console.log(
+      `✅ [RELEASE-GUARD] تم التحقق بنجاح: v${guardRes.version} (${Object.keys(guardRes.versions || {}).length} ملفات متطابقة${parsedArgs.shouldPublish ? `, Git نظيف، الوسم ${guardRes.tag} مدفوع ومطابق` : ''})`
+    );
+  }
+
   // 1. خيار البناء قبل التجهيز
   if (parsedArgs.shouldBuild) {
     if (parsedArgs.legacyOnly) {
@@ -742,6 +758,21 @@ async function runCli() {
 
   const releaseTag = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.tag : TAG;
   const releaseVersion = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.version : VERSION;
+
+  if (parsedArgs.legacyOnly && parsedArgs.shouldPublish) {
+    const legacyGuardRes = assertReleaseGitAndVersionGuard({
+      rootDir,
+      isPublishMode: true,
+      expectedVersion: releaseVersion,
+      expectedTag: releaseTag,
+      legacyOnly: true,
+      verifyRemoteTag: true,
+    });
+    console.log(
+      `✅ [RELEASE-GUARD] تم التحقق بنجاح لقناة legacy: v${legacyGuardRes.version} (Git نظيف، الوسم ${legacyGuardRes.tag} مدفوع ومطابق)`
+    );
+  }
+
   const smartInstallerResult = inspectSmartInstaller(releaseTag);
 
   // 2. توليد بيان التحديث ثنائي القناة latest.json

@@ -66,9 +66,12 @@ async function verifyAll() {
   console.log('======================================================');
 
   const rootDir = path.resolve(__dirname, '..');
+  const strictMode = process.argv.includes('--strict');
   const rootPkgPath = path.join(rootDir, 'package.json');
   const desktopPkgPath = path.join(rootDir, 'apps', 'desktop', 'package.json');
   const webPkgPath = path.join(rootDir, 'apps', 'web', 'package.json');
+  const coreVersionPath = path.join(rootDir, 'packages', 'core', 'src', 'version.ts');
+  const webRuntimeVersionPath = path.join(rootDir, 'apps', 'web', 'src', 'lib', 'appVersion.ts');
 
   if (!fs.existsSync(rootPkgPath)) {
     throw new Error('لم يتم العثور على package.json الرئيسي في جذر المشروع!');
@@ -76,25 +79,64 @@ async function verifyAll() {
 
   const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf-8'));
   const targetVersion = rootPkg.version;
-  console.log(`📌 رقم الإصدار المعتمد من المصدر الوحيد (root package.json): ${targetVersion}`);
+  console.log(`📌 رقم الإصدار المعتمد من المصدر الوحيد (root package.json): ${targetVersion}${strictMode ? ' [STRICT]' : ''}`);
 
-  // 1. مزامنة وفحص تطابق apps/desktop/package.json
+  // 1. فحص (أو مزامنة غير صارمة) لتطابق apps/desktop/package.json
   if (fs.existsSync(desktopPkgPath)) {
     const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, 'utf-8'));
     if (desktopPkg.version !== targetVersion) {
+      if (strictMode) {
+        throw new Error(
+          `❌ تعارض صارم (--strict): apps/desktop/package.json يحمل "${desktopPkg.version}" بينما package.json يحمل "${targetVersion}"!`
+        );
+      }
       console.log(`تحديث وتوحيد apps/desktop/package.json من ${desktopPkg.version} إلى ${targetVersion}...`);
       desktopPkg.version = targetVersion;
       fs.writeFileSync(desktopPkgPath, JSON.stringify(desktopPkg, null, 2) + '\n', 'utf-8');
     }
   }
 
-  // 2. مزامنة وفحص تطابق apps/web/package.json
+  // 2. فحص (أو مزامنة غير صارمة) لتطابق apps/web/package.json
   if (fs.existsSync(webPkgPath)) {
     const webPkg = JSON.parse(fs.readFileSync(webPkgPath, 'utf-8'));
     if (webPkg.version !== targetVersion) {
+      if (strictMode) {
+        throw new Error(
+          `❌ تعارض صارم (--strict): apps/web/package.json يحمل "${webPkg.version}" بينما package.json يحمل "${targetVersion}"!`
+        );
+      }
       console.log(`تحديث وتوحيد apps/web/package.json من ${webPkg.version} إلى ${targetVersion}...`);
       webPkg.version = targetVersion;
       fs.writeFileSync(webPkgPath, JSON.stringify(webPkg, null, 2) + '\n', 'utf-8');
+    }
+  }
+
+  // 2b. فحص صارم دائم لملف packages/core/src/version.ts (APP_VERSION)
+  if (!fs.existsSync(coreVersionPath)) {
+    throw new Error(`❌ ملف الإصدار مفقود: ${coreVersionPath}`);
+  }
+  const coreVersionSrc = fs.readFileSync(coreVersionPath, 'utf-8');
+  const coreVerMatch = coreVersionSrc.match(/export\s+const\s+APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  if (!coreVerMatch || !coreVerMatch[1]) {
+    throw new Error('❌ تعذر استخراج APP_VERSION من packages/core/src/version.ts!');
+  }
+  if (coreVerMatch[1].trim() !== targetVersion) {
+    throw new Error(
+      `❌ تعارض إصدار: packages/core/src/version.ts يحمل "${coreVerMatch[1].trim()}" بينما package.json يحمل "${targetVersion}"!`
+    );
+  }
+
+  // 2c. فحص تلقائي لملف apps/web/src/lib/appVersion.ts (APP_RUNTIME_VERSION) عند وجوده
+  if (fs.existsSync(webRuntimeVersionPath)) {
+    const runtimeVersionSrc = fs.readFileSync(webRuntimeVersionPath, 'utf-8');
+    const runtimeVerMatch = runtimeVersionSrc.match(/export\s+const\s+APP_RUNTIME_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    if (!runtimeVerMatch || !runtimeVerMatch[1]) {
+      throw new Error('❌ تعذر استخراج APP_RUNTIME_VERSION من apps/web/src/lib/appVersion.ts!');
+    }
+    if (runtimeVerMatch[1].trim() !== targetVersion) {
+      throw new Error(
+        `❌ تعارض إصدار: apps/web/src/lib/appVersion.ts يحمل "${runtimeVerMatch[1].trim()}" بينما package.json يحمل "${targetVersion}"!`
+      );
     }
   }
 

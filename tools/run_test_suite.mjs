@@ -29,19 +29,13 @@ const SUITES = {
   unit: {
     label: 'Unit Tests',
     dir: 'tests/unit',
-    exclude: {
-      // Pre-existing test/code mismatch to be fixed in Phase 1/2:
-      // copies local apps/web/prisma/lab.db (absent in fresh CI checkouts) and asserts
-      // !html.includes('مختبر الشفاء التخصصي') in PREPRINTED mode (line 102), which fails when
-      // persisted DB settings have enableWatermark enabled because <div class="watermark-inner">
-      // renders labName even while the digital header is hidden.
-      'previewHeaderSelection.test.ts':
-        'Pre-existing bug: copies local lab.db and fails line 102 when DB watermark renders labName in PREPRINTED mode (Phase 1/2 fix).',
-    },
+    exclude: {},
     // Tests that touch Prisma SQLite repos directly without provisioning their own temp DB.
     // Provisioning a fresh schema-pushed SQLite DB copy in os.tmpdir() prevents mutating production
     // apps/web/prisma/lab.db and guarantees deterministic execution in clean CI checkouts.
     needsTempSqliteDb: new Set([
+      'letterheadBlankFormExport.test.ts',
+      'previewHeaderSelection.test.ts',
       'reportDesignerFixes.test.ts',
       'session8WorkflowImprovements.test.ts',
       'issue1_catalogDuplicateAndRangesPk.test.ts',
@@ -67,11 +61,7 @@ const SUITES = {
   domain: {
     label: 'Domain Package Unit Tests',
     dir: 'packages/domain/src/__tests__',
-    exclude: {
-      // Uses Vitest (`import { describe, it, expect } from 'vitest'`), which is not installed in the monorepo.
-      'sevenModifications.test.ts':
-        'Requires vitest (not installed in monorepo); cannot run under standalone tsx.',
-    },
+    exclude: {},
     needsTempSqliteDb: new Set(),
   },
 };

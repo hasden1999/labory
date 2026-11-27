@@ -786,12 +786,24 @@ async function run() {
         entry === 'lab.db' ||
         entry === 'lab.db-wal' ||
         entry === 'lab.db-shm' ||
+        entry === 'lab.db.lock' ||
+        entry.endsWith('.db.lock') ||
         entry === 'clinical_templates.json' ||
         entry === 'network_devices.json' ||
+        entry === 'network_server_id.txt' ||
+        entry === 'config_lock_snapshot.json' ||
+        entry === 'display-zoom.json' ||
+        entry === 'updater_settings.json' ||
+        entry === 'upgrade_report.json' ||
+        entry === 'device_bridge_spool.ndjson' ||
+        entry === 'outbox_media' ||
         entry === '.hwid_seal.json' ||
         entry === 'backups' ||
         entry === 'secrets' ||
         entry === 'whatsapp_auth' ||
+        entry.startsWith('pre_update_') ||
+        entry.endsWith('.ndjson') ||
+        entry.endsWith('.labbak') ||
         entry.endsWith('.key');
       if (!isSensitive) continue;
       fs.rmSync(path.join(dataDir, entry), { recursive: true, force: true });
