@@ -17,3 +17,4 @@ export {
 export * from './reportTemplates';
 export * from './cbcDemographicRanges';
 export * from './qualityControl';
+export * from './catalogVersion';

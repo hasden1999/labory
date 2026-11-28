@@ -71,9 +71,26 @@ console.log('🧪 Starting Canonical Catalog & Reconciliation Unit Tests...');
   assert.strictEqual(missing.some((m) => m.code === 'PREG-QUAL'), true, 'PREG-QUAL must be detected as missing');
   assert.strictEqual(missing.some((m) => m.code === 'CRP-LATEX'), true, 'CRP-LATEX must be detected as missing');
 
-  // Reconcile in-memory store
+  // 2A. Default reconcileStoreTestsInMemory is strictly APPEND-ONLY (never mutates existing rows or prices)
+  const storeTestsDefault: any[] = JSON.parse(JSON.stringify(sampleSubset));
+  storeTestsDefault.push({
+    id: 't-latex-preg',
+    code: 'LATEX-PREG',
+    name: 'Beta-hCG Qualitative (Latex)',
+    active: true,
+    price: 8888,
+    refRangeText: '—',
+    normalRange: 'Normal',
+  });
+  const defaultRes = reconcileStoreTestsInMemory(storeTestsDefault, INITIAL_TESTS_CATALOG, true, LEGACY_TEST_ID_ALIASES);
+  assert.strictEqual(defaultRes.changed, true);
+  assert.strictEqual(defaultRes.updatedExistingTests.length, 0, 'Default append-only sync MUST NOT mutate any existing rows');
+  const latexDefaultRow = storeTestsDefault.find((t) => t.id === 't-latex-preg');
+  assert.strictEqual(latexDefaultRow.price, 8888, 'Existing user price must never be overwritten');
+  assert.strictEqual(latexDefaultRow.normalRange, 'Normal', 'Default append-only mode must leave existing placeholder normalRange untouched');
+
+  // 2B. Explicit opt-in { allowRangeOverwrite: true } gap-fills placeholder ranges while preserving user prices/edits
   const storeTests: any[] = JSON.parse(JSON.stringify(sampleSubset));
-  // Make latex-preg present with placeholder range to verify safe gap-fill
   storeTests.push({
     id: 't-latex-preg',
     code: 'LATEX-PREG',
@@ -84,14 +101,16 @@ console.log('🧪 Starting Canonical Catalog & Reconciliation Unit Tests...');
     normalRange: 'Normal',
   });
 
-  const res = reconcileStoreTestsInMemory(storeTests, INITIAL_TESTS_CATALOG, true, LEGACY_TEST_ID_ALIASES);
+  const res = reconcileStoreTestsInMemory(storeTests, INITIAL_TESTS_CATALOG, true, LEGACY_TEST_ID_ALIASES, new Set(), {
+    allowRangeOverwrite: true,
+  });
   assert.strictEqual(res.changed, true);
 
   // User price on idx === 0 & custom price on LATEX-PREG & custom test must remain intact
   assert.strictEqual(storeTests[0].price, 99000);
   const latexRow = storeTests.find((t) => t.id === 't-latex-preg');
   assert.strictEqual(latexRow.price, 8888, 'Existing user price must never be overwritten');
-  assert.strictEqual(latexRow.normalRange, 'Negative: Non-pregnant | Positive: Pregnant', 'Placeholder normalRange should gap-fill');
+  assert.strictEqual(latexRow.normalRange, 'Negative: Non-pregnant | Positive: Pregnant', 'Opt-in allowRangeOverwrite should gap-fill placeholder normalRange');
   assert.ok(storeTests.some((t) => t.id === 'custom-lab-99'), 'Custom user test must remain untouched');
 
   // Total store tests: 320 + t-pt-2 + custom-lab-99 + t-latex-preg + missing(excluding t-latex-preg already added)

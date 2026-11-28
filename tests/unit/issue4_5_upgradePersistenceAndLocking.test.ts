@@ -76,15 +76,24 @@ async function runTests() {
   const { prisma, initDbWAL, shutdownDbCleanly } = await import('../../apps/web/src/lib/prisma');
   const {
     SYSTEM_KV_KEYS,
+    runBootUpgradeGuards,
     runEnglishSectionsAndLocksMigration,
   } = await import('../../apps/web/src/lib/dbMigration');
   const { ensureSqliteCatalogSynced } = await import('../../apps/web/src/lib/sqliteSync');
   const {
     APP_LAST_BOOTED_VERSION_KV_KEY,
+    APP_LAST_UPGRADE_REPORT_KV_KEY,
     CONFIG_LOCK_SNAPSHOT_FILENAME,
+    UPGRADE_REPORT_FILENAME,
     captureConfigLockSnapshot,
     verifyConfigLockAfterUpgrade,
   } = await import('../../apps/web/src/lib/configLockSnapshot');
+  const { POST: normalizeSectionsPost } = await import(
+    '../../apps/web/src/app/api/tests/normalize-sections/route'
+  );
+  const { POST: refreshRangesPost } = await import(
+    '../../apps/web/src/app/api/tests/refresh-ranges/route'
+  );
   const {
     getUserCategoryEditedIds,
     getUserRangeEditedIds,
@@ -376,8 +385,227 @@ async function runTests() {
     catalogCache.clear();
     console.log('   ✅ computeTestsSignature detected all 6 field mutations (categoryUserEdited, isUserEdited, specialtyId, groupId, normalMaleLow, referenceRanges[0].label)');
 
+    // -------------------------------------------------------------------
+    // 5. Wave 3: Boot guards NEVER auto-rewrite Arabic categories; ConfigLock v2 exact value-drift repair + dual Zero-PHI report
+    // -------------------------------------------------------------------
+    console.log('▶ [5/7] Verifying runBootUpgradeGuards preserves Arabic categories, ConfigLock v2 repairs value-drift & writes Zero-PHI report...');
+    await prisma.testCatalog.upsert({
+      where: { id: 'custom-arabic-boot-guard' },
+      update: { category: 'قسم فحوصات العيادة الخاصة', price: 22500, active: true },
+      create: {
+        id: 'custom-arabic-boot-guard',
+        code: 'ARBG1',
+        name: 'Arabic Boot Guard Probe',
+        category: 'قسم فحوصات العيادة الخاصة',
+        price: 22500,
+        active: true,
+      },
+    });
+    await prisma.systemKV.deleteMany({ where: { key: SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1 } });
+
+    await updateSettingsSql({
+      labName: 'مختبر التحديث الآمن التخصصي',
+      doctorName: 'د. سري للاختبار',
+      reportTemplate: 'EXECUTIVE',
+      fontFamily: 'Cairo',
+      logoWidthMm: 44,
+      primaryColor: '#7c3aed',
+      cbcRangeMode: 'SMART_DEMOGRAPHIC',
+      cbcDemographicMatrix: { adultMaleHb: { low: 13.5, high: 17.5 } },
+      isConfigured: true,
+    });
+    await prisma.testCatalog.update({ where: { id: fbsItem.id }, data: { price: 14500 } });
+    await prisma.referenceRange.deleteMany({ where: { testId: fbsItem.id } });
+    await prisma.referenceRange.create({
+      data: {
+        id: 'rr-fbs-v2-lock',
+        testId: fbsItem.id,
+        label: 'Lab Custom Fasting',
+        sex: 'any',
+        low: 65,
+        high: 95,
+        text: '65 - 95 (Locked)',
+        isUserEdited: true,
+        sortOrder: 0,
+      },
+    });
+
+    await captureConfigLockSnapshot(prisma, dataDir);
+    const snapJson = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
+    assert.strictEqual(snapJson.version, 2, 'ConfigLock snapshot must be upgraded to envelope version 2');
+    assert.strictEqual(snapJson.payload.catalogPriceMap[fbsItem.id]?.price, 14500, 'ConfigLock v2 must capture full catalogPriceMap');
+
+    // Inject non-null value drifts (WITHOUT bumping settingsRevision) + bump LABRYO_APP_VERSION
+    process.env.LABRYO_APP_VERSION = '2.5.3';
+    const preDriftRow = await prisma.settings.findUniqueOrThrow({ where: { id: 'singleton' } });
+    const preDriftExt = JSON.parse(preDriftRow.extendedJson || '{}');
+    await prisma.settings.update({
+      where: { id: 'singleton' },
+      data: {
+        reportTemplate: 'CLASSIC',
+        fontFamily: 'Tajawal',
+        logoWidthMm: null,
+        extendedJson: JSON.stringify({ ...preDriftExt, reportTemplate: 'CLASSIC', fontFamily: 'Tajawal', primaryColor: '#0284c7' }),
+      },
+    });
+    await prisma.testCatalog.update({ where: { id: fbsItem.id }, data: { price: 5000 } });
+    await prisma.referenceRange.update({
+      where: { id: 'rr-fbs-v2-lock' },
+      data: { low: 70, high: 110, text: '70 - 110 (Drifted)' },
+    });
+
+    await runBootUpgradeGuards(prisma, dataDir);
+
+    // Custom Arabic category must remain UNTOUCHED by boot upgrade guards
+    const arabicRowAfterBoot = await prisma.testCatalog.findUnique({ where: { id: 'custom-arabic-boot-guard' } });
+    assert.strictEqual(
+      arabicRowAfterBoot?.category,
+      'قسم فحوصات العيادة الخاصة',
+      'runBootUpgradeGuards MUST NOT automatically rewrite Arabic TestCatalog.category'
+    );
+
+    // All non-null value drifts must be repaired by ConfigLock v2
+    const repairedV2Settings = await prisma.settings.findUniqueOrThrow({ where: { id: 'singleton' } });
+    const repairedV2Ext = JSON.parse(repairedV2Settings.extendedJson || '{}');
+    assert.strictEqual(repairedV2Settings.reportTemplate, 'EXECUTIVE', 'ConfigLock v2 must repair reportTemplate value-drift');
+    assert.strictEqual(repairedV2Settings.fontFamily, 'Cairo', 'ConfigLock v2 must repair fontFamily value-drift');
+    assert.strictEqual(repairedV2Settings.logoWidthMm, 44, 'ConfigLock v2 must repair logoWidthMm');
+    assert.strictEqual(repairedV2Ext.primaryColor, '#7c3aed', 'ConfigLock v2 must repair extendedJson.primaryColor value-drift');
+    const repairedFbsPrice = await prisma.testCatalog.findUniqueOrThrow({ where: { id: fbsItem.id } });
+    assert.strictEqual(repairedFbsPrice.price, 14500, 'ConfigLock v2 must repair catalogPriceMap price drift');
+    const repairedFbsRanges = await prisma.referenceRange.findMany({ where: { testId: fbsItem.id } });
+    assert.strictEqual(repairedFbsRanges.length, 1);
+    assert.strictEqual(repairedFbsRanges[0].low, 65, 'ConfigLock v2 must repair locked ReferenceRange.low');
+    assert.strictEqual(repairedFbsRanges[0].high, 95, 'ConfigLock v2 must repair locked ReferenceRange.high');
+
+    // Dual Zero-PHI upgrade report (SystemKV + dataDir/upgrade_report.json)
+    const reportPath = path.join(dataDir, UPGRADE_REPORT_FILENAME);
+    assert.ok(fs.existsSync(reportPath), 'upgrade_report.json must be written atomically to dataDir');
+    const fileReportRaw = fs.readFileSync(reportPath, 'utf8');
+    const fileReport = JSON.parse(fileReportRaw);
+    const kvReportRow = await prisma.systemKV.findUnique({ where: { key: APP_LAST_UPGRADE_REPORT_KV_KEY } });
+    assert.ok(kvReportRow?.valueJson, 'SystemKV[app:lastUpgradeReport] must be persisted');
+    const kvReport = JSON.parse(kvReportRow.valueJson);
+    assert.strictEqual(fileReport.status, 'REPAIRED');
+    assert.strictEqual(kvReport.status, 'REPAIRED');
+    assert.strictEqual(fileReport.repaired, true);
+    assert.ok(fileReport.repairedCount >= 5);
+    assert.strictEqual(fileReport.staleSnapshotWarning, false);
+    assert.strictEqual(fileReportRaw.includes('مختبر التحديث الآمن التخصصي'), false, 'Zero-PHI: upgrade report must NOT contain labName');
+    assert.strictEqual(fileReportRaw.includes('د. سري للاختبار'), false, 'Zero-PHI: upgrade report must NOT contain doctorName');
+    console.log('   ✅ Boot guards preserved Arabic categories; ConfigLock v2 repaired value-drift + wrote dual Zero-PHI report');
+
+    // -------------------------------------------------------------------
+    // 6. Wave 3: Stale-snapshot safety (liveRev > snapRev MUST NOT clobber newer user edits)
+    // -------------------------------------------------------------------
+    console.log('▶ [6/7] Verifying stale-snapshot (liveRev > snapRev) never clobbers newer edits while restoring nulled cbcRangeMode...');
+    await updateSettingsSql({
+      fontFamily: 'Readex Pro',
+      reportTemplate: 'CLINICAL_MODERN',
+      cbcRangeMode: '',
+    });
+    // Wait: do NOT recapture snapshot so liveRev > snapRev!
+    process.env.LABRYO_APP_VERSION = '2.5.4';
+    const staleRes = await verifyConfigLockAfterUpgrade(prisma, dataDir);
+    assert.strictEqual(staleRes.staleSnapshotWarning, true, 'Must report staleSnapshotWarning when liveRev > snapRev');
+    const afterStaleSettings = await prisma.settings.findUniqueOrThrow({ where: { id: 'singleton' } });
+    const afterStaleExt = JSON.parse(afterStaleSettings.extendedJson || '{}');
+    assert.strictEqual(afterStaleSettings.fontFamily, 'Readex Pro', 'Stale snapshot MUST NOT clobber newer fontFamily');
+    assert.strictEqual(afterStaleSettings.reportTemplate, 'CLINICAL_MODERN', 'Stale snapshot MUST NOT clobber newer reportTemplate');
+    assert.strictEqual(afterStaleExt.cbcRangeMode, 'SMART_DEMOGRAPHIC', 'Stale snapshot fallback must restore empty cbcRangeMode');
+    console.log('   ✅ Stale-snapshot guard preserved newer edits and safely restored nulled cbcRangeMode');
+
+    // -------------------------------------------------------------------
+    // 7. Wave 3: Opt-in OWNER endpoints POST /api/tests/normalize-sections & POST /api/tests/refresh-ranges
+    // -------------------------------------------------------------------
+    console.log('▶ [7/7] Exercising OWNER opt-in routes (dryRun preview + apply + locked-skip + AuditLog)...');
+    await prisma.testCatalog.upsert({
+      where: { id: 'optin-unlocked-arabic' },
+      update: { category: 'بنك الدم', price: 9000, active: true },
+      create: {
+        id: 'optin-unlocked-arabic',
+        code: 'OPTBB1',
+        name: 'Opt-In Unlocked Arabic Probe',
+        category: 'بنك الدم',
+        price: 9000,
+        active: true,
+      },
+    });
+    // Lock custom-arabic-boot-guard so default normalize-sections skips it
+    await prisma.systemKV.upsert({
+      where: { key: 'catalog:userCategoryEditedIds' },
+      update: { valueJson: JSON.stringify(['custom-arabic-boot-guard', ureaItem.id]) },
+      create: { key: 'catalog:userCategoryEditedIds', valueJson: JSON.stringify(['custom-arabic-boot-guard', ureaItem.id]) },
+    });
+
+    const dryNormResp = await normalizeSectionsPost(
+      new Request('http://127.0.0.1:3000/api/tests/normalize-sections', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true }),
+      })
+    );
+    assert.strictEqual(dryNormResp.status, 200);
+    const dryNormBody = await dryNormResp.json();
+    assert.strictEqual(dryNormBody.dryRun, true);
+    assert.ok(dryNormBody.normalizedCategories >= 1);
+    assert.ok(dryNormBody.skippedLockedCount >= 1);
+    const stillArabic = await prisma.testCatalog.findUniqueOrThrow({ where: { id: 'optin-unlocked-arabic' } });
+    assert.strictEqual(stillArabic.category, 'بنك الدم', 'dryRun: true must NOT mutate DB');
+
+    const applyNormResp = await normalizeSectionsPost(
+      new Request('http://127.0.0.1:3000/api/tests/normalize-sections', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false }),
+      })
+    );
+    assert.strictEqual(applyNormResp.status, 200);
+    const applyNormBody = await applyNormResp.json();
+    assert.strictEqual(applyNormBody.ran, true);
+    const nowEnglish = await prisma.testCatalog.findUniqueOrThrow({ where: { id: 'optin-unlocked-arabic' } });
+    assert.strictEqual(nowEnglish.category, 'Blood Bank', 'Unlocked Arabic test must be normalized to Blood Bank');
+    const lockedStillArabic = await prisma.testCatalog.findUniqueOrThrow({ where: { id: 'custom-arabic-boot-guard' } });
+    assert.strictEqual(lockedStillArabic.category, 'قسم فحوصات العيادة الخاصة', 'Locked Arabic test must be skipped when includeUserEdited=false');
+
+    // Opt-in refresh-ranges: blank out untouched CHOL range, verify dryRun + apply restores it while FBS locked stays 65-95
+    await prisma.testCatalog.update({
+      where: { id: cholItem.id },
+      data: { refRangeLow: null, refRangeHigh: null, refRangeText: null },
+    });
+    const dryRangeResp = await refreshRangesPost(
+      new Request('http://127.0.0.1:3000/api/tests/refresh-ranges', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, testIds: [cholItem.id, fbsItem.id] }),
+      })
+    );
+    assert.strictEqual(dryRangeResp.status, 200);
+    const dryRangeBody = await dryRangeResp.json();
+    assert.strictEqual(dryRangeBody.dryRun, true);
+    assert.strictEqual(dryRangeBody.updatedTestsCount, 1, 'Only untouched CHOL (not locked FBS) must be proposed for range refresh');
+
+    const applyRangeResp = await refreshRangesPost(
+      new Request('http://127.0.0.1:3000/api/tests/refresh-ranges', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, testIds: [cholItem.id, fbsItem.id] }),
+      })
+    );
+    assert.strictEqual(applyRangeResp.status, 200);
+    const fbsStillLocked = await prisma.testCatalog.findUniqueOrThrow({ where: { id: fbsItem.id } });
+    assert.strictEqual(fbsStillLocked.refRangeLow, 65, 'Locked FBS range must NEVER be overwritten by refresh-ranges');
+    const auditActions = await prisma.auditLog.findMany({
+      where: { action: { in: ['CATALOG_NORMALIZE_SECTIONS', 'CATALOG_REFRESH_RANGES'] } },
+      select: { action: true },
+    });
+    const actionSet = new Set(auditActions.map((a) => a.action));
+    assert.ok(actionSet.has('CATALOG_NORMALIZE_SECTIONS'), 'AuditLog must record CATALOG_NORMALIZE_SECTIONS');
+    assert.ok(actionSet.has('CATALOG_REFRESH_RANGES'), 'AuditLog must record CATALOG_REFRESH_RANGES');
+    console.log('   ✅ Opt-in OWNER endpoints (dryRun + apply + lock protection + AuditLog) passed cleanly');
+
     console.log('\n==================================================================');
-    console.log('✅ ALL 4/4 ISSUES 4 & 5 ASSERTIONS PASSED!');
+    console.log('✅ ALL 7/7 ISSUES 4 & 5 + WAVE 3 ASSERTIONS PASSED!');
     console.log('==================================================================');
   } finally {
     if (prevWindow === undefined) delete (globalThis as any).window;

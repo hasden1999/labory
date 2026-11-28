@@ -133,7 +133,7 @@ function formatSampleTestRow(st: any, locks?: CatalogLockSets): any {
     test: st.test
       ? {
           ...st.test,
-          category: normalizeSectionToEnglish(st.test.category),
+          category: st.test.category || 'General',
           cost: Number(st.test.costEstimate ?? 0),
           normalRange: st.test.refRangeText ?? null,
           categoryUserEdited: Boolean(

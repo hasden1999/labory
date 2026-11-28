@@ -37,7 +37,7 @@
     "anonymize:db": "node tools/anonymize-db.mjs",
     "check:scope": "node tools/check_scope.js",
     "lint:boundaries": "node tools/lint_boundaries.js",
-    "verify": "npm run typecheck && npm run lint:boundaries && npm run test:domain && npm run test:unit && npm run test:security && npm run test:acceptance && npm run test:golden && npm run build",
+    "verify": "npm run typecheck && npm run lint:boundaries && npm run test:domain && npm run test:unit && npm run test:security && npm run test:acceptance && npm run test:upgrade && npm run test:golden && npm run build",
     "typecheck": "tsc --noEmit -p apps/web/tsconfig.json"
   },
   "dependencies": {

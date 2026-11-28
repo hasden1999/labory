@@ -109,6 +109,7 @@ const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
   prismaDbPath?: string;
   walInitialized?: boolean;
+  walInitError?: string | null;
   walInitPromise?: Promise<void> | null;
   shutdownPromise?: Promise<void> | null;
   backgroundWorkersStarted?: boolean;
@@ -381,6 +382,7 @@ export async function initDbWAL(): Promise<void> {
       const currentV = Array.isArray(vRes) && vRes[0] ? Number(vRes[0].user_version) : 0;
       if (currentV >= CURRENT_SCHEMA_VERSION) {
         await runBootUpgradeGuards(client);
+        globalForPrisma.walInitError = null;
         globalForPrisma.walInitialized = true;
         if (isBench) {
           const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
@@ -442,7 +444,7 @@ export async function initDbWAL(): Promise<void> {
         await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "enableWatermark" BOOLEAN DEFAULT 0;');
       }
       if (!setColNames.includes('printRangeScope')) {
-        await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "printRangeScope" TEXT DEFAULT \'all\';');
+        await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "printRangeScope" TEXT DEFAULT \'ALL\';');
       }
       if (!setColNames.includes('extendedJson')) {
         await client.$queryRawUnsafe('ALTER TABLE "Settings" ADD COLUMN "extendedJson" TEXT;');
@@ -544,10 +546,12 @@ export async function initDbWAL(): Promise<void> {
       }
       await client.$queryRawUnsafe(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     }
+    globalForPrisma.walInitError = null;
     globalForPrisma.walInitialized = true;
   } catch (migErr: any) {
-    console.warn('[Prisma SQLite] Safe auto-migration notice:', migErr?.message);
-    globalForPrisma.walInitialized = true;
+    const errMsg = migErr?.message || String(migErr);
+    globalForPrisma.walInitError = errMsg;
+    console.error('[Prisma SQLite] Safe auto-migration failed:', errMsg);
   } finally {
     if (isBench) {
       const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
@@ -594,6 +598,12 @@ export async function shutdownDbCleanly(): Promise<void> {
         const dbPath = globalForPrisma.prismaDbPath;
         const dbExists = dbPath ? fs.existsSync(dbPath) : false;
         if (globalForPrisma.walInitialized || dbExists) {
+          try {
+            const { flushConfigLockSnapshot } = await import('./configLockSnapshot');
+            await flushConfigLockSnapshot(rawPrisma);
+          } catch (snapErr: any) {
+            console.warn('[Prisma SQLite] ConfigLock shutdown flush notice:', snapErr?.message || snapErr);
+          }
           await checkpointDbWAL('TRUNCATE');
         }
         try {

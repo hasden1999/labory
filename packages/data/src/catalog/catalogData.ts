@@ -53,7 +53,7 @@ export interface PanelItem {
   [key: string]: any;
 }
 
-export const CATALOG_SYNC_VERSION = '2026-11-16-v241-modern-reference-ranges';
+export { CATALOG_SYNC_VERSION } from '../../../domain/src/index';
 
 export const LEGACY_TEST_ID_ALIASES: Record<string, string> = {
   "cmu8t1int0002ggs4qmmcozcv": "cmv3ykkqf0000tlzdlj2uzkep",

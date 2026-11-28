@@ -180,7 +180,7 @@ function formatCatalogTest(
     code: row.code ?? null,
     name: String(row.name || ''),
     arabicName: row.arabicName ?? null,
-    category: normalizeSectionToEnglish(row.category),
+    category: row.category || 'General',
     price: Number(row.price ?? 0),
     costEstimate: Number(row.costEstimate ?? 0),
     cost: Number(row.costEstimate ?? 0),
@@ -357,7 +357,10 @@ export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Prom
   if (filters.category && filters.category !== 'ALL') {
     const targetCategory = normalizeSectionToEnglish(filters.category);
     filtered = filtered.filter(
-      (t: any) => t.category === filters.category || t.category === targetCategory
+      (t: any) =>
+        t.category === filters.category ||
+        t.category === targetCategory ||
+        normalizeSectionToEnglish(t.category) === targetCategory
     );
   }
   if (filters.specialtyId) filtered = filtered.filter((t: any) => t.specialtyId === filters.specialtyId);
@@ -408,7 +411,10 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
   const client = await ensureDbReady();
   const requestedId = data.id ? String(data.id).trim() : '';
   const ranges: ReferenceRangeInput[] = Array.isArray(data.referenceRanges) ? data.referenceRanges : [];
-  const normalizedCategory = normalizeSectionToEnglish(data.category);
+  const rawCategory =
+    typeof data.category === 'string' && data.category.trim().length > 0
+      ? data.category.trim()
+      : 'Clinical Chemistry & Diabetes';
 
   const created = await withSqliteRetry(
     () =>
@@ -433,7 +439,7 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
             code: data.code != null && String(data.code).trim() !== '' ? String(data.code).trim() : null,
             name,
             arabicName: data.arabicName ?? null,
-            category: normalizedCategory,
+            category: rawCategory,
             price: Number(data.price ?? 0),
             costEstimate: Number(data.costEstimate ?? data.cost ?? 0),
             refRangeLow: parseNullableNum(data.refRangeLow),
@@ -513,10 +519,11 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
         if (data.name !== undefined) patch.name = String(data.name).trim();
         if (data.arabicName !== undefined) patch.arabicName = data.arabicName ?? null;
 
-        let normalizedCategory: string | undefined;
+        let nextCategory: string | undefined;
         if (data.category !== undefined) {
-          normalizedCategory = normalizeSectionToEnglish(data.category);
-          patch.category = normalizedCategory;
+          const trimmedCat = String(data.category || '').trim();
+          nextCategory = trimmedCat.length > 0 ? trimmedCat : 'General';
+          patch.category = nextCategory;
         }
         if (data.price !== undefined) patch.price = Number(data.price);
         if (data.costEstimate !== undefined || data.cost !== undefined) {
@@ -543,26 +550,26 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
           patch.sortOrder = data.sortOrder != null ? Math.trunc(Number(data.sortOrder)) : null;
         }
 
-        // If user explicitly changed the English section without specifying specialtyId/groupId,
+        const categoryActuallyChanged =
+          nextCategory !== undefined && nextCategory !== String(existing.category ?? '');
+
+        // If user explicitly changed the category without specifying specialtyId/groupId,
         // clear stale legacy specialtyId/groupId so printing & grouping obey the new section.
         if (
-          normalizedCategory !== undefined &&
+          categoryActuallyChanged &&
           data.specialtyId === undefined &&
           data.groupId === undefined
         ) {
-          const existingNormCategory = normalizeSectionToEnglish(existing.category);
-          if (normalizedCategory !== existingNormCategory || normalizedCategory !== existing.category) {
-            patch.specialtyId = null;
-            patch.groupId = null;
-          }
+          patch.specialtyId = null;
+          patch.groupId = null;
         }
 
         if (Object.keys(patch).length > 0) {
           await tx.testCatalog.update({ where: { id }, data: patch });
         }
 
-        // Whenever category is explicitly submitted, lock it in SystemKV so auto-mapping never overrides it.
-        if (data.category !== undefined) {
+        // Only lock category in SystemKV when the user actually changed it.
+        if (categoryActuallyChanged) {
           await markUserCategoryEditedId(tx, id);
         }
 
@@ -1110,6 +1117,7 @@ export async function convertAllTestPricesSql(
 
   await updateSettingsSql({ currency: normalizedTarget });
   await refreshGlobalCatalogCache();
+  scheduleConfigLockSnapshotCapture(client);
   return result;
 }
 
@@ -1153,6 +1161,7 @@ export async function resetAllTestPricesToDefaultSql(): Promise<{ updatedTests: 
 
   await updateSettingsSql({ currency: 'د.ع' });
   await refreshGlobalCatalogCache();
+  scheduleConfigLockSnapshotCapture(client);
   return res;
 }
 
@@ -1288,5 +1297,8 @@ export async function scanAndMergeDuplicateTestsSql(options?: {
   );
 
   await refreshGlobalCatalogCache();
+  if (mergedCount > 0) {
+    scheduleConfigLockSnapshotCapture(client);
+  }
   return { groups: detectedGroups, mergedCount, reassignedSamples };
 }

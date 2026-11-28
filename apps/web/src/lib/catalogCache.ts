@@ -1,4 +1,5 @@
 import type { TestItem, PanelItem } from './catalogData';
+import { CATALOG_SYNC_VERSION } from '@lab-manager/domain';
 import { apiRequest } from './api';
 
 export interface DoctorItem {
@@ -10,7 +11,6 @@ export interface DoctorItem {
   commissionPercent: number;
 }
 
-const CATALOG_SYNC_VERSION = '2026-11-27-v252-english-sections-locks';
 const CATALOG_VERSION_STORAGE_KEY = 'labryo_catalog_version';
 const SERVER_CATALOG_VERSION_KEY = 'labryo_server_catalog_version';
 const CACHE_TTL_MS = 10 * 60 * 1000;

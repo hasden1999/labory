@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { scheduleConfigLockSnapshotCapture } from '../configLockSnapshot';
 import type { LabSettings, LicenseStore } from '../labStoreTypes';
 import {
   type LabSupervisor,
@@ -534,6 +535,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
   );
 
   mirrorSettingsToGlobalStore(updated);
+  scheduleConfigLockSnapshotCapture(client);
   return updated;
 }
 

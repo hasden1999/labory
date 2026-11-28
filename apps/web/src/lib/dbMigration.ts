@@ -1941,32 +1941,60 @@ function rowScalarRangesDiffer(existing: any, canonical: any): boolean {
   );
 }
 
-/**
- * Idempotent, non-destructive one-time data migration (`SystemKV['migration:englishSectionsAndLocksV1']`)
- * that runs even on already-migrated `user_version = 148` databases:
- * 1. Normalizes all Arabic/legacy `TestCatalog.category` values to canonical English sections.
- * 2. Backfills `catalog:userRangeEditedIds` & `catalog:userCategoryEditedIds` for pre-existing
- *    customer tests whose ranges or sections already differ from `INITIAL_TESTS_CATALOG`.
- */
-export async function runEnglishSectionsAndLocksMigration(client: PrismaClient): Promise<{
+export interface NormalizeSectionsOptions {
+  dryRun?: boolean;
+  includeUserEdited?: boolean;
+}
+
+export interface NormalizeSectionsPreviewItem {
+  id: string;
+  code: string | null;
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface NormalizeSectionsResult {
   ran: boolean;
+  dryRun: boolean;
   normalizedCategories: number;
+  skippedLockedCount: number;
   backfilledRangeLocks: number;
   backfilledCategoryLocks: number;
-}> {
+  preview: NormalizeSectionsPreviewItem[];
+}
+
+/**
+ * Opt-in data migration tool (NEVER executed automatically during boot/upgrade!):
+ * 1. Normalizes Arabic/legacy `TestCatalog.category` values on active tests to canonical English
+ *    sections, skipping tests in `catalog:userCategoryEditedIds` unless `includeUserEdited: true`.
+ * 2. Backfills `catalog:userRangeEditedIds` & `catalog:userCategoryEditedIds` for pre-existing
+ *    customer tests whose ranges or sections already differ from `INITIAL_TESTS_CATALOG`.
+ * Supports `{ dryRun: true }` for non-mutating preview before OWNER confirmation.
+ */
+export async function runEnglishSectionsAndLocksMigration(
+  client: PrismaClient,
+  options: NormalizeSectionsOptions = {}
+): Promise<NormalizeSectionsResult> {
+  const dryRun = Boolean(options.dryRun);
+  const includeUserEdited = Boolean(options.includeUserEdited);
+  const emptyRes: NormalizeSectionsResult = {
+    ran: false,
+    dryRun,
+    normalizedCategories: 0,
+    skippedLockedCount: 0,
+    backfilledRangeLocks: 0,
+    backfilledCategoryLocks: 0,
+    preview: [],
+  };
   if (process.env.NEXT_PHASE === 'phase-production-build') {
-    return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+    return emptyRes;
   }
 
   try {
     const tables = await getExistingTables(client);
     if (!tables.has('SystemKV') || !tables.has('TestCatalog')) {
-      return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
-    }
-
-    const done = await getKvValue<any>(client, SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1);
-    if (done && done.completedAt) {
-      return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+      return emptyRes;
     }
 
     const existingRows: any[] = await withSqliteRetry(
@@ -1982,16 +2010,31 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
 
     const existingCatLocks = (await getKvValue<string[]>(client, CATALOG_CATEGORY_EDITED_KV_KEY)) || [];
     const existingRangeLocks = (await getKvValue<string[]>(client, CATALOG_RANGE_EDITED_KV_KEY)) || [];
-    const catLockSet = new Set<string>(Array.isArray(existingCatLocks) ? existingCatLocks.map(String) : []);
+    const initialCatLockSet = new Set<string>(Array.isArray(existingCatLocks) ? existingCatLocks.map(String) : []);
+    const catLockSet = new Set<string>(initialCatLockSet);
     const rangeLockSet = new Set<string>(Array.isArray(existingRangeLocks) ? existingRangeLocks.map(String) : []);
     const initialCatCount = catLockSet.size;
     const initialRangeCount = rangeLockSet.size;
 
-    const categoryUpdates: Array<{ id: string; category: string }> = [];
+    const categoryUpdates: NormalizeSectionsPreviewItem[] = [];
+    let skippedLockedCount = 0;
     for (const row of existingRows || []) {
-      const normalized = normalizeSectionToEnglish(row.category);
-      if (row.category !== normalized) {
-        categoryUpdates.push({ id: String(row.id), category: normalized });
+      if (row.active === false || row.active === 0) continue;
+      const rawCat = String(row.category || '').trim();
+      if (!rawCat) continue;
+      const normalized = normalizeSectionToEnglish(rawCat);
+      if (rawCat !== normalized) {
+        if (!includeUserEdited && initialCatLockSet.has(String(row.id))) {
+          skippedLockedCount += 1;
+          continue;
+        }
+        categoryUpdates.push({
+          id: String(row.id),
+          code: row.code != null ? String(row.code) : null,
+          name: String(row.name || ''),
+          from: rawCat,
+          to: normalized,
+        });
       }
     }
 
@@ -2005,7 +2048,7 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
         if (!match || matchedIds.has(match.id)) continue;
         matchedIds.add(match.id);
 
-        if (match.active === false) continue;
+        if (match.active === false || match.active === 0) continue;
 
         if (hasCustomScalarRange(match) && rowScalarRangesDiffer(match, catalogItem)) {
           rangeLockSet.add(String(match.id));
@@ -2020,7 +2063,7 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
 
       // Any active custom test not in INITIAL_TESTS_CATALOG should also be locked
       for (const row of existingRows) {
-        if (row.active !== false && !matchedIds.has(String(row.id))) {
+        if (row.active !== false && row.active !== 0 && !matchedIds.has(String(row.id))) {
           rangeLockSet.add(String(row.id));
           catLockSet.add(String(row.id));
         }
@@ -2043,8 +2086,20 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
 
     const backfilledRangeLocks = Math.max(0, rangeLockSet.size - initialRangeCount);
     const backfilledCategoryLocks = Math.max(0, catLockSet.size - initialCatCount);
-    const nowMs = Date.now();
 
+    if (dryRun) {
+      return {
+        ran: false,
+        dryRun: true,
+        normalizedCategories: categoryUpdates.length,
+        skippedLockedCount,
+        backfilledRangeLocks,
+        backfilledCategoryLocks,
+        preview: categoryUpdates.slice(0, 50),
+      };
+    }
+
+    const nowMs = Date.now();
     await withSqliteRetry(
       () =>
         client.$transaction(
@@ -2052,7 +2107,7 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
             for (const u of categoryUpdates) {
               await tx.$executeRawUnsafe(
                 'UPDATE "TestCatalog" SET "category" = ? WHERE "id" = ?;',
-                u.category,
+                u.to,
                 u.id
               );
             }
@@ -2081,6 +2136,7 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
               JSON.stringify({
                 completedAt: new Date(nowMs).toISOString(),
                 normalizedCategories: categoryUpdates.length,
+                skippedLockedCount,
                 backfilledRangeLocks,
                 backfilledCategoryLocks,
               }),
@@ -2094,27 +2150,30 @@ export async function runEnglishSectionsAndLocksMigration(client: PrismaClient):
 
     if (categoryUpdates.length > 0 || backfilledRangeLocks > 0 || backfilledCategoryLocks > 0) {
       console.log(
-        `🌐 [dbMigration] English sections & lock backfill completed: ${categoryUpdates.length} categories normalized, +${backfilledRangeLocks} range locks, +${backfilledCategoryLocks} category locks.`
+        `🌐 [dbMigration] Opt-in English sections & lock backfill completed: ${categoryUpdates.length} categories normalized (${skippedLockedCount} locked skipped), +${backfilledRangeLocks} range locks, +${backfilledCategoryLocks} category locks.`
       );
     }
 
     return {
       ran: true,
+      dryRun: false,
       normalizedCategories: categoryUpdates.length,
+      skippedLockedCount,
       backfilledRangeLocks,
       backfilledCategoryLocks,
+      preview: categoryUpdates.slice(0, 50),
     };
   } catch (err: any) {
     console.warn('[dbMigration] English sections & lock migration notice:', err?.message || err);
-    return { ran: false, normalizedCategories: 0, backfilledRangeLocks: 0, backfilledCategoryLocks: 0 };
+    return emptyRes;
   }
 }
 
 /**
  * Fast-path boot guard (<0.2ms on warm/same-version boots) invoked even when
  * `PRAGMA user_version >= SCALE_SCHEMA_VERSION`:
- * 1. Runs `runEnglishSectionsAndLocksMigration` once if `migration:englishSectionsAndLocksV1` is missing.
- * 2. Runs `verifyOrRepairConfigLockOnBoot` on first boot of a new `LABRYO_APP_VERSION`.
+ * Runs `verifyOrRepairConfigLockOnBoot` on first boot of a new `LABRYO_APP_VERSION`.
+ * Visual/category migrations are strictly opt-in via OWNER settings tools and NEVER run automatically here.
  */
 export async function runBootUpgradeGuards(
   client: PrismaClient,
@@ -2126,8 +2185,7 @@ export async function runBootUpgradeGuards(
     let rows: Array<{ key: string; valueJson: string }> = [];
     try {
       rows = await client.$queryRawUnsafe(
-        `SELECT "key", "valueJson" FROM "SystemKV" WHERE "key" IN (?, ?);`,
-        SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1,
+        `SELECT "key", "valueJson" FROM "SystemKV" WHERE "key" = ? LIMIT 1;`,
         APP_LAST_BOOTED_VERSION_KV_KEY
       );
     } catch {
@@ -2135,23 +2193,8 @@ export async function runBootUpgradeGuards(
       return;
     }
 
-    const kvMap = new Map<string, string>();
-    for (const r of rows || []) {
-      if (r?.key) kvMap.set(String(r.key), String(r.valueJson || ''));
-    }
-
-    let migDone = false;
-    const rawMig = kvMap.get(SYSTEM_KV_KEYS.MIGRATION_ENGLISH_SECTIONS_V1);
-    if (rawMig) {
-      try {
-        migDone = Boolean(JSON.parse(rawMig)?.completedAt);
-      } catch {
-        migDone = false;
-      }
-    }
-
     let lastBootedVersion: string | null = null;
-    const rawVer = kvMap.get(APP_LAST_BOOTED_VERSION_KV_KEY);
+    const rawVer = Array.isArray(rows) && rows[0]?.valueJson != null ? String(rows[0].valueJson) : null;
     if (rawVer) {
       try {
         const parsed = JSON.parse(rawVer);
@@ -2161,17 +2204,11 @@ export async function runBootUpgradeGuards(
       }
     }
 
-    if (migDone && lastBootedVersion === currentVersion) {
+    if (lastBootedVersion === currentVersion) {
       return;
     }
 
-    if (!migDone) {
-      await runEnglishSectionsAndLocksMigration(client);
-    }
-
-    if (lastBootedVersion !== currentVersion) {
-      await verifyOrRepairConfigLockOnBoot(client, dataDir);
-    }
+    await verifyOrRepairConfigLockOnBoot(client, dataDir);
   } catch (err: any) {
     console.warn('[dbMigration] Boot upgrade guard notice:', err?.message || err);
   }

@@ -164,6 +164,7 @@ function UnifiedSettingsCatalogView({
   const [restoringBackupFile, setRestoringBackupFile] = useState<string | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<any>(null);
   const [savingAuthMode, setSavingAuthMode] = useState(false);
+  const [runningCatalogTool, setRunningCatalogTool] = useState<'normalize' | 'ranges' | null>(null);
   const currentAuthMode: 'SINGLE_USER' | 'MULTI_USER' =
     labProfile?.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
 
@@ -489,8 +490,8 @@ function UnifiedSettingsCatalogView({
   const categories = useMemo(() => {
     const set = new Set<string>();
     tests.forEach((t) => {
-      const eng = normalizeSectionToEnglish(t.category);
-      if (eng) set.add(eng);
+      const raw = String(t.category || '').trim();
+      if (raw) set.add(raw);
     });
     return ['ALL', ...Array.from(set)];
   }, [tests]);
@@ -498,25 +499,26 @@ function UnifiedSettingsCatalogView({
   const availableCategoryOptions = useMemo(() => {
     const set = new Set<string>(DETAILED_ENGLISH_SECTIONS);
     tests.forEach((t) => {
-      const eng = normalizeSectionToEnglish(t.category);
-      if (eng) set.add(eng);
+      const raw = String(t.category || '').trim();
+      if (raw) set.add(raw);
     });
-    if (editCategory) set.add(normalizeSectionToEnglish(editCategory));
+    if (editCategory && editCategory.trim()) set.add(editCategory.trim());
     return Array.from(set);
   }, [tests, editCategory]);
 
   const filteredTests = useMemo(() => {
     const q = debouncedCatalogSearch.toLowerCase().trim();
     return tests.filter((t) => {
+      const rawCat = String(t.category || '').trim();
       const engCat = normalizeSectionToEnglish(t.category);
-      if (catalogCategory !== 'ALL' && engCat !== catalogCategory) return false;
+      if (catalogCategory !== 'ALL' && rawCat !== catalogCategory && engCat !== catalogCategory) return false;
       if (!q) return true;
       return (
         (t.name || '').toLowerCase().includes(q) ||
         (t.arabicName || '').toLowerCase().includes(q) ||
         (t.code || '').toLowerCase().includes(q) ||
         engCat.toLowerCase().includes(q) ||
-        (t.category || '').toLowerCase().includes(q)
+        rawCat.toLowerCase().includes(q)
       );
     });
   }, [tests, debouncedCatalogSearch, catalogCategory]);
@@ -532,7 +534,7 @@ function UnifiedSettingsCatalogView({
   const handleStartEditTest = (t: any) => {
     setEditingTestId(t.id);
     setEditName(t.name || '');
-    setEditCategory(normalizeSectionToEnglish(t.category || 'Clinical Chemistry & Diabetes'));
+    setEditCategory(String(t.category || '').trim() || 'Clinical Chemistry & Diabetes');
     setEditPrice(String(t.price ?? 0));
     setEditRefRange(t.referenceRange || t.refRangeText || t.normalRange || '');
     setEditUnit(t.unit || '');
@@ -825,8 +827,8 @@ function UnifiedSettingsCatalogView({
         }
       }
 
-      const prevCategory = normalizeSectionToEnglish(t.category);
-      const nextCategory = normalizeSectionToEnglish(editCategory.trim() || t.category);
+      const prevCategory = String(t.category || '').trim();
+      const nextCategory = editCategory.trim() || prevCategory || 'General';
       const categoryChanged = Boolean(nextCategory && nextCategory !== prevCategory);
       const payload = {
         ...t,
@@ -1001,12 +1003,12 @@ function UnifiedSettingsCatalogView({
         }
       }
 
-      const normalizedCategory = normalizeSectionToEnglish(newCategory || 'Clinical Chemistry & Diabetes');
+      const rawNewCategory = String(newCategory || '').trim() || 'Clinical Chemistry & Diabetes';
 
       await apiRequest('/tests', 'POST', {
         code: trimmedCode,
         name: trimmedName,
-        category: normalizedCategory,
+        category: rawNewCategory,
         categoryUserEdited: true,
         isUserEdited: true,
         price: cleanPrice,
@@ -1218,6 +1220,98 @@ function UnifiedSettingsCatalogView({
       toast.error(err?.message || 'تعذر استعادة النسخة الاحتياطية');
     } finally {
       setRestoringBackupFile(null);
+    }
+  };
+
+  const handleOptInNormalizeSections = async () => {
+    setRunningCatalogTool('normalize');
+    try {
+      const previewRes = await apiRequest('/tests/normalize-sections', 'POST', { dryRun: true });
+      const count = Number(previewRes?.normalizedCategories || 0);
+      const skipped = Number(previewRes?.skippedLockedCount || 0);
+      if (count === 0) {
+        toast.info(
+          skipped > 0
+            ? `جميع الأقسام غير المقفولة موحدة مسبقاً (تم تخطي ${skipped} فحصاً مخصصاً).`
+            : 'جميع أقسام الفحوصات موحدة بالإنجليزية مسبقاً.'
+        );
+        return;
+      }
+      const samples = Array.isArray(previewRes?.preview)
+        ? previewRes.preview
+            .slice(0, 5)
+            .map((item: any) => `• ${item.name}: ${item.from} ← ${item.to}`)
+            .join('\n')
+        : '';
+      setConfirmDialog({
+        isOpen: true,
+        title: 'توحيد أسماء الأقسام للإنجليزية (اختياري)',
+        message: `سيتم توحيد قسم ${count} فحصاً إلى الأسماء الإنجليزية القياسية، مع الحفاظ التام على ${skipped} فحصاً مخصصاً.${samples ? '\n\nأمثلة:\n' + samples : ''}`,
+        confirmText: `نعم، وحّد ${count} فحصاً`,
+        type: 'info',
+        onConfirm: async () => {
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+          setRunningCatalogTool('normalize');
+          try {
+            const applyRes = await apiRequest('/tests/normalize-sections', 'POST', { dryRun: false });
+            toast.success(`تم توحيد ${Number(applyRes?.normalizedCategories || 0)} فحصاً بنجاح وحفظ نسخة أمان الإعدادات.`);
+            await catalogCache.invalidate();
+            await loadCatalog(false, true);
+          } catch (err: any) {
+            toast.error(err?.message || 'تعذر توحيد أسماء الأقسام');
+          } finally {
+            setRunningCatalogTool(null);
+          }
+        },
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر معاينة توحيد الأقسام');
+    } finally {
+      setRunningCatalogTool(null);
+    }
+  };
+
+  const handleOptInRefreshRanges = async () => {
+    setRunningCatalogTool('ranges');
+    try {
+      const previewRes = await apiRequest('/tests/refresh-ranges', 'POST', { dryRun: true });
+      const count = Number(previewRes?.updatedTestsCount || 0);
+      const skipped = Number(previewRes?.skippedLockedCount || 0);
+      if (count === 0) {
+        toast.info(`جميع المعدلات الطبيعية غير المعدّلة محدثة مسبقاً (تمت حماية ${skipped} فحصاً معدّلاً من قبلك).`);
+        return;
+      }
+      const samples = Array.isArray(previewRes?.preview)
+        ? previewRes.preview
+            .slice(0, 5)
+            .map((item: any) => `• ${item.name} (${item.code || item.testId})`)
+            .join('\n')
+        : '';
+      setConfirmDialog({
+        isOpen: true,
+        title: 'تحديث المعدلات الطبيعية الافتراضية (اختياري)',
+        message: `سيتم تحديث المعدلات الافتراضية لـ ${count} فحصاً غير معدّل يدوياً، مع الحفاظ الكامل على ${skipped} فحصاً مخصصاً من قبلك والأسعار الحالية.${samples ? '\n\nأمثلة:\n' + samples : ''}`,
+        confirmText: `نعم، حدّث ${count} فحصاً`,
+        type: 'warning',
+        onConfirm: async () => {
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+          setRunningCatalogTool('ranges');
+          try {
+            const applyRes = await apiRequest('/tests/refresh-ranges', 'POST', { dryRun: false });
+            toast.success(`تم تحديث المعدلات الافتراضية لـ ${Number(applyRes?.updatedTestsCount || 0)} فحصاً بنجاح.`);
+            await catalogCache.invalidate();
+            await loadCatalog(false, true);
+          } catch (err: any) {
+            toast.error(err?.message || 'تعذر تحديث المعدلات الطبيعية');
+          } finally {
+            setRunningCatalogTool(null);
+          }
+        },
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر معاينة تحديث المعدلات الطبيعية');
+    } finally {
+      setRunningCatalogTool(null);
     }
   };
 
@@ -1886,8 +1980,8 @@ function UnifiedSettingsCatalogView({
                                 ))}
                               </select>
                             ) : (
-                              <span dir="ltr" style={{ unicodeBidi: 'isolate' }}>
-                                {normalizeSectionToEnglish(t.category)}
+                              <span dir="auto" style={{ unicodeBidi: 'isolate' }}>
+                                {t.category || 'General'}
                               </span>
                             )}
                           </td>
@@ -2871,6 +2965,80 @@ function UnifiedSettingsCatalogView({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Card 2.75: Opt-In Catalog Maintenance Tools (Never auto-run on upgrade) */}
+              <div
+                dir="rtl"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Layers size={18} color="#0f766e" />
+                  <div>
+                    <div style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                      أدوات تحديث الدليل الاختيارية
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+                      لا يغيّر التحديث التلقائي أي قسم أو معدل طبيعي حالي لديك — يمكنك معاينة وتطبيق هذه الأدوات يدوياً متى شئت
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    disabled={runningCatalogTool !== null}
+                    onClick={handleOptInNormalizeSections}
+                    style={{
+                      flex: '1 1 220px',
+                      padding: '10px 14px',
+                      borderRadius: '9px',
+                      border: '1px solid rgba(15, 118, 110, 0.35)',
+                      backgroundColor: 'rgba(15, 118, 110, 0.08)',
+                      color: '#0f766e',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: runningCatalogTool ? 'wait' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <Layers size={14} />
+                    <span>{runningCatalogTool === 'normalize' ? 'جاري المعاينة...' : 'توحيد أسماء الأقسام للإنجليزية (معاينة)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningCatalogTool !== null}
+                    onClick={handleOptInRefreshRanges}
+                    style={{
+                      flex: '1 1 220px',
+                      padding: '10px 14px',
+                      borderRadius: '9px',
+                      border: '1px solid rgba(2, 132, 199, 0.35)',
+                      backgroundColor: 'rgba(2, 132, 199, 0.08)',
+                      color: '#0284c7',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: runningCatalogTool ? 'wait' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <RefreshCw size={14} />
+                    <span>{runningCatalogTool === 'ranges' ? 'جاري المعاينة...' : 'تحديث المعدلات الافتراضية (غير المعدّلة فقط)'}</span>
+                  </button>
                 </div>
               </div>
 

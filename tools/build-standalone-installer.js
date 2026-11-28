@@ -100,15 +100,17 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
         DELETE FROM "SystemKV"
         WHERE "key" LIKE 'license:%'
            OR "key" LIKE 'counter:%'
-           OR "key" IN (
-             'catalog:rangesSyncVersion',
-             'catalog:userCategoryEditedIds',
-             'catalog:userRangeEditedIds',
-             'catalog:userDeletedIds',
-             'config:lockSnapshot',
-             'app:lastBootedVersion',
-             'migration:englishSectionsAndLocksV1'
-           );
+            OR "key" IN (
+              'catalog:rangesSyncVersion',
+              'catalog:appendSyncVersion',
+              'catalog:userCategoryEditedIds',
+              'catalog:userRangeEditedIds',
+              'catalog:userDeletedIds',
+              'config:lockSnapshot',
+              'app:lastBootedVersion',
+              'app:lastUpgradeReport',
+              'migration:englishSectionsAndLocksV1'
+            );
       `);
     }
 
@@ -203,11 +205,13 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
         .prepare(
           `SELECT count(*) as c FROM "SystemKV" WHERE "key" IN (
             'catalog:rangesSyncVersion',
+            'catalog:appendSyncVersion',
             'catalog:userCategoryEditedIds',
             'catalog:userRangeEditedIds',
             'catalog:userDeletedIds',
             'config:lockSnapshot',
             'app:lastBootedVersion',
+            'app:lastUpgradeReport',
             'migration:englishSectionsAndLocksV1'
           )`
         )

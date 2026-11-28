@@ -254,17 +254,34 @@ function normNullableText(val: unknown): string | null {
   return String(val);
 }
 
+export interface ReconcileStoreTestsOptions {
+  /**
+   * Explicit opt-in to overwrite/gap-fill scalar & structured ranges for non-user-edited tests.
+   * Defaults to `false` (strictly append-only: existing rows are NEVER mutated).
+   */
+  allowRangeOverwrite?: boolean;
+  /**
+   * Explicit opt-in to reset calculated test prices to 0 when `!found.isUserEdited`.
+   * Defaults to `false` (never silently overwrites existing prices).
+   */
+  allowCalculatedPriceReset?: boolean;
+}
+
 /**
- * Non-destructively merges missing tests and empty reference metadata into an in-memory store tests array.
- * Preserves user edits (`isUserEdited`), custom tests, prices, and intentionally deactivated rows (`active: false`).
+ * Strictly append-only by default: inserts missing canonical tests into an in-memory store tests array
+ * while leaving all existing rows untouched. Range gap-fill/overwrite and calculated-price reset
+ * require explicit opt-in via `options` and NEVER touch `isUserEdited` or `active: false` rows.
  */
 export function reconcileStoreTestsInMemory<T extends MinimalTestRow>(
   storeTests: T[],
   catalog: readonly TestItem[] = INITIAL_TESTS_CATALOG,
   needsCatalogUpgrade = true,
   aliases: Record<string, string> = LEGACY_TEST_ID_ALIASES,
-  userDeletedIds: ReadonlySet<string> = new Set()
+  userDeletedIds: ReadonlySet<string> = new Set(),
+  options: ReconcileStoreTestsOptions = {}
 ): { changed: boolean; insertedTests: TestItem[]; updatedExistingTests: T[] } {
+  const allowRangeOverwrite = Boolean(options.allowRangeOverwrite);
+  const allowCalculatedPriceReset = Boolean(options.allowCalculatedPriceReset);
   const indexes = buildTestLookupIndexes(storeTests, aliases);
   const deletedKeys = buildNormalizedDeletedKeySet(userDeletedIds, aliases);
   const insertedTests: TestItem[] = [];
@@ -289,18 +306,22 @@ export function reconcileStoreTestsInMemory<T extends MinimalTestRow>(
       continue;
     }
 
-    let touched = false;
-    if (catalogItem.loincCode && !found.loincCode) {
-      found.loincCode = catalogItem.loincCode;
-      touched = true;
+    if (!allowRangeOverwrite && !allowCalculatedPriceReset) {
+      continue;
     }
 
+    let touched = false;
     const isUserEdited = Boolean(found.isUserEdited);
     const hasUserEditedSubRanges =
       Array.isArray(found.referenceRanges) &&
       found.referenceRanges.some((rr: any) => Boolean(rr?.isUserEdited));
 
-    if (!isUserEdited && !hasUserEditedSubRanges && needsCatalogUpgrade) {
+    if (allowRangeOverwrite && catalogItem.loincCode && !found.loincCode) {
+      found.loincCode = catalogItem.loincCode;
+      touched = true;
+    }
+
+    if (allowRangeOverwrite && !isUserEdited && !hasUserEditedSubRanges && needsCatalogUpgrade) {
       for (const k of SAFE_GAP_FILL_KEYS) {
         const cv = (catalogItem as any)[k];
         const fv = (found as any)[k];
@@ -341,7 +362,7 @@ export function reconcileStoreTestsInMemory<T extends MinimalTestRow>(
       }
     }
 
-    if (catalogItem.isCalculated && found.price !== 0) {
+    if (allowCalculatedPriceReset && catalogItem.isCalculated && !isUserEdited && found.price !== 0) {
       found.price = 0;
       touched = true;
     }
