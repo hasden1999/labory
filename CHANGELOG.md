@@ -2,6 +2,13 @@
 
 جميع التغييرات الموثقة هنا خضعت لاختبارات انحدار صارمة وتم فحصها لضمان استقرار النظام وبيانات المختبر الطبية بنسبة 100%.
 
+## [Unreleased] - Wave 2 (DB Anonymizer & Multi-Version Upgrade Test Gate — RED Baseline)
+
+- **أداة إخفاء الهوية الجنائية لقواعد البيانات وبوابة اختبارات الترقية متعددة الإصدارات (`tools/anonymize-db.mjs`, `tests/unit/anonymizeDb.test.ts`, `tests/upgrade/upgrade_matrix.test.ts`, `package.json`):**
+  - إنشاء أداة `tools/anonymize-db.mjs` (`npm run anonymize:db`) بدون أي مكتبات إضافية (اعتماد `@prisma/client` القائم) لنسخ وتجهيز قواعد بيانات العملاء لإجراء اختبارات الترقية بصفر بيانات شخصية (`Zero-PHI`): رفض التعديل الموضعي (`--in === --out`)، طيّ ملفات `WAL`/`SHM` على نسخة مؤقتة، الفحص الديناميكي لمخططات `v2.1.8..v2.5.2+`، تطهير كامل الـ 28 نموذجاً في `schema.prisma` (شاملاً `ResultArchive.testSummary` و`LabDevice.name` و`IncomingResult.sampleBarcode` و`OutboxJob.idempotencyKey` وقائمة بيضاء صارمة لـ `SystemKV` تحذف `staff:pin:*` و`Session` وأي مفاتيح غير مُدرجة مع إعادة توقيع `SHA-256` لـ `config:lockSnapshot`)، الحفاظ الحرفي 100% على `TestCatalog` و`ReferenceRange` و`TestPanel` وإعدادات القوالب والخطوط والشعار، ثم `patient_fts rebuild+optimize` و`VACUUM` و`PRAGMA quick_check` و`foreign_key_check` ومسح ثنائي للبايتات لإثبات `0` بقايا `PHI`.
+  - إضافة اختبار الوحدة الجنائي الذاتي `tests/unit/anonymizeDb.test.ts` (نجاح 100% وفحص `0/35` رمز `PHI`/أسرار في بايتات الملف الناتج).
+  - إنشاء بوابة اختبارات الترقية المعزولة `tests/upgrade/upgrade_matrix.test.ts` (`npm run test:upgrade`) عبر 5 نماذج تاريخية معزولة (`v2.1.8`, `v2.4.x`, `v2.5.0`, `v2.5.1`, و`v2.5.2 -> v2.5.3` مع حقن انحراف قسري لـ `ConfigLock`) + دعم تلقائي لقواعد العملاء المجهولة في `tests/upgrade/fixtures/real/`، وإثبات حالة **RED** الأساسية قبل الموجة 3 برصد `63` مخالفة انحراف حقيقية (`BUG-02`/`BUG-03`/`BUG-04`/`BUG-05`).
+
 ## [Unreleased] - Wave 1 (Release Guards, Hygiene & Test Readiness)
 
 - **تحصين خط الإصدار والبناء ونظافة المستودع (`.github/workflows/release.yml`, `.gitignore`, `tools/build-standalone-installer.js`, `tools/build-legacy-installer.js`, `tools/deploy/publish_desktop_release.js`, `tools/verify_build_version.js`, `tools/publish_release.js`, `apps/desktop/package.json`, `apps/desktop/electron-builder-legacy.json`, `tests/unit/releaseGuard.test.ts`):**
