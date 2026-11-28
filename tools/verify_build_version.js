@@ -126,18 +126,19 @@ async function verifyAll() {
     );
   }
 
-  // 2c. فحص تلقائي لملف apps/web/src/lib/appVersion.ts (APP_RUNTIME_VERSION) عند وجوده
-  if (fs.existsSync(webRuntimeVersionPath)) {
-    const runtimeVersionSrc = fs.readFileSync(webRuntimeVersionPath, 'utf-8');
-    const runtimeVerMatch = runtimeVersionSrc.match(/export\s+const\s+APP_RUNTIME_VERSION\s*=\s*['"]([^'"]+)['"]/);
-    if (!runtimeVerMatch || !runtimeVerMatch[1]) {
-      throw new Error('❌ تعذر استخراج APP_RUNTIME_VERSION من apps/web/src/lib/appVersion.ts!');
-    }
-    if (runtimeVerMatch[1].trim() !== targetVersion) {
-      throw new Error(
-        `❌ تعارض إصدار: apps/web/src/lib/appVersion.ts يحمل "${runtimeVerMatch[1].trim()}" بينما package.json يحمل "${targetVersion}"!`
-      );
-    }
+  // 2c. فحص صارم دائم لملف apps/web/src/lib/appVersion.ts (APP_RUNTIME_VERSION) كملف إصدار خامس إلزامي
+  if (!fs.existsSync(webRuntimeVersionPath)) {
+    throw new Error(`❌ ملف الإصدار الخامس مفقود: ${webRuntimeVersionPath}`);
+  }
+  const runtimeVersionSrc = fs.readFileSync(webRuntimeVersionPath, 'utf-8');
+  const runtimeVerMatch = runtimeVersionSrc.match(/export\s+const\s+APP_RUNTIME_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  if (!runtimeVerMatch || !runtimeVerMatch[1]) {
+    throw new Error('❌ تعذر استخراج APP_RUNTIME_VERSION من apps/web/src/lib/appVersion.ts!');
+  }
+  if (runtimeVerMatch[1].trim() !== targetVersion) {
+    throw new Error(
+      `❌ تعارض إصدار: apps/web/src/lib/appVersion.ts يحمل "${runtimeVerMatch[1].trim()}" بينما package.json يحمل "${targetVersion}"!`
+    );
   }
 
   // 3. فحص الإصدار المنشور مسبقاً على السيرفر (GitHub Releases)

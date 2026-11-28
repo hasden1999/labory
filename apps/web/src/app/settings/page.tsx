@@ -72,7 +72,7 @@ function UnifiedSettingsCatalogView({
   initialTab?: 'PAPER_DESIGN' | 'CATALOG' | 'WHATSAPP' | 'SYSTEM';
 }) {
   const toast = useToast();
-  const { labProfile, updateLabProfile } = useLab();
+  const { labProfile, updateLabProfile, applyServerSettingsSnapshot } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
   const [activeTab, setActiveTab] = useState<'PAPER_DESIGN' | 'CATALOG' | 'WHATSAPP' | 'SYSTEM'>(initialTab);
@@ -328,6 +328,7 @@ function UnifiedSettingsCatalogView({
 
   const pendingSettingsPatchRef = useRef<Record<string, any>>({});
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSettingsWaitersRef = useRef<Array<{ resolve: () => void; reject: (err: any) => void }>>([]);
 
   const queueSettingsPatchSave = useCallback((patch: Record<string, any>) => {
     pendingSettingsPatchRef.current = {
@@ -338,24 +339,41 @@ function UnifiedSettingsCatalogView({
       clearTimeout(settingsSaveTimerRef.current);
     }
     return new Promise<void>((resolve, reject) => {
+      pendingSettingsWaitersRef.current.push({ resolve, reject });
       settingsSaveTimerRef.current = setTimeout(async () => {
         settingsSaveTimerRef.current = null;
         const payload = { ...pendingSettingsPatchRef.current };
+        const waiters = pendingSettingsWaitersRef.current.splice(0);
         pendingSettingsPatchRef.current = {};
         try {
-          await apiRequest('/settings', 'POST', payload);
-          resolve();
+          const saved = await apiRequest('/settings', 'POST', payload);
+          if (saved && typeof saved === 'object') {
+            applyServerSettingsSnapshot(saved);
+          }
+          waiters.forEach((w) => w.resolve());
         } catch (err) {
-          reject(err);
+          waiters.forEach((w) => w.reject(err));
         }
       }, 250);
     });
-  }, []);
+  }, [applyServerSettingsSnapshot]);
 
   useEffect(() => {
     return () => {
       if (settingsSaveTimerRef.current) {
         clearTimeout(settingsSaveTimerRef.current);
+        settingsSaveTimerRef.current = null;
+      }
+      const payload = { ...pendingSettingsPatchRef.current };
+      pendingSettingsPatchRef.current = {};
+      if (Object.keys(payload).length > 0 && typeof fetch === 'function') {
+        fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          credentials: 'same-origin',
+          keepalive: true,
+        }).catch(() => {});
       }
     };
   }, []);
@@ -376,7 +394,6 @@ function UnifiedSettingsCatalogView({
   const handleToggleWaAutoSend = async (nextVal: boolean) => {
     setWaAutoSend(nextVal);
     try {
-      await updateLabProfile({ whatsappAutoSendEnabled: nextVal }, false);
       await queueSettingsPatchSave({ whatsappAutoSendEnabled: nextVal });
       if (nextVal) {
         toast.success('تم تفعيل الإرسال التلقائي للنتائج عبر واتساب فور اكتمالها وحفظها ✓');
@@ -384,6 +401,7 @@ function UnifiedSettingsCatalogView({
         toast.info('تم إيقاف الإرسال التلقائي عبر واتساب');
       }
     } catch (err: any) {
+      setWaAutoSend(!nextVal);
       toast.error(err?.message || 'تعذر حفظ إعداد الإرسال التلقائي');
     }
   };
@@ -1441,14 +1459,15 @@ function UnifiedSettingsCatalogView({
             type="button"
             onClick={async () => {
               const nextVal = !(labProfile?.showPreviousResults !== false);
-              await updateLabProfile({ showPreviousResults: nextVal }, false);
               try {
                 await queueSettingsPatchSave({ showPreviousResults: nextVal });
-              } catch {}
-              if (nextVal) {
-                toast.success('تم تفعيل إظهار النتيجة السابقة افتراضياً في التقارير المطبوعة ✓');
-              } else {
-                toast.info('تم إخفاء النتيجة السابقة افتراضياً من التقارير المطبوعة');
+                if (nextVal) {
+                  toast.success('تم تفعيل إظهار النتيجة السابقة افتراضياً في التقارير المطبوعة ✓');
+                } else {
+                  toast.info('تم إخفاء النتيجة السابقة افتراضياً من التقارير المطبوعة');
+                }
+              } catch (err: any) {
+                toast.error(err?.message || 'تعذر حفظ إعداد النتيجة السابقة على السيرفر');
               }
             }}
             style={{

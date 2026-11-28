@@ -2,12 +2,14 @@ import { NextRequest } from 'next/server';
 import {
   registerSSEClient,
   getEventsSince,
+  getServerBootId,
   recordDevicePing,
   isDeviceTokenActive,
   NetworkEvent,
   PairedDevice,
 } from '@/lib/networkDeviceManager';
 import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
+import { APP_RUNTIME_VERSION } from '@/lib/appVersion';
 
 export const dynamic = 'force-dynamic';
 
@@ -101,11 +103,13 @@ export async function GET(req: NextRequest) {
         }
       };
 
-      // 2. Initial Connected Message
+      // 2. Initial Connected Message (includes additive serverBootId & serverVersion for upgrade/restore handoff)
       const initPayload = `id: 0\nevent: connected\ndata: ${JSON.stringify({
         status: 'CONNECTED',
         clientId,
         timestamp: Date.now(),
+        serverBootId: getServerBootId(),
+        serverVersion: (process.env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION).trim(),
       })}\n\n`;
       controller.enqueue(encoder.encode(initPayload));
 

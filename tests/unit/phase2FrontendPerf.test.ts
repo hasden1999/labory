@@ -369,7 +369,10 @@ async function runTests() {
     assert.ok(hookSrc.includes('catalogById.get(targetId)'), 'auto-calc effect must use O(1) catalogById.get lookup');
     assert.ok(!hookSrc.includes('catalogTests.find((t) => t.id === testId)'), 'Linear catalogTests.find in updateResultValue must be removed');
     assert.ok(!hookSrc.includes('catalogTests.find((t) => t.id === targetId)'), 'Linear catalogTests.find in auto-calc must be removed');
-    assert.ok(hookSrc.includes('}, 500);'), 'frequencyMap localStorage persistence must be debounced (~500ms)');
+    assert.ok(
+      !hookSrc.includes("localStorage.setItem('labryo_test_frequencies'") && hookSrc.includes('sessionFreqDeltaRef'),
+      'frequencyMap must be server-authoritative with zero localStorage shadowing writes (Wave 4A)'
+    );
 
     const wsSrc = readSource('apps/web/src/widgets/unified-workspace/ui/UnifiedWorkspace.tsx');
     assert.ok(wsSrc.includes('if (!activeSpecialModal) return null;'), 'UnifiedWorkspace must defer syntheticSample until a modal is open');

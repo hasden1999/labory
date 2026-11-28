@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
+import { APP_RUNTIME_VERSION } from '../appVersion';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { scheduleConfigLockSnapshotCapture } from '../configLockSnapshot';
@@ -15,6 +16,20 @@ import {
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
+
+export class CbcMigrationConflictError extends Error {
+  readonly status = 409;
+  readonly code = 'CBC_MIGRATION_CONFLICT';
+  readonly serverCbcConfig: Record<string, any> | undefined;
+  readonly serverSettingsRevision: number;
+
+  constructor(serverCbcConfig: Record<string, any> | undefined, serverSettingsRevision: number) {
+    super('تم ترحيل إعدادات CBC مسبقاً من جهاز آخر — يرجى اختيار الإعدادات المعتمدة.');
+    this.name = 'CbcMigrationConflictError';
+    this.serverCbcConfig = serverCbcConfig;
+    this.serverSettingsRevision = serverSettingsRevision;
+  }
+}
 
 export interface SqlLicenseRecord {
   id: string;
@@ -64,7 +79,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   showReferenceRanges: true,
   showPreviousResults: true,
   paperSize: 'A4',
-  installedVersion: 'v1.1.3',
+  installedVersion: `v${APP_RUNTIME_VERSION}`,
   showLabName: true,
   labNameFontSize: 22,
   labNameColor: '#0284c7',
@@ -325,6 +340,27 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         // Never allow incoming patches to control or roll back settingsRevision
         delete sanitizedPatch.settingsRevision;
 
+        const expectedSettingsRevision =
+          typeof rawPatch.expectedSettingsRevision === 'number' &&
+          Number.isFinite(rawPatch.expectedSettingsRevision)
+            ? Math.floor(rawPatch.expectedSettingsRevision)
+            : null;
+        const favoriteTestOp = isPlainRecord(rawPatch.favoriteTestOp)
+          ? rawPatch.favoriteTestOp
+          : null;
+        delete sanitizedPatch.expectedSettingsRevision;
+        delete sanitizedPatch.favoriteTestOp;
+
+        // Optimistic concurrency guard for one-time CBC migration (only active when caller supplies expectedSettingsRevision)
+        if (
+          expectedSettingsRevision !== null &&
+          prevRevision !== expectedSettingsRevision &&
+          isPlainRecord(current.cbcConfig) &&
+          Boolean((current.cbcConfig as Record<string, any>)._migrationV1)
+        ) {
+          throw new CbcMigrationConflictError(current.cbcConfig, prevRevision);
+        }
+
         const clearLogoUrl = sanitizedPatch.clearLogoUrl === true;
         const clearWatermarkImage = sanitizedPatch.clearWatermarkImage === true;
         const clearCustomLetterheadUrl = sanitizedPatch.clearCustomLetterheadUrl === true;
@@ -423,7 +459,29 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           sanitizedPatch.enableWatermark = Boolean(sanitizedPatch.watermarkEnabled);
         }
 
-        if (
+        if (favoriteTestOp && (favoriteTestOp.action === 'add' || favoriteTestOp.action === 'remove')) {
+          const targetId = String(favoriteTestOp.testId ?? '').trim();
+          const targetCodeUpper = String(favoriteTestOp.testCode ?? '').toUpperCase().trim();
+          const baseFavs = normalizeFavoriteTestIds(current.favoriteTestIds);
+          if (targetId) {
+            if (favoriteTestOp.action === 'add') {
+              const already = baseFavs.some(
+                (entry) =>
+                  entry === targetId ||
+                  (Boolean(targetCodeUpper) && entry.toUpperCase().trim() === targetCodeUpper)
+              );
+              sanitizedPatch.favoriteTestIds = already ? baseFavs : [...baseFavs, targetId];
+            } else {
+              sanitizedPatch.favoriteTestIds = baseFavs.filter(
+                (entry) =>
+                  entry !== targetId &&
+                  (!targetCodeUpper || entry.toUpperCase().trim() !== targetCodeUpper)
+              );
+            }
+          } else {
+            delete sanitizedPatch.favoriteTestIds;
+          }
+        } else if (
           Object.prototype.hasOwnProperty.call(rawPatch, 'favoriteTestIds') &&
           Array.isArray(rawPatch.favoriteTestIds)
         ) {
@@ -487,7 +545,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
             showReferenceRanges: merged.showReferenceRanges !== false,
             fontFamily: merged.fontFamily ?? 'Tajawal',
             fontSize: merged.fontSize ?? 'MEDIUM',
-            installedVersion: String(merged.installedVersion || 'v1.1.3'),
+            installedVersion: String(merged.installedVersion || `v${APP_RUNTIME_VERSION}`),
             printRangeScope: merged.printRangeScope ?? 'ALL',
             groupingStyle: merged.groupingStyle ?? 'specialty',
             logoWidthMm: merged.logoWidthMm != null ? Number(merged.logoWidthMm) : null,
@@ -518,7 +576,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
             showReferenceRanges: merged.showReferenceRanges !== false,
             fontFamily: merged.fontFamily ?? 'Tajawal',
             fontSize: merged.fontSize ?? 'MEDIUM',
-            installedVersion: String(merged.installedVersion || 'v1.1.3'),
+            installedVersion: String(merged.installedVersion || `v${APP_RUNTIME_VERSION}`),
             printRangeScope: merged.printRangeScope ?? 'ALL',
             groupingStyle: merged.groupingStyle ?? 'specialty',
             logoWidthMm: merged.logoWidthMm != null ? Number(merged.logoWidthMm) : null,

@@ -111,7 +111,7 @@ const MAX_PREVIEW_HTML_CACHE = 12;
 
 export default function PaperDesignerV2() {
   const toast = useToast();
-  const { labProfile, isServerSynced, updateLabProfile } = useLab();
+  const { labProfile, isServerSynced, updateLabProfile, applyServerSettingsSnapshot } = useLab();
 
   const stripPlaceholderLicense = (val: unknown): string => {
     const s = String(val ?? '').trim();
@@ -127,25 +127,16 @@ export default function PaperDesignerV2() {
   // 3. 'RESULTS_COLUMNS' -> تنسيق طريقة كتابة النتائج والأعمدة (DESIGN-02)
   const [designerTab, setDesignerTab] = useState<'IDENTITY_MARGINS' | 'VISUAL_DESIGN' | 'RESULTS_COLUMNS'>('IDENTITY_MARGINS');
 
-  // 1. Identity & Base Profile States
-  const [labName, setLabName] = useState(labProfile.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
-  const [labSubtitle, setLabSubtitle] = useState(labProfile.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل');
-  const [supervisors, setSupervisors] = useState<LabSupervisor[]>(() => {
-    const resolved = resolveLabSupervisors(labProfile);
-    if (resolved.length > 0) return resolved;
-    return [
-      {
-        name: labProfile.doctorName || 'د. أحمد الرضا',
-        title: labProfile.doctorTitle || 'استشاري التحليلات المرضية والمناعة السريرية',
-      },
-    ];
-  });
+  // 1. Identity & Base Profile States (strictly preserve empty DB fields — never hydrate hardcoded demo strings into mutable state)
+  const [labName, setLabName] = useState(labProfile.labName || '');
+  const [labSubtitle, setLabSubtitle] = useState(labProfile.labSubtitle || '');
+  const [supervisors, setSupervisors] = useState<LabSupervisor[]>(() => resolveLabSupervisors(labProfile));
   const doctorName = supervisors[0]?.name || '';
   const doctorTitle = supervisors[0]?.title || '';
   const [labLicense, setLabLicense] = useState(stripPlaceholderLicense(labProfile.labLicense));
-  const [phone, setPhone] = useState(labProfile.phone || '07701234567');
-  const [whatsappNumber, setWhatsappNumber] = useState(labProfile.whatsappNumber || '07701234567');
-  const [address, setAddress] = useState(labProfile.address || 'بغداد - شارع الأطباء - مقابل المجمع الطبي');
+  const [phone, setPhone] = useState(labProfile.phone || '');
+  const [whatsappNumber, setWhatsappNumber] = useState(labProfile.whatsappNumber || '');
+  const [address, setAddress] = useState(labProfile.address || '');
   const [currency, setCurrency] = useState(labProfile.currency || 'د.ع');
   const [reportFooter, setReportFooter] = useState(
     labProfile.reportFooter || 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).'
@@ -369,18 +360,13 @@ export default function PaperDesignerV2() {
 
     hasHydratedRef.current = true;
     suppressAutoSaveRef.current = true;
-    setLabName(labProfile.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
-    setLabSubtitle(labProfile.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة - تشخيص إلكتروني متكامل');
-    const hydratedSupervisors = resolveLabSupervisors(labProfile);
-    setSupervisors(
-      hydratedSupervisors.length > 0
-        ? hydratedSupervisors
-        : [{ name: 'د. أحمد الرضا', title: 'استشاري التحليلات المرضية والمناعة السريرية' }]
-    );
+    setLabName(labProfile.labName || '');
+    setLabSubtitle(labProfile.labSubtitle || '');
+    setSupervisors(resolveLabSupervisors(labProfile));
     setLabLicense(stripPlaceholderLicense(labProfile.labLicense));
-    setPhone(labProfile.phone || '07701234567');
-    setWhatsappNumber(labProfile.whatsappNumber || '07701234567');
-    setAddress(labProfile.address || 'بغداد - شارع الأطباء - مقابل المجمع الطبي');
+    setPhone(labProfile.phone || '');
+    setWhatsappNumber(labProfile.whatsappNumber || '');
+    setAddress(labProfile.address || '');
     setCurrency(labProfile.currency || 'د.ع');
     setReportFooter(labProfile.reportFooter || 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).');
     setAccreditationBadge(labProfile.accreditationBadge || 'ISO 15189 Certified Lab');
@@ -920,13 +906,15 @@ export default function PaperDesignerV2() {
     };
   };
 
-  // Master Save Handler
+  // Master Save Handler — SQLite is the sole source of truth; commit authoritative server snapshot on success.
   const handleSave = async () => {
     setSaving(true);
     try {
       const payload = buildSettingsPayload();
-      await updateLabProfile(payload as any, false);
-      await apiRequest('/settings', 'POST', payload);
+      const saved = await apiRequest('/settings', 'POST', payload);
+      if (saved && typeof saved === 'object') {
+        applyServerSettingsSnapshot(saved);
+      }
       setAutoSaveStatus('saved');
       setTimeout(() => setAutoSaveStatus('idle'), 2500);
       toast.success('تم حفظ كافة إعدادات الفورمة وتنسيق النتائج والمظهر بنجاح!', 'حفظ التكوين');
@@ -940,8 +928,10 @@ export default function PaperDesignerV2() {
   const openLivePrintPreview = async (url: string) => {
     try {
       const payload = buildSettingsPayload();
-      await updateLabProfile(payload as any, false);
-      await apiRequest('/settings', 'POST', payload);
+      const saved = await apiRequest('/settings', 'POST', payload);
+      if (saved && typeof saved === 'object') {
+        applyServerSettingsSnapshot(saved);
+      }
     } catch {
       // Proceed to preview even if background sync fails
     }
@@ -954,8 +944,10 @@ export default function PaperDesignerV2() {
     try {
       try {
         const payload = buildSettingsPayload();
-        await updateLabProfile(payload as any, false);
-        await apiRequest('/settings', 'POST', payload);
+        const saved = await apiRequest('/settings', 'POST', payload);
+        if (saved && typeof saved === 'object') {
+          applyServerSettingsSnapshot(saved);
+        }
       } catch {
         // Proceed with current server settings if background sync fails
       }
@@ -1019,8 +1011,10 @@ export default function PaperDesignerV2() {
       setAutoSaveStatus('saving');
       try {
         const payload = buildSettingsPayload();
-        await updateLabProfile(payload as any, false);
-        await apiRequest('/settings', 'POST', payload);
+        const saved = await apiRequest('/settings', 'POST', payload);
+        if (saved && typeof saved === 'object') {
+          applyServerSettingsSnapshot(saved);
+        }
         setAutoSaveStatus('saved');
         setTimeout(() => {
           setAutoSaveStatus('idle');
@@ -1169,8 +1163,10 @@ export default function PaperDesignerV2() {
     const baseQuery = `force=true&template=${encodeURIComponent(resolvedTpl)}&headerStyle=${encodeURIComponent(headerStyle)}&paperSize=${paperSize}${extraParams}&_t=${Date.now()}`;
     try {
       const payload = buildSettingsPayload();
-      await updateLabProfile(payload as any, false);
-      await apiRequest('/settings', 'POST', payload);
+      const saved = await apiRequest('/settings', 'POST', payload);
+      if (saved && typeof saved === 'object') {
+        applyServerSettingsSnapshot(saved);
+      }
     } catch {}
     try {
       const res = await fetch('/api/samples?limit=1');

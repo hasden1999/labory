@@ -43,6 +43,7 @@ const SUITES = {
       'issue3_englishSectionsAndOverride.test.ts',
       'issue4_5_upgradePersistenceAndLocking.test.ts',
       'issue7_favoritesPersistenceRace.test.ts',
+      'step4_stateAndLanHandshake.test.ts',
     ]),
   },
   security: {

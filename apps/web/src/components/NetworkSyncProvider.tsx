@@ -2,9 +2,21 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { WifiOff, RefreshCw } from 'lucide-react';
+import { WifiOff, RefreshCw, AlertTriangle } from 'lucide-react';
 import { invalidateApiCache } from '../lib/api';
 import { catalogCache } from '../lib/catalogCache';
+import {
+  checkDesktopShellCompatibility,
+  inspectServerVersionHeaders,
+  recordVersionReloadAttempt,
+  setObservedServerBootId,
+  VERSION_MISMATCH_EVENT,
+  type VersionMismatchDetail,
+} from '../lib/versionHandshake';
+import {
+  flushIntakeBeforeNavigation,
+  hasPendingIntakeChanges,
+} from '../widgets/unified-workspace/lib/intakeAutoSave';
 
 interface NetworkSyncContextType {
   status: 'CONNECTED' | 'CONNECTING' | 'OFFLINE';
@@ -34,9 +46,13 @@ function isLocalhostRuntime(): boolean {
 export default function NetworkSyncProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [status, setStatus] = useState<'CONNECTED' | 'CONNECTING' | 'OFFLINE'>('CONNECTED');
+  const [versionMismatch, setVersionMismatch] = useState<VersionMismatchDetail | null>(null);
+  const [isReloadingForVersion, setIsReloadingForVersion] = useState(false);
+  const [legacyShellNotice, setLegacyShellNotice] = useState<string | null>(null);
 
   // Stored in a ref instead of React state so high-frequency SSE bursts never re-render the app tree
   const lastEventIdRef = useRef<number>(0);
+  const lastServerBootIdRef = useRef<string>('');
   const backoffRef = useRef<number>(1000);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -174,10 +190,28 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       const es = new EventSource(url);
       eventSourceRef.current = es;
 
-      const notifyReconnectIfNeeded = () => {
-        if (wasDisconnectedRef.current) {
+      const notifyReconnectIfNeeded = (bootMeta?: {
+        serverBootChanged?: boolean;
+        serverBootId?: string | null;
+        serverVersion?: string | null;
+      }) => {
+        const bootChanged = Boolean(bootMeta?.serverBootChanged);
+        if (bootChanged || wasDisconnectedRef.current) {
           wasDisconnectedRef.current = false;
-          window.dispatchEvent(new CustomEvent('labryo:sync-reconnect'));
+          if (bootChanged) {
+            lastEventIdRef.current = 0;
+          }
+          invalidateApiCache();
+          void catalogCache.invalidate().catch(() => {});
+          window.dispatchEvent(
+            new CustomEvent('labryo:sync-reconnect', {
+              detail: {
+                serverBootChanged: bootChanged,
+                serverBootId: bootMeta?.serverBootId ?? (lastServerBootIdRef.current || null),
+                serverVersion: bootMeta?.serverVersion ?? null,
+              },
+            })
+          );
         }
       };
 
@@ -192,12 +226,44 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
         notifyReconnectIfNeeded();
       };
 
-      es.addEventListener('connected', () => {
+      es.addEventListener('connected', (event: MessageEvent) => {
         if (!isMountedRef.current || seq !== connectSeqRef.current) return;
         consecutiveReachFailRef.current = 0;
         setStatus('CONNECTED');
         backoffRef.current = 1000;
-        notifyReconnectIfNeeded();
+
+        let serverBootChanged = false;
+        let incomingBootId: string | null = null;
+        let incomingVersion: string | null = null;
+        try {
+          const parsed = event?.data ? JSON.parse(event.data) : null;
+          if (parsed && typeof parsed === 'object') {
+            if (parsed.serverBootId !== undefined && parsed.serverBootId !== null) {
+              incomingBootId = String(parsed.serverBootId).trim() || null;
+              if (incomingBootId) {
+                const changedLocal = Boolean(
+                  lastServerBootIdRef.current && lastServerBootIdRef.current !== incomingBootId
+                );
+                const changedGlobal = setObservedServerBootId(incomingBootId);
+                serverBootChanged = changedLocal || changedGlobal;
+                lastServerBootIdRef.current = incomingBootId;
+              }
+            }
+            if (typeof parsed.serverVersion === 'string' && parsed.serverVersion.trim()) {
+              incomingVersion = parsed.serverVersion.trim();
+              inspectServerVersionHeaders(
+                { 'x-labryo-version': incomingVersion },
+                { serverBootId: incomingBootId }
+              );
+            }
+          }
+        } catch {}
+
+        notifyReconnectIfNeeded({
+          serverBootChanged,
+          serverBootId: incomingBootId,
+          serverVersion: incomingVersion,
+        });
       });
 
       es.addEventListener('message', (e) => {
@@ -349,11 +415,39 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       }
     };
 
+    const handleVersionMismatch = (event: Event) => {
+      const detail = (event as CustomEvent<VersionMismatchDetail>)?.detail;
+      if (detail && detail.serverVersion) {
+        setVersionMismatch(detail);
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('labryo:device-paired', handleDevicePaired);
     window.addEventListener('labryo:power-resume', handlePowerResume);
+    window.addEventListener(VERSION_MISMATCH_EVENT, handleVersionMismatch);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    // Non-blocking Electron LAN client shell compatibility check (ia32 v2.4.6 passes >= 2.4.0)
+    if (!isLocalhostRuntime()) {
+      try {
+        const desktop = (window as any).electronDesktop;
+        if (desktop && typeof desktop.getAppVersion === 'function') {
+          void Promise.resolve(desktop.getAppVersion())
+            .then((shellVer: unknown) => {
+              if (!isMountedRef.current || typeof shellVer !== 'string') return;
+              const check = checkDesktopShellCompatibility(shellVer);
+              if (!check.compatible) {
+                setLegacyShellNotice(
+                  `إصدار تطبيق سطح المكتب (${check.shellVersion}) قديم مقارنة بالخادم (الحد الموصى به ${check.minShellVersion}). يمكنك الاستمرار بالعمل أو تحديث التطبيق.`
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      } catch {}
+    }
 
     return () => {
       isMountedRef.current = false;
@@ -362,6 +456,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('labryo:device-paired', handleDevicePaired);
       window.removeEventListener('labryo:power-resume', handlePowerResume);
+      window.removeEventListener(VERSION_MISMATCH_EVENT, handleVersionMismatch);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
@@ -375,6 +470,22 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       }
     };
   }, [connectSSE]);
+
+  const handleVersionReload = useCallback(async () => {
+    if (!versionMismatch || isReloadingForVersion) return;
+    setIsReloadingForVersion(true);
+    try {
+      if (hasPendingIntakeChanges()) {
+        await flushIntakeBeforeNavigation(5000);
+      }
+      recordVersionReloadAttempt(versionMismatch.clientVersion, versionMismatch.serverVersion);
+      if (typeof window !== 'undefined') {
+        window.location.reload();
+      }
+    } catch {
+      setIsReloadingForVersion(false);
+    }
+  }, [versionMismatch, isReloadingForVersion]);
 
   const isOnline = status === 'CONNECTED';
   const hideOfflineBanner =
@@ -446,6 +557,129 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
           >
             <RefreshCw size={13} />
             <span>إعادة المحاولة الآن</span>
+          </button>
+        </div>
+      )}
+
+      {/* Non-blocking LAN Version Compatibility Banner */}
+      {versionMismatch && !hideOfflineBanner && (
+        <div
+          dir="rtl"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            top: status === 'OFFLINE' ? 40 : 0,
+            left: 0,
+            right: 0,
+            zIndex: 9998,
+            background: versionMismatch.isBreaking
+              ? 'linear-gradient(90deg, rgba(217, 119, 6, 0.97) 0%, rgba(180, 83, 9, 0.97) 100%)'
+              : 'linear-gradient(90deg, rgba(2, 132, 199, 0.96) 0%, rgba(3, 105, 161, 0.96) 100%)',
+            color: '#fff',
+            padding: '8px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.3)',
+            fontSize: '12.5px',
+            fontWeight: 800,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={16} />
+            <span>
+              {versionMismatch.reloadLoopGuarded
+                ? `إصدار الخادم (${versionMismatch.serverVersion}) يختلف عن الواجهة (${versionMismatch.clientVersion}) — يرجى إعادة تحميل الصفحة يدوياً.`
+                : `تم تحديث الخادم المركزي إلى الإصدار v${versionMismatch.serverVersion} (الواجهة الحالية v${versionMismatch.clientVersion}) — يُنصح بتحديث الواجهة الآن لمزامنة جميع التحديثات.`}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              disabled={isReloadingForVersion}
+              onClick={handleVersionReload}
+              style={{
+                background: 'rgba(255, 255, 255, 0.24)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                padding: '4px 12px',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: isReloadingForVersion ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <RefreshCw size={13} />
+              <span>{isReloadingForVersion ? 'جاري التحديث...' : 'تحديث الواجهة الآن'}</span>
+            </button>
+            {!versionMismatch.isBreaking && (
+              <button
+                type="button"
+                onClick={() => setVersionMismatch(null)}
+                style={{
+                  background: 'transparent',
+                  color: '#fff',
+                  border: '1px solid rgba(255,255,255,0.35)',
+                  borderRadius: '6px',
+                  padding: '3px 8px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                لاحقاً
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Optional Non-Blocking Legacy Desktop Shell Advisory (only if shell < 2.4.0; ia32 v2.4.6 passes silently) */}
+      {legacyShellNotice && !versionMismatch && !hideOfflineBanner && (
+        <div
+          dir="rtl"
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: 12,
+            left: 12,
+            zIndex: 9990,
+            maxWidth: '460px',
+            background: 'rgba(30, 41, 59, 0.96)',
+            color: '#fef3c7',
+            border: '1px solid rgba(245, 158, 11, 0.5)',
+            borderRadius: '10px',
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '12px',
+            fontWeight: 700,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+          }}
+        >
+          <AlertTriangle size={16} color="#f59e0b" style={{ flexShrink: 0 }} />
+          <span>{legacyShellNotice}</span>
+          <button
+            type="button"
+            onClick={() => setLegacyShellNotice(null)}
+            style={{
+              background: 'rgba(255,255,255,0.12)',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '6px',
+              padding: '2px 8px',
+              fontSize: '11px',
+              cursor: 'pointer',
+            }}
+          >
+            إغلاق
           </button>
         </div>
       )}

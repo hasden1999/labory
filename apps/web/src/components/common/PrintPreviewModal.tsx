@@ -51,12 +51,27 @@ function getWorkstationPrinterKey(): string {
   try {
     const existingId = localStorage.getItem('labryo_workstation_id');
     if (existingId && existingId.trim()) return existingId.trim();
+    const randomPart =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const generatedId = `ws_${randomPart}`;
+    localStorage.setItem('labryo_workstation_id', generatedId);
+    return generatedId;
+  } catch {
+    return 'ws_ephemeral';
+  }
+}
+
+function getLegacyDevicePrinterKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
     const deviceToken = localStorage.getItem('labryo_device_token');
     if (deviceToken && deviceToken.length >= 12) {
       return `device_${deviceToken.slice(0, 16)}`;
     }
   } catch {}
-  return `lan_${host}`;
+  return null;
 }
 
 function readLocalPrinterPref(wsKey: string, slot: 'report' | 'barcode'): string | undefined {
@@ -76,19 +91,38 @@ function writeLocalPrinterPref(wsKey: string, slot: 'report' | 'barcode', printe
   } catch {}
 }
 
+function extractPrinterSlotValue(
+  printerPrefs: Record<string, any> | undefined,
+  key: string,
+  slot: 'report' | 'barcode'
+): string | undefined {
+  if (!printerPrefs || typeof printerPrefs !== 'object' || Array.isArray(printerPrefs)) {
+    return undefined;
+  }
+  const entry = printerPrefs[key];
+  if (typeof entry === 'string') {
+    return slot === 'report' ? entry : undefined;
+  }
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    if (typeof entry[slot] === 'string') return entry[slot];
+    if (slot === 'report' && typeof entry.default === 'string') return entry.default;
+  }
+  return undefined;
+}
+
 function resolveSavedPrinterPref(
   printerPrefs: Record<string, any> | undefined,
   wsKey: string,
   slot: 'report' | 'barcode'
 ): string | undefined {
-  if (printerPrefs && typeof printerPrefs === 'object' && !Array.isArray(printerPrefs)) {
-    const entry = printerPrefs[wsKey];
-    if (typeof entry === 'string') {
-      if (slot === 'report') return entry;
-    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      if (typeof entry[slot] === 'string') return entry[slot];
-      if (slot === 'report' && typeof entry.default === 'string') return entry.default;
-    }
+  const fromServer = extractPrinterSlotValue(printerPrefs, wsKey, slot);
+  if (fromServer !== undefined) return fromServer;
+  const legacyKey = getLegacyDevicePrinterKey();
+  if (legacyKey && legacyKey !== wsKey) {
+    const fromLegacyServer = extractPrinterSlotValue(printerPrefs, legacyKey, slot);
+    if (fromLegacyServer !== undefined) return fromLegacyServer;
+    const fromLegacyLocal = readLocalPrinterPref(legacyKey, slot);
+    if (fromLegacyLocal !== undefined) return fromLegacyLocal;
   }
   return readLocalPrinterPref(wsKey, slot);
 }
@@ -101,7 +135,7 @@ export default function PrintPreviewModal({
   zIndex = 9999,
 }: PrintPreviewModalProps) {
   const toast = useToast();
-  const { labProfile, updateLabProfile } = useLab();
+  const { labProfile, applyServerSettingsSnapshot } = useLab();
   const [printers, setPrinters] = useState<ElectronPrinterInfo[]>(() => _cachedDesktopPrinters || []);
   const [selectedPrinter, setSelectedPrinter] = useState<string>('');
   const [isPrinting, setIsPrinting] = useState(false);
@@ -193,37 +227,29 @@ export default function PrintPreviewModal({
   }, [isModalOpen, printers, labProfile?.printerPrefs, printerSlot]);
 
   const handleSelectPrinter = useCallback(
-    (nextPrinter: string) => {
+    async (nextPrinter: string) => {
+      const prevPrinter = selectedPrinter;
       setSelectedPrinter(nextPrinter);
       const wsKey = getWorkstationPrinterKey();
       writeLocalPrinterPref(wsKey, printerSlot, nextPrinter);
-      const existingWsEntry =
-        labProfile?.printerPrefs &&
-        typeof labProfile.printerPrefs === 'object' &&
-        !Array.isArray(labProfile.printerPrefs) &&
-        typeof labProfile.printerPrefs[wsKey] === 'object' &&
-        labProfile.printerPrefs[wsKey] !== null
-          ? labProfile.printerPrefs[wsKey]
-          : {};
-      const nextPrinterPrefs = {
-        ...(labProfile?.printerPrefs || {}),
-        [wsKey]: {
-          ...existingWsEntry,
-          [printerSlot]: nextPrinter,
-        },
-      };
-      void updateLabProfile({ printerPrefs: nextPrinterPrefs }, false);
-      void apiRequest('/settings', 'PATCH', {
-        printerPrefs: {
-          [wsKey]: {
-            [printerSlot]: nextPrinter,
+      try {
+        const saved = await apiRequest<Record<string, any>>('/settings', 'PATCH', {
+          printerPrefs: {
+            [wsKey]: {
+              [printerSlot]: nextPrinter,
+            },
           },
-        },
-      }).catch(() => {
-        // Offline fallback: localStorage keeps the chosen printer
-      });
+        });
+        if (saved && typeof saved === 'object') {
+          applyServerSettingsSnapshot(saved);
+        }
+      } catch {
+        setSelectedPrinter(prevPrinter);
+        writeLocalPrinterPref(wsKey, printerSlot, prevPrinter);
+        toast.warning('تعذر حفظ اختيار الطابعة على الخادم — تمت استعادة الطابعة السابقة.', 'الطابعة');
+      }
     },
-    [labProfile?.printerPrefs, printerSlot, updateLabProfile]
+    [selectedPrinter, printerSlot, applyServerSettingsSnapshot, toast]
   );
 
   const handleTogglePaperSize = useCallback(

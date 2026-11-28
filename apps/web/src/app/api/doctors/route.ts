@@ -9,7 +9,7 @@ import {
   isSqlitePrimaryEnabled,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
-import { broadcastEvent } from '../../../lib/networkDeviceManager';
+import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,7 +72,7 @@ export async function GET(request: Request) {
   if (isSqlitePrimaryEnabled()) {
     const jsonBody = JSON.stringify(payload);
     const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-    const etag = `W/"doctors-${cacheKey}-${hash}"`;
+    const etag = `W/"doctors-${getServerBootId()}-${cacheKey}-${hash}"`;
     const latestVersionKey = isLite
       ? `f:${getFinancialCacheVersion()}`
       : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;

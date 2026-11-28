@@ -7,7 +7,7 @@ import {
   listSamplesSql,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
-import { broadcastEvent } from '../../../lib/networkDeviceManager';
+import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -125,7 +125,7 @@ export async function GET(request: Request) {
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-      const etag = `W/"samples-${cacheVersion}-${hash}"`;
+      const etag = `W/"samples-${getServerBootId()}-${cacheVersion}-${hash}"`;
       if (cache.size >= SAMPLES_PAYLOAD_CACHE_MAX) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey !== undefined) cache.delete(oldestKey);

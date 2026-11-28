@@ -15,7 +15,7 @@ import {
   updateTestSpecialtySql,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
-import { broadcastEvent } from '../../../lib/networkDeviceManager';
+import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -115,7 +115,7 @@ export async function GET(request: Request) {
   if (isSqlitePrimaryEnabled()) {
     const jsonBody = JSON.stringify(payload);
     const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-    const etag = `W/"specialties-${catalogVersion}-${hash}"`;
+    const etag = `W/"specialties-${getServerBootId()}-${catalogVersion}-${hash}"`;
     globalForSpecialties.__labryoSpecialtiesPayloadCache = {
       dbUrl: currentDbUrl,
       catalogVersion: getCatalogRepoCacheVersion(),

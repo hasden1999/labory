@@ -79,23 +79,34 @@ const BUNDLE_MAP: Record<string, string[]> = {
 let _cachedStaticCountsRef: any[] | null = null;
 let _cachedStaticCountsValue: Record<string, number> | null = null;
 
-function mergeFrequenciesStable(
+export function mergeFrequenciesStable(
   prev: Record<string, number>,
-  incoming?: Record<string, number> | null
+  incoming?: Record<string, number> | null,
+  sessionDelta?: Record<string, number> | null
 ): Record<string, number> {
-  if (!incoming) return prev;
-  const incomingKeys = Object.keys(incoming);
-  if (incomingKeys.length === 0) return prev;
-  let needsUpdate = false;
-  for (let i = 0; i < incomingKeys.length; i++) {
-    const k = incomingKeys[i];
-    if (prev[k] === undefined && incoming[k] !== undefined) {
-      needsUpdate = true;
-      break;
+  if (!incoming || typeof incoming !== 'object') return prev;
+  const next: Record<string, number> = { ...incoming };
+  if (sessionDelta && typeof sessionDelta === 'object') {
+    for (const [k, delta] of Object.entries(sessionDelta)) {
+      if (typeof delta === 'number' && delta > 0) {
+        next[k] = (Number(next[k]) || 0) + delta;
+      }
     }
   }
-  if (!needsUpdate) return prev;
-  return { ...incoming, ...prev };
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  if (prevKeys.length === nextKeys.length) {
+    let allSame = true;
+    for (let i = 0; i < nextKeys.length; i++) {
+      const k = nextKeys[i];
+      if (prev[k] !== next[k]) {
+        allSame = false;
+        break;
+      }
+    }
+    if (allSame) return prev;
+  }
+  return next;
 }
 
 export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
@@ -308,10 +319,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return (catalogCache.getDoctors() as any[]) || [];
   });
   const [userRole, setUserRole] = useState<string>('OWNER');
-  const { labProfile, isServerSynced, updateLabProfile } = useLab();
+  const { labProfile, isServerSynced, applyServerSettingsSnapshot } = useLab();
   const toast = useToast();
 
-  // Laboratory Favorites list (instant localStorage cache + synced via /api/settings)
+  // Laboratory Favorites list (read-through cache + SQLite SoT via atomic favoriteTestOp)
   const [favoriteTestIds, setFavoriteTestIds] = useState<string[]>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -328,10 +339,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   });
 
   const favoriteIdsRef = useRef<string[]>(favoriteTestIds);
+  const lastConfirmedFavsRef = useRef<string[]>(favoriteTestIds);
   const favSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const favSyncSeqRef = useRef<number>(0);
   const inFlightFavSyncCountRef = useRef<number>(0);
-  const pendingFavSyncRef = useRef<{ ids: string[]; seq: number } | null>(null);
+  const pendingFavOpsRef = useRef<Array<{ action: 'add' | 'remove'; testId: string; testCode?: string; seq: number }>>([]);
 
   useEffect(() => {
     favoriteIdsRef.current = favoriteTestIds;
@@ -342,9 +354,9 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       clearTimeout(favSyncTimerRef.current);
       favSyncTimerRef.current = null;
     }
-    const snapshot = pendingFavSyncRef.current;
-    if (!snapshot) return;
-    pendingFavSyncRef.current = null;
+    const ops = pendingFavOpsRef.current;
+    if (!ops || ops.length === 0) return;
+    pendingFavOpsRef.current = [];
     try {
       if (typeof window !== 'undefined' && typeof fetch === 'function') {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -354,23 +366,28 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         if (deviceToken) headers['x-device-token'] = deviceToken;
         const baseUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
         const url = baseUrl.endsWith('/') ? `${baseUrl}settings` : `${baseUrl}/settings`;
-        void fetch(url, {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify({ favoriteTestIds: snapshot.ids }),
-          keepalive: true,
-        }).catch(() => {});
+        for (const op of ops) {
+          void fetch(url, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({
+              favoriteTestOp: { action: op.action, testId: op.testId, testCode: op.testCode },
+            }),
+            keepalive: true,
+          }).catch(() => {});
+        }
       }
     } catch {}
   }, []);
 
-  // Synchronize Favorites from server settings (initial load + LAN SSE updates)
+  // Synchronize Favorites from authoritative SQLite server settings (initial load + LAN SSE updates)
   useEffect(() => {
     if (!isServerSynced) return;
-    if (pendingFavSyncRef.current !== null || inFlightFavSyncCountRef.current > 0) return;
+    if (pendingFavOpsRef.current.length > 0 || inFlightFavSyncCountRef.current > 0) return;
     const remoteFavs = Array.isArray(labProfile?.favoriteTestIds)
       ? Array.from(new Set(labProfile.favoriteTestIds.map((v) => String(v ?? '').trim()).filter(Boolean)))
       : [];
+    lastConfirmedFavsRef.current = remoteFavs;
     const current = favoriteIdsRef.current;
     const isSame =
       current.length === remoteFavs.length &&
@@ -433,6 +450,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         (entry) => entry === id || (Boolean(codeUpper) && entry.toUpperCase().trim() === codeUpper)
       );
 
+      const action: 'add' | 'remove' = exists ? 'remove' : 'add';
       const next = exists
         ? current.filter(
             (entry) => entry !== id && (!codeUpper || entry.toUpperCase().trim() !== codeUpper)
@@ -448,115 +466,99 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         } catch {}
       }
 
-      // Keep LabContext immediately synchronized across client-side navigation (/ -> /patients -> /)
-      void updateLabProfile({ favoriteTestIds: next }, false);
-
       const seq = ++favSyncSeqRef.current;
-      pendingFavSyncRef.current = { ids: next, seq };
+      // Coalesce repeated toggles for the same testId while preserving order for distinct tests
+      pendingFavOpsRef.current = [
+        ...pendingFavOpsRef.current.filter((item) => item.testId !== id),
+        { action, testId: id, testCode: codeUpper || undefined, seq },
+      ];
+
       if (favSyncTimerRef.current) {
         clearTimeout(favSyncTimerRef.current);
       }
       favSyncTimerRef.current = setTimeout(() => {
         favSyncTimerRef.current = null;
-        const snapshot = pendingFavSyncRef.current;
-        if (!snapshot) return;
-        if (pendingFavSyncRef.current?.seq === snapshot.seq) {
-          pendingFavSyncRef.current = null;
-        }
+        const batch = pendingFavOpsRef.current;
+        if (!batch || batch.length === 0) return;
+        pendingFavOpsRef.current = [];
+
         inFlightFavSyncCountRef.current += 1;
-        apiRequest('/settings', 'PATCH', { favoriteTestIds: snapshot.ids })
-          .then((res: any) => {
-            if (snapshot.seq === favSyncSeqRef.current && Array.isArray(res?.favoriteTestIds)) {
-              const confirmed: string[] = Array.from(
-                new Set(res.favoriteTestIds.map((v: any) => String(v ?? '').trim()).filter(Boolean))
-              );
-              favoriteIdsRef.current = confirmed;
-              setFavoriteTestIds(confirmed);
-              if (typeof window !== 'undefined') {
-                try {
-                  localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(confirmed));
-                } catch {}
-              }
-              void updateLabProfile({ favoriteTestIds: confirmed }, false);
+        void (async () => {
+          let lastServerRes: any = null;
+          try {
+            for (const op of batch) {
+              lastServerRes = await apiRequest('/settings', 'PATCH', {
+                favoriteTestOp: { action: op.action, testId: op.testId, testCode: op.testCode },
+              });
             }
-          })
-          .catch((err) => {
+            if (lastServerRes && typeof lastServerRes === 'object') {
+              if (Array.isArray(lastServerRes.favoriteTestIds)) {
+                const confirmed: string[] = Array.from(
+                  new Set(
+                    lastServerRes.favoriteTestIds
+                      .map((v: any) => String(v ?? '').trim())
+                      .filter(Boolean)
+                  )
+                );
+                lastConfirmedFavsRef.current = confirmed;
+                if (pendingFavOpsRef.current.length === 0) {
+                  favoriteIdsRef.current = confirmed;
+                  setFavoriteTestIds(confirmed);
+                  if (typeof window !== 'undefined') {
+                    try {
+                      localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(confirmed));
+                    } catch {}
+                  }
+                }
+              }
+              applyServerSettingsSnapshot(lastServerRes);
+            }
+          } catch (err) {
             console.warn('Failed to sync favorite tests to server:', err);
-            toast.error('تعذر حفظ المفضلة على الخادم — يرجى التحقق من الاتصال');
-          })
-          .finally(() => {
+            // Roll back optimistic state & localStorage to last authoritative server list
+            const rollback = lastConfirmedFavsRef.current;
+            favoriteIdsRef.current = rollback;
+            setFavoriteTestIds(rollback);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(FAVORITE_TESTS_STORAGE_KEY, JSON.stringify(rollback));
+              } catch {}
+            }
+            toast.error('تعذر حفظ المفضلة على الخادم — تمت استعادة القائمة المعتمدة');
+          } finally {
             inFlightFavSyncCountRef.current = Math.max(0, inFlightFavSyncCountRef.current - 1);
-          });
+          }
+        })();
       }, 180);
 
       return !exists;
     },
-    [updateLabProfile, toast]
+    [applyServerSettingsSnapshot, toast]
   );
 
-  // Intelligent dynamic test frequency learning map (from samples + local clicks)
+  // Authoritative SQLite sample frequencies (from /api/tests via catalogCache) + ephemeral in-memory session delta.
+  // Never persists stale unversioned `labryo_test_frequencies` that could shadow SQLite counts across PCs.
+  const sessionFreqDeltaRef = useRef<Record<string, number>>({});
   const [frequencyMap, setFrequencyMap] = useState<Record<string, number>>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const local = localStorage.getItem('labryo_test_frequencies') || localStorage.getItem('labryo_cached_frequencies');
-        if (local) return JSON.parse(local);
-      } catch {}
-    }
     return catalogCache.getFrequencies() || {};
   });
 
-  const freqPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingFreqMapRef = useRef<Record<string, number> | null>(null);
-  const liveFreqMapRef = useRef<Record<string, number>>(frequencyMap);
-  const hasDeferredFreqUpdateRef = useRef<boolean>(false);
-
   useEffect(() => {
-    if (!hasDeferredFreqUpdateRef.current) {
-      liveFreqMapRef.current = frequencyMap;
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem('labryo_test_frequencies');
+      } catch {}
     }
-  }, [frequencyMap]);
-
-  useEffect(() => {
-    return () => {
-      if (freqPersistTimerRef.current) {
-        clearTimeout(freqPersistTimerRef.current);
-        freqPersistTimerRef.current = null;
-      }
-      if (pendingFreqMapRef.current && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('labryo_test_frequencies', JSON.stringify(pendingFreqMapRef.current));
-        } catch {}
-        pendingFreqMapRef.current = null;
-      }
-    };
   }, []);
 
-  // Track usage in ref + debounced localStorage so clicking tests never re-sorts the 1,378-item catalog mid-selection
+  // Track ephemeral in-session clicks in memory without shadowing SQLite server frequencies or re-sorting mid-selection
   const recordTestUsage = useCallback((testId: string, testCode?: string) => {
     if (!testId && !testCode) return;
-    const base = liveFreqMapRef.current || {};
-    const next: Record<string, number> = { ...base };
-    if (testId) next[testId] = (next[testId] || 0) + 1;
+    const delta = sessionFreqDeltaRef.current;
+    if (testId) delta[testId] = (delta[testId] || 0) + 1;
     if (testCode) {
       const cUpper = testCode.toUpperCase().trim();
-      next[cUpper] = (next[cUpper] || 0) + 1;
-    }
-    liveFreqMapRef.current = next;
-    hasDeferredFreqUpdateRef.current = true;
-    if (typeof window !== 'undefined') {
-      pendingFreqMapRef.current = next;
-      if (freqPersistTimerRef.current) {
-        clearTimeout(freqPersistTimerRef.current);
-      }
-      freqPersistTimerRef.current = setTimeout(() => {
-        freqPersistTimerRef.current = null;
-        const snapshot = pendingFreqMapRef.current;
-        pendingFreqMapRef.current = null;
-        if (!snapshot) return;
-        try {
-          localStorage.setItem('labryo_test_frequencies', JSON.stringify(snapshot));
-        } catch {}
-      }, 500);
+      delta[cUpper] = (delta[cUpper] || 0) + 1;
     }
   }, []);
 
@@ -567,7 +569,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         setCustomPanels((prev) => (prev === res.panels ? prev : res.panels));
       }
       const freqs = catalogCache.getFrequencies();
-      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs));
+      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs, sessionFreqDeltaRef.current));
     } catch {}
   }, []);
 
@@ -667,7 +669,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         setCustomPanels((prev) => (prev === panels ? prev : panels));
       }
       const freqs = catalogCache.getFrequencies();
-      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs));
+      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs, sessionFreqDeltaRef.current));
       const docs = catalogCache.getDoctors();
       if (Array.isArray(docs) && docs.length > 0) {
         setDoctors((prev) => (prev === docs ? prev : docs));
@@ -687,7 +689,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         setDoctors((prev) => (prev === res.doctors ? prev : res.doctors));
       }
       const freqs = catalogCache.getFrequencies();
-      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs));
+      setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs, sessionFreqDeltaRef.current));
     }).catch(() => {});
 
     try {
@@ -935,10 +937,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
-    if (hasDeferredFreqUpdateRef.current) {
-      hasDeferredFreqUpdateRef.current = false;
-      setFrequencyMap(liveFreqMapRef.current);
-    }
+    const serverFreqs = catalogCache.getFrequencies();
+    setFrequencyMap((prev) => mergeFrequenciesStable(prev, serverFreqs, sessionFreqDeltaRef.current));
   }, []);
 
   // Static category counts across catalog tests (independent of frequencyMap, cached across mounts)

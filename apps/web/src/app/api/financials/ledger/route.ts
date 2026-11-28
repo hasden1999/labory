@@ -8,6 +8,7 @@ import {
   isSqlitePrimaryEnabled,
   listLedgerSql,
 } from '../../../../lib/repos';
+import { getServerBootId } from '../../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -105,7 +106,7 @@ export async function GET(request: Request) {
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(result);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-      const etag = `W/"fin-ledger-${hash}"`;
+      const etag = `W/"fin-ledger-${getServerBootId()}-${hash}"`;
       if (cache.size >= LEDGER_CACHE_MAX) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey !== undefined) cache.delete(oldestKey);

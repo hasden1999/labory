@@ -3,6 +3,7 @@ import {
   getSettingsSql,
   updateSettingsSql,
 } from '../../../lib/repos';
+import { CbcMigrationConflictError } from '../../../lib/repos/settingsLicenseRepo';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getLocalIpAddress } from '../../../lib/networkDeviceManager';
 import { hasConfiguredSupervisor } from '../../../lib/supervisors';
@@ -44,6 +45,17 @@ export async function POST(request: Request) {
     } catch {}
     return NextResponse.json(updated);
   } catch (err: any) {
+    if (err instanceof CbcMigrationConflictError || err?.code === 'CBC_MIGRATION_CONFLICT') {
+      return NextResponse.json(
+        {
+          error: 'CBC_MIGRATION_CONFLICT',
+          message: err.message || 'تعارض ترحيل إعدادات CBC — تم حفظ إعدادات أخرى على الخادم',
+          serverCbcConfig: err.serverCbcConfig ?? null,
+          serverSettingsRevision: err.serverSettingsRevision ?? 0,
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ message: err.message || 'فشل حفظ الإعدادات' }, { status: 500 });
   }
 }

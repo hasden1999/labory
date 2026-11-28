@@ -837,14 +837,12 @@ function readWorkspaceVersions(rootDir) {
     'packages/core/src/version.ts'
   );
 
-  // Forward-compatible 5th version file (added in Step 4 for Edge-safe runtime/middleware)
-  if (fs.existsSync(webRuntimeVersionPath)) {
-    versions['apps/web/src/lib/appVersion.ts'] = readTsConstVersion(
-      webRuntimeVersionPath,
-      'APP_RUNTIME_VERSION',
-      'apps/web/src/lib/appVersion.ts'
-    );
-  }
+  // Mandatory 5th version file (Edge-safe runtime/middleware & LAN handshake)
+  versions['apps/web/src/lib/appVersion.ts'] = readTsConstVersion(
+    webRuntimeVersionPath,
+    'APP_RUNTIME_VERSION',
+    'apps/web/src/lib/appVersion.ts'
+  );
 
   return versions;
 }

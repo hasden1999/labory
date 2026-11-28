@@ -1,3 +1,8 @@
+import {
+  inspectServerVersionHeaders,
+  registerInMemoryCacheClearer,
+} from './versionHandshake';
+
 export function getAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
   return localStorage.getItem('lab_token');
@@ -68,6 +73,10 @@ export function invalidateApiCache(prefix?: string) {
     }
   }
 }
+
+registerInMemoryCacheClearer(() => {
+  _apiGetCache.clear();
+});
 
 function getInvalidationPrefixesForMutation(cleanEndpoint: string): string[] | 'ALL' | 'NON_STATIC' {
   const pathOnly = cleanEndpoint.split('?')[0].toLowerCase();
@@ -256,6 +265,10 @@ export async function apiRequest<T = any>(
         body: body ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
       });
 
+      if (isBrowser) {
+        inspectServerVersionHeaders(response.headers);
+      }
+
       // Handle HTTP 304 Not Modified via cached ETag payload
       if (method === 'GET' && response.status === 304) {
         if (cachedEntry) {
@@ -278,6 +291,9 @@ export async function apiRequest<T = any>(
           cache: 'no-store',
           signal: controller.signal,
         });
+        if (isBrowser) {
+          inspectServerVersionHeaders(response.headers);
+        }
       }
 
       if (!response.ok) {

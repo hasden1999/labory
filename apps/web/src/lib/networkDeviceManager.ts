@@ -268,6 +268,10 @@ export function getLocalIpAddress(): string {
   return '127.0.0.1';
 }
 
+export function getServerBootId(): string {
+  return String(state.serverBootTime);
+}
+
 export function getServerStatus() {
   loadPersistedDevices();
   const ip = getLocalIpAddress();

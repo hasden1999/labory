@@ -55,13 +55,15 @@ function writeVersionFiles(
   const runtimePath = path.join(repoDir, 'apps/web/src/lib/appVersion.ts');
   if (versions.rawRuntimeContent !== undefined) {
     write('apps/web/src/lib/appVersion.ts', versions.rawRuntimeContent);
-  } else if (typeof versions.runtime === 'string') {
+  } else if (versions.runtime === null) {
+    if (fs.existsSync(runtimePath)) {
+      fs.unlinkSync(runtimePath);
+    }
+  } else {
     write(
       'apps/web/src/lib/appVersion.ts',
-      `export const APP_RUNTIME_VERSION = '${versions.runtime}';\n`
+      `export const APP_RUNTIME_VERSION = '${versions.runtime ?? versions.root}';\n`
     );
-  } else if (versions.runtime === null && fs.existsSync(runtimePath)) {
-    fs.unlinkSync(runtimePath);
   }
 }
 
@@ -85,16 +87,17 @@ function initTempGitRepoWithOrigin(tmpRoot: string, initialVersion = '2.5.3') {
 }
 
 function testVersionConsistencyBranches() {
-  console.log('▶ [1/4] Testing 4/5-file version parity & SemVer validation...');
+  console.log('▶ [1/4] Testing mandatory 5-file version parity & SemVer validation...');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-guard-ver-'));
   try {
-    // 1a. All 4 files match -> PASS (non-publish)
+    // 1a. All 5 mandatory files match -> PASS (non-publish)
     writeVersionFiles(tmpDir, { root: '2.5.3' });
-    const ok4 = assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false });
-    assert.strictEqual(ok4.ok, true);
-    assert.strictEqual(ok4.version, '2.5.3');
-    assert.strictEqual(ok4.tag, 'v2.5.3');
-    assert.strictEqual(Object.keys(ok4.versions).length, 4);
+    const ok5All = assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false });
+    assert.strictEqual(ok5All.ok, true);
+    assert.strictEqual(ok5All.version, '2.5.3');
+    assert.strictEqual(ok5All.tag, 'v2.5.3');
+    assert.strictEqual(Object.keys(ok5All.versions).length, 5);
+    assert.strictEqual(ok5All.versions['apps/web/src/lib/appVersion.ts'], '2.5.3');
 
     // 1b. Desktop mismatch -> REJECT
     writeVersionFiles(tmpDir, { root: '2.5.3', desktop: '2.5.2' });
@@ -117,20 +120,21 @@ function testVersionConsistencyBranches() {
       /تعارض بين ملفات الإصدار/
     );
 
-    // 1e. Optional 5th file (apps/web/src/lib/appVersion.ts) matching -> PASS (5 files)
-    writeVersionFiles(tmpDir, { root: '2.5.3', runtime: '2.5.3' });
-    const ok5 = assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false });
-    assert.strictEqual(Object.keys(ok5.versions).length, 5);
-    assert.strictEqual(ok5.versions['apps/web/src/lib/appVersion.ts'], '2.5.3');
+    // 1e. Missing mandatory 5th file (apps/web/src/lib/appVersion.ts) -> REJECT
+    writeVersionFiles(tmpDir, { root: '2.5.3', runtime: null });
+    assert.throws(
+      () => assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false }),
+      /ملف الإصدار مفقود/
+    );
 
-    // 1f. Optional 5th file mismatched -> REJECT
+    // 1f. 5th file mismatched -> REJECT
     writeVersionFiles(tmpDir, { root: '2.5.3', runtime: '2.5.2' });
     assert.throws(
       () => assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false }),
       /تعارض بين ملفات الإصدار/
     );
 
-    // 1g. Optional 5th file malformed export -> REJECT
+    // 1g. 5th file malformed export -> REJECT
     writeVersionFiles(tmpDir, { root: '2.5.3', rawRuntimeContent: 'export const OTHER = "2.5.3";\n' });
     assert.throws(
       () => assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false }),
@@ -138,14 +142,14 @@ function testVersionConsistencyBranches() {
     );
 
     // 1h. Invalid SemVer -> REJECT
-    writeVersionFiles(tmpDir, { root: 'not-a-semver', runtime: null });
+    writeVersionFiles(tmpDir, { root: 'not-a-semver' });
     assert.throws(
       () => assertReleaseGitAndVersionGuard({ rootDir: tmpDir, isPublishMode: false }),
       /SemVer/
     );
 
     // 1i. expectedVersion mismatch -> REJECT
-    writeVersionFiles(tmpDir, { root: '2.5.3', runtime: null });
+    writeVersionFiles(tmpDir, { root: '2.5.3' });
     assert.throws(
       () =>
         assertReleaseGitAndVersionGuard({
@@ -156,8 +160,9 @@ function testVersionConsistencyBranches() {
       /عدم تطابق الإصدار/
     );
 
-    // 1j. Real workspace check (current repo must pass 4-file check)
+    // 1j. Real workspace check (current repo must pass mandatory 5-file check)
     const realVersions = readWorkspaceVersions(ROOT);
+    assert.strictEqual(Object.keys(realVersions).length, 5, 'Workspace must track all 5 version files');
     assert.strictEqual(new Set(Object.values(realVersions)).size, 1, 'Workspace version files must all match');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

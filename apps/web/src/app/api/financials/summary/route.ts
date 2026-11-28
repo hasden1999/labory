@@ -6,6 +6,7 @@ import {
   getSampleRepoCacheVersion,
   isSqlitePrimaryEnabled,
 } from '../../../../lib/repos';
+import { getServerBootId } from '../../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -83,7 +84,7 @@ export async function GET(request: Request) {
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(summary);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-      const etag = `W/"fin-sum-${timeframe}-${hash}"`;
+      const etag = `W/"fin-sum-${getServerBootId()}-${timeframe}-${hash}"`;
       cache.set(timeframe, {
         dbUrl: currentDbUrl,
         versionKey: `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`,

@@ -258,93 +258,378 @@ export const CBC_DEVICE_PROFILES: Record<CbcDeviceId, CbcDeviceProfile> = {
   }
 };
 
-const STORAGE_KEYS = {
+export const CBC_DEVICE_IDS: CbcDeviceId[] = [
+  'SWELAB_3PART',
+  'MINDRAY_3PART',
+  'MINDRAY_5PART',
+  'SYSMEX_3PART',
+  'CUSTOM_CBC',
+];
+
+export const CBC_STORAGE_KEYS = {
   LAST_DEVICE: 'labryo_cbc_last_device',
   CUSTOM_RANGES_PREFIX: 'labryo_cbc_custom_profile_',
   ACTIVE_FIELDS_PREFIX: 'labryo_cbc_active_fields_',
   DEMOGRAPHIC_MATRIX: 'labryo_cbc_demographic_matrix',
   RANGE_MODE: 'labryo_cbc_range_mode',
-};
+  LEGACY_BACKUP_V1: 'labryo_cbc_legacy_backup_v1',
+  MIGRATED_MARKER_V1: 'labryo_cbc_migrated_v1',
+} as const;
+
+const STORAGE_KEYS = CBC_STORAGE_KEYS;
+
+export interface CbcMigrationMeta {
+  status: 'MIGRATED' | 'SKIPPED';
+  migratedAt: string;
+  sourceWorkstation: string;
+  schemaVersion: 1;
+}
 
 export interface CbcPersistedConfig {
   lastDevice?: CbcDeviceId;
   customProfilesByDevice?: Record<string, Record<string, Partial<CbcFieldMeta>>>;
   activeFieldsByDevice?: Record<string, string[]>;
+  _migrationV1?: CbcMigrationMeta;
 }
 
-function patchCbcSettingsOnServer(payload: Record<string, any>): void {
-  if (typeof window === 'undefined') return;
-  void apiRequest('/settings', 'PATCH', payload).catch(() => {
-    // Graceful offline fallback; localStorage cache still holds the latest state
-  });
+export interface CbcLegacyLocalSnapshot {
+  capturedAt: string;
+  hasCustomData: boolean;
+  lastDevice?: CbcDeviceId;
+  rangeMode?: CbcRangeMode;
+  demographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
+  customProfilesByDevice: Record<string, Record<string, Partial<CbcFieldMeta>>>;
+  activeFieldsByDevice: Record<string, string[]>;
+  customParamCount: number;
+  customizedDeviceIds: CbcDeviceId[];
 }
 
-/**
- * Hydrates CBC device preferences, custom profiles, active fields, range mode,
- * and demographic matrix from server settings into localStorage caches.
- */
-export function hydrateCbcConfigFromServer(settings: Record<string, any> | null | undefined): {
+export interface CbcHydrationResult {
   rangeMode: CbcRangeMode;
   matrix: Record<string, Record<string, { min?: number; max?: number }>>;
   lastDevice: CbcDeviceId;
   cbcConfig?: CbcPersistedConfig;
-} {
-  const hasServerMode = typeof settings?.cbcRangeMode === 'string';
-  const hasServerMatrix =
-    Boolean(settings?.cbcDemographicMatrix) &&
-    typeof settings?.cbcDemographicMatrix === 'object' &&
-    !Array.isArray(settings?.cbcDemographicMatrix);
+  serverAuthoritative: boolean;
+  needsManualMigrationPrompt: boolean;
+  localBackupArchive: CbcLegacyLocalSnapshot | null;
+}
 
-  const rangeMode = hasServerMode
-    ? normalizeCbcRangeMode(settings!.cbcRangeMode)
-    : getSavedCbcRangeMode();
-  const matrix = hasServerMatrix
-    ? (settings!.cbcDemographicMatrix as Record<string, Record<string, { min?: number; max?: number }>>)
-    : getSavedCbcDemographicMatrix();
+export type CbcMigrationAttemptResult =
+  | {
+      status: 'migrated';
+      serverSettings: Record<string, any>;
+    }
+  | {
+      status: 'conflict';
+      message: string;
+      serverCbcConfig?: CbcPersistedConfig;
+      serverSettingsRevision: number;
+    };
 
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function hasNonEmptyKeys(val: unknown): boolean {
+  return isPlainRecord(val) && Object.keys(val).length > 0;
+}
+
+function getCurrentWorkstationLabel(): string {
+  if (typeof window === 'undefined') return 'server';
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return 'local-desktop';
+  }
+  try {
+    const wsId = localStorage.getItem('labryo_workstation_id');
+    if (wsId && wsId.trim()) return wsId.trim();
+  } catch {}
+  return `lan-${host}`;
+}
+
+export function isServerCbcAuthoritative(settings: Record<string, any> | null | undefined): boolean {
+  if (!settings || typeof settings !== 'object') return false;
+  if (typeof settings.cbcRangeMode === 'string' && settings.cbcRangeMode.trim().length > 0) {
+    return true;
+  }
+  if (hasNonEmptyKeys(settings.cbcDemographicMatrix)) {
+    return true;
+  }
+  if (isPlainRecord(settings.cbcConfig)) {
+    const cfg = settings.cbcConfig as CbcPersistedConfig;
+    if (
+      Boolean(cfg._migrationV1) ||
+      Boolean(cfg.lastDevice) ||
+      hasNonEmptyKeys(cfg.customProfilesByDevice) ||
+      hasNonEmptyKeys(cfg.activeFieldsByDevice)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function readLocalCbcSnapshot(): CbcLegacyLocalSnapshot {
+  const empty: CbcLegacyLocalSnapshot = {
+    capturedAt: new Date().toISOString(),
+    hasCustomData: false,
+    customProfilesByDevice: {},
+    activeFieldsByDevice: {},
+    customParamCount: 0,
+    customizedDeviceIds: [],
+  };
+  if (typeof window === 'undefined') return empty;
+
+  try {
+    const rawMode = localStorage.getItem(STORAGE_KEYS.RANGE_MODE);
+    const rangeMode = rawMode ? normalizeCbcRangeMode(rawMode) : undefined;
+    const rawDev = localStorage.getItem(STORAGE_KEYS.LAST_DEVICE) as CbcDeviceId | null;
+    const lastDevice = rawDev && CBC_DEVICE_PROFILES[rawDev] ? rawDev : undefined;
+
+    let demographicMatrix: Record<string, Record<string, { min?: number; max?: number }>> | undefined;
+    const rawMatrix = localStorage.getItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX);
+    if (rawMatrix) {
+      const parsed = JSON.parse(rawMatrix);
+      if (hasNonEmptyKeys(parsed)) {
+        demographicMatrix = parsed;
+      }
+    }
+
+    const customProfilesByDevice: Record<string, Record<string, Partial<CbcFieldMeta>>> = {};
+    const activeFieldsByDevice: Record<string, string[]> = {};
+    const customizedDevices = new Set<CbcDeviceId>();
+    let customParamCount = 0;
+
+    if (demographicMatrix) {
+      for (const bracketObj of Object.values(demographicMatrix)) {
+        if (isPlainRecord(bracketObj)) {
+          customParamCount += Object.keys(bracketObj).length;
+        }
+      }
+    }
+
+    for (const devId of CBC_DEVICE_IDS) {
+      const rawCustom = localStorage.getItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${devId}`);
+      if (rawCustom) {
+        try {
+          const parsedCustom = JSON.parse(rawCustom);
+          if (hasNonEmptyKeys(parsedCustom)) {
+            customProfilesByDevice[devId] = parsedCustom;
+            customizedDevices.add(devId);
+            customParamCount += Object.keys(parsedCustom).length;
+          }
+        } catch {}
+      }
+
+      const rawActive = localStorage.getItem(`${STORAGE_KEYS.ACTIVE_FIELDS_PREFIX}${devId}`);
+      if (rawActive) {
+        try {
+          const parsedActive = JSON.parse(rawActive);
+          if (Array.isArray(parsedActive) && parsedActive.length > 0) {
+            const defaultKeys = CBC_DEVICE_PROFILES[devId].fields.map((f) => f.key);
+            const differsFromDefault =
+              parsedActive.length !== defaultKeys.length ||
+              parsedActive.some((k: string, idx: number) => k !== defaultKeys[idx]);
+            if (differsFromDefault) {
+              activeFieldsByDevice[devId] = parsedActive;
+              customizedDevices.add(devId);
+            }
+          }
+        } catch {}
+      }
+    }
+
+    const hasCustomData = Boolean(
+      (rangeMode && rangeMode !== 'DEMOGRAPHIC') ||
+        (lastDevice && lastDevice !== 'SWELAB_3PART') ||
+        Boolean(demographicMatrix) ||
+        Object.keys(customProfilesByDevice).length > 0 ||
+        Object.keys(activeFieldsByDevice).length > 0
+    );
+
+    return {
+      capturedAt: new Date().toISOString(),
+      hasCustomData,
+      lastDevice,
+      rangeMode,
+      demographicMatrix,
+      customProfilesByDevice,
+      activeFieldsByDevice,
+      customParamCount,
+      customizedDeviceIds: Array.from(customizedDevices),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function getPendingLegacyCbcBackup(): CbcLegacyLocalSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.LEGACY_BACKUP_V1);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.hasCustomData) {
+      return parsed as CbcLegacyLocalSnapshot;
+    }
+  } catch {}
+  return null;
+}
+
+export function clearPendingLegacyCbcBackup(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_BACKUP_V1);
+    localStorage.setItem(STORAGE_KEYS.MIGRATED_MARKER_V1, `acked:${Date.now()}`);
+  } catch {}
+}
+
+function stableJson(val: unknown): string {
+  try {
+    return JSON.stringify(val ?? null);
+  } catch {
+    return '';
+  }
+}
+
+function localSnapshotDiffersFromServer(
+  local: CbcLegacyLocalSnapshot,
+  settings: Record<string, any>
+): boolean {
+  const srvMode = typeof settings.cbcRangeMode === 'string'
+    ? normalizeCbcRangeMode(settings.cbcRangeMode)
+    : 'DEMOGRAPHIC';
+  if (local.rangeMode && local.rangeMode !== srvMode) return true;
+
+  const srvMatrix = isPlainRecord(settings.cbcDemographicMatrix) ? settings.cbcDemographicMatrix : {};
+  if (local.demographicMatrix && stableJson(local.demographicMatrix) !== stableJson(srvMatrix)) {
+    return true;
+  }
+
+  const srvCfg = isPlainRecord(settings.cbcConfig) ? (settings.cbcConfig as CbcPersistedConfig) : {};
+  if (local.lastDevice && srvCfg.lastDevice && local.lastDevice !== srvCfg.lastDevice) {
+    return true;
+  }
+  if (
+    Object.keys(local.customProfilesByDevice).length > 0 &&
+    stableJson(local.customProfilesByDevice) !== stableJson(srvCfg.customProfilesByDevice || {})
+  ) {
+    return true;
+  }
+  if (
+    Object.keys(local.activeFieldsByDevice).length > 0 &&
+    stableJson(local.activeFieldsByDevice) !== stableJson(srvCfg.activeFieldsByDevice || {})
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function patchCbcSettingsOnServer(payload: Record<string, any>): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  return apiRequest<Record<string, any>>('/settings', 'PATCH', payload);
+}
+
+/**
+ * Hydrates CBC device preferences, custom profiles, active fields, range mode,
+ * and demographic matrix from authoritative SQLite server settings into localStorage.
+ *
+ * - When SQLite has authoritative CBC config: mirrors ALL 5 device slots cleanly,
+ *   explicitly removing stale `localStorage` keys deleted/reset on another workstation,
+ *   while preserving any differing pre-migration local config into `labryo_cbc_legacy_backup_v1`
+ *   so nothing is silently lost.
+ * - When SQLite is empty (fresh upgrade from pre-v2.5.2): NEVER auto-uploads silently;
+ *   signals `needsManualMigrationPrompt` when local custom data exists.
+ */
+export function hydrateCbcConfigFromServer(
+  settings: Record<string, any> | null | undefined
+): CbcHydrationResult {
+  const serverAuthoritative = isServerCbcAuthoritative(settings);
   const rawCbcConfig =
-    settings?.cbcConfig && typeof settings.cbcConfig === 'object' && !Array.isArray(settings.cbcConfig)
-      ? (settings.cbcConfig as CbcPersistedConfig)
-      : undefined;
+    isPlainRecord(settings?.cbcConfig) ? (settings!.cbcConfig as CbcPersistedConfig) : undefined;
+
+  if (!serverAuthoritative) {
+    const localSnap = readLocalCbcSnapshot();
+    const alreadyDismissed =
+      typeof window !== 'undefined' &&
+      Boolean(localStorage.getItem(STORAGE_KEYS.MIGRATED_MARKER_V1));
+    return {
+      rangeMode: getSavedCbcRangeMode(),
+      matrix: getSavedCbcDemographicMatrix(),
+      lastDevice: getLastSelectedCbcDevice(),
+      cbcConfig: rawCbcConfig,
+      serverAuthoritative: false,
+      needsManualMigrationPrompt: localSnap.hasCustomData && !alreadyDismissed,
+      localBackupArchive: getPendingLegacyCbcBackup(),
+    };
+  }
+
+  const rangeMode =
+    typeof settings?.cbcRangeMode === 'string'
+      ? normalizeCbcRangeMode(settings.cbcRangeMode)
+      : 'DEMOGRAPHIC';
+  const matrix = isPlainRecord(settings?.cbcDemographicMatrix)
+    ? (settings!.cbcDemographicMatrix as Record<string, Record<string, { min?: number; max?: number }>>)
+    : {};
+
+  let localBackupArchive: CbcLegacyLocalSnapshot | null = getPendingLegacyCbcBackup();
 
   if (typeof window !== 'undefined') {
     try {
-      if (hasServerMode) {
-        localStorage.setItem(STORAGE_KEYS.RANGE_MODE, rangeMode);
+      // Non-destructive archive if workstation holds pre-migration differing local CBC config
+      const migratedMarker = localStorage.getItem(STORAGE_KEYS.MIGRATED_MARKER_V1);
+      if (!migratedMarker && !localBackupArchive) {
+        const localSnap = readLocalCbcSnapshot();
+        if (localSnap.hasCustomData && localSnapshotDiffersFromServer(localSnap, settings || {})) {
+          localStorage.setItem(STORAGE_KEYS.LEGACY_BACKUP_V1, JSON.stringify(localSnap));
+          localBackupArchive = localSnap;
+        }
       }
-      if (hasServerMatrix) {
+
+      // 1. Mirror rangeMode & demographicMatrix from SQLite SoT
+      localStorage.setItem(STORAGE_KEYS.RANGE_MODE, rangeMode);
+      if (hasNonEmptyKeys(matrix)) {
         localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(matrix));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX);
       }
-      if (rawCbcConfig) {
-        if (rawCbcConfig.lastDevice && CBC_DEVICE_PROFILES[rawCbcConfig.lastDevice]) {
-          localStorage.setItem(STORAGE_KEYS.LAST_DEVICE, rawCbcConfig.lastDevice);
+
+      // 2. Mirror lastDevice from SQLite SoT
+      if (rawCbcConfig?.lastDevice && CBC_DEVICE_PROFILES[rawCbcConfig.lastDevice]) {
+        localStorage.setItem(STORAGE_KEYS.LAST_DEVICE, rawCbcConfig.lastDevice);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.LAST_DEVICE);
+      }
+
+      // 3. Mirror ALL 5 devices cleanly — delete localStorage keys absent on server (fixes cross-PC reset bug)
+      const serverCustomProfiles = isPlainRecord(rawCbcConfig?.customProfilesByDevice)
+        ? rawCbcConfig!.customProfilesByDevice!
+        : {};
+      const serverActiveFields = isPlainRecord(rawCbcConfig?.activeFieldsByDevice)
+        ? rawCbcConfig!.activeFieldsByDevice!
+        : {};
+
+      for (const devId of CBC_DEVICE_IDS) {
+        const customMap = serverCustomProfiles[devId];
+        if (hasNonEmptyKeys(customMap)) {
+          localStorage.setItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${devId}`, JSON.stringify(customMap));
+        } else {
+          localStorage.removeItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${devId}`);
         }
-        if (
-          rawCbcConfig.customProfilesByDevice &&
-          typeof rawCbcConfig.customProfilesByDevice === 'object' &&
-          !Array.isArray(rawCbcConfig.customProfilesByDevice)
-        ) {
-          for (const [devId, customMap] of Object.entries(rawCbcConfig.customProfilesByDevice)) {
-            if (!(devId in CBC_DEVICE_PROFILES)) continue;
-            if (customMap === null) {
-              localStorage.removeItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${devId}`);
-            } else if (customMap && typeof customMap === 'object' && !Array.isArray(customMap)) {
-              localStorage.setItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${devId}`, JSON.stringify(customMap));
-            }
-          }
+
+        const activeKeys = serverActiveFields[devId];
+        if (Array.isArray(activeKeys) && activeKeys.length > 0) {
+          localStorage.setItem(`${STORAGE_KEYS.ACTIVE_FIELDS_PREFIX}${devId}`, JSON.stringify(activeKeys));
+        } else {
+          localStorage.removeItem(`${STORAGE_KEYS.ACTIVE_FIELDS_PREFIX}${devId}`);
         }
-        if (
-          rawCbcConfig.activeFieldsByDevice &&
-          typeof rawCbcConfig.activeFieldsByDevice === 'object' &&
-          !Array.isArray(rawCbcConfig.activeFieldsByDevice)
-        ) {
-          for (const [devId, keys] of Object.entries(rawCbcConfig.activeFieldsByDevice)) {
-            if (!(devId in CBC_DEVICE_PROFILES)) continue;
-            if (Array.isArray(keys) && keys.length > 0) {
-              localStorage.setItem(`${STORAGE_KEYS.ACTIVE_FIELDS_PREFIX}${devId}`, JSON.stringify(keys));
-            }
-          }
-        }
+      }
+
+      if (!localBackupArchive && !migratedMarker) {
+        localStorage.setItem(
+          STORAGE_KEYS.MIGRATED_MARKER_V1,
+          `synced:${Number(settings?.settingsRevision || 0)}`
+        );
       }
     } catch {
       // Ignore storage quota / private-mode errors
@@ -354,9 +639,108 @@ export function hydrateCbcConfigFromServer(settings: Record<string, any> | null 
   return {
     rangeMode,
     matrix,
-    lastDevice: getLastSelectedCbcDevice(),
+    lastDevice:
+      rawCbcConfig?.lastDevice && CBC_DEVICE_PROFILES[rawCbcConfig.lastDevice]
+        ? rawCbcConfig.lastDevice
+        : 'SWELAB_3PART',
     cbcConfig: rawCbcConfig,
+    serverAuthoritative: true,
+    needsManualMigrationPrompt: false,
+    localBackupArchive,
   };
+}
+
+/**
+ * Conflict-safe one-time migration of a workstation's local CBC config into SQLite.
+ * Uses optimistic concurrency (`expectedSettingsRevision`) so two PCs migrating simultaneously
+ * never silently clobber each other; the second PC receives `status: 'conflict'` (HTTP 409)
+ * with the current server config to let the operator explicitly choose.
+ */
+export async function migrateLocalCbcConfigToServer(
+  expectedSettingsRevision: number | null,
+  options?: {
+    force?: boolean;
+    workstationLabel?: string;
+    snapshot?: CbcLegacyLocalSnapshot;
+  }
+): Promise<CbcMigrationAttemptResult> {
+  const snap = options?.snapshot || readLocalCbcSnapshot();
+  const payload: Record<string, any> = {
+    cbcRangeMode: snap.rangeMode || 'DEMOGRAPHIC',
+    cbcDemographicMatrix: snap.demographicMatrix || {},
+    cbcConfig: {
+      lastDevice: snap.lastDevice || 'SWELAB_3PART',
+      customProfilesByDevice: snap.customProfilesByDevice || {},
+      activeFieldsByDevice: snap.activeFieldsByDevice || {},
+      _migrationV1: {
+        status: 'MIGRATED',
+        migratedAt: new Date().toISOString(),
+        sourceWorkstation: options?.workstationLabel || getCurrentWorkstationLabel(),
+        schemaVersion: 1,
+      } satisfies CbcMigrationMeta,
+    },
+  };
+
+  if (!options?.force && typeof expectedSettingsRevision === 'number' && Number.isFinite(expectedSettingsRevision)) {
+    payload.expectedSettingsRevision = expectedSettingsRevision;
+  }
+
+  try {
+    const serverSettings = await apiRequest<Record<string, any>>('/settings', 'PATCH', payload);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem(STORAGE_KEYS.LEGACY_BACKUP_V1);
+        localStorage.setItem(
+          STORAGE_KEYS.MIGRATED_MARKER_V1,
+          `migrated:${Number(serverSettings?.settingsRevision || 0)}`
+        );
+      } catch {}
+    }
+    hydrateCbcConfigFromServer(serverSettings);
+    return { status: 'migrated', serverSettings: serverSettings || {} };
+  } catch (err: any) {
+    if (err?.status === 409 || err?.error === 'CBC_MIGRATION_CONFLICT') {
+      return {
+        status: 'conflict',
+        message: err?.message || 'تم ترحيل إعدادات CBC مسبقاً من جهاز آخر.',
+        serverCbcConfig: err?.serverCbcConfig,
+        serverSettingsRevision: Number(err?.serverSettingsRevision ?? 0),
+      };
+    }
+    throw err;
+  }
+}
+
+export async function dismissLocalCbcMigrationOnServer(
+  expectedSettingsRevision?: number | null
+): Promise<Record<string, any> | null> {
+  const payload: Record<string, any> = {
+    cbcRangeMode: 'DEMOGRAPHIC',
+    cbcDemographicMatrix: {},
+    cbcConfig: {
+      _migrationV1: {
+        status: 'SKIPPED',
+        migratedAt: new Date().toISOString(),
+        sourceWorkstation: getCurrentWorkstationLabel(),
+        schemaVersion: 1,
+      } satisfies CbcMigrationMeta,
+    },
+  };
+  if (typeof expectedSettingsRevision === 'number' && Number.isFinite(expectedSettingsRevision)) {
+    payload.expectedSettingsRevision = expectedSettingsRevision;
+  }
+  const serverSettings = await apiRequest<Record<string, any>>('/settings', 'PATCH', payload);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.LEGACY_BACKUP_V1);
+      localStorage.setItem(
+        STORAGE_KEYS.MIGRATED_MARKER_V1,
+        `skipped:${Number(serverSettings?.settingsRevision || 0)}`
+      );
+    } catch {}
+  }
+  hydrateCbcConfigFromServer(serverSettings);
+  return serverSettings;
 }
 
 /**
@@ -372,17 +756,16 @@ export function getSavedCbcRangeMode(): CbcRangeMode {
 }
 
 /**
- * Persists the CBC range mode ('DEMOGRAPHIC' | 'GENERAL') to LocalStorage and server settings.
+ * Persists the CBC range mode ('DEMOGRAPHIC' | 'GENERAL') to SQLite server settings and LocalStorage cache.
  */
-export function saveCbcRangeMode(mode: CbcRangeMode): void {
-  if (typeof window === 'undefined') return;
+export async function saveCbcRangeMode(mode: CbcRangeMode): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
   const normalized = normalizeCbcRangeMode(mode);
+  const res = await patchCbcSettingsOnServer({ cbcRangeMode: normalized });
   try {
     localStorage.setItem(STORAGE_KEYS.RANGE_MODE, normalized);
-    patchCbcSettingsOnServer({ cbcRangeMode: normalized });
-  } catch (err) {
-    console.error('Failed to save CBC range mode:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
@@ -400,30 +783,65 @@ export function getSavedCbcDemographicMatrix(): Record<string, Record<string, { 
 
 /**
  * Atomically persists both the customized ranges matrix and the active range mode
- * to LocalStorage and synchronizes with central server settings in a single request.
+ * to central SQLite settings and LocalStorage cache in a single request.
  */
-export function saveCbcRangeConfig(
+export async function saveCbcRangeConfig(
   matrix: Record<string, Record<string, { min?: number; max?: number }>>,
   rangeMode: CbcRangeMode
-): void {
-  if (typeof window === 'undefined') return;
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
   const normalized = normalizeCbcRangeMode(rangeMode);
+  const res = await patchCbcSettingsOnServer({ cbcDemographicMatrix: matrix, cbcRangeMode: normalized });
   try {
     localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(matrix));
     localStorage.setItem(STORAGE_KEYS.RANGE_MODE, normalized);
-    patchCbcSettingsOnServer({ cbcDemographicMatrix: matrix, cbcRangeMode: normalized });
-  } catch (err) {
-    console.error('Failed to save CBC range configuration:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
- * Hydrates the latest CBC range configuration (mode + custom matrix + device config) from central /api/settings
+ * Atomically saves range mode, demographic matrix, AND device parameter label/unit overrides
+ * in ONE single `PATCH /api/settings` request (eliminating two-request races and silent failures).
+ */
+export async function saveCbcCustomizerAtomically(params: {
+  matrix: Record<string, Record<string, { min?: number; max?: number }>>;
+  rangeMode: CbcRangeMode;
+  deviceId: CbcDeviceId;
+  customMap: Record<string, Partial<CbcFieldMeta>>;
+}): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const normalized = normalizeCbcRangeMode(params.rangeMode);
+  const res = await patchCbcSettingsOnServer({
+    cbcDemographicMatrix: params.matrix,
+    cbcRangeMode: normalized,
+    cbcConfig: {
+      customProfilesByDevice: {
+        [params.deviceId]: params.customMap,
+      },
+    },
+  });
+  try {
+    localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(params.matrix));
+    localStorage.setItem(STORAGE_KEYS.RANGE_MODE, normalized);
+    localStorage.setItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${params.deviceId}`, JSON.stringify(params.customMap));
+  } catch {}
+  return res;
+}
+
+/**
+ * Hydrates the latest CBC range configuration (mode + custom matrix + full device config) from central /api/settings
  * so LAN workstations and printed reports stay synchronized.
  */
 export async function fetchCbcRangeConfigFromServer(): Promise<{
   rangeMode: CbcRangeMode;
   matrix: Record<string, Record<string, { min?: number; max?: number }>>;
+  lastDevice: CbcDeviceId;
+  cbcConfig?: CbcPersistedConfig;
+  serverAuthoritative: boolean;
+  needsManualMigrationPrompt: boolean;
+  localBackupArchive: CbcLegacyLocalSnapshot | null;
+  settingsRevision: number;
+  rawSettings: Record<string, any>;
 } | null> {
   if (typeof window === 'undefined') return null;
   try {
@@ -432,46 +850,48 @@ export async function fetchCbcRangeConfigFromServer(): Promise<{
     });
     if (!settings || typeof settings !== 'object') return null;
     const hydrated = hydrateCbcConfigFromServer(settings);
-    return { rangeMode: hydrated.rangeMode, matrix: hydrated.matrix };
+    return {
+      ...hydrated,
+      settingsRevision: Number(settings.settingsRevision || 0),
+      rawSettings: settings,
+    };
   } catch {
     return null;
   }
 }
 
 /**
- * Persists customized demographic ranges matrix to LocalStorage and synchronizes with server settings.
+ * Persists customized demographic ranges matrix to central server settings and LocalStorage cache.
  */
-export function saveCbcDemographicMatrix(
+export async function saveCbcDemographicMatrix(
   matrix: Record<string, Record<string, { min?: number; max?: number }>>
-): void {
-  if (typeof window === 'undefined') return;
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const res = await patchCbcSettingsOnServer({ cbcDemographicMatrix: matrix });
   try {
     localStorage.setItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX, JSON.stringify(matrix));
-    // Persist to central settings so printed reports and other workstations immediately use it
-    patchCbcSettingsOnServer({ cbcDemographicMatrix: matrix });
-  } catch (err) {
-    console.error('Failed to save CBC demographic matrix:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
  * Resets customized demographic ranges matrix (or a specific demographic bracket).
  */
-export function resetCbcDemographicMatrix(bracketId?: CbcDemographicBracketId): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!bracketId) {
+export async function resetCbcDemographicMatrix(
+  bracketId?: CbcDemographicBracketId
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  if (!bracketId) {
+    const res = await patchCbcSettingsOnServer({ cbcDemographicMatrix: {}, cbcRangeMode: 'DEMOGRAPHIC' });
+    try {
       localStorage.removeItem(STORAGE_KEYS.DEMOGRAPHIC_MATRIX);
       localStorage.setItem(STORAGE_KEYS.RANGE_MODE, 'DEMOGRAPHIC');
-      patchCbcSettingsOnServer({ cbcDemographicMatrix: {}, cbcRangeMode: 'DEMOGRAPHIC' });
-    } else {
-      const current = getSavedCbcDemographicMatrix();
-      delete current[bracketId];
-      saveCbcDemographicMatrix(current);
-    }
-  } catch (err) {
-    console.error('Failed to reset CBC demographic matrix:', err);
+    } catch {}
+    return res;
   }
+  const current = getSavedCbcDemographicMatrix();
+  delete current[bracketId];
+  return saveCbcDemographicMatrix(current);
 }
 
 /**
@@ -543,41 +963,44 @@ export function getDeviceCbcFields(deviceId: CbcDeviceId): CbcFieldMeta[] {
 
 /**
  * Saves customized parameter labels, units, and normal ranges for a device
- * to both LocalStorage cache and SQLite Settings.extendedJson.cbcConfig.
+ * to SQLite Settings.extendedJson.cbcConfig and LocalStorage cache.
  */
-export function saveDeviceCbcCustomizations(deviceId: CbcDeviceId, customMap: Record<string, Partial<CbcFieldMeta>>): void {
-  if (typeof window === 'undefined') return;
+export async function saveDeviceCbcCustomizations(
+  deviceId: CbcDeviceId,
+  customMap: Record<string, Partial<CbcFieldMeta>>
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const res = await patchCbcSettingsOnServer({
+    cbcConfig: {
+      customProfilesByDevice: {
+        [deviceId]: customMap,
+      },
+    },
+  });
   try {
     localStorage.setItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${deviceId}`, JSON.stringify(customMap));
-    patchCbcSettingsOnServer({
-      cbcConfig: {
-        customProfilesByDevice: {
-          [deviceId]: customMap,
-        },
-      },
-    });
-  } catch (err) {
-    console.error('Failed to save custom CBC device fields to localStorage:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
- * Resets a device profile to its factory defaults (in LocalStorage and SQLite).
+ * Resets a device profile to its factory defaults (in SQLite and LocalStorage).
  */
-export function resetDeviceCbcCustomizations(deviceId: CbcDeviceId): void {
-  if (typeof window === 'undefined') return;
+export async function resetDeviceCbcCustomizations(
+  deviceId: CbcDeviceId
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const res = await patchCbcSettingsOnServer({
+    cbcConfig: {
+      customProfilesByDevice: {
+        [deviceId]: null,
+      },
+    },
+  });
   try {
     localStorage.removeItem(`${STORAGE_KEYS.CUSTOM_RANGES_PREFIX}${deviceId}`);
-    patchCbcSettingsOnServer({
-      cbcConfig: {
-        customProfilesByDevice: {
-          [deviceId]: null,
-        },
-      },
-    });
-  } catch (err) {
-    console.error('Failed to reset custom CBC device fields in localStorage:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
@@ -607,23 +1030,24 @@ export function getActiveCbcFieldKeys(deviceId: CbcDeviceId): string[] {
 
 /**
  * Persists the user's active/visible field keys for this device
- * to both LocalStorage cache and SQLite Settings.extendedJson.cbcConfig.
- * Sticky persistence ensures the next patient starts with the exact same chosen fields.
+ * to SQLite Settings.extendedJson.cbcConfig and LocalStorage cache.
  */
-export function saveActiveCbcFieldKeys(deviceId: CbcDeviceId, keys: string[]): void {
-  if (typeof window === 'undefined') return;
+export async function saveActiveCbcFieldKeys(
+  deviceId: CbcDeviceId,
+  keys: string[]
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const res = await patchCbcSettingsOnServer({
+    cbcConfig: {
+      activeFieldsByDevice: {
+        [deviceId]: keys,
+      },
+    },
+  });
   try {
     localStorage.setItem(`${STORAGE_KEYS.ACTIVE_FIELDS_PREFIX}${deviceId}`, JSON.stringify(keys));
-    patchCbcSettingsOnServer({
-      cbcConfig: {
-        activeFieldsByDevice: {
-          [deviceId]: keys,
-        },
-      },
-    });
-  } catch (err) {
-    console.error('Failed to save active CBC field keys to localStorage:', err);
-  }
+  } catch {}
+  return res;
 }
 
 /**
@@ -641,18 +1065,19 @@ export function getLastSelectedCbcDevice(): CbcDeviceId {
 }
 
 /**
- * Saves the last selected CBC device ID to LocalStorage cache and SQLite Settings.extendedJson.cbcConfig.
+ * Saves the last selected CBC device ID to SQLite Settings.extendedJson.cbcConfig and LocalStorage cache.
  */
-export function saveLastSelectedCbcDevice(deviceId: CbcDeviceId): void {
-  if (typeof window === 'undefined') return;
+export async function saveLastSelectedCbcDevice(
+  deviceId: CbcDeviceId
+): Promise<Record<string, any> | null> {
+  if (typeof window === 'undefined') return null;
+  const res = await patchCbcSettingsOnServer({
+    cbcConfig: {
+      lastDevice: deviceId,
+    },
+  });
   try {
     localStorage.setItem(STORAGE_KEYS.LAST_DEVICE, deviceId);
-    patchCbcSettingsOnServer({
-      cbcConfig: {
-        lastDevice: deviceId,
-      },
-    });
-  } catch (err) {
-    console.error('Failed to save last selected CBC device to localStorage:', err);
-  }
+  } catch {}
+  return res;
 }

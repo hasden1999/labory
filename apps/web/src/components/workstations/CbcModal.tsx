@@ -27,6 +27,7 @@ import {
   Lock
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useLab } from '../LabContext';
 import { apiRequest } from '../../lib/api';
 import {
   buildSmoothHistogramSvgPath,
@@ -44,9 +45,12 @@ import {
   CbcDeviceId,
   CbcFieldMeta,
   CbcRangeMode,
+  CbcLegacyLocalSnapshot,
+  CbcPersistedConfig,
   CBC_DEVICE_PROFILES,
   getDeviceCbcFields,
   saveDeviceCbcCustomizations,
+  saveCbcCustomizerAtomically,
   resetDeviceCbcCustomizations,
   getActiveCbcFieldKeys,
   saveActiveCbcFieldKeys,
@@ -65,6 +69,10 @@ import {
   fetchCbcRangeConfigFromServer,
   resetCbcDemographicMatrix,
   getPatientDeviceCbcFields,
+  readLocalCbcSnapshot,
+  migrateLocalCbcConfigToServer,
+  dismissLocalCbcMigrationOnServer,
+  clearPendingLegacyCbcBackup,
 } from '../../lib/cbcDeviceConfig';
 
 export interface CbcAnalysisData {
@@ -428,6 +436,7 @@ export default function CbcModal({
   onApply,
 }: CbcModalProps) {
   const toast = useToast();
+  const { applyServerSettingsSnapshot } = useLab();
 
   // Tab State: 'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'
   const [activeTab, setActiveTab] = useState<'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'>('ERYTHROID');
@@ -457,6 +466,17 @@ export default function CbcModal({
   const [customizerFields, setCustomizerFields] = useState<CbcFieldMeta[]>([]);
   const [storedHistograms, setStoredHistograms] = useState<CbcHistogramData | null>(null);
 
+  // Conflict-Safe One-Time CBC Upgrade Migration & Backup Diff States
+  const [pendingMigrationSnap, setPendingMigrationSnap] = useState<CbcLegacyLocalSnapshot | null>(null);
+  const [migrationBaseRevision, setMigrationBaseRevision] = useState<number | null>(null);
+  const [legacyBackupDiff, setLegacyBackupDiff] = useState<CbcLegacyLocalSnapshot | null>(null);
+  const [migrationConflict, setMigrationConflict] = useState<{
+    message: string;
+    serverCbcConfig?: CbcPersistedConfig;
+    serverSettingsRevision: number;
+  } | null>(null);
+  const [migratingCbc, setMigratingCbc] = useState(false);
+
   const resolvedPatientName = patientName || sample?.patient?.name || 'مريض غير محدد';
   const resolvedSampleNumber = sampleNumber || sample?.sampleNumber || sample?.id || '---';
 
@@ -466,9 +486,13 @@ export default function CbcModal({
 
     const storedDev = getLastSelectedCbcDevice();
     let devToUse: CbcDeviceId = storedDev;
+    let hasExplicitSampleDevice = false;
     if (initialValue && initialValue.includes('CBC')) {
       const detected = parseCbcDevice(initialValue);
-      if (detected) devToUse = detected;
+      if (detected) {
+        devToUse = detected;
+        hasExplicitSampleDevice = true;
+      }
       setData(parseCbc(initialValue));
     } else {
       // Clean empty form for new sample!
@@ -484,12 +508,27 @@ export default function CbcModal({
     const profile = CBC_DEVICE_PROFILES[devToUse];
     setDiffMode(profile?.is3Part ? '3PART' : '5PART');
 
-    // Sync latest range mode & matrix from server settings (multi-workstation LAN consistency)
+    // Sync authoritative CBC config (rangeMode, matrix, lastDevice, activeFieldKeys, custom profiles) from SQLite
     fetchCbcRangeConfigFromServer().then((serverCfg) => {
       if (cancelled || !serverCfg) return;
+      const effectiveDev: CbcDeviceId = hasExplicitSampleDevice ? devToUse : serverCfg.lastDevice;
+      setSelectedDevice(effectiveDev);
       setRangeMode(serverCfg.rangeMode);
       setDemographicMatrix(serverCfg.matrix);
-      setDeviceFields(getPatientDeviceCbcFields(devToUse, sample?.patient, serverCfg.matrix, serverCfg.rangeMode));
+      setDeviceFields(getPatientDeviceCbcFields(effectiveDev, sample?.patient, serverCfg.matrix, serverCfg.rangeMode));
+      setActiveFieldKeys(getActiveCbcFieldKeys(effectiveDev));
+      const nextProfile = CBC_DEVICE_PROFILES[effectiveDev];
+      setDiffMode(nextProfile?.is3Part ? '3PART' : '5PART');
+      setMigrationBaseRevision(serverCfg.settingsRevision);
+      if (serverCfg.needsManualMigrationPrompt) {
+        setPendingMigrationSnap(readLocalCbcSnapshot());
+      } else {
+        setPendingMigrationSnap(null);
+      }
+      setLegacyBackupDiff(serverCfg.localBackupArchive || null);
+      if (serverCfg.rawSettings) {
+        applyServerSettingsSnapshot(serverCfg.rawSettings);
+      }
     });
 
     // Load stored analyzer CBC histograms cleanly ONLY when available for this sample
@@ -517,9 +556,84 @@ export default function CbcModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialValue, sample?.id, sample?.patient, sample?.cbcHistograms, sample?.histograms, histograms]);
+  }, [isOpen, initialValue, sample?.id, sample?.patient, sample?.cbcHistograms, sample?.histograms, histograms, applyServerSettingsSnapshot]);
 
   if (!isOpen) return null;
+
+  const applyServerAndRefreshCbcUi = (serverSettings: Record<string, any> | null | undefined, devId: CbcDeviceId) => {
+    if (serverSettings && typeof serverSettings === 'object') {
+      applyServerSettingsSnapshot(serverSettings);
+    }
+    const mode = getSavedCbcRangeMode();
+    const matrix = getSavedCbcDemographicMatrix();
+    setRangeMode(mode);
+    setDemographicMatrix(matrix);
+    setDeviceFields(getPatientDeviceCbcFields(devId, sample?.patient, matrix, mode));
+    setActiveFieldKeys(getActiveCbcFieldKeys(devId));
+  };
+
+  const handleMigrateLocalCbc = async (force = false, overrideSnap?: CbcLegacyLocalSnapshot) => {
+    const snap = overrideSnap || pendingMigrationSnap || legacyBackupDiff;
+    if (!snap || migratingCbc) return;
+    setMigratingCbc(true);
+    try {
+      const res = await migrateLocalCbcConfigToServer(migrationBaseRevision, {
+        force,
+        snapshot: snap,
+      });
+      if (res.status === 'conflict') {
+        setMigrationConflict({
+          message: res.message,
+          serverCbcConfig: res.serverCbcConfig,
+          serverSettingsRevision: res.serverSettingsRevision,
+        });
+        toast.warning(res.message, 'تعارض ترحيل CBC');
+        return;
+      }
+      setPendingMigrationSnap(null);
+      setLegacyBackupDiff(null);
+      setMigrationConflict(null);
+      const nextDev = snap.lastDevice || selectedDevice;
+      setSelectedDevice(nextDev);
+      setDiffMode(CBC_DEVICE_PROFILES[nextDev]?.is3Part ? '3PART' : '5PART');
+      applyServerAndRefreshCbcUi(res.serverSettings, nextDev);
+      toast.success('تم ترحيل إعدادات CBC إلى قاعدة البيانات المركزية وتعميمها على الشبكة ✓', 'تم الترحيل');
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر ترحيل إعدادات CBC إلى الخادم', 'فشل الترحيل');
+    } finally {
+      setMigratingCbc(false);
+    }
+  };
+
+  const handleDismissLocalCbcMigration = async () => {
+    if (migratingCbc) return;
+    setMigratingCbc(true);
+    try {
+      const saved = await dismissLocalCbcMigrationOnServer(migrationBaseRevision);
+      setPendingMigrationSnap(null);
+      setMigrationConflict(null);
+      applyServerAndRefreshCbcUi(saved, selectedDevice);
+      toast.info('تم اعتماد الإعدادات الافتراضية على الخادم المركزي', 'إعدادات CBC');
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر تحديث إعدادات CBC على الخادم', 'خطأ');
+    } finally {
+      setMigratingCbc(false);
+    }
+  };
+
+  const handleKeepServerCbcOverConflictOrBackup = async () => {
+    clearPendingLegacyCbcBackup();
+    setLegacyBackupDiff(null);
+    setMigrationConflict(null);
+    setPendingMigrationSnap(null);
+    const refreshed = await fetchCbcRangeConfigFromServer();
+    if (refreshed) {
+      setSelectedDevice(refreshed.lastDevice);
+      setDiffMode(CBC_DEVICE_PROFILES[refreshed.lastDevice]?.is3Part ? '3PART' : '5PART');
+      applyServerAndRefreshCbcUi(refreshed.rawSettings, refreshed.lastDevice);
+    }
+    toast.info('تم الإبقاء على إعدادات الخادم المركزي لـ CBC ✓', 'إعدادات CBC');
+  };
 
   const populateCustomizerFieldsForBracket = (
     bId: CbcDemographicBracketId,
@@ -541,37 +655,65 @@ export default function CbcModal({
     });
   };
 
-  const handleSelectDevice = (newDev: CbcDeviceId) => {
+  const handleSelectDevice = async (newDev: CbcDeviceId) => {
+    const prevDev = selectedDevice;
     setSelectedDevice(newDev);
-    saveLastSelectedCbcDevice(newDev);
     const fields = getPatientDeviceCbcFields(newDev, sample?.patient, demographicMatrix, rangeMode);
     setDeviceFields(fields);
     setActiveFieldKeys(getActiveCbcFieldKeys(newDev));
     const profile = CBC_DEVICE_PROFILES[newDev];
     setDiffMode(profile?.is3Part ? '3PART' : '5PART');
-    toast.success(`تم تبديل ملف الجهاز إلى: ${profile?.name || newDev}`, 'تم تغيير الجهاز');
+    try {
+      const saved = await saveLastSelectedCbcDevice(newDev);
+      if (saved) applyServerSettingsSnapshot(saved);
+      toast.success(`تم تبديل ملف الجهاز إلى: ${profile?.name || newDev}`, 'تم تغيير الجهاز');
+    } catch (err: any) {
+      setSelectedDevice(prevDev);
+      setDeviceFields(getPatientDeviceCbcFields(prevDev, sample?.patient, demographicMatrix, rangeMode));
+      setActiveFieldKeys(getActiveCbcFieldKeys(prevDev));
+      setDiffMode(CBC_DEVICE_PROFILES[prevDev]?.is3Part ? '3PART' : '5PART');
+      toast.error(err?.message || 'تعذر حفظ ملف الجهاز على الخادم', 'خطأ المزامنة');
+    }
+  };
+
+  const persistActiveFieldsSafely = async (nextKeys: string[], successMsg?: { title: string; body: string; kind: 'success' | 'info' | 'warning' }) => {
+    const prevKeys = activeFieldKeys;
+    setActiveFieldKeys(nextKeys);
+    try {
+      const saved = await saveActiveCbcFieldKeys(selectedDevice, nextKeys);
+      if (saved) applyServerSettingsSnapshot(saved);
+      if (successMsg) {
+        toast[successMsg.kind](successMsg.body, successMsg.title);
+      }
+    } catch (err: any) {
+      setActiveFieldKeys(prevKeys);
+      toast.error(err?.message || 'تعذر حفظ حقول الجهاز على الخادم', 'خطأ المزامنة');
+    }
   };
 
   const toggleFieldActive = (fieldKey: string) => {
     const nextKeys = activeFieldKeys.includes(fieldKey)
       ? activeFieldKeys.filter((k) => k !== fieldKey)
       : [...activeFieldKeys, fieldKey];
-    setActiveFieldKeys(nextKeys);
-    saveActiveCbcFieldKeys(selectedDevice, nextKeys);
+    void persistActiveFieldsSafely(nextKeys);
   };
 
   const handleSelectAllFields = () => {
     const allKeys = deviceFields.map((f) => f.key);
-    setActiveFieldKeys(allKeys);
-    saveActiveCbcFieldKeys(selectedDevice, allKeys);
-    toast.success('تم تفعيل جميع الحقول لهذا الجهاز', 'إظهار الكل');
+    void persistActiveFieldsSafely(allKeys, {
+      kind: 'success',
+      title: 'إظهار الكل',
+      body: 'تم تفعيل جميع الحقول لهذا الجهاز',
+    });
   };
 
   const handleSelectEssentialOnly = () => {
     const essentials = ['rbc', 'hgb', 'hct', 'plt', 'wbc'];
-    setActiveFieldKeys(essentials);
-    saveActiveCbcFieldKeys(selectedDevice, essentials);
-    toast.info('تم حصر الفورمة بالمعاملات الأساسية فقط', 'فحص أساسي');
+    void persistActiveFieldsSafely(essentials, {
+      kind: 'info',
+      title: 'فحص أساسي',
+      body: 'تم حصر الفورمة بالمعاملات الأساسية فقط',
+    });
   };
 
   const handleHideWbcAndDiff = () => {
@@ -583,16 +725,20 @@ export default function CbcModal({
           'monocytes', 'monocytesAbs', 'eosinophils', 'eosinophilsAbs', 'basophils', 'basophilsAbs'
         ].includes(k)
     );
-    setActiveFieldKeys(nextKeys);
-    saveActiveCbcFieldKeys(selectedDevice, nextKeys);
-    toast.warning('تم استبعاد كريات الدم البيض والتفريق من الفورمة والطباعة بنجاح', 'استبعاد WBC');
+    void persistActiveFieldsSafely(nextKeys, {
+      kind: 'warning',
+      title: 'استبعاد WBC',
+      body: 'تم استبعاد كريات الدم البيض والتفريق من الفورمة والطباعة بنجاح',
+    });
   };
 
   const handleResetActiveFields = () => {
     const defKeys = CBC_DEVICE_PROFILES[selectedDevice]?.defaultActiveFieldKeys || deviceFields.map((f) => f.key);
-    setActiveFieldKeys(defKeys);
-    saveActiveCbcFieldKeys(selectedDevice, defKeys);
-    toast.info('تمت استعادة حقول الجهاز الافتراضية', 'استعادة');
+    void persistActiveFieldsSafely(defKeys, {
+      kind: 'info',
+      title: 'استعادة',
+      body: 'تمت استعادة حقول الجهاز الافتراضية',
+    });
   };
 
   const openCustomizer = () => {
@@ -638,14 +784,8 @@ export default function CbcModal({
     });
   };
 
-  const handleSaveCustomizer = () => {
-    // 1. Commit & persist range mode + matrix atomically to localStorage and central /api/settings
+  const handleSaveCustomizer = async () => {
     const committedMatrix = JSON.parse(JSON.stringify(draftMatrix));
-    setDemographicMatrix(committedMatrix);
-    setRangeMode(draftRangeMode);
-    saveCbcRangeConfig(committedMatrix, draftRangeMode);
-
-    // 2. Save device name / label customizations
     const customMap: Record<string, Partial<CbcFieldMeta>> = {};
     for (const f of customizerFields) {
       customMap[f.key] = {
@@ -656,53 +796,77 @@ export default function CbcModal({
         unit: f.unit,
       };
     }
-    saveDeviceCbcCustomizations(selectedDevice, customMap);
 
-    // 3. Re-evaluate active fields for this patient using the newly saved mode & matrix
-    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, committedMatrix, draftRangeMode);
-    setDeviceFields(fresh);
-    setShowCustomizer(false);
-    toast.success(
-      draftRangeMode === 'GENERAL'
-        ? 'تم تفعيل وحفظ المديات المرجعية العامة لكل الأعمار ومزامنتها مع الطباعة دائمياً!'
-        : 'تم حفظ التعديلات والمديات المرجعية الديموغرافية بنجاح ومزامنتها دائمياً!',
-      'تم الحفظ'
-    );
+    try {
+      // Single atomic PATCH combining rangeMode + demographicMatrix + customProfilesByDevice
+      const saved = await saveCbcCustomizerAtomically({
+        matrix: committedMatrix,
+        rangeMode: draftRangeMode,
+        deviceId: selectedDevice,
+        customMap,
+      });
+      if (saved) {
+        applyServerSettingsSnapshot(saved);
+      }
+      setDemographicMatrix(committedMatrix);
+      setRangeMode(draftRangeMode);
+      const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, committedMatrix, draftRangeMode);
+      setDeviceFields(fresh);
+      setShowCustomizer(false);
+      toast.success(
+        draftRangeMode === 'GENERAL'
+          ? 'تم تفعيل وحفظ المديات المرجعية العامة لكل الأعمار ومزامنتها مع الطباعة دائمياً!'
+          : 'تم حفظ التعديلات والمديات المرجعية الديموغرافية بنجاح ومزامنتها دائمياً!',
+        'تم الحفظ'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ تخصيصات CBC على الخادم — يرجى المحاولة مرة أخرى', 'فشل الحفظ');
+    }
   };
 
-  const handleResetCurrentBracket = () => {
+  const handleResetCurrentBracket = async () => {
     const nextDraft = { ...draftMatrix };
     delete nextDraft[customizerBracketId];
-    setDraftMatrix(nextDraft);
-    resetCbcDemographicMatrix(customizerBracketId);
-    setDemographicMatrix((prev) => {
-      const copy = { ...prev };
-      delete copy[customizerBracketId];
-      return copy;
-    });
-    setCustomizerFields(populateCustomizerFieldsForBracket(customizerBracketId, nextDraft, customizerFields));
-    const bracketMeta = getCbcDemographicBracketMeta(customizerBracketId);
-    toast.info(
-      customizerBracketId === 'GENERAL'
-        ? 'تمت استعادة المديات العامة الافتراضية لكل الأعمار'
-        : `تمت استعادة المديات المعتمدة لفئة: ${bracketMeta.nameAr}`,
-      'استعادة الفئة'
-    );
+    try {
+      const saved = await resetCbcDemographicMatrix(customizerBracketId);
+      if (saved) applyServerSettingsSnapshot(saved);
+      setDraftMatrix(nextDraft);
+      setDemographicMatrix((prev) => {
+        const copy = { ...prev };
+        delete copy[customizerBracketId];
+        return copy;
+      });
+      setCustomizerFields(populateCustomizerFieldsForBracket(customizerBracketId, nextDraft, customizerFields));
+      const bracketMeta = getCbcDemographicBracketMeta(customizerBracketId);
+      toast.info(
+        customizerBracketId === 'GENERAL'
+          ? 'تمت استعادة المديات العامة الافتراضية لكل الأعمار'
+          : `تمت استعادة المديات المعتمدة لفئة: ${bracketMeta.nameAr}`,
+        'استعادة الفئة'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر استعادة المديات على الخادم', 'خطأ');
+    }
   };
 
-  const handleResetAllBrackets = () => {
-    resetCbcDemographicMatrix();
-    resetDeviceCbcCustomizations(selectedDevice);
-    setDemographicMatrix({});
-    setDraftMatrix({});
-    setRangeMode('DEMOGRAPHIC');
-    setDraftRangeMode('DEMOGRAPHIC');
-    const naturalBracket = resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
-    setCustomizerBracketId(naturalBracket);
-    const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, {}, 'DEMOGRAPHIC');
-    setDeviceFields(fresh);
-    setCustomizerFields(JSON.parse(JSON.stringify(fresh)));
-    toast.info('تمت استعادة كافة المديات المعتمدة لجميع الفئات والعودة للوضع الديموغرافي', 'استعادة الكل');
+  const handleResetAllBrackets = async () => {
+    try {
+      await resetCbcDemographicMatrix();
+      const saved = await resetDeviceCbcCustomizations(selectedDevice);
+      if (saved) applyServerSettingsSnapshot(saved);
+      setDemographicMatrix({});
+      setDraftMatrix({});
+      setRangeMode('DEMOGRAPHIC');
+      setDraftRangeMode('DEMOGRAPHIC');
+      const naturalBracket = resolveCbcDemographicBracket(sample?.patient, 'DEMOGRAPHIC');
+      setCustomizerBracketId(naturalBracket);
+      const fresh = getPatientDeviceCbcFields(selectedDevice, sample?.patient, {}, 'DEMOGRAPHIC');
+      setDeviceFields(fresh);
+      setCustomizerFields(JSON.parse(JSON.stringify(fresh)));
+      toast.info('تمت استعادة كافة المديات المعتمدة لجميع الفئات والعودة للوضع الديموغرافي', 'استعادة الكل');
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر استعادة الإعدادات الافتراضية على الخادم', 'خطأ');
+    }
   };
 
   const isFieldActive = (fieldKey: string): boolean => {
@@ -1236,6 +1400,209 @@ export default function CbcModal({
               <X size={18} />
             </button>
           </div>
+
+          {/* Conflict-Safe One-Time CBC Upgrade Migration / Conflict Diff Banner */}
+          {migrationConflict ? (
+            <div
+              dir="rtl"
+              style={{
+                direction: 'rtl',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                background: '#fef2f2',
+                border: '1px solid #fca5a5',
+                color: '#991b1b',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1 1 320px' }}>
+                <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <AlertTriangle size={14} />
+                  <span>تعارض في ترحيل إعدادات CBC مع جهاز آخر على الشبكة</span>
+                </div>
+                <div style={{ fontSize: '11px', color: '#7f1d1d' }}>
+                  {migrationConflict.message}
+                  {' • '}
+                  السيرفر: <strong>{migrationConflict.serverCbcConfig?.lastDevice || selectedDevice}</strong> (
+                  {rangeMode})
+                  {(pendingMigrationSnap || legacyBackupDiff) ? (
+                    <>
+                      {' | '}
+                      هذا الجهاز: <strong>{(pendingMigrationSnap || legacyBackupDiff)?.lastDevice || 'SWELAB_3PART'}</strong> (
+                      {(pendingMigrationSnap || legacyBackupDiff)?.rangeMode || 'DEMOGRAPHIC'})
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={handleKeepServerCbcOverConflictOrBackup}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  إبقاء إعدادات السيرفر
+                </button>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={() => handleMigrateLocalCbc(true)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #b91c1c',
+                    background: '#dc2626',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  {migratingCbc ? 'جاري الاستبدال...' : 'استبدال بإعدادات هذا الجهاز'}
+                </button>
+              </div>
+            </div>
+          ) : pendingMigrationSnap ? (
+            <div
+              dir="rtl"
+              style={{
+                direction: 'rtl',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                background: '#fffbeb',
+                border: '1px solid #fcd34d',
+                color: '#92400e',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: '1 1 320px' }}>
+                <div style={{ fontWeight: 800 }}>
+                  تم العثور على إعدادات CBC محلية محفوظة قبل التحديث (جهاز: {pendingMigrationSnap.lastDevice || 'SWELAB_3PART'} • وضع: {pendingMigrationSnap.rangeMode || 'DEMOGRAPHIC'})
+                </div>
+                <div style={{ fontSize: '11px', color: '#78350f' }}>
+                  هل تريد ترحيل إعدادات هذا الجهاز إلى قاعدة البيانات المركزية لتعميمها على كافة حواسيب الشبكة، أم اعتماد الإعدادات الافتراضية؟
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={() => handleMigrateLocalCbc(false, pendingMigrationSnap)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #d97706',
+                    background: '#f59e0b',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  {migratingCbc ? 'جاري الترحيل...' : 'ترحيل إعدادات هذا الجهاز للسيرفر'}
+                </button>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={handleDismissLocalCbcMigration}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    color: '#334155',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  اعتماد الافتراضي
+                </button>
+              </div>
+            </div>
+          ) : legacyBackupDiff ? (
+            <div
+              dir="rtl"
+              style={{
+                direction: 'rtl',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                background: '#eff6ff',
+                border: '1px solid #93c5fd',
+                color: '#1e3a8a',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: '1 1 320px' }}>
+                <div style={{ fontWeight: 800 }}>
+                  تم تطبيق إعدادات CBC المركزية من السيرفر وحفظ نسختك المحلية السابقة كنسخة احتياطية
+                </div>
+                <div style={{ fontSize: '11px', color: '#1e40af' }}>
+                  السيرفر: <strong>{selectedDevice}</strong> ({rangeMode}) | نسختك المحلية السابقة: <strong>{legacyBackupDiff.lastDevice || 'SWELAB_3PART'}</strong> ({legacyBackupDiff.rangeMode || 'DEMOGRAPHIC'})
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={handleKeepServerCbcOverConflictOrBackup}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  إبقاء إعدادات السيرفر
+                </button>
+                <button
+                  type="button"
+                  disabled={migratingCbc}
+                  onClick={() => handleMigrateLocalCbc(true, legacyBackupDiff)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    border: '1px solid #2563eb',
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: migratingCbc ? 'wait' : 'pointer',
+                  }}
+                >
+                  {migratingCbc ? 'جاري التطبيق...' : 'استبدال بإعدادات هذا الجهاز'}
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {/* Row 2: Device Selection & Toolbar Controls */}
           <div

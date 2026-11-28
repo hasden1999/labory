@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
+import { APP_RUNTIME_VERSION } from '../../../../lib/appVersion';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +30,7 @@ function getAppVersion(): string {
     }
   } catch (e) {}
 
-  return 'v1.1.3';
+  return `v${APP_RUNTIME_VERSION}`;
 }
 
 function isNewerVersion(latest: string, current: string): boolean {

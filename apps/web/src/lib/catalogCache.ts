@@ -1,5 +1,7 @@
 import type { TestItem, PanelItem } from './catalogData';
 import { CATALOG_SYNC_VERSION } from '@lab-manager/domain';
+import { APP_RUNTIME_VERSION } from './appVersion';
+import { getObservedServerBootId, registerInMemoryCacheClearer } from './versionHandshake';
 import { apiRequest } from './api';
 
 export interface DoctorItem {
@@ -11,6 +13,7 @@ export interface DoctorItem {
   commissionPercent: number;
 }
 
+const CATALOG_CACHE_EPOCH = `${APP_RUNTIME_VERSION}:${CATALOG_SYNC_VERSION}`;
 const CATALOG_VERSION_STORAGE_KEY = 'labryo_catalog_version';
 const SERVER_CATALOG_VERSION_KEY = 'labryo_server_catalog_version';
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -164,11 +167,12 @@ function ensureHydratedFromStorage() {
   hasHydratedFromStorage = true;
   try {
     const cachedVersion = localStorage.getItem(CATALOG_VERSION_STORAGE_KEY);
-    if (cachedVersion !== CATALOG_SYNC_VERSION) {
+    if (cachedVersion !== CATALOG_CACHE_EPOCH) {
       localStorage.removeItem('labryo_cached_tests');
       localStorage.removeItem('labryo_cached_panels');
       localStorage.removeItem('labryo_cached_doctors');
       localStorage.removeItem('labryo_cached_frequencies');
+      localStorage.removeItem('labryo_test_frequencies');
       localStorage.removeItem(SERVER_CATALOG_VERSION_KEY);
       lastSavedVersion = '';
       lastServerCatalogVersion = '';
@@ -229,7 +233,7 @@ function persistChangedToLocalStorage(opts: {
     let wroteAny = false;
     if (opts.tests) {
       const sig = computeTestsSignature(cachedTests);
-      if (opts.forceTestsWrite || sig !== lastSavedTestsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      if (opts.forceTestsWrite || sig !== lastSavedTestsSig || lastSavedVersion !== CATALOG_CACHE_EPOCH) {
         localStorage.setItem('labryo_cached_tests', JSON.stringify(cachedTests));
         lastSavedTestsSig = sig;
         wroteAny = true;
@@ -237,7 +241,7 @@ function persistChangedToLocalStorage(opts: {
     }
     if (opts.panels) {
       const sig = computePanelsSignature(cachedPanels);
-      if (sig !== lastSavedPanelsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      if (sig !== lastSavedPanelsSig || lastSavedVersion !== CATALOG_CACHE_EPOCH) {
         localStorage.setItem('labryo_cached_panels', JSON.stringify(cachedPanels));
         lastSavedPanelsSig = sig;
         wroteAny = true;
@@ -245,7 +249,7 @@ function persistChangedToLocalStorage(opts: {
     }
     if (opts.doctors) {
       const sig = computeDoctorsSignature(cachedDoctors);
-      if (sig !== lastSavedDoctorsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      if (sig !== lastSavedDoctorsSig || lastSavedVersion !== CATALOG_CACHE_EPOCH) {
         localStorage.setItem('labryo_cached_doctors', JSON.stringify(cachedDoctors));
         lastSavedDoctorsSig = sig;
         wroteAny = true;
@@ -253,15 +257,15 @@ function persistChangedToLocalStorage(opts: {
     }
     if (opts.frequencies) {
       const sig = computeFrequenciesSignature(cachedFrequencies);
-      if (sig !== lastSavedFreqsSig || lastSavedVersion !== CATALOG_SYNC_VERSION) {
+      if (sig !== lastSavedFreqsSig || lastSavedVersion !== CATALOG_CACHE_EPOCH) {
         localStorage.setItem('labryo_cached_frequencies', JSON.stringify(cachedFrequencies));
         lastSavedFreqsSig = sig;
         wroteAny = true;
       }
     }
-    if (wroteAny && lastSavedVersion !== CATALOG_SYNC_VERSION) {
-      localStorage.setItem(CATALOG_VERSION_STORAGE_KEY, CATALOG_SYNC_VERSION);
-      lastSavedVersion = CATALOG_SYNC_VERSION;
+    if (wroteAny && lastSavedVersion !== CATALOG_CACHE_EPOCH) {
+      localStorage.setItem(CATALOG_VERSION_STORAGE_KEY, CATALOG_CACHE_EPOCH);
+      lastSavedVersion = CATALOG_CACHE_EPOCH;
     }
   } catch {}
 }
@@ -386,7 +390,8 @@ export const catalogCache = {
       if (testsOutcome.status === 'fulfilled') {
         const testsRes = testsOutcome.value;
         if (testsRes?.catalogVersion !== undefined && testsRes?.catalogVersion !== null) {
-          incomingServerVersion = String(testsRes.catalogVersion);
+          const bootPrefix = getObservedServerBootId() || 'boot0';
+          incomingServerVersion = `${bootPrefix}:${String(testsRes.catalogVersion)}`;
           if (incomingServerVersion !== lastServerCatalogVersion) {
             serverVersionChanged = true;
           }
@@ -517,7 +522,12 @@ export const catalogCache = {
         localStorage.removeItem('labryo_cached_panels');
         localStorage.removeItem('labryo_cached_doctors');
         localStorage.removeItem('labryo_cached_frequencies');
+        localStorage.removeItem('labryo_test_frequencies');
       } catch {}
     }
   },
 };
+
+registerInMemoryCacheClearer(() => {
+  catalogCache.clear();
+});

@@ -6,6 +6,20 @@ import {
   timingSafeEqualStr,
   isValidBackupSessionTokenFormat,
 } from './lib/backupTokenUtils';
+import {
+  APP_RUNTIME_VERSION,
+  APP_SCHEMA_VERSION,
+  MIN_COMPATIBLE_WEB_VERSION,
+  LABRYO_VERSION_HEADERS,
+} from './lib/appVersion';
+
+function withVersionHeaders(response: NextResponse): NextResponse {
+  const version = (process.env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION).trim();
+  response.headers.set(LABRYO_VERSION_HEADERS.VERSION, version);
+  response.headers.set(LABRYO_VERSION_HEADERS.SCHEMA_VERSION, APP_SCHEMA_VERSION);
+  response.headers.set(LABRYO_VERSION_HEADERS.MIN_CLIENT_VERSION, MIN_COMPATIBLE_WEB_VERSION);
+  return response;
+}
 
 function getEdgeDeviceTokenSecret(): string {
   // IMPORTANT: Do NOT read BACKUP_ADMIN_SECRET here; backupAuth.ts mutates process.env.BACKUP_ADMIN_SECRET
@@ -162,6 +176,10 @@ function isLoopback(req: NextRequest): boolean {
 }
 
 export async function middleware(request: NextRequest) {
+  return withVersionHeaders(await handleMiddlewareRequest(request));
+}
+
+async function handleMiddlewareRequest(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
 
   // 1. Backup endpoints are admin-only and fail closed.
