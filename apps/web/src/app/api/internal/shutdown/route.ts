@@ -225,7 +225,7 @@ async function performGracefulShutdown(): Promise<ShutdownSummary> {
           console.warn('[Internal Shutdown] DB shutdown warning:', err);
         }
       })(),
-      400,
+      3000,
       undefined
     );
   }
@@ -265,7 +265,7 @@ export async function POST(request: Request) {
 
   const summary = await withTimeout<ShutdownSummary>(
     g.__labInternalShutdownPromise,
-    650,
+    3500,
     { flushedStore: false, dbClosed: false, socketsClosed: true }
   );
 

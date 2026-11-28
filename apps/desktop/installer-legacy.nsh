@@ -11,7 +11,8 @@
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
   nsExec::Exec 'taskkill /F /IM "Labryo.exe"'
 
-  ; إغلاق أي عملية محرك سابقة عالقة على المنفذ 8080 قبل نسخ الملفات لتجنب أخطاء قفل node.exe على ويندوز 7
+  ; إغلاق أي عملية محرك سابقة عالقة على المنفذ 8080 والمنافذ الاحتياطية قبل نسخ الملفات لتجنب أخطاء قفل node.exe على ويندوز 7
+  nsExec::Exec 'cmd.exe /C "for %p in (8080 8085 8088 8090 8180 3080 3880) do for /f \"tokens=5\" %a in (\'netstat -aon ^| findstr :%p ^| findstr LISTENING\') do taskkill /f /pid %a"'
   nsExec::Exec 'cmd.exe /C "for /f \"tokens=5\" %a in (\'netstat -aon ^| findstr :8080 ^| findstr LISTENING\') do taskkill /f /pid %a"'
   Sleep 1000
 !macroend
@@ -37,5 +38,5 @@
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS.exe"'
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
-  nsExec::Exec 'cmd.exe /C "for /f \"tokens=5\" %a in (\'netstat -aon ^| findstr :8080 ^| findstr LISTENING\') do taskkill /f /pid %a"'
+  nsExec::Exec 'cmd.exe /C "for %p in (8080 8085 8088 8090 8180 3080 3880) do for /f \"tokens=5\" %a in (\'netstat -aon ^| findstr :%p ^| findstr LISTENING\') do taskkill /f /pid %a"'
 !macroend

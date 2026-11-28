@@ -95,7 +95,13 @@ export async function GET() {
     }
 
     const latestTag = latestRelease.tag_name || currentVersion;
-    const exeAsset = latestRelease.assets?.find((a: any) => a.name.endsWith('.exe'));
+    const exeAsset =
+      latestRelease.assets?.find(
+        (a: any) =>
+          typeof a?.name === 'string' &&
+          a.name.endsWith('.exe') &&
+          !/Smart-Installer|Universal|Portable/i.test(a.name)
+      ) || latestRelease.assets?.find((a: any) => typeof a?.name === 'string' && a.name.endsWith('.exe'));
     const hasUpdate = isNewerVersion(latestTag, currentVersion);
 
     return NextResponse.json({

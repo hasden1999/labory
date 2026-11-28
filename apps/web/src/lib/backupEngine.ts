@@ -966,6 +966,9 @@ export function pruneBackupSnapshotsUnified(maxKeep?: number): number {
     const snapshots = entries
       .filter((f) => {
         const lower = f.toLowerCase();
+        if (lower.startsWith('pre_update_') || lower.startsWith('safety_restore_')) {
+          return false;
+        }
         return lower.endsWith('.labbak') || lower.endsWith('.json');
       })
       .map((f) => {
@@ -1004,6 +1007,9 @@ export function listBackupSnapshotsUnified(): BackupSnapshotInfo[] {
     .readdirSync(backupDir)
     .filter((f) => {
       const lower = f.toLowerCase();
+      if (lower.startsWith('pre_update_') || lower.startsWith('safety_restore_')) {
+        return false;
+      }
       return lower.endsWith('.labbak') || lower.endsWith('.json');
     })
     .map((f): BackupSnapshotInfo | null => {

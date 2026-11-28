@@ -66,6 +66,11 @@ const WhatsAppOutboxPanel = dynamicImport(() => import('../../components/whatsap
   ),
 });
 
+const DesktopRecoveryAndDiagnosticsPanel = dynamicImport(
+  () => import('../../components/settings/DesktopRecoveryAndDiagnosticsPanel'),
+  { ssr: false }
+);
+
 function UnifiedSettingsCatalogView({
   initialTab = 'PAPER_DESIGN',
 }: {
@@ -2858,6 +2863,9 @@ function UnifiedSettingsCatalogView({
                   )}
                 </div>
               </div>
+
+              {/* Card 1.5: Host-Only Pre-Update Atomic Restore, Zero-PHI Diagnostics & Pilot Channel */}
+              <DesktopRecoveryAndDiagnosticsPanel />
 
               {/* Card 2: License Status */}
               <div

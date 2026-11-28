@@ -376,14 +376,14 @@ async function testUpdateServiceResilience() {
     assert.strictEqual(blockedBeta.success, false, 'Legacy profile MUST refuse switching channel to beta');
     assert.strictEqual(legacySvc.getChannel(), 'legacy');
 
-    // Legacy manualDownloadUrl MUST point to Universal.Setup.<ver>.exe
+    // Legacy manualDownloadUrl MUST point to tag-specific Universal.Setup.<ver>.exe
     legacySvc.updateHistory = { targetVersion: '2.5.0', attempts: 2 };
     legacySvc.verifyPostUpdateStatus();
     assert.strictEqual(legacySvc.isLoopLocked, true);
     assert.strictEqual(
       legacySvc.getState().manualDownloadUrl,
-      'https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Universal.Setup.2.5.0.exe',
-      'Legacy profile manualDownloadUrl must point to Labryo.LIMS.Universal.Setup.<ver>.exe'
+      'https://github.com/hasden1999/lab-releases/releases/download/v2.5.0/Labryo.LIMS.Universal.Setup.2.5.0.exe',
+      'Legacy profile manualDownloadUrl must point to tag-specific Labryo.LIMS.Universal.Setup.<ver>.exe'
     );
 
     // Loop-lock reset via IPC handler
@@ -413,8 +413,13 @@ async function testUpdateServiceResilience() {
     modernSvc.verifyPostUpdateStatus();
     assert.strictEqual(
       modernSvc.getState().manualDownloadUrl,
-      'https://github.com/hasden1999/lab-releases/releases/latest/download/Labryo.LIMS.Setup.2.5.0.exe',
-      'Modern x64 manualDownloadUrl must point to Labryo.LIMS.Setup.<ver>.exe'
+      'https://github.com/hasden1999/lab-releases/releases/download/v2.5.0/Labryo.LIMS.Setup.2.5.0.exe',
+      'Modern x64 manualDownloadUrl must point to tag-specific Labryo.LIMS.Setup.<ver>.exe'
+    );
+    assert.strictEqual(
+      modernSvc.buildManualDownloadUrl('2.5.3-beta.1'),
+      'https://github.com/hasden1999/lab-releases/releases/download/v2.5.3-beta.1/Labryo.LIMS.Setup.2.5.3-beta.1.exe',
+      'Beta prerelease manualDownloadUrl must preserve prerelease semver tag'
     );
 
     // 3c. Dynamic version fallback (NO hardcoded 1.5.9)
@@ -460,9 +465,11 @@ async function testUpdateServiceResilience() {
     // Verify source ordering: createPreUpdateBackup() appears BEFORE Stop-Process -Force in quitAndInstall()
     const updSrc = readDesktopFile('services', 'updateService.js');
     const qaiSrc = updSrc.slice(updSrc.indexOf('async quitAndInstall()'));
-    const backupIdx = qaiSrc.indexOf('const backupOk = this.createPreUpdateBackup();');
+    const backupIdx = qaiSrc.indexOf('const backupOk = this.createPreUpdateBackup(');
     const forceKillIdx = qaiSrc.indexOf('Stop-Process -Force');
+    const netStopIdx = qaiSrc.indexOf("['stop', 'LabryoLIMS']");
     assert.ok(backupIdx > 0 && forceKillIdx > backupIdx, 'createPreUpdateBackup() must run BEFORE forceful Stop-Process -Force');
+    assert.ok(netStopIdx > 0 && netStopIdx < backupIdx, 'Windows service stop must run BEFORE quiescence & createPreUpdateBackup()');
     assert.ok(!updSrc.includes('1.5.9'), 'updateService.js must not contain stale hardcoded 1.5.9');
   } finally {
     (Module as any)._load = origLoad;
@@ -477,7 +484,7 @@ async function testUpdateServiceResilience() {
 }
 
 function testInstallersAndBuilderConfigs() {
-  console.log('▶ [4/5] Testing NSIS installers (firewall private profile, UDP 41234, legacy customInit kill)...');
+  console.log('▶ [4/5] Testing NSIS installers (firewall private profile, UDP 41234, legacy customInit kill, deleteAppDataOnUninstall)...');
 
   const modernNsh = readDesktopFile('installer.nsh');
   const legacyNsh = readDesktopFile('installer-legacy.nsh');
@@ -498,6 +505,14 @@ function testInstallersAndBuilderConfigs() {
       src.includes('protocol=UDP localport=41234 profile=private'),
       `${label} must allow UDP 41234 LAN discovery restricted to profile=private`
     );
+    assert.ok(
+      src.includes('LabryoLIMS.exe'),
+      `${label} must terminate legacy LabryoLIMS.exe executable name`
+    );
+    assert.ok(
+      src.includes('8085') && src.includes('3880'),
+      `${label} must clean up FALLBACK_PORTS in customInit/customUnInstall`
+    );
   }
 
   // Legacy installer must kill :8080 listener inside customInit (BEFORE file copy), NOT in customInstall
@@ -517,6 +532,17 @@ function testInstallersAndBuilderConfigs() {
 
   const legacyCfg = JSON.parse(readDesktopFile('electron-builder-legacy.json'));
   const desktopPkg = JSON.parse(readDesktopFile('package.json'));
+
+  assert.strictEqual(
+    desktopPkg.build?.nsis?.deleteAppDataOnUninstall,
+    false,
+    'apps/desktop/package.json build.nsis.deleteAppDataOnUninstall MUST be explicitly false'
+  );
+  assert.strictEqual(
+    legacyCfg.nsis?.deleteAppDataOnUninstall,
+    false,
+    'electron-builder-legacy.json nsis.deleteAppDataOnUninstall MUST be explicitly false'
+  );
 
   assert.deepStrictEqual(
     legacyCfg.asarUnpack,

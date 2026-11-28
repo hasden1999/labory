@@ -44,6 +44,7 @@ const SUITES = {
       'issue4_5_upgradePersistenceAndLocking.test.ts',
       'issue7_favoritesPersistenceRace.test.ts',
       'step4_stateAndLanHandshake.test.ts',
+      'desktopRecoveryAndDiagnostics.test.ts',
     ]),
   },
   security: {

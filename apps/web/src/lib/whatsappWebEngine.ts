@@ -707,7 +707,7 @@ class WhatsAppWebEngine {
               name: sock.user?.name || this.connectedUser?.name || undefined,
             };
             this.notifyInitialQrOrOpen();
-            console.log(`✅ [WhatsAppWebEngine] Connected as: ${cleanId} (${sock.user?.name || 'Lab Account'})`);
+            console.log('✅ [WhatsAppWebEngine] Connected successfully (session active)');
             // Lazily flush any pending WhatsApp OutboxJob entries upon reconnect
             import('./outboxWorker')
               .then((mod) => mod.notifyOutboxWorker())

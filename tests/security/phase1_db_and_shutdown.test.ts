@@ -536,9 +536,9 @@ async function runTests() {
     const syntax = spawnSync(process.execPath, ['--check', mainJsPath], { encoding: 'utf8', windowsHide: true });
     assert.strictEqual(syntax.status, 0, `apps/desktop/main.js syntax check failed: ${syntax.stderr}`);
 
-    const idxGracefulReq = mainJs.indexOf('requestBackendGracefulShutdown(WEB_PORT, 800)');
+    const idxGracefulReq = mainJs.indexOf('requestBackendGracefulShutdown(WEB_PORT, 4000)');
     const idxTaskkill = mainJs.indexOf('taskkill /pid ${pid} /T /F');
-    assert.ok(idxGracefulReq > 0 && idxTaskkill > idxGracefulReq, 'killBackendProcess must invoke /api/internal/shutdown (800ms timeout) BEFORE taskkill fallback');
+    assert.ok(idxGracefulReq > 0 && idxTaskkill > idxGracefulReq, 'killBackendProcess must invoke /api/internal/shutdown (4000ms timeout) BEFORE taskkill fallback');
     assert.ok(mainJs.includes("process.env.LAB_32BIT_LOCAL_MODE = '1'"), 'ia32 standalone must set LAB_32BIT_LOCAL_MODE=1');
     assert.ok(mainJs.includes("process.env.LAB_LAN_CLIENT_MODE = '1'"), 'LAN client mode must set LAB_LAN_CLIENT_MODE=1');
     assert.ok(mainJs.includes('isLanClientMode ? Promise.resolve(true) : ensureServerStarted()'), 'LAN client mode must not spawn local Next.js server');

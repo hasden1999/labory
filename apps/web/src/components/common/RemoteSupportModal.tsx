@@ -10,12 +10,12 @@ import {
   Check,
   X,
   ShieldCheck,
-  Cpu,
-  Wifi,
+  FileArchive,
 } from 'lucide-react';
 import { useLab } from '../LabContext';
 import { formatEnglishDateTime } from '../../lib/formatters';
 import { formatSupervisorsInline, resolveLabSupervisors } from '../../lib/supervisors';
+import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
 
 interface RemoteSupportModalProps {
   isOpen: boolean;
@@ -25,11 +25,41 @@ interface RemoteSupportModalProps {
 export default function RemoteSupportModal({ isOpen, onClose }: RemoteSupportModalProps) {
   const { labProfile } = useLab();
   const [copied, setCopied] = useState(false);
+  const [exportingDiag, setExportingDiag] = useState(false);
+  const [diagMessage, setDiagMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   if (!isOpen) return null;
 
   const currentHost = typeof window !== 'undefined' ? window.location.host : 'localhost:8080';
-  const installedVer = labProfile?.installedVersion || 'v2.1.8';
+  const installedVer = labProfile?.installedVersion || `v${APP_RUNTIME_VERSION}`;
+  const desktopDiagnostics =
+    typeof window !== 'undefined' ? (window as any).electronDesktop?.diagnostics : null;
+
+  const handleExportDiagnostics = async () => {
+    if (!desktopDiagnostics || typeof desktopDiagnostics.exportBundle !== 'function') {
+      setDiagMessage({ type: 'err', text: 'تصدير حزمة التشخيص متاح من تطبيق سطح المكتب فقط.' });
+      return;
+    }
+    setExportingDiag(true);
+    setDiagMessage(null);
+    try {
+      const res = await desktopDiagnostics.exportBundle();
+      if (res?.cancelled) {
+        setDiagMessage(null);
+      } else if (res?.success) {
+        setDiagMessage({
+          type: 'ok',
+          text: `تم تصدير حزمة التشخيص الآمنة بنجاح (بدون أي بيانات مرضى): ${res.fileName || ''}`,
+        });
+      } else {
+        setDiagMessage({ type: 'err', text: res?.error || 'تعذر تصدير حزمة التشخيص.' });
+      }
+    } catch (err: any) {
+      setDiagMessage({ type: 'err', text: err?.message || 'تعذر تصدير حزمة التشخيص.' });
+    } finally {
+      setExportingDiag(false);
+    }
+  };
 
   const supportMessage = encodeURIComponent(
     `السلام عليكم، أحتاج دعماً فنياً بخصوص برنامج Labryo LIMS.\nاسم المختبر: ${labProfile?.labName || 'مختبر طبي'}\nالإصدار: ${installedVer}\nعنوان الشبكة: ${currentHost}`
@@ -269,48 +299,89 @@ export default function RemoteSupportModal({ isOpen, onClose }: RemoteSupportMod
             </div>
           </div>
 
-          {/* Card 3: Diagnostic Info for Support Staff */}
+          {/* Card 3: Diagnostic Info & Zero-PHI Bundle Exporter for Support Staff */}
           <div
             style={{
               backgroundColor: 'var(--bg-input, #f1f5f9)',
               borderRadius: '10px',
               padding: '12px',
               display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              flexDirection: 'column',
+              gap: '10px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShieldCheck size={16} color="#0f766e" />
-              <div>
-                <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main, #0f172a)', display: 'block' }}>
-                  بيانات تشخيص النظام السريعة:
-                </span>
-                <span style={{ fontSize: '10.5px', color: 'var(--text-muted, #64748b)' }}>
-                  إصدار البرنامج: {installedVer} | المضيف: {currentHost}
-                </span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <ShieldCheck size={16} color="#0f766e" />
+                <div>
+                  <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main, #0f172a)', display: 'block' }}>
+                    بيانات تشخيص النظام السريعة:
+                  </span>
+                  <span style={{ fontSize: '10.5px', color: 'var(--text-muted, #64748b)' }}>
+                    إصدار البرنامج: {installedVer} | المضيف: {currentHost}
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                {desktopDiagnostics && (
+                  <button
+                    type="button"
+                    onClick={handleExportDiagnostics}
+                    disabled={exportingDiag}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      border: '1px solid #0f766e',
+                      backgroundColor: '#0f766e',
+                      color: '#ffffff',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: exportingDiag ? 'wait' : 'pointer',
+                    }}
+                  >
+                    <FileArchive size={13} />
+                    <span>{exportingDiag ? 'جاري التجهيز...' : 'تصدير حزمة تشخيص آمنة (بدون بيانات مرضى)'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={copyDiagnosticInfo}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-color, #cbd5e1)',
+                    backgroundColor: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {copied ? <Check size={13} color="#16a34a" /> : <Copy size={13} />}
+                  <span>{copied ? 'تم النسخ!' : 'نسخ التقرير'}</span>
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={copyDiagnosticInfo}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '5px 12px',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color, #cbd5e1)',
-                backgroundColor: '#ffffff',
-                color: '#0f172a',
-                fontSize: '11.5px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              {copied ? <Check size={13} color="#16a34a" /> : <Copy size={13} />}
-              <span>{copied ? 'تم النسخ!' : 'نسخ التقرير'}</span>
-            </button>
+            {diagMessage && (
+              <div
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  backgroundColor: diagMessage.type === 'ok' ? '#dcfce7' : '#fee2e2',
+                  color: diagMessage.type === 'ok' ? '#166534' : '#991b1b',
+                }}
+              >
+                {diagMessage.text}
+              </div>
+            )}
           </div>
         </div>
       </div>

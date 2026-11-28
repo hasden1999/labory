@@ -2,7 +2,12 @@ const { autoUpdater } = require('electron-updater');
 const { app, ipcMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const https = require('https');
 const { execFile } = require('child_process');
+
+const ROLLOUT_MANIFEST_URL = 'https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json';
+const MAX_UPDATER_LOG_BYTES = 5 * 1024 * 1024;
 
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolve) => {
@@ -16,18 +21,161 @@ function execFileAsync(file, args, options = {}) {
   });
 }
 
+function parseSemverParts(v) {
+  const clean = String(v || '').trim().replace(/^v/i, '');
+  const [corePart, prePart = ''] = clean.split('-', 2);
+  const core = corePart.split('.').map((n) => parseInt(n, 10) || 0);
+  const pre = prePart
+    ? prePart.split('.').map((seg) => (/^\d+$/.test(seg) ? Number(seg) : seg))
+    : [];
+  return { core, pre };
+}
+
 function compareSemver(v1, v2) {
   if (!v1 || !v2) return 0;
-  const parse = (v) => String(v).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
-  const p1 = parse(v1);
-  const p2 = parse(v2);
-  for (let i = 0; i < Math.max(p1.length, p2.length); i++) {
-    const num1 = p1[i] || 0;
-    const num2 = p2[i] || 0;
+  const p1 = parseSemverParts(v1);
+  const p2 = parseSemverParts(v2);
+  const maxCore = Math.max(p1.core.length, p2.core.length, 3);
+  for (let i = 0; i < maxCore; i++) {
+    const num1 = p1.core[i] || 0;
+    const num2 = p2.core[i] || 0;
     if (num1 > num2) return 1;
     if (num1 < num2) return -1;
   }
+  if (p1.pre.length === 0 && p2.pre.length === 0) return 0;
+  if (p1.pre.length === 0) return 1; // stable > prerelease
+  if (p2.pre.length === 0) return -1;
+  const maxPre = Math.max(p1.pre.length, p2.pre.length);
+  for (let i = 0; i < maxPre; i++) {
+    const a = p1.pre[i];
+    const b = p2.pre[i];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    if (typeof a === 'number' && typeof b === 'number') {
+      if (a > b) return 1;
+      if (a < b) return -1;
+    } else {
+      const sa = String(a);
+      const sb = String(b);
+      if (sa > sb) return 1;
+      if (sa < sb) return -1;
+    }
+  }
   return 0;
+}
+
+function fetchJsonHttps(url, timeoutMs = 3000, maxRedirects = 5) {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL(url);
+      const req = https.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || 443,
+          path: parsed.pathname + parsed.search,
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Labryo-LIMS-Updater',
+            Accept: 'application/json',
+            'Cache-Control': 'no-cache',
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          if (
+            res.statusCode >= 300 &&
+            res.statusCode < 400 &&
+            res.headers.location &&
+            maxRedirects > 0
+          ) {
+            res.resume();
+            const nextUrl = new URL(res.headers.location, url).toString();
+            resolve(fetchJsonHttps(nextUrl, timeoutMs, maxRedirects - 1));
+            return;
+          }
+          if (res.statusCode !== 200) {
+            res.resume();
+            resolve(null);
+            return;
+          }
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            body += chunk;
+          });
+          res.on('end', () => {
+            try {
+              const json = JSON.parse(body);
+              resolve(json && typeof json === 'object' ? json : null);
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+      );
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => {
+        try {
+          req.destroy();
+        } catch {}
+        resolve(null);
+      });
+      req.end();
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function evaluateRolloutKillSwitch(channel, targetVersion, manifest) {
+  if (!manifest || typeof manifest !== 'object') {
+    return { blocked: false, reason: null };
+  }
+  const rollout = manifest.rollout;
+  if (!rollout || typeof rollout !== 'object') {
+    return { blocked: false, reason: null };
+  }
+
+  const normalizedTarget = targetVersion ? String(targetVersion).trim().replace(/^v/i, '') : '';
+
+  if (rollout.globalPaused === true) {
+    return {
+      blocked: true,
+      reason:
+        (typeof rollout.message === 'string' && rollout.message.trim()) ||
+        'تم إيقاف طرح التحديثات مؤقتاً من فريق الدعم الفني لحماية استقرار المختبرات.',
+    };
+  }
+
+  const policy = rollout[channel];
+  if (!policy || typeof policy !== 'object') {
+    return { blocked: false, reason: null };
+  }
+
+  if (policy.paused === true) {
+    return {
+      blocked: true,
+      reason:
+        (typeof policy.message === 'string' && policy.message.trim()) ||
+        `تم إيقاف التحديثات مؤقتاً على قناة (${channel}) من فريق الدعم الفني.`,
+    };
+  }
+
+  if (normalizedTarget && Array.isArray(policy.blockedVersions)) {
+    const blockedSet = new Set(
+      policy.blockedVersions.map((v) => String(v || '').trim().replace(/^v/i, '')).filter(Boolean)
+    );
+    if (blockedSet.has(normalizedTarget)) {
+      return {
+        blocked: true,
+        reason:
+          (typeof policy.message === 'string' && policy.message.trim()) ||
+          `تم سحب الإصدار (${normalizedTarget}) وإيقاف تثبيته مؤقتاً لضمان سلامة النظام.`,
+      };
+    }
+  }
+
+  return { blocked: false, reason: null };
 }
 
 class UpdateService {
@@ -50,6 +198,8 @@ class UpdateService {
       lastChecked: null,
       loopDetected: false,
       manualDownloadUrl: null,
+      rolloutPaused: false,
+      rolloutNotice: null,
     };
 
     this.checkTimer = null;
@@ -61,6 +211,8 @@ class UpdateService {
     this.backupFailureRecoveryHandler = null;
     this.webPortProvider = null;
     this.backendPidProvider = null;
+    this.lanClientModeProvider = null;
+    this.rolloutManifestFetcher = null;
     this.updateHistory = null;
     this.isLoopLocked = false;
   }
@@ -80,7 +232,8 @@ class UpdateService {
 
   buildManualDownloadUrl(targetVersion) {
     const isValidTarget =
-      typeof targetVersion === 'string' && /^\d+\.\d+\.\d+$/.test(targetVersion.trim().replace(/^v/i, ''));
+      typeof targetVersion === 'string' &&
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(targetVersion.trim().replace(/^v/i, ''));
     const safeTarget = isValidTarget ? targetVersion.trim().replace(/^v/i, '') : null;
     if (!safeTarget) {
       return 'https://github.com/hasden1999/lab-releases/releases/latest';
@@ -89,7 +242,7 @@ class UpdateService {
     const assetName = useUniversalAsset
       ? `Labryo.LIMS.Universal.Setup.${safeTarget}.exe`
       : `Labryo.LIMS.Setup.${safeTarget}.exe`;
-    return `https://github.com/hasden1999/lab-releases/releases/latest/download/${assetName}`;
+    return `https://github.com/hasden1999/lab-releases/releases/download/v${safeTarget}/${assetName}`;
   }
 
   setBeforeInstallHandler(fn) {
@@ -106,6 +259,34 @@ class UpdateService {
 
   setBackendPidProvider(fn) {
     this.backendPidProvider = fn;
+  }
+
+  setLanClientModeProvider(fn) {
+    this.lanClientModeProvider = fn;
+  }
+
+  setRolloutManifestFetcher(fn) {
+    this.rolloutManifestFetcher = fn;
+  }
+
+  isLanClientMode() {
+    try {
+      if (typeof this.lanClientModeProvider === 'function') {
+        return Boolean(this.lanClientModeProvider());
+      }
+    } catch {}
+    return process.env.LAB_LAN_CLIENT_MODE === '1';
+  }
+
+  async fetchRolloutManifest(timeoutMs = 3000) {
+    try {
+      if (typeof this.rolloutManifestFetcher === 'function') {
+        return await Promise.resolve(this.rolloutManifestFetcher());
+      }
+      return await fetchJsonHttps(ROLLOUT_MANIFEST_URL, timeoutMs);
+    } catch {
+      return null;
+    }
   }
 
   getTrackedBackendPid() {
@@ -210,6 +391,22 @@ class UpdateService {
     }
   }
 
+  rotateUpdaterLogIfNeeded() {
+    if (!this.logFile) return;
+    try {
+      if (fs.existsSync(this.logFile)) {
+        const st = fs.statSync(this.logFile);
+        if (st.size > MAX_UPDATER_LOG_BYTES) {
+          const oldPath = `${this.logFile}.old`;
+          try {
+            if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+          } catch {}
+          fs.renameSync(this.logFile, oldPath);
+        }
+      }
+    } catch {}
+  }
+
   setupLogging() {
     try {
       const logsDir = path.join(app.getPath('userData'), 'logs');
@@ -217,6 +414,7 @@ class UpdateService {
         fs.mkdirSync(logsDir, { recursive: true });
       }
       this.logFile = path.join(logsDir, 'updater.log');
+      this.rotateUpdaterLogIfNeeded();
     } catch (e) {
       console.warn('[UpdateService] Failed to create logs directory:', e);
     }
@@ -228,6 +426,7 @@ class UpdateService {
     console.log(`[UpdateService] ${line.trim()}`);
     if (this.logFile) {
       try {
+        this.rotateUpdaterLogIfNeeded();
         fs.appendFileSync(this.logFile, line, 'utf-8');
       } catch (e) {}
     }
@@ -317,9 +516,25 @@ class UpdateService {
       this.log('Checking for updates...');
     });
 
-    autoUpdater.on('update-available', (info) => {
+    autoUpdater.on('update-available', async (info) => {
       this.log(`Update available: ${info.version} (current: ${this.state.currentVersion})`);
-      
+
+      // Check instant kill-switch in latest.json BEFORE broadcasting update-available
+      const rolloutManifest = await this.fetchRolloutManifest(2500);
+      const killCheck = evaluateRolloutKillSwitch(this.state.channel, info?.version, rolloutManifest);
+      if (killCheck.blocked) {
+        this.log(`[KILL-SWITCH] Suppressed update ${info?.version} on channel '${this.state.channel}': ${killCheck.reason}`, 'WARN');
+        this.updateState({
+          status: 'idle',
+          latestVersion: this.state.currentVersion,
+          lastChecked: new Date().toISOString(),
+          rolloutPaused: true,
+          rolloutNotice: killCheck.reason,
+          error: null,
+        });
+        return;
+      }
+
       // If loop protection is active for this version, do not prompt user to install again!
       if (this.isLoopLocked && this.updateHistory?.targetVersion === info.version) {
         this.updateState({
@@ -343,6 +558,8 @@ class UpdateService {
         isCritical,
         progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 },
         loopDetected: false,
+        rolloutPaused: false,
+        rolloutNotice: null,
       });
     });
 
@@ -392,6 +609,10 @@ class UpdateService {
 
     autoUpdater.on('error', (err) => {
       const msg = err?.message || String(err);
+      if (this.isLegacyProfile() && /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|legacy\.yml.*404|Cannot find legacy\.yml/i.test(msg)) {
+        this.log('Legacy channel metadata file (legacy.yml) absent on latest modern-only release; fallback handled via latest.json.', 'INFO');
+        return;
+      }
       this.log(`Update error: ${msg}`, 'ERROR');
       
       const isNetworkError = /net::ERR|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up|offline/i.test(msg);
@@ -474,6 +695,50 @@ class UpdateService {
         console.log(`⏱️ [BENCHMARK] فحص التحديثات: ${ms.toFixed(2)}ms (failed)`);
       }
       const msg = err?.message || String(err);
+
+      // Lean --modern-only policy fallback: when latest GitHub release has no legacy.yml,
+      // inspect latest.json's `legacy` LTS entry cleanly instead of surfacing a false 404 error.
+      if (
+        this.isLegacyProfile() &&
+        /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|legacy\.yml.*404|Cannot find legacy\.yml/i.test(msg)
+      ) {
+        const manifest = await this.fetchRolloutManifest(3500);
+        const legacyInfo = manifest && manifest.legacy && typeof manifest.legacy === 'object' ? manifest.legacy : null;
+        if (legacyInfo && legacyInfo.version) {
+          const killCheck = evaluateRolloutKillSwitch('legacy', legacyInfo.version, manifest);
+          if (killCheck.blocked) {
+            this.updateState({
+              status: 'idle',
+              latestVersion: this.state.currentVersion,
+              lastChecked: new Date().toISOString(),
+              rolloutPaused: true,
+              rolloutNotice: killCheck.reason,
+              error: null,
+            });
+            return { success: true, upToDate: true, rolloutPaused: true, source: 'latest.json' };
+          }
+          if (compareSemver(legacyInfo.version, this.state.currentVersion) <= 0) {
+            this.updateState({
+              status: 'idle',
+              latestVersion: this.state.currentVersion,
+              lastChecked: new Date().toISOString(),
+              error: null,
+            });
+            return { success: true, upToDate: true, source: 'latest.json' };
+          }
+          this.updateState({
+            status: 'available',
+            latestVersion: legacyInfo.version,
+            releaseNotes: manifest.releaseNotes || 'تحديث متوفر لنسخة الأجهزة القديمة (Universal LTS)',
+            releaseDate: legacyInfo.releaseDate || new Date().toISOString(),
+            manualDownloadUrl: legacyInfo.url || legacyInfo.downloadUrl || this.buildManualDownloadUrl(legacyInfo.version),
+            lastChecked: new Date().toISOString(),
+            error: null,
+          });
+          return { success: true, updateInfo: legacyInfo, source: 'latest.json' };
+        }
+      }
+
       this.log(`Failed checking for updates: ${msg}`, 'WARN');
       const isNetworkError = /net::ERR|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up|offline/i.test(msg);
       const activeVersion =
@@ -490,12 +755,45 @@ class UpdateService {
   async downloadUpdate() {
     if (!app.isPackaged) return { success: false, message: 'Unpackaged mode' };
     try {
+      const rolloutManifest = await this.fetchRolloutManifest(2500);
+      const killCheck = evaluateRolloutKillSwitch(this.state.channel, this.state.latestVersion, rolloutManifest);
+      if (killCheck.blocked) {
+        this.log(`[KILL-SWITCH] Blocked downloadUpdate on channel '${this.state.channel}': ${killCheck.reason}`, 'WARN');
+        this.updateState({
+          status: 'idle',
+          rolloutPaused: true,
+          rolloutNotice: killCheck.reason,
+          error: null,
+        });
+        return { success: false, error: 'KILL_SWITCH_ACTIVE', message: killCheck.reason };
+      }
+
       this.log('Manual download triggered.');
       await autoUpdater.downloadUpdate();
       return { success: true };
     } catch (err) {
       this.log(`Download failed: ${err.message}`, 'ERROR');
       return { success: false, error: err.message };
+    }
+  }
+
+  isLiveDbLockHeld(baseDir) {
+    try {
+      const lockPath = path.join(baseDir, 'lab.db.lock');
+      if (!fs.existsSync(lockPath)) return { held: false, pid: null };
+      const raw = fs.readFileSync(lockPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      const pid = Number(parsed?.pid);
+      if (!Number.isInteger(pid) || pid <= 0) return { held: false, pid: null };
+      try {
+        process.kill(pid, 0);
+        return { held: true, pid };
+      } catch (err) {
+        if (err && err.code === 'EPERM') return { held: true, pid };
+        return { held: false, pid };
+      }
+    } catch {
+      return { held: false, pid: null };
     }
   }
 
@@ -617,21 +915,41 @@ class UpdateService {
 
   // Atomic and non-blocking async backup after backend quiescence: lab.db, lab.db-wal, lab.db-shm, lab_store.json
   // Uses fs.promises.copyFile so multi-hundred-MB SQLite databases never freeze the Electron main process UI.
-  async createPreUpdateBackup() {
+  async createPreUpdateBackup(meta = {}) {
     try {
-      this.log('Creating full async pre-update database backup (SQLite WAL/SHM + JSON)...');
+      this.log('Creating full async pre-update database backup (SQLite WAL/SHM + JSON + SHA-256 manifest)...');
       const dateStr = new Date().toISOString().replace(/[:.]/g, '-');
       const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
       const backupsDir = path.join(baseDir, 'backups');
       await fs.promises.mkdir(backupsDir, { recursive: true });
 
       let copiedFiles = 0;
+      const manifestFiles = [];
+      const isIa32 = process.arch === 'ia32' || this.isLegacyProfile();
+      const primaryDbName = isIa32 ? 'lab_store.json' : 'lab.db';
+      const primaryDbExisted = fs.existsSync(path.join(baseDir, primaryDbName));
+      let primaryDbCopied = false;
 
-      const copyAtomicAsync = async (srcPath, destPath) => {
+      const hashFileAsync = async (filePath) => {
+        const buf = await fs.promises.readFile(filePath);
+        return {
+          sizeBytes: buf.length,
+          sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+        };
+      };
+
+      const copyAtomicAsync = async (srcPath, destPath, logicalName) => {
         const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
         try {
           await fs.promises.copyFile(srcPath, tmpPath);
           await fs.promises.rename(tmpPath, destPath);
+          const digest = await hashFileAsync(destPath);
+          manifestFiles.push({
+            logicalName,
+            fileName: path.basename(destPath),
+            sizeBytes: digest.sizeBytes,
+            sha256: digest.sha256,
+          });
         } catch (err) {
           try {
             await fs.promises.unlink(tmpPath);
@@ -645,8 +963,9 @@ class UpdateService {
       for (const f of sqliteFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`), f);
           copiedFiles++;
+          if (f === primaryDbName) primaryDbCopied = true;
         }
       }
 
@@ -655,8 +974,9 @@ class UpdateService {
       for (const f of jsonFiles) {
         const fullPath = path.join(baseDir, f);
         if (fs.existsSync(fullPath)) {
-          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`));
+          await copyAtomicAsync(fullPath, path.join(backupsDir, `pre_update_${dateStr}_${f}`), f);
           copiedFiles++;
+          if (f === primaryDbName) primaryDbCopied = true;
         }
       }
 
@@ -667,14 +987,40 @@ class UpdateService {
         if (fs.existsSync(zoomPrefPath)) {
           await copyAtomicAsync(
             zoomPrefPath,
-            path.join(backupsDir, `pre_update_${dateStr}_display-zoom.json`)
+            path.join(backupsDir, `pre_update_${dateStr}_display-zoom.json`),
+            'display-zoom.json'
           );
           copiedFiles++;
         }
       } catch {}
 
+      if (copiedFiles === 0 || (primaryDbExisted && !primaryDbCopied)) {
+        this.log(
+          `Pre-update backup rejected: copiedFiles=${copiedFiles}, primaryDbExisted=${primaryDbExisted}, primaryDbCopied=${primaryDbCopied}`,
+          'ERROR'
+        );
+        return false;
+      }
+
+      // 4. Write atomic SHA-256 manifest for integrity verification during IPC restore
+      const manifestPayload = {
+        schemaVersion: 1,
+        snapshotId: dateStr,
+        createdAt: new Date().toISOString(),
+        fromVersion: meta.fromVersion || this.state.currentVersion || null,
+        targetVersion: meta.targetVersion || this.state.latestVersion || null,
+        channel: this.state.channel || 'stable',
+        arch: process.arch,
+        quiesced: Boolean(meta.quiesced),
+        files: manifestFiles,
+      };
+      const manifestPath = path.join(backupsDir, `pre_update_${dateStr}_manifest.json`);
+      const manifestTmp = `${manifestPath}.tmp-${process.pid}-${Date.now()}`;
+      await fs.promises.writeFile(manifestTmp, JSON.stringify(manifestPayload, null, 2), 'utf8');
+      await fs.promises.rename(manifestTmp, manifestPath);
+
       this.pruneOldPreUpdateBackups(backupsDir, 5);
-      this.log(`Pre-update backup completed safely in: ${backupsDir} (${copiedFiles} files secured).`);
+      this.log(`Pre-update backup completed safely in: ${backupsDir} (${copiedFiles} files + manifest secured).`);
       return true;
     } catch (e) {
       this.log(`Critical warning during pre-update backup: ${e.message}`, 'ERROR');
@@ -700,9 +1046,47 @@ class UpdateService {
 
   async quitAndInstall() {
     this.log('Preparing to quit and install update...');
+
+    // 0a. Enforce rollout kill-switch right before installing
+    const rolloutManifest = await this.fetchRolloutManifest(2500);
+    const killCheck = evaluateRolloutKillSwitch(this.state.channel, this.state.latestVersion, rolloutManifest);
+    if (killCheck.blocked) {
+      this.log(`[KILL-SWITCH] Blocked quitAndInstall on channel '${this.state.channel}': ${killCheck.reason}`, 'WARN');
+      this.updateState({
+        status: 'idle',
+        rolloutPaused: true,
+        rolloutNotice: killCheck.reason,
+        error: null,
+      });
+      return { success: false, error: 'KILL_SWITCH_ACTIVE', message: killCheck.reason };
+    }
+
+    // 0b. LAN Client Mode has no local lab.db or backend server -> skip DB backup & service stops cleanly
+    if (this.isLanClientMode()) {
+      this.log('LAN Client Mode active: skipping local DB quiescence & pre-update backup before installer launch.');
+      if (this.state.latestVersion) {
+        const isSameVersion = this.updateHistory?.targetVersion === this.state.latestVersion;
+        const currentAttempts = isSameVersion ? (this.updateHistory.attempts || 1) + 1 : 1;
+        this.updateHistory = {
+          targetVersion: this.state.latestVersion,
+          attempts: currentAttempts,
+          lastAttemptTime: new Date().toISOString(),
+        };
+        this.saveSettings();
+      }
+      setTimeout(() => {
+        try {
+          autoUpdater.quitAndInstall(false, true);
+        } catch (err) {
+          this.log('Error executing quitAndInstall (LAN client): ' + err.message, 'ERROR');
+        }
+      }, 400);
+      return { success: true, lanClient: true };
+    }
+
     const baseDir = process.env.LABRYO_DATA_DIR || path.join(app.getPath('userData'), 'data');
 
-    // 0. Pre-flight check BEFORE stopping backend: ensure backup directory is writable so we abort cleanly while app stays running
+    // 0c. Pre-flight check BEFORE stopping backend: ensure backup directory is writable so we abort cleanly while app stays running
     if (!this.verifyBackupDestinationWritable(baseDir)) {
       this.log('Aborting quitAndInstall before shutdown: backup destination is not writable!', 'ERROR');
       this.updateState({
@@ -725,27 +1109,7 @@ class UpdateService {
       this.saveSettings();
     }
 
-    // 2. Gracefully quiesce backend FIRST so SQLite checkpoints WAL (TRUNCATE) and releases lab.db.lock
-    if (typeof this.beforeInstallHandler === 'function') {
-      try {
-        this.log('Calling beforeInstallHandler to gracefully quiesce backend server before backup...');
-        await Promise.resolve(this.beforeInstallHandler());
-      } catch (e) {
-        this.log('Warning in beforeInstallHandler: ' + e.message, 'WARN');
-      }
-    }
-
-    // Wait for graceful shutdown & WAL flush (lab.db.lock release) before copying SQLite files
-    const quiesced = await this.waitForDatabaseQuiescence(baseDir, 2500);
-    if (!quiesced) {
-      this.log('Database lock remained after graceful shutdown window; proceeding cautiously with pre-update backup.', 'WARN');
-    }
-
-    // 3. Take atomic non-blocking pre-update database backup BEFORE forcefully killing tracked backend PID / Windows services!
-    const backupOk = this.createPreUpdateBackup();
-    const backupCompleted = await Promise.resolve(backupOk);
-    if (!backupCompleted) {
-      this.log('Aborting quitAndInstall: Pre-update backup failed! Skipping forceful process kill and restoring backend.', 'ERROR');
+    const abortAndRecover = async (errorCode, userMessage) => {
       this.updateHistory = previousHistory;
       this.saveSettings();
       if (typeof this.backupFailureRecoveryHandler === 'function') {
@@ -757,9 +1121,59 @@ class UpdateService {
       }
       this.updateState({
         status: 'error',
-        error: 'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث. تم إلغاء العملية لحماية بيانات المختبر.',
+        error: userMessage,
       });
-      return { success: false, error: 'Backup failed' };
+      return { success: false, error: errorCode };
+    };
+
+    // 2. Gracefully quiesce backend FIRST so SQLite checkpoints WAL (TRUNCATE) and releases lab.db.lock
+    if (typeof this.beforeInstallHandler === 'function') {
+      try {
+        this.log('Calling beforeInstallHandler to gracefully quiesce backend server before backup...');
+        await Promise.resolve(this.beforeInstallHandler());
+      } catch (e) {
+        this.log('Warning in beforeInstallHandler: ' + e.message, 'WARN');
+      }
+    }
+
+    // 2b. Stop Windows background services BEFORE quiescence check & SQLite backup so no service holds open WAL handles
+    if (process.platform === 'win32' && process.env.LABRYO_SKIP_WIN_SERVICES !== '1') {
+      try {
+        await execFileAsync('net.exe', ['stop', 'LabryoLIMS'], { timeout: 2500 });
+        await execFileAsync('net.exe', ['stop', 'LabryoService'], { timeout: 2500 });
+      } catch (e) {}
+    }
+
+    // Wait for graceful shutdown & WAL flush (lab.db.lock release) before copying SQLite files
+    const quiesced = await this.waitForDatabaseQuiescence(baseDir, 4000);
+    if (!quiesced) {
+      const liveLock = this.isLiveDbLockHeld(baseDir);
+      if (liveLock.held) {
+        this.log(
+          `Aborting quitAndInstall: lab.db.lock is still held by active PID ${liveLock.pid} after quiescence window! Refusing torn SQLite backup.`,
+          'ERROR'
+        );
+        return await abortAndRecover(
+          'DB_LOCK_HELD',
+          `تعذر إيقاف عملية قاعدة البيانات (PID ${liveLock.pid}) قبل أخذ النسخة الاحتياطية. تم إلغاء التحديث لحماية بيانات المختبر.`
+        );
+      }
+      this.log('Stale lab.db.lock remained with dead PID; proceeding safely with pre-update backup.', 'WARN');
+    }
+
+    // 3. Take atomic non-blocking pre-update database backup BEFORE forcefully killing tracked backend PID!
+    const backupOk = this.createPreUpdateBackup({
+      fromVersion: this.state.currentVersion,
+      targetVersion: this.state.latestVersion,
+      quiesced,
+    });
+    const backupCompleted = await Promise.resolve(backupOk);
+    if (!backupCompleted) {
+      this.log('Aborting quitAndInstall: Pre-update backup failed! Skipping forceful process kill and restoring backend.', 'ERROR');
+      return await abortAndRecover(
+        'Backup failed',
+        'فشل إنشاء نسخة احتياطية لقاعدة البيانات قبل التحديث. تم إلغاء العملية لحماية بيانات المختبر.'
+      );
     }
 
     // 4. ONLY AFTER backup succeeds: stop ONLY the exact tracked backend PID (safe under ELECTRON_RUN_AS_NODE=1; never kills parent Electron or unrelated node processes)
@@ -775,8 +1189,6 @@ class UpdateService {
             { timeout: 2500 }
           );
         }
-        await execFileAsync('net.exe', ['stop', 'LabryoLIMS'], { timeout: 2000 });
-        await execFileAsync('net.exe', ['stop', 'LabryoService'], { timeout: 2000 });
       } catch (e) {}
     }
 
@@ -824,4 +1236,6 @@ class UpdateService {
 const updateService = new UpdateService();
 module.exports = updateService;
 module.exports.UpdateService = UpdateService;
+module.exports.compareSemver = compareSemver;
+module.exports.evaluateRolloutKillSwitch = evaluateRolloutKillSwitch;
 module.exports.default = updateService;

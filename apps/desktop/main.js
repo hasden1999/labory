@@ -91,7 +91,25 @@ let lanHostId = null;
 let shutdownPromise = null;
 let backendShutdownCompleted = false;
 let isUpdateInstallQuit = false;
+let isRestoreInProgress = false;
+let lastUserDataGuardResult = null;
 let hasShown32BitNotice = false;
+let _recoveryService = null;
+let _diagnosticsService = null;
+
+function getRecoveryService() {
+  if (!_recoveryService) {
+    _recoveryService = require('./services/recoveryService');
+  }
+  return _recoveryService;
+}
+
+function getDiagnosticsService() {
+  if (!_diagnosticsService) {
+    _diagnosticsService = require('./services/diagnosticsService');
+  }
+  return _diagnosticsService;
+}
 
 function escapeHtml(value) {
   return String(value || '')
@@ -253,41 +271,366 @@ function parseAllowedExternalUrl(rawUrl) {
 
 // Canonical userData stability guard:
 // Packaged upgrades MUST preserve the exact Electron `userData` directory path
-// (`%APPDATA%\<productName>`) so `data/lab.db`, `config_lock_snapshot.json`,
+// (`%APPDATA%\@lab-manager\desktop`) so `data/lab.db`, `config_lock_snapshot.json`,
 // `display-zoom.json`, and `secrets/device_seal.key` are NEVER orphaned across releases.
 // Never alter `app.setPath('userData', ...)` or rename `productName`/`name` without an explicit migration.
-function verifyCanonicalUserDataGuard() {
-  try {
-    if (!app.isPackaged) return null;
-    const canonicalUserData = app.getPath('userData');
-    const canonicalDataDir = path.join(canonicalUserData, 'data');
-    const canonicalDb = path.join(canonicalDataDir, 'lab.db');
-    if (fs.existsSync(canonicalDb)) {
-      return { canonicalUserData, status: 'ok' };
-    }
+const CANONICAL_SIBLING_CANDIDATES = [
+  '@lab-manager/desktop',
+  'Labryo LIMS',
+  'Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية',
+  'labryo-lims',
+  'labryo-desktop',
+  'Labryo',
+];
 
-    // Non-destructive safety check: if a future/legacy build ever drifted in folder casing/name,
-    // detect a sibling AppData folder that already holds a live lab.db and log it immediately.
-    const appDataParent = path.dirname(canonicalUserData);
-    const currentFolderName = path.basename(canonicalUserData).toLowerCase();
-    const legacyFolderCandidates = ['Labryo LIMS', 'labryo-lims', 'labryo-desktop', 'Labryo'];
-    for (const candidateName of legacyFolderCandidates) {
-      if (candidateName.toLowerCase() === currentFolderName) continue;
-      const candidateDir = path.join(appDataParent, candidateName);
-      const candidateDb = path.join(candidateDir, 'data', 'lab.db');
-      if (fs.existsSync(candidateDb)) {
-        const msg =
-          `[Desktop Guard] Canonical userData (${canonicalUserData}) has no lab.db yet, ` +
-          `while sibling folder (${candidateDir}) contains an existing lab.db. Preserving canonical path without destructive overwrite.`;
-        console.warn(msg);
-        appendDesktopLog(msg);
-        return { canonicalUserData, siblingWithDb: candidateDir, status: 'sibling_detected' };
+function detectExistingLiveDataArtifacts(dataDir, isIa32 = is32BitArch) {
+  const detected = [];
+  if (!dataDir || !fs.existsSync(dataDir)) return detected;
+  const markerFiles = isIa32
+    ? ['config_lock_snapshot.json', 'lab.db', 'secrets/device_seal.key']
+    : ['config_lock_snapshot.json', 'lab.db-wal', 'lab_store.json', 'secrets/device_seal.key'];
+  for (const rel of markerFiles) {
+    const full = path.join(dataDir, rel);
+    try {
+      if (fs.existsSync(full) && fs.statSync(full).size > 0) {
+        detected.push(rel);
+      }
+    } catch {}
+  }
+  try {
+    const backupsDir = path.join(dataDir, 'backups');
+    if (fs.existsSync(backupsDir)) {
+      const items = fs.readdirSync(backupsDir).filter((f) => {
+        const lower = f.toLowerCase();
+        return lower.startsWith('pre_update_') || lower.endsWith('.labbak') || lower.endsWith('.json');
+      });
+      if (items.length > 0) {
+        detected.push(`backups(${items.length})`);
       }
     }
-    return { canonicalUserData, status: 'fresh' };
+  } catch {}
+  return detected;
+}
+
+function verifyCanonicalUserDataGuard(options = {}) {
+  try {
+    const packaged = options.isPackaged !== undefined ? Boolean(options.isPackaged) : Boolean(app.isPackaged);
+    if (!packaged) return null;
+    const isIa32 = options.isIa32 !== undefined ? Boolean(options.isIa32) : is32BitArch;
+    const canonicalUserData = options.canonicalUserData || app.getPath('userData');
+    const canonicalDataDir = path.join(canonicalUserData, 'data');
+    const primaryDbName = isIa32 ? 'lab_store.json' : 'lab.db';
+    const canonicalDb = path.join(canonicalDataDir, primaryDbName);
+    if (fs.existsSync(canonicalDb)) {
+      return { canonicalUserData, canonicalDataDir, status: 'ok' };
+    }
+
+    // Non-destructive safety check: always resolve sibling folders relative to %APPDATA% (`app.getPath('appData')`),
+    // NOT path.dirname(canonicalUserData) (which evaluates to %APPDATA%\@lab-manager for scoped package names!).
+    let appDataParent = options.appDataDir || '';
+    if (!appDataParent) {
+      try {
+        appDataParent = app.getPath('appData');
+      } catch {
+        appDataParent = path.dirname(canonicalUserData);
+      }
+    }
+    const normalizedCanonical = path.resolve(canonicalUserData).toLowerCase();
+
+    for (const candidateRel of CANONICAL_SIBLING_CANDIDATES) {
+      const candidateDir = path.resolve(appDataParent, candidateRel);
+      if (candidateDir.toLowerCase() === normalizedCanonical) continue;
+      const candidateDb = path.join(candidateDir, 'data', primaryDbName);
+      if (fs.existsSync(candidateDb)) {
+        const msg =
+          `[Desktop Guard] Canonical userData (${canonicalUserData}) has no ${primaryDbName} yet, ` +
+          `while sibling folder (${candidateDir}) contains an existing ${primaryDbName}. Halting automatic seeding to protect lab data.`;
+        console.warn(msg);
+        appendDesktopLog(msg);
+        return {
+          canonicalUserData,
+          canonicalDataDir,
+          siblingWithDb: candidateDir,
+          siblingDbPath: candidateDb,
+          status: 'sibling_detected',
+        };
+      }
+    }
+
+    // Secondary protection: if primary DB is missing while live artifacts (config lock, backups, WAL, device key)
+    // already exist in canonicalDataDir, NEVER silently seed a blank DB over them!
+    const detectedArtifacts = detectExistingLiveDataArtifacts(canonicalDataDir, isIa32);
+    if (detectedArtifacts.length > 0) {
+      const msg =
+        `[Desktop Guard] Canonical userData (${canonicalUserData}) is missing ${primaryDbName}, ` +
+        `yet live artifacts were detected (${detectedArtifacts.join(', ')}). Halting automatic seeding to prevent blank-DB boot.`;
+      console.warn(msg);
+      appendDesktopLog(msg);
+      return {
+        canonicalUserData,
+        canonicalDataDir,
+        detectedArtifacts,
+        status: 'missing_db_with_live_artifacts',
+      };
+    }
+
+    return { canonicalUserData, canonicalDataDir, status: 'fresh' };
   } catch {
     return null;
   }
+}
+
+function resolveVerificationRuntime(options = {}) {
+  const execPath = options.execPath || process.execPath;
+  const resourcesPath = options.resourcesPath !== undefined ? options.resourcesPath : process.resourcesPath;
+  const projectRoot = options.projectRoot || findProjectRoot();
+  const useRunAsNode =
+    options.useElectronRunAsNode !== undefined
+      ? Boolean(options.useElectronRunAsNode)
+      : shouldUseElectronRunAsNode();
+  const existsSyncFn = options.existsSync || fs.existsSync;
+
+  let runtimeExe = execPath;
+  let useElectronRunAsNode = false;
+
+  if (useRunAsNode) {
+    runtimeExe = execPath;
+    useElectronRunAsNode = true;
+  } else {
+    const bundledNode = path.join(resourcesPath || projectRoot, 'engine', 'node', 'node.exe');
+    if (existsSyncFn(bundledNode)) {
+      runtimeExe = bundledNode;
+      useElectronRunAsNode = false;
+    } else {
+      runtimeExe = execPath;
+      useElectronRunAsNode = Boolean(execPath && !/node(\.exe)?$/i.test(path.basename(execPath)));
+    }
+  }
+
+  const recovery = options.recoveryService || getRecoveryService();
+  const prismaClientPath =
+    options.prismaClientPath !== undefined
+      ? options.prismaClientPath
+      : recovery.resolvePrismaClientPath({
+          resourcesPath,
+          rootDir: projectRoot,
+        });
+
+  return {
+    runtimeExe,
+    useElectronRunAsNode,
+    prismaClientPath,
+  };
+}
+
+function isExactUrlOriginMatch(senderUrl, targetOrigin) {
+  if (
+    typeof senderUrl !== 'string' ||
+    !senderUrl.trim() ||
+    typeof targetOrigin !== 'string' ||
+    !targetOrigin.trim()
+  ) {
+    return false;
+  }
+  try {
+    return new URL(senderUrl).origin === new URL(targetOrigin).origin;
+  } catch {
+    return false;
+  }
+}
+
+async function handleUserDataGuardAnomaly(guardResult, deps = {}) {
+  if (!guardResult || (guardResult.status !== 'sibling_detected' && guardResult.status !== 'missing_db_with_live_artifacts')) {
+    return { proceed: true, action: 'none' };
+  }
+
+  const showMessageBoxSync = deps.showMessageBoxSync || ((opts) => dialog.showMessageBoxSync(opts));
+  const openPathFn = deps.openPath || ((p) => shell.openPath(p));
+  const recovery = deps.recoveryService || getRecoveryService();
+  const isIa32 = deps.isIa32 !== undefined ? Boolean(deps.isIa32) : is32BitArch;
+  const canonicalDataDir = guardResult.canonicalDataDir || path.join(guardResult.canonicalUserData, 'data');
+
+  if (guardResult.status === 'sibling_detected') {
+    const choice = showMessageBoxSync({
+      type: 'warning',
+      title: 'تنبيه حماية بيانات المختبر — تم اكتشاف قاعدة بيانات سابقة',
+      message: 'توقف التشغيل التلقائي لحماية بياناتك ومنع فتح قاعدة بيانات فارغة.',
+      detail:
+        `مجلد البيانات الحالي لا يحتوي على قاعدة بيانات بعد:\n${canonicalDataDir}\n\n` +
+        `بينما تم العثور على قاعدة بيانات قائمة في مجلد مجاور:\n${guardResult.siblingWithDb}\n\n` +
+        'اختر الإجراء الآمن المناسب:',
+      buttons: [
+        'خروج آمن (موصى به — بدون إنشاء قاعدة فارغة)',
+        'نسخ قاعدة البيانات المكتشفة بعد فحص سلامتها',
+        'فتح مجلدات البيانات للفحص اليدوي',
+      ],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+
+    if (choice === 1) {
+      try {
+        fs.mkdirSync(canonicalDataDir, { recursive: true });
+        if (isIa32) {
+          const parsed = JSON.parse(fs.readFileSync(guardResult.siblingDbPath, 'utf8'));
+          if (!parsed || !Array.isArray(parsed.patients) || !Array.isArray(parsed.samples)) {
+            throw new Error('ملف lab_store.json في المجلد المجاور غير مكتمل.');
+          }
+          recovery.copyFileAtomicFsync(guardResult.siblingDbPath, path.join(canonicalDataDir, 'lab_store.json'));
+        } else {
+          const resolvedRuntime = resolveVerificationRuntime({
+            execPath: deps.runtimeExe,
+            useElectronRunAsNode: deps.useElectronRunAsNode,
+            prismaClientPath: deps.prismaClientPath,
+            recoveryService: recovery,
+          });
+          const verifyRes = await recovery.verifySiblingDbOnTemp({
+            siblingDbPath: guardResult.siblingDbPath,
+            runtimeExe: deps.runtimeExe || resolvedRuntime.runtimeExe,
+            useElectronRunAsNode:
+              deps.useElectronRunAsNode !== undefined
+                ? deps.useElectronRunAsNode
+                : resolvedRuntime.useElectronRunAsNode,
+            prismaClientPath:
+              deps.prismaClientPath !== undefined ? deps.prismaClientPath : resolvedRuntime.prismaClientPath,
+            verifySqliteFn: deps.verifySqliteFn,
+          });
+          if (!verifyRes.ok) {
+            throw new Error(verifyRes.error || 'فشل فحص سلامة قاعدة البيانات المكتشفة.');
+          }
+          try {
+            recovery.copyFileAtomicFsync(verifyRes.tempDbPath, path.join(canonicalDataDir, 'lab.db'));
+          } finally {
+            try {
+              fs.rmSync(verifyRes.tempDir, { recursive: true, force: true });
+            } catch {}
+          }
+        }
+        const siblingConfigLock = path.join(guardResult.siblingWithDb, 'data', 'config_lock_snapshot.json');
+        if (fs.existsSync(siblingConfigLock) && !fs.existsSync(path.join(canonicalDataDir, 'config_lock_snapshot.json'))) {
+          try {
+            recovery.copyFileAtomicFsync(siblingConfigLock, path.join(canonicalDataDir, 'config_lock_snapshot.json'));
+          } catch {}
+        }
+        appendDesktopLog(`[Desktop Guard] Safely verified and copied sibling DB from ${guardResult.siblingWithDb} into ${canonicalDataDir}.`);
+        return { proceed: true, action: 'copied_sibling' };
+      } catch (copyErr) {
+        appendDesktopLog(`[Desktop Guard] ERROR copying sibling DB: ${copyErr?.message || copyErr}`);
+        showMessageBoxSync({
+          type: 'error',
+          title: 'تعذر نسخ قاعدة البيانات المكتشفة',
+          message: 'تم إيقاف التشغيل لحماية بياناتك بدون إنشاء قاعدة بيانات فارغة.',
+          detail: String(copyErr?.message || copyErr),
+          buttons: ['إغلاق'],
+          defaultId: 0,
+        });
+        return { proceed: false, action: 'copy_failed', error: copyErr?.message || String(copyErr) };
+      }
+    }
+
+    if (choice === 2) {
+      try {
+        if (fs.existsSync(canonicalDataDir)) openPathFn(canonicalDataDir);
+        if (guardResult.siblingWithDb && fs.existsSync(guardResult.siblingWithDb)) {
+          openPathFn(guardResult.siblingWithDb);
+        }
+      } catch {}
+      return { proceed: false, action: 'opened_folders' };
+    }
+
+    return { proceed: false, action: 'safe_exit' };
+  }
+
+  // missing_db_with_live_artifacts
+  const backupsDir = path.join(canonicalDataDir, 'backups');
+  const snapshots = recovery.parsePreUpdateSnapshotGroups(backupsDir);
+  const latestSnap = snapshots[0] || null;
+  const buttons = latestSnap
+    ? [
+        'خروج آمن (موصى به — بدون إنشاء قاعدة فارغة)',
+        `استعادة أحدث لقطة قبل التحديث (${latestSnap.snapshotId})`,
+        'فتح مجلد البيانات للفحص اليدوي',
+      ]
+    : [
+        'خروج آمن (موصى به — بدون إنشاء قاعدة فارغة)',
+        'فتح مجلد البيانات للفحص اليدوي',
+      ];
+
+  const choice = showMessageBoxSync({
+    type: 'warning',
+    title: 'تنبيه حماية بيانات المختبر — ملف قاعدة البيانات مفقود',
+    message: 'تم إيقاف التشغيل التلقائي لمنع إنشاء قاعدة بيانات فارغة فوق آثار بيانات حية.',
+    detail:
+      `ملف قاعدة البيانات الأساسي غير موجود داخل:\n${canonicalDataDir}\n\n` +
+      `لكن توجد آثار بيانات حية: ${(guardResult.detectedArtifacts || []).join(', ')}` +
+      (latestSnap ? `\n\nتتوفر لقطة ما قبل تحديث قابلة للاستعادة: ${latestSnap.snapshotId}` : ''),
+    buttons,
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+
+  if (latestSnap && choice === 1) {
+    try {
+      const resolvedRuntime = resolveVerificationRuntime({
+        execPath: deps.runtimeExe,
+        useElectronRunAsNode: deps.useElectronRunAsNode,
+        prismaClientPath: deps.prismaClientPath,
+        recoveryService: recovery,
+      });
+      const verifyRes = await recovery.verifyPreUpdateSnapshotOnTemp({
+        backupsDir,
+        snapshotId: latestSnap.snapshotId,
+        isIa32,
+        runtimeExe: deps.runtimeExe || resolvedRuntime.runtimeExe,
+        useElectronRunAsNode:
+          deps.useElectronRunAsNode !== undefined
+            ? deps.useElectronRunAsNode
+            : resolvedRuntime.useElectronRunAsNode,
+        prismaClientPath:
+          deps.prismaClientPath !== undefined ? deps.prismaClientPath : resolvedRuntime.prismaClientPath,
+        verifySqliteFn: deps.verifySqliteFn,
+      });
+      if (!verifyRes.ok) {
+        throw new Error(verifyRes.error || 'فشل فحص سلامة النسخة الاحتياطية.');
+      }
+      try {
+        if (isIa32) {
+          recovery.copyFileAtomicFsync(verifyRes.tempStorePath, path.join(canonicalDataDir, 'lab_store.json'));
+        } else {
+          recovery.copyFileAtomicFsync(verifyRes.tempDbPath, path.join(canonicalDataDir, 'lab.db'));
+        }
+      } finally {
+        try {
+          fs.rmSync(verifyRes.tempDir, { recursive: true, force: true });
+        } catch {}
+      }
+      appendDesktopLog(`[Desktop Guard] Restored missing primary DB from pre-update snapshot ${latestSnap.snapshotId}.`);
+      return { proceed: true, action: 'restored_latest_pre_update', snapshotId: latestSnap.snapshotId };
+    } catch (restoreErr) {
+      appendDesktopLog(`[Desktop Guard] ERROR restoring pre-update snapshot: ${restoreErr?.message || restoreErr}`);
+      showMessageBoxSync({
+        type: 'error',
+        title: 'تعذر استعادة لقطة ما قبل التحديث',
+        message: 'تم إيقاف التشغيل بدون إنشاء قاعدة بيانات فارغة.',
+        detail: String(restoreErr?.message || restoreErr),
+        buttons: ['إغلاق'],
+        defaultId: 0,
+      });
+      return { proceed: false, action: 'restore_failed', error: restoreErr?.message || String(restoreErr) };
+    }
+  }
+
+  const openFolderIdx = latestSnap ? 2 : 1;
+  if (choice === openFolderIdx) {
+    try {
+      if (fs.existsSync(canonicalDataDir)) openPathFn(canonicalDataDir);
+    } catch {}
+    return { proceed: false, action: 'opened_folders' };
+  }
+
+  return { proceed: false, action: 'safe_exit' };
 }
 
 // Persistent per-install 32-byte random hex secret for LAN device tokens & local device bridge auth
@@ -558,6 +901,9 @@ function initializeUpdateService(targetWindow = mainWindow) {
   }
   _updateServiceInitialized = true;
   updateService.setWebPortProvider(() => WEB_PORT);
+  if (typeof updateService.setLanClientModeProvider === 'function') {
+    updateService.setLanClientModeProvider(() => isLanClientMode);
+  }
   if (typeof updateService.setBackendPidProvider === 'function') {
     updateService.setBackendPidProvider(() => getBackendPid());
   }
@@ -574,6 +920,7 @@ function initializeUpdateService(targetWindow = mainWindow) {
       shutdownPromise = null;
       if (!isLanClientMode) {
         await ensureServerStarted({ disableCompileCache: true });
+        startDeviceBridgeBestEffort();
         startMainProcessRecoveryLoop();
       }
     });
@@ -587,6 +934,35 @@ let deviceBridgeService = null;
 try {
   deviceBridgeService = require('./services/deviceBridgeService');
 } catch (e) {}
+
+function startDeviceBridgeBestEffort(options = {}) {
+  const svc = options.service || deviceBridgeService;
+  if (isLanClientMode || !svc || typeof svc.start !== 'function') {
+    return false;
+  }
+  try {
+    const bridgeDataDir = options.dataDir || resolveDesktopDataDir();
+    if (bridgeDataDir) {
+      process.env.LABRYO_DATA_DIR = bridgeDataDir;
+    }
+    const targetPort = Number(options.port ?? process.env.DEVICE_TCP_PORT) || 5000;
+    const targetWebPort = Number(options.webPort ?? WEB_PORT) || 8080;
+    Promise.resolve(
+      svc.start({
+        port: targetPort,
+        host: '0.0.0.0',
+        webPort: targetWebPort,
+        dataDir: bridgeDataDir,
+      })
+    ).catch((err) => {
+      console.warn('[Desktop] Device Bridge daemon notice:', err?.message || err);
+    });
+    return true;
+  } catch (e) {
+    console.warn('[Desktop] Device Bridge start warning:', e?.message || e);
+    return false;
+  }
+}
 
 // Resolve project root reliably across dev and packaged modes (cached)
 let _cachedProjectRoot = null;
@@ -960,6 +1336,7 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
         cwd: path.join(projectRoot, 'apps', 'web'),
         extraEnv: {
           LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
+          LABRYO_APP_VERSION: app.getVersion(),
           NODE_SKIP_PLATFORM_CHECK: '1',
           ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
         },
@@ -974,6 +1351,7 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     cwd: projectRoot,
     extraEnv: {
       LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
+      LABRYO_APP_VERSION: app.getVersion(),
       PORT: String(portToUse),
       NODE_SKIP_PLATFORM_CHECK: '1',
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
@@ -1212,7 +1590,7 @@ function isPidAlive(pid) {
   }
 }
 
-function requestBackendGracefulShutdown(port, timeoutMs = 800) {
+function requestBackendGracefulShutdown(port, timeoutMs = 4000) {
   return new Promise((resolve) => {
     if (!port) return resolve({ ok: false, reason: 'no_port' });
     let settled = false;
@@ -1268,7 +1646,7 @@ function requestBackendGracefulShutdown(port, timeoutMs = 800) {
   });
 }
 
-function waitForBackendProcessExit(proc, timeoutMs = 600) {
+function waitForBackendProcessExit(proc, timeoutMs = 1500) {
   return new Promise((resolve) => {
     if (!proc || proc.exitCode !== null || proc.signalCode !== null || !isPidAlive(proc.pid)) {
       return resolve(true);
@@ -1328,7 +1706,7 @@ async function killBackendProcess(options = {}) {
     const portBusy = await checkTcpPort(WEB_PORT, '127.0.0.1', 120);
 
     if (hasLiveProc || portBusy) {
-      const shutdownRes = await requestBackendGracefulShutdown(WEB_PORT, 800);
+      const shutdownRes = await requestBackendGracefulShutdown(WEB_PORT, 4000);
       if (shutdownRes.ok) {
         console.log('[Desktop] Graceful HTTP shutdown acknowledged by local backend.');
       } else {
@@ -1336,11 +1714,11 @@ async function killBackendProcess(options = {}) {
       }
 
       if (proc) {
-        await waitForBackendProcessExit(proc, shutdownRes.ok ? 600 : 120);
+        await waitForBackendProcessExit(proc, shutdownRes.ok ? 1500 : 250);
       } else if (shutdownRes.ok) {
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 12; i++) {
           if (!(await checkTcpPort(WEB_PORT, '127.0.0.1', 60))) break;
-          await new Promise((r) => setTimeout(r, 60));
+          await new Promise((r) => setTimeout(r, 80));
         }
       }
     }
@@ -2435,6 +2813,9 @@ function startMainProcessRecoveryLoop() {
       recoveryInterval = null;
       return;
     }
+    if (isRestoreInProgress) {
+      return;
+    }
     ticks++;
     try {
       if (isLanClientMode) {
@@ -2765,22 +3146,7 @@ async function startAndLoadApp(serverStartPromise = null) {
       // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
       if (deviceBridgeService) {
         setTimeout(() => {
-          try {
-            const bridgeDataDir = resolveDesktopDataDir();
-            if (bridgeDataDir) {
-              process.env.LABRYO_DATA_DIR = bridgeDataDir;
-            }
-            deviceBridgeService
-              .start({
-                port: Number(process.env.DEVICE_TCP_PORT) || 5000,
-                host: '0.0.0.0',
-                webPort: WEB_PORT,
-                dataDir: bridgeDataDir,
-              })
-              .catch((err) => {
-                console.warn('[Desktop] Device Bridge daemon notice:', err.message);
-              });
-          } catch (e) {}
+          startDeviceBridgeBestEffort();
         }, 1500);
       }
     };
@@ -3552,6 +3918,255 @@ ipcMain.on('open-external', (event, url) => {
 
 ipcMain.handle('get-app-version', () => app.getVersion());
 
+function getIpcSenderUrl(event) {
+  try {
+    if (event?.senderFrame && typeof event.senderFrame.url === 'string' && event.senderFrame.url) {
+      return event.senderFrame.url;
+    }
+    if (event?.sender && typeof event.sender.getURL === 'function') {
+      return event.sender.getURL() || '';
+    }
+  } catch {}
+  return '';
+}
+
+function stopWindowsLabServicesBestEffort() {
+  if (process.platform !== 'win32' || process.env.LABRYO_SKIP_WIN_SERVICES === '1') return;
+  for (const svcName of ['LabryoLIMS', 'LabryoService']) {
+    try {
+      execSync(`net stop ${svcName}`, { stdio: 'ignore', windowsHide: true, timeout: 2500 });
+    } catch {}
+  }
+}
+
+ipcMain.handle('backup:list-pre-update', async (event) => {
+  const recovery = getRecoveryService();
+  if (isLanClientMode) {
+    return {
+      success: false,
+      hostOnly: true,
+      isHost: false,
+      isLanClientMode: true,
+      isIa32: is32BitArch,
+      snapshots: [],
+      error: 'استعادة نسخ ما قبل التحديث متاحة حصراً على الحاسوب الرئيسي (Host).',
+    };
+  }
+  const senderUrl = getIpcSenderUrl(event);
+  if (!recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    console.warn('[Desktop Security] backup:list-pre-update blocked non-loopback sender:', senderUrl);
+    return {
+      success: false,
+      code: 'FORBIDDEN_ORIGIN',
+      snapshots: [],
+      error: 'عملية محظورة من خارج العنوان المحلي (loopback).',
+    };
+  }
+  try {
+    const dataDir = resolveDesktopDataDir();
+    const backupsDir = path.join(dataDir, 'backups');
+    const snapshots = recovery.parsePreUpdateSnapshotGroups(backupsDir);
+    return {
+      success: true,
+      isHost: true,
+      isLanClientMode: false,
+      isIa32: is32BitArch,
+      snapshots,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      snapshots: [],
+      error: err?.message || 'تعذر قراءة قائمة نسخ ما قبل التحديث.',
+    };
+  }
+});
+
+ipcMain.handle('backup:restore-pre-update', async (event, payload = {}) => {
+  const recovery = getRecoveryService();
+  if (isLanClientMode) {
+    return {
+      success: false,
+      code: 'RESTORE_HOST_ONLY',
+      error: 'استعادة نسخ ما قبل التحديث متاحة حصراً على الحاسوب الرئيسي (Host) ومعطّلة على أجهزة الشبكة.',
+    };
+  }
+  const senderUrl = getIpcSenderUrl(event);
+  if (!recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    console.warn('[Desktop Security] backup:restore-pre-update blocked non-loopback sender:', senderUrl);
+    return {
+      success: false,
+      code: 'RESTORE_FORBIDDEN_ORIGIN',
+      error: 'عملية الاستعادة مسموحة فقط من الواجهة المحلية (127.0.0.1).',
+    };
+  }
+
+  const snapshotId = typeof payload?.snapshotId === 'string' ? payload.snapshotId.trim() : '';
+  const dataDir = resolveDesktopDataDir();
+  const userDataDir = app.getPath('userData');
+  const resolvedRuntime = resolveVerificationRuntime({ recoveryService: recovery });
+
+  return await recovery.executeAtomicPreUpdateRestore({
+    dataDir,
+    userDataDir,
+    snapshotId,
+    isLanClientMode,
+    isIa32: is32BitArch,
+    runtimeExe: resolvedRuntime.runtimeExe,
+    useElectronRunAsNode: resolvedRuntime.useElectronRunAsNode,
+    prismaClientPath: resolvedRuntime.prismaClientPath,
+    confirmFn: async ({ snapshotId: snapId, group, verifyRes }) => {
+      const counts = verifyRes?.counts || {};
+      const verLine = group?.fromVersion
+        ? `الإصدار المحفوظ: v${group.fromVersion}${group.targetVersion ? ` (قبل الترقية إلى v${group.targetVersion})` : ''}`
+        : `معرّف اللقطة: ${snapId}`;
+      const res = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+        type: 'warning',
+        title: 'تأكيد نهائي — استعادة لقطة ما قبل التحديث',
+        message: 'اجتازت النسخة الاحتياطية فحص السلامة بنجاح. هل تريد إيقاف المحرك واستعادتها الآن؟',
+        detail:
+          `${verLine}\n` +
+          `المرضى: ${counts.patients ?? '-'} | العينات: ${counts.samples ?? '-'} | التحاليل: ${counts.tests ?? '-'}\n\n` +
+          'سيتم أخذ نسخة أمان تلقائية للوضع الحالي قبل الاستبدال، وفي حال فشل التشغيل سيتم التراجع تلقائياً.',
+        buttons: ['إلغاء (موصى به)', 'نعم، استعد النسخة الآن'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return res.response === 1;
+    },
+    setRestoreInProgress: (flag) => {
+      isRestoreInProgress = Boolean(flag);
+      consecutiveWatchdogFailures = 0;
+    },
+    stopServicesFn: async () => {
+      try {
+        if (deviceBridgeService) deviceBridgeService.stop();
+      } catch {}
+      try {
+        stopLanDiscoveryResponder();
+      } catch {}
+      stopWindowsLabServicesBestEffort();
+      await killBackendProcess({ forRestart: true });
+    },
+    waitForQuiescenceFn: async (dir, timeoutMs) => {
+      const upd = getUpdateService();
+      if (upd && typeof upd.waitForDatabaseQuiescence === 'function') {
+        return await upd.waitForDatabaseQuiescence(dir, timeoutMs);
+      }
+      return true;
+    },
+    startServicesFn: async () => {
+      await ensureServerStarted({ disableCompileCache: true });
+      if (!isLanClientMode) {
+        startLanDiscoveryResponder();
+        startDeviceBridgeBestEffort();
+      }
+    },
+    waitForReadyFn: async (timeoutMs = 30000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await isServerReady(WEB_PORT, true)) {
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      return false;
+    },
+    reloadUiFn: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(`http://127.0.0.1:${WEB_PORT}`);
+      }
+    },
+    onProgress: (progressPayload) => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send('recovery:restore-progress', progressPayload);
+        }
+      } catch {}
+    },
+  });
+});
+
+ipcMain.handle('diagnostics:export-bundle', async (event) => {
+  const recovery = getRecoveryService();
+  const diagnostics = getDiagnosticsService();
+  const senderUrl = getIpcSenderUrl(event);
+  const allowedLoopback = recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT);
+  const allowedLan = Boolean(
+    isLanClientMode && lanServerOrigin && isExactUrlOriginMatch(senderUrl, lanServerOrigin)
+  );
+  if (!allowedLoopback && !allowedLan) {
+    console.warn('[Desktop Security] diagnostics:export-bundle blocked sender:', senderUrl);
+    return {
+      success: false,
+      code: 'FORBIDDEN_ORIGIN',
+      error: 'تصدير حزمة التشخيص غير مسموح من هذا المصدر.',
+    };
+  }
+
+  try {
+    const userDataDir = app.getPath('userData');
+    const dataDir = resolveDesktopDataDir();
+    const upd = _updateServiceInstance;
+    const channel = upd && typeof upd.getChannel === 'function' ? upd.getChannel() : is32BitArch ? 'legacy' : 'stable';
+
+    const bundle = await diagnostics.buildZeroPhiDiagnosticBundle({
+      appInfo: {
+        version: app.getVersion(),
+        channel,
+        runtimeMode: desktopRuntimeConfig?.mode || (isLanClientMode ? 'LAN_CLIENT' : is32BitArch ? 'LOCAL_32BIT' : 'LOCAL_64BIT'),
+        isPackaged: app.isPackaged,
+        isLanClientMode,
+      },
+      userDataDir,
+      dataDir,
+      guardResult: lastUserDataGuardResult,
+      webPort: WEB_PORT,
+      deviceSecret: isLanClientMode ? '' : process.env.LABRYO_DEVICE_SECRET || '',
+    });
+
+    let defaultDir = userDataDir;
+    try {
+      defaultDir = app.getPath('downloads') || app.getPath('desktop') || userDataDir;
+    } catch {}
+
+    const saveRes = await dialog.showSaveDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      title: 'حفظ حزمة التشخيص الآمنة (بدون بيانات مرضى)',
+      defaultPath: path.join(defaultDir, bundle.defaultFileName),
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    });
+
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { success: false, cancelled: true };
+    }
+
+    const tmpOut = `${saveRes.filePath}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmpOut, bundle.zipBuffer);
+      fs.renameSync(tmpOut, saveRes.filePath);
+    } catch (writeErr) {
+      try {
+        if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+      } catch {}
+      throw writeErr;
+    }
+
+    return {
+      success: true,
+      filePath: saveRes.filePath,
+      fileName: path.basename(saveRes.filePath),
+      sizeBytes: bundle.zipBuffer.length,
+      entryNames: bundle.entryNames,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err?.message || 'تعذر إنشاء حزمة التشخيص الآمنة.',
+    };
+  }
+});
+
 ipcMain.handle('get-printers', async () => {
   if (!mainWindow || mainWindow.isDestroyed()) return { printers: [] };
   try {
@@ -3891,6 +4506,9 @@ async function handlePowerOrUnlockRecovery(triggerName) {
           await killBackendProcess({ forRestart: true });
         }
         await ensureServerStarted({ disableCompileCache: true });
+        if (!isLanClientMode) {
+          startDeviceBridgeBestEffort();
+        }
         startMainProcessRecoveryLoop();
       }
     }
@@ -3928,7 +4546,7 @@ function startBackgroundHealthWatchdog() {
     }
     watchdogBusy = true;
     try {
-      if (isQuitting || isShuttingDown || recoveryInterval || activeServerStartPromise) {
+      if (isQuitting || isShuttingDown || isRestoreInProgress || recoveryInterval || activeServerStartPromise) {
         return;
       }
       const healthy = await isServerReady(WEB_PORT, true);
@@ -3945,7 +4563,7 @@ function startBackgroundHealthWatchdog() {
         `[Desktop Watchdog] WARN: Health check failed (${consecutiveWatchdogFailures}/${MAX_CONSECUTIVE_FAILURES})`
       );
 
-      if (consecutiveWatchdogFailures >= MAX_CONSECUTIVE_FAILURES && !isQuitting && !isShuttingDown) {
+      if (consecutiveWatchdogFailures >= MAX_CONSECUTIVE_FAILURES && !isQuitting && !isShuttingDown && !isRestoreInProgress) {
         consecutiveWatchdogFailures = 0;
         console.warn('[Desktop Watchdog] Backend failed 3 consecutive checks; restarting hung/dead server...');
         appendDesktopLog('[Desktop Watchdog] ERROR: Restarting hung/dead backend after 3 consecutive health failures.');
@@ -3953,6 +4571,9 @@ function startBackgroundHealthWatchdog() {
           await killBackendProcess({ forRestart: true });
         }
         await ensureServerStarted({ disableCompileCache: true });
+        if (!isLanClientMode) {
+          startDeviceBridgeBestEffort();
+        }
         startMainProcessRecoveryLoop();
       }
     } catch (e) {
@@ -3969,7 +4590,7 @@ function startBackgroundHealthWatchdog() {
 }
 
 // App Lifecycle
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   tracer.mark('Electron Ready (T1)');
   // Wipe any leftover temporary patient report images/captions from prior sessions
   purgeLabryoTempReports();
@@ -3977,7 +4598,21 @@ app.whenReady().then(() => {
 
   // Ensure writable LABRYO_DATA_DIR & persistent per-install LABRYO_DEVICE_SECRET are initialized in main process (shared with deviceBridgeService & backend)
   try {
-    verifyCanonicalUserDataGuard();
+    lastUserDataGuardResult = verifyCanonicalUserDataGuard();
+    if (
+      !isLanClientMode &&
+      lastUserDataGuardResult &&
+      (lastUserDataGuardResult.status === 'sibling_detected' ||
+        lastUserDataGuardResult.status === 'missing_db_with_live_artifacts')
+    ) {
+      const outcome = await handleUserDataGuardAnomaly(lastUserDataGuardResult);
+      if (!outcome || !outcome.proceed) {
+        isQuitting = true;
+        backendShutdownCompleted = true;
+        app.quit();
+        return;
+      }
+    }
     const initialDataDir = resolveDesktopDataDir();
     if (initialDataDir) {
       process.env.LABRYO_DATA_DIR = initialDataDir;
@@ -4115,6 +4750,12 @@ app.on('window-all-closed', () => {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    verifyCanonicalUserDataGuard,
+    handleUserDataGuardAnomaly,
+    detectExistingLiveDataArtifacts,
+    resolveVerificationRuntime,
+    isExactUrlOriginMatch,
+    startDeviceBridgeBestEffort,
     resolveDesktopDataDir,
     ensureDeviceSealSecret,
     tryBindPort,

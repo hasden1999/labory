@@ -57,6 +57,13 @@ function getArgValue(argv, flagName) {
   return '';
 }
 
+const DEFAULT_ROLLOUT_POLICY = Object.freeze({
+  globalPaused: false,
+  stable: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
+  beta: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
+  legacy: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
+});
+
 function parsePublishArgs(argv = process.argv.slice(2)) {
   const modernOnly = argv.includes('--modern-only');
   const legacyOnly = argv.includes('--legacy-only');
@@ -64,18 +71,49 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
     throw new Error('لا يمكن تمرير --modern-only و --legacy-only معاً في نفس الأمر.');
   }
 
-  const mode = modernOnly ? 'modern-only' : legacyOnly ? 'legacy-only' : 'dual';
+  const rawChannel = (getArgValue(argv, '--channel') || 'stable').toLowerCase();
+  if (rawChannel !== 'stable' && rawChannel !== 'beta') {
+    throw new Error(`قناة التوزيع غير صالحة (${rawChannel}). القيم المدعومة: stable أو beta.`);
+  }
+  if (rawChannel === 'beta' && legacyOnly) {
+    throw new Error('لا يمكن الجمع بين --channel=beta و --legacy-only (قناة beta مخصّصة لإصدار modern x64).');
+  }
+
+  const pauseChannelRaw = getArgValue(argv, '--pause-channel');
+  const pausedChannels = pauseChannelRaw
+    ? pauseChannelRaw
+        .split(',')
+        .map((c) => c.trim().toLowerCase())
+        .filter((c) => c === 'stable' || c === 'beta' || c === 'legacy' || c === 'all')
+    : [];
+  const blockVersionsRaw = getArgValue(argv, '--block-version');
+  const blockedVersions = blockVersionsRaw
+    ? blockVersionsRaw
+        .split(',')
+        .map((v) => v.trim().replace(/^v/i, ''))
+        .filter(Boolean)
+    : [];
+  const rolloutMessage = getArgValue(argv, '--rollout-message') || undefined;
+
+  const mode = modernOnly || rawChannel === 'beta' ? 'modern-only' : legacyOnly ? 'legacy-only' : 'dual';
   const legacySizeRaw = getArgValue(argv, '--legacy-size');
   const legacySizeNum = legacySizeRaw ? Number(legacySizeRaw) : undefined;
 
   return {
     mode,
-    modernOnly,
+    channel: rawChannel,
+    isBetaChannel: rawChannel === 'beta',
+    modernOnly: modernOnly || rawChannel === 'beta',
     legacyOnly,
     shouldBuild: argv.includes('--build'),
     shouldPublish: argv.includes('--publish'),
     allowSameVersion: argv.includes('--allow-same-version'),
     skipRemoteManifestFetch: argv.includes('--no-remote-manifest'),
+    rolloutOverrides: {
+      pausedChannels,
+      blockedVersions,
+      message: rolloutMessage,
+    },
     legacyOverrides: {
       version: getArgValue(argv, '--legacy-version') || undefined,
       tag: getArgValue(argv, '--legacy-tag') || undefined,
@@ -350,6 +388,60 @@ function resolveModernChannel({
   return null;
 }
 
+function resolveRolloutPolicy({ existingManifest = null, rolloutOverrides = {} } = {}) {
+  const prev =
+    existingManifest && existingManifest.rollout && typeof existingManifest.rollout === 'object'
+      ? existingManifest.rollout
+      : {};
+  const normalizeChannel = (name) => {
+    const raw = prev[name] && typeof prev[name] === 'object' ? prev[name] : {};
+    const entry = {
+      paused: Boolean(raw.paused),
+      blockedVersions: Array.isArray(raw.blockedVersions)
+        ? Array.from(new Set(raw.blockedVersions.map((v) => String(v || '').trim().replace(/^v/i, '')).filter(Boolean)))
+        : [],
+    };
+    if (typeof raw.message === 'string' && raw.message.trim()) {
+      entry.message = raw.message.trim();
+    }
+    return entry;
+  };
+
+  const policy = {
+    globalPaused: Boolean(prev.globalPaused),
+    stable: normalizeChannel('stable'),
+    beta: normalizeChannel('beta'),
+    legacy: normalizeChannel('legacy'),
+  };
+  if (typeof prev.message === 'string' && prev.message.trim()) {
+    policy.message = prev.message.trim();
+  }
+
+  const pausedChannels = Array.isArray(rolloutOverrides?.pausedChannels) ? rolloutOverrides.pausedChannels : [];
+  for (const ch of pausedChannels) {
+    if (ch === 'all') {
+      policy.globalPaused = true;
+    } else if (policy[ch]) {
+      policy[ch].paused = true;
+    }
+  }
+
+  const blockedVersions = Array.isArray(rolloutOverrides?.blockedVersions) ? rolloutOverrides.blockedVersions : [];
+  if (blockedVersions.length > 0) {
+    const targetChannels = pausedChannels.filter((c) => c === 'stable' || c === 'beta' || c === 'legacy');
+    const applyTo = targetChannels.length > 0 ? targetChannels : ['stable', 'beta', 'legacy'];
+    for (const ch of applyTo) {
+      policy[ch].blockedVersions = Array.from(new Set([...policy[ch].blockedVersions, ...blockedVersions]));
+    }
+  }
+
+  if (typeof rolloutOverrides?.message === 'string' && rolloutOverrides.message.trim()) {
+    policy.message = rolloutOverrides.message.trim();
+  }
+
+  return policy;
+}
+
 /**
  * Builds the dual-channel `latest.json` manifest cleanly while maintaining
  * full backward compatibility with existing top-level fields AND preserving
@@ -365,6 +457,7 @@ function buildDualChannelManifest({
   freshLegacy = null,
   existingManifest = null,
   cliOverrides = {},
+  rolloutOverrides = {},
   env = process.env,
   smartInstaller = null,
 } = {}) {
@@ -397,6 +490,7 @@ function buildDualChannelManifest({
       `تحديث Labryo LIMS ${primary.tag}: تحسينات السرعة والاستقرار والأمان.`,
     modern: modern || null,
     legacy,
+    rollout: resolveRolloutPolicy({ existingManifest, rolloutOverrides }),
   };
 
   if (smartInstaller && smartInstaller.filename && isValidSha256(smartInstaller.sha256)) {
@@ -418,16 +512,22 @@ function buildDualChannelManifest({
 }
 
 /**
- * Pure helper computing the exact GitHub release assets to upload based on publish mode.
+ * Pure helper computing the exact GitHub release assets to upload based on publish mode & channel.
+ * Invariants:
+ *  - `channel === 'beta'` uploads ONLY modern beta installer + `beta.yml` + `latest.yml` (prerelease),
+ *    and NEVER overwrites production `latest.json`, `stable.yml`, `legacy.yml`, or `SmartInstaller`.
+ *  - `legacy.yml` is NEVER uploaded as an orphan without its matching `Universal.Setup.<ver>.exe` in the same release.
  */
 function collectUploadPlan({
   mode = 'dual',
+  channel = 'stable',
   manifestPath,
   modernArtifacts = null,
   legacyArtifacts = null,
   smartInstallerArtifacts = null,
 }) {
   const items = [];
+  const isBeta = String(channel || 'stable').toLowerCase() === 'beta';
 
   if (mode !== 'legacy-only' && modernArtifacts) {
     items.push({ localFile: modernArtifacts.exePath, remoteName: modernArtifacts.remoteName });
@@ -446,31 +546,52 @@ function collectUploadPlan({
     if (modernArtifacts.latestYmlPath) {
       items.push({ localFile: modernArtifacts.latestYmlPath, remoteName: 'latest.yml' });
     }
+    if (isBeta) {
+      if (modernArtifacts.betaYmlPath) {
+        items.push({ localFile: modernArtifacts.betaYmlPath, remoteName: 'beta.yml' });
+      }
+      // Beta prereleases NEVER overwrite production stable.yml, legacy.yml, SmartInstaller, or latest.json
+      return items;
+    }
     if (modernArtifacts.stableYmlPath) {
       items.push({ localFile: modernArtifacts.stableYmlPath, remoteName: 'stable.yml' });
     }
   }
 
-  if (mode !== 'modern-only' && legacyArtifacts) {
-    items.push({ localFile: legacyArtifacts.exePath, remoteName: legacyArtifacts.remoteName });
-    if (legacyArtifacts.blockmapPath && fs.existsSync(legacyArtifacts.blockmapPath)) {
-      items.push({
-        localFile: legacyArtifacts.blockmapPath,
-        remoteName: `${legacyArtifacts.remoteName}.blockmap`,
-      });
-    }
-    if (legacyArtifacts.sha256Path && fs.existsSync(legacyArtifacts.sha256Path)) {
-      items.push({
-        localFile: legacyArtifacts.sha256Path,
-        remoteName: `${legacyArtifacts.remoteName}.sha256`,
-      });
-    }
-    if (legacyArtifacts.legacyYmlPath && fs.existsSync(legacyArtifacts.legacyYmlPath)) {
-      items.push({ localFile: legacyArtifacts.legacyYmlPath, remoteName: 'legacy.yml' });
+  if (!isBeta && mode !== 'modern-only' && legacyArtifacts) {
+    const hasMatchingLegacyExe = Boolean(
+      legacyArtifacts.exePath &&
+        fs.existsSync(legacyArtifacts.exePath) &&
+        typeof legacyArtifacts.remoteName === 'string' &&
+        legacyArtifacts.remoteName.trim().length > 0
+    );
+    if (hasMatchingLegacyExe) {
+      items.push({ localFile: legacyArtifacts.exePath, remoteName: legacyArtifacts.remoteName });
+      if (legacyArtifacts.blockmapPath && fs.existsSync(legacyArtifacts.blockmapPath)) {
+        items.push({
+          localFile: legacyArtifacts.blockmapPath,
+          remoteName: `${legacyArtifacts.remoteName}.blockmap`,
+        });
+      }
+      if (legacyArtifacts.sha256Path && fs.existsSync(legacyArtifacts.sha256Path)) {
+        items.push({
+          localFile: legacyArtifacts.sha256Path,
+          remoteName: `${legacyArtifacts.remoteName}.sha256`,
+        });
+      }
+      // Invariant: NEVER upload an orphan legacy.yml unless matching Universal Setup .exe is uploaded alongside it
+      if (legacyArtifacts.legacyYmlPath && fs.existsSync(legacyArtifacts.legacyYmlPath)) {
+        items.push({ localFile: legacyArtifacts.legacyYmlPath, remoteName: 'legacy.yml' });
+      }
     }
   }
 
-  if (smartInstallerArtifacts && smartInstallerArtifacts.exePath && fs.existsSync(smartInstallerArtifacts.exePath)) {
+  if (
+    !isBeta &&
+    smartInstallerArtifacts &&
+    smartInstallerArtifacts.exePath &&
+    fs.existsSync(smartInstallerArtifacts.exePath)
+  ) {
     items.push({
       localFile: smartInstallerArtifacts.exePath,
       remoteName: smartInstallerArtifacts.remoteName,
@@ -483,7 +604,7 @@ function collectUploadPlan({
     }
   }
 
-  if (manifestPath) {
+  if (!isBeta && manifestPath) {
     items.push({ localFile: manifestPath, remoteName: 'latest.json' });
   }
 
@@ -775,7 +896,7 @@ async function runCli() {
 
   const smartInstallerResult = inspectSmartInstaller(releaseTag);
 
-  // 2. توليد بيان التحديث ثنائي القناة latest.json
+  // 2. توليد بيان التحديث ثنائي القناة latest.json (يُستخدم للقناة المستقرة stable فقط؛ beta لا يكتب فوق الإنتاج)
   const manifest = buildDualChannelManifest({
     productName: desktopPkg.build?.productName || 'Labryo LIMS',
     releaseNotes:
@@ -787,12 +908,17 @@ async function runCli() {
     freshLegacy: legacyResult ? legacyResult.channel : null,
     existingManifest,
     cliOverrides: parsedArgs.legacyOverrides,
+    rolloutOverrides: parsedArgs.rolloutOverrides,
     env: process.env,
     smartInstaller: smartInstallerResult ? smartInstallerResult.meta : null,
   });
 
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-  console.log(`✅ تم إنشاء بيان الإصدار ثنائي القناة: ${manifestPath}`);
+  if (!parsedArgs.isBetaChannel) {
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    console.log(`✅ تم إنشاء بيان الإصدار ثنائي القناة: ${manifestPath}`);
+  } else {
+    console.log('🧪 قناة Pilot/Beta مفعّلة: لن يتم تعديل ملف الإنتاج latest.json أو stable.yml.');
+  }
   if (manifest.modern) {
     console.log(`   • modern: v${manifest.modern.version} -> ${manifest.modern.filename}`);
   }
@@ -941,7 +1067,7 @@ ${changelogSection || 'تحديث شامل لنظام إدارة المختبر�
 `;
 
   if (!release) {
-    console.log(`2. إنشاء الإصدار الجديد ${releaseTag} على GitHub...`);
+    console.log(`2. إنشاء الإصدار الجديد ${releaseTag} على GitHub (${parsedArgs.isBetaChannel ? 'Pre-release / Pilot Beta' : 'Stable'})...`);
     const createRes = await apiRequest(
       `/repos/${OWNER}/${REPO}/releases`,
       'POST',
@@ -951,7 +1077,7 @@ ${changelogSection || 'تحديث شامل لنظام إدارة المختبر�
         name: releaseTitle,
         body: releaseBody,
         draft: false,
-        prerelease: false,
+        prerelease: Boolean(parsedArgs.isBetaChannel),
       }),
       { 'Content-Type': 'application/json' }
     );
@@ -963,7 +1089,7 @@ ${changelogSection || 'تحديث شامل لنظام إدارة المختبر�
       throw new Error(`فشل إنشاء الإصدار: ${createRes.status}`);
     }
   } else {
-    console.log(`تم العثور على الإصدار (ID: ${release.id}, Draft: ${release.draft})`);
+    console.log(`تم العثور على الإصدار (ID: ${release.id}, Draft: ${release.draft}, Prerelease: ${release.prerelease})`);
     if (release.draft) {
       console.log('نشر الإصدار وإلغاء حالة المسودة (Publishing Draft)...');
       const updateRes = await apiRequest(
@@ -971,6 +1097,7 @@ ${changelogSection || 'تحديث شامل لنظام إدارة المختبر�
         'PATCH',
         JSON.stringify({
           draft: false,
+          prerelease: Boolean(parsedArgs.isBetaChannel),
           tag_name: releaseTag,
           name: releaseTitle,
           body: releaseBody,
@@ -990,6 +1117,7 @@ ${changelogSection || 'تحديث شامل لنظام إدارة المختبر�
   if (!parsedArgs.legacyOnly && modernResult) {
     const latestYml = path.join(distDir, 'latest.yml');
     const stableYml = path.join(distDir, 'stable.yml');
+    const betaYml = path.join(distDir, 'beta.yml');
     const ymlContent = `version: ${modernResult.channel.version}
 files:
   - url: ${modernResult.artifacts.remoteName}
@@ -1000,21 +1128,26 @@ sha512: ${modernResult.artifacts.sha512Hash}
 releaseDate: '${modernResult.artifacts.releaseDate}'
 `;
     fs.writeFileSync(latestYml, ymlContent, 'utf8');
-    fs.writeFileSync(stableYml, ymlContent, 'utf8');
+    if (parsedArgs.isBetaChannel) {
+      fs.writeFileSync(betaYml, ymlContent, 'utf8');
+    } else {
+      fs.writeFileSync(stableYml, ymlContent, 'utf8');
+    }
 
     modernArtifactsForUpload = {
       ...modernResult.artifacts,
       latestYmlPath: latestYml,
-      stableYmlPath: stableYml,
+      ...(parsedArgs.isBetaChannel ? { betaYmlPath: betaYml } : { stableYmlPath: stableYml }),
     };
   }
 
   const itemsToUpload = collectUploadPlan({
     mode: parsedArgs.mode,
-    manifestPath,
+    channel: parsedArgs.channel,
+    manifestPath: parsedArgs.isBetaChannel ? null : manifestPath,
     modernArtifacts: modernArtifactsForUpload,
     legacyArtifacts: legacyResult ? legacyResult.artifacts : null,
-    smartInstallerArtifacts: smartInstallerResult ? smartInstallerResult.artifacts : null,
+    smartInstallerArtifacts: parsedArgs.isBetaChannel ? null : (smartInstallerResult ? smartInstallerResult.artifacts : null),
   });
 
   for (const item of itemsToUpload) {
@@ -1077,6 +1210,7 @@ module.exports = {
   OWNER,
   REPO,
   DEFAULT_LEGACY_LTS_CHANNEL,
+  DEFAULT_ROLLOUT_POLICY,
   parsePublishArgs,
   isValidSha256,
   isValidChannelEntry,
@@ -1085,6 +1219,7 @@ module.exports = {
   readExistingManifest,
   resolveLegacyChannel,
   resolveModernChannel,
+  resolveRolloutPolicy,
   buildDualChannelManifest,
   collectUploadPlan,
 };

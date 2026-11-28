@@ -528,11 +528,10 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
 
     // 3. Re-sync automatically when server settings update via SSE, reconnect, or after device pairing
     const handleSettingEvent = () => syncFromServer();
-    const handleReconnectEvent = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ serverBootChanged?: boolean }>)?.detail;
+    const handleReconnectEvent = () => {
       // Always bypass revision downgrade on reconnect/boot-change so restored older DBs apply cleanly
       syncFromServer({
-        bypassRevisionDowngradeGuard: Boolean(detail?.serverBootChanged) || true,
+        bypassRevisionDowngradeGuard: true,
       });
     };
     if (typeof window !== 'undefined') {

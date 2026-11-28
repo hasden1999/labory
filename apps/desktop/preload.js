@@ -29,5 +29,17 @@ contextBridge.exposeInMainWorld('electronDesktop', {
       return () => ipcRenderer.removeListener('updater:state-changed', listener);
     },
   },
+  recovery: {
+    listPreUpdate: () => ipcRenderer.invoke('backup:list-pre-update'),
+    restorePreUpdate: (snapshotId) => ipcRenderer.invoke('backup:restore-pre-update', { snapshotId }),
+    onProgress: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('recovery:restore-progress', listener);
+      return () => ipcRenderer.removeListener('recovery:restore-progress', listener);
+    },
+  },
+  diagnostics: {
+    exportBundle: () => ipcRenderer.invoke('diagnostics:export-bundle'),
+  },
 });
 

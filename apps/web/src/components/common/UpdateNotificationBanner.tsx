@@ -15,7 +15,7 @@ interface UpdaterState {
   releaseNotes: string | null;
   releaseDate: string | null;
   isCritical: boolean;
-  channel: 'stable' | 'beta';
+  channel: 'stable' | 'beta' | 'legacy';
   progress: {
     percent: number;
     bytesPerSecond: number;
@@ -277,7 +277,7 @@ export default function UpdateNotificationBanner() {
                   fontSize: '12px',
                 }}
               >
-                لاحقاً (عند الإغلاق)
+                لاحقاً
               </button>
             </>
           ) : status === 'available' ? (
