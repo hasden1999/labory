@@ -16,5 +16,8 @@ export {
 } from './grouping';
 export * from './reportTemplates';
 export * from './cbcDemographicRanges';
+export * from './cbcDiagnostics';
+export * from './semenDiagnostics';
 export * from './qualityControl';
 export * from './catalogVersion';
+export * from './tubeCatalog';

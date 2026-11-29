@@ -606,6 +606,15 @@ export async function anonymizeDatabase({
     }
 
     // 4. Sample (including criticalCallLogsJson & referringDoctorName sync)
+    if (tables.has('SampleTube')) {
+      await runTableSqlUpdate('SampleTube', [
+        { col: 'collectedBy', expr: `CASE WHEN "collectedBy" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'receivedBy', expr: `CASE WHEN "receivedBy" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'rejectedBy', expr: `CASE WHEN "rejectedBy" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'notes', expr: 'NULL' },
+      ]);
+    }
+
     if (tables.has('Sample')) {
       const sCols = colSets.get('Sample');
       await runTableSqlUpdate('Sample', [
@@ -787,11 +796,19 @@ export async function anonymizeDatabase({
     // 12. CashDrawerShift
     await runTableSqlUpdate('CashDrawerShift', [{ col: 'notes', expr: 'NULL' }]);
 
-    // 13. InventoryItem & 14. InventoryTransaction
+    // 13. InventoryItem, InventoryLot, TestReagentRecipe & 14. InventoryTransaction
     await runTableSqlUpdate('InventoryItem', [
       { col: 'supplier', expr: `CASE WHEN "supplier" IS NOT NULL THEN 'مورد تجريبي #' || ((rowid % 10) + 1) ELSE NULL END` },
     ]);
-    await runTableSqlUpdate('InventoryTransaction', [{ col: 'notes', expr: 'NULL' }]);
+    await runTableSqlUpdate('InventoryLot', [
+      { col: 'supplier', expr: `CASE WHEN "supplier" IS NOT NULL THEN 'مورد تجريبي #' || ((rowid % 10) + 1) ELSE NULL END` },
+      { col: 'notes', expr: 'NULL' },
+    ]);
+    await runTableSqlUpdate('TestReagentRecipe', [{ col: 'notes', expr: 'NULL' }]);
+    await runTableSqlUpdate('InventoryTransaction', [
+      { col: 'notes', expr: 'NULL' },
+      { col: 'performedBy', expr: 'NULL' },
+    ]);
 
     // 15. Expense
     await runTableSqlUpdate('Expense', [

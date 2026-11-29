@@ -108,6 +108,9 @@ export interface LabProfile {
   tableRowSpacing?: 'COMPACT' | 'COMFORTABLE' | 'RELAXED';
   printRangeScope?: 'ALL' | 'APPLICABLE_ONLY';
   showPreviousResults?: boolean;
+  enableCbcDiagnosticReport?: boolean;
+  enableSfaDiagnosticReport?: boolean;
+  sfaReportTemplate?: 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
   paperSize?: 'A4' | 'A5';
 
   // Flexible Clinical Design Architecture (Indian Diagnostic Standard & Emblems)
@@ -124,6 +127,24 @@ export interface LabProfile {
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
   cbcConfig?: Record<string, any>;
   printerPrefs?: Record<string, any>;
+  barcodePrinterName?: string;
+  barcodeLabelSize?: '50x25' | '50x30' | '40x25' | '40x20' | '38x25' | '60x40' | 'custom';
+  barcodeLabelWidthMm?: number;
+  barcodeLabelHeightMm?: number;
+  barcodeFormat?: 'SHORT_DASH' | 'NUMERIC_COMPACT' | 'PREFIXED' | 'SAMPLE_ONLY';
+  barcodeSymbology?: 'CODE128' | 'CODE128_WITH_QR';
+  autoPrintBarcodeOnSave?: boolean;
+  splitHormonesTube?: boolean;
+  separateEsrTube?: boolean;
+  barcodeMaxTestsPerTube?: number;
+  barcodeCopiesPerTube?: number;
+  barcodeOffsetXMm?: number;
+  barcodeOffsetYMm?: number;
+  barcodeShowLabName?: boolean;
+  barcodeShowAgeSex?: boolean;
+  barcodeShowTime?: boolean;
+  barcodeShowTestCodes?: boolean;
+  barcodeShowTubeColor?: boolean;
 }
 
 export interface FormTableColumn {
@@ -159,77 +180,85 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   phone: '',
   reportHeader: '',
   reportFooter: 'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية.',
-  reportTemplate: 'CLASSIC',
+  reportTemplate: 'SUSPENDED_WAVE_ORB',
   headerMode: 'DIGITAL',
   customLetterheadUrl: '',
   useLetterheadBackground: false,
   letterheadMode: 'DIGITAL_BACKGROUND',
-  topMarginMm: 15,
-  bottomMarginMm: 15,
-  leftMarginMm: 12,
-  rightMarginMm: 12,
-  headerPaddingY: 12,
-  primaryColor: '#0284c7',
-  enableQrCode: true,
+  topMarginMm: 6,
+  bottomMarginMm: 5,
+  leftMarginMm: 3,
+  rightMarginMm: 3,
+  headerPaddingY: 6,
+  primaryColor: '#1e3a8a',
+  enableQrCode: false,
   qrCodePosition: 'HEADER',
   qrCodeMode: 'OFFLINE_CARD',
-  showBarcode: true,
+  showBarcode: false,
   barcodePosition: 'HEADER',
   accreditationBadge: 'ISO 15189 Certified Lab',
   isConfigured: false,
   serverBaseUrl: '',
-  fontFamily: 'Tajawal',
-  fontSize: 'MEDIUM',
+  fontFamily: 'Almarai',
+  fontSize: 'LARGE',
   showLabName: true,
-  labNameFontSize: 22,
-  labNameColor: '#0284c7',
-  labNameAlignment: 'RIGHT',
-  labNameStyle: 'DEFAULT',
+  labNameFontSize: 25,
+  labNameColor: '#1e3a8a',
+  labNameAlignment: 'CENTER',
+  labNameStyle: 'BOLD',
   showLabSubtitle: true,
   showContactInfo: true,
   showDoctorInfo: true,
   showPatientBox: true,
   showReportBorder: true,
-  showFooter: true,
-  showFooterSignature: true,
-  enableWatermark: false,
+  showFooter: false,
+  showFooterSignature: false,
+  enableWatermark: true,
   watermarkType: 'TEXT',
   watermarkImage: '',
   watermarkText: '',
-  watermarkOpacity: 0.08,
+  watermarkOpacity: 0.23,
   watermarkAngle: -30,
-  watermarkSize: 46,
+  watermarkSize: 75,
   watermarkColor: '#0f172a',
   logoUrl: '',
 
   // Form Design Defaults
   formBgColor: '#ffffff',
-  headerBgColor: '#0284c7',
+  headerBgColor: '#1e3a8a',
   headerTextColor: '#ffffff',
   textColor: '#0f172a',
   borderColor: '#e2e8f0',
   reportTitleFontSize: 20,
-  testNameFontSize: 12,
-  resultValueFontSize: 12,
-  unitFontSize: 11,
-  refRangeFontSize: 11,
+  testNameFontSize: 13.5,
+  resultValueFontSize: 13.5,
+  unitFontSize: 12,
+  refRangeFontSize: 12,
+  specialFormFontSize: 14,
+  print_special_form_font_size: 14,
+  patientNameFontSize: 14.5,
+  patientInfoFontSize: 12,
   testNameFontWeight: 'bold',
-  resultValueFontWeight: 'normal',
+  resultValueFontWeight: 'bold',
   tableColumns: DEFAULT_TABLE_COLUMNS,
   groupByCategory: false,
   tableRowBorders: true,
   tableZebraStriping: false,
-  tableRowSpacing: 'COMFORTABLE',
+  tableRowSpacing: 'RELAXED',
+  printRangeScope: 'APPLICABLE_ONLY',
   showPreviousResults: true,
+  enableCbcDiagnosticReport: false,
+  enableSfaDiagnosticReport: false,
+  sfaReportTemplate: 'ADVANCED_3PAGE',
   paperSize: 'A4',
 
   // Flexible Clinical Defaults
   labEmblem: 'microscope',
   emblemPlacement: 'header_corner',
-  secondaryColor: '#0077b6',
+  secondaryColor: '#b45309',
   showRangeBar: false,
-  patientLayout: 'grid',
-  headerStyle: 'default',
+  patientLayout: 'cards',
+  headerStyle: 'suspended_wave_orb',
   tableStyle: 'clean_lines',
   favoriteTestIds: [],
 };

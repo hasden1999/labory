@@ -2,7 +2,7 @@
 
 
 import React from 'react';
-import SettingsPage from '../../settings/page';
+import CatalogManagerView from '../../../components/catalog/CatalogManagerView';
 import { FlaskConical } from 'lucide-react';
 
 export default function AdminCatalogPage() {
@@ -59,7 +59,7 @@ export default function AdminCatalogPage() {
         </span>
       </div>
 
-      <SettingsPage />
+      <CatalogManagerView embedded />
     </div>
   );
 }

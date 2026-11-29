@@ -4,6 +4,8 @@ import {
   formatFlaggedResultHtml,
   parseNumericBounds,
   matchPatientReferenceRange,
+  parseMultiBracketLegacyText,
+  resolveDynamicReferenceRange,
 } from '../../packages/domain/src/rangeClassification';
 
 console.log('🧪 Starting Range Classification & Clinical Alert Unit Tests...');
@@ -245,6 +247,25 @@ console.log('🧪 Starting Range Classification & Clinical Alert Unit Tests...')
   assert.strictEqual(pregNeg.isAbnormal, false);
 
   console.log('✅ 8. HDL gender-specific ranges & qualitative normalcy checks passed.');
+}
+
+// 9. Parenthetical slash summaries (e.g. GUE) must NOT be torn open by multi-bracket parser
+{
+  const gueText = 'Normal (Pus: 0-4 / RBCs: 0-2 / Prot: Nil)';
+  const parsedGue = parseMultiBracketLegacyText(gueText);
+  assert.strictEqual(parsedGue.length, 0, 'Parenthetical " / " inside GUE range must not split into fake brackets');
+
+  const resolvedGue = resolveDynamicReferenceRange(
+    { id: 't-gue', code: 'GUE', name: 'General Urine Examination', refRangeText: gueText },
+    { gender: 'MALE', age: 35 }
+  );
+  assert.strictEqual(resolvedGue.text, gueText, 'GUE resolved reference range text must remain balanced and intact');
+
+  // Top-level slash separation outside parentheses must still split cleanly
+  const topLevelSlash = parseMultiBracketLegacyText('Male: 13 - 17 / Female: 12 - 15');
+  assert.strictEqual(topLevelSlash.length, 2, 'Top-level " / " outside parentheses must still split into 2 brackets');
+
+  console.log('✅ 9. Parenthetical slash preservation (GUE) & top-level slash splitting passed.');
 }
 
 console.log('🎉 ALL Range Classification Unit Tests PASSED Successfully!\n');

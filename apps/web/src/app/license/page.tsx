@@ -1,6 +1,8 @@
 'use client';
 
+import React from 'react';
+import SystemSettingsView from '../../components/settings/SystemSettingsView';
 
-import SettingsPage from '../settings/page';
-
-export default SettingsPage;
+export default function LicensePage() {
+  return <SystemSettingsView initialTab="STAFF_LICENSE" />;
+}

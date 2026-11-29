@@ -135,6 +135,12 @@ export interface UnifiedWorkspaceReturn {
   applyPanel?: (panel: any) => number;
   refreshPanels?: () => Promise<void>;
   updateCatalogTestPrice?: (testId: string, newPrice: number) => Promise<boolean>;
+  updateCatalogTestUnit?: (testId: string, newUnit: string) => Promise<boolean>;
+  loadSampleIntoWorkspace?: (sample: any) => void;
+  activeSampleId?: string | null;
+  setActiveSampleId?: (sampleId: string | null) => void;
+  activeSampleNumber?: string | number | null;
+  setActiveSampleNumber?: (sampleNumber: string | number | null) => void;
 
   // Results & Formulas
   results: Record<string, UnifiedResultItem>;

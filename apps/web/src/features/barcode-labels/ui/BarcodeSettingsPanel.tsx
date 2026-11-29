@@ -1,0 +1,828 @@
+'use client';
+
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  Barcode,
+  Printer,
+  RefreshCw,
+  CheckCircle2,
+  Save,
+  Sliders,
+  TestTube2,
+  ExternalLink,
+  Loader2,
+} from 'lucide-react';
+import {
+  BARCODE_LABEL_PRESETS,
+  formatTubeBarcode,
+  resolveBarcodeLabelDimensions,
+  type BarcodeFormatMode,
+  type BarcodeLabelSizePreset,
+} from '@lab-manager/domain';
+import {
+  getDesktopPrinters,
+  getWorkstationId,
+  resolveConfiguredBarcodePrinter,
+  type ElectronPrinterInfo,
+} from '../../../lib/printHelper';
+import { printBarcodeTestLabel } from '../api/barcodeApi';
+
+export interface BarcodeSettingsPanelProps {
+  labProfile: any;
+  updateLabProfile: (patch: Record<string, any>) => Promise<any> | void;
+  onNotify?: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
+}
+
+export default function BarcodeSettingsPanel({
+  labProfile,
+  updateLabProfile,
+  onNotify,
+}: BarcodeSettingsPanelProps) {
+  const [printers, setPrinters] = useState<ElectronPrinterInfo[]>([]);
+  const [loadingPrinters, setLoadingPrinters] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testingPrint, setTestingPrint] = useState(false);
+
+  const [selectedPrinter, setSelectedPrinter] = useState<string>(() =>
+    resolveConfiguredBarcodePrinter(labProfile)
+  );
+  const [labelSize, setLabelSize] = useState<BarcodeLabelSizePreset>(
+    (labProfile?.barcodeLabelSize || '50x25') as BarcodeLabelSizePreset
+  );
+  const [customWidthMm, setCustomWidthMm] = useState<number>(
+    Number(labProfile?.barcodeLabelWidthMm || 50)
+  );
+  const [customHeightMm, setCustomHeightMm] = useState<number>(
+    Number(labProfile?.barcodeLabelHeightMm || 25)
+  );
+  const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormatMode>(
+    (labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode
+  );
+  const [barcodeSymbology, setBarcodeSymbology] = useState<'CODE128' | 'CODE128_WITH_QR'>(
+    labProfile?.barcodeSymbology === 'CODE128_WITH_QR' ? 'CODE128_WITH_QR' : 'CODE128'
+  );
+  const [autoPrintOnSave, setAutoPrintOnSave] = useState<boolean>(
+    Boolean(labProfile?.autoPrintBarcodeOnSave)
+  );
+  const [splitHormonesTube, setSplitHormonesTube] = useState<boolean>(
+    labProfile?.splitHormonesTube !== false
+  );
+  const [separateEsrTube, setSeparateEsrTube] = useState<boolean>(
+    Boolean(labProfile?.separateEsrTube)
+  );
+  const [maxTestsPerTube, setMaxTestsPerTube] = useState<number>(
+    Number(labProfile?.barcodeMaxTestsPerTube || 10)
+  );
+  const [copiesPerTube, setCopiesPerTube] = useState<number>(
+    Number(labProfile?.barcodeCopiesPerTube || 1)
+  );
+  const [offsetXMm, setOffsetXMm] = useState<number>(
+    Number(labProfile?.barcodeOffsetXMm || 0)
+  );
+  const [offsetYMm, setOffsetYMm] = useState<number>(
+    Number(labProfile?.barcodeOffsetYMm || 0)
+  );
+  const [showLabName, setShowLabName] = useState<boolean>(labProfile?.barcodeShowLabName !== false);
+  const [showAgeSex, setShowAgeSex] = useState<boolean>(labProfile?.barcodeShowAgeSex !== false);
+  const [showTime, setShowTime] = useState<boolean>(labProfile?.barcodeShowTime !== false);
+  const [showTestCodes, setShowTestCodes] = useState<boolean>(labProfile?.barcodeShowTestCodes !== false);
+  const [showTubeColor, setShowTubeColor] = useState<boolean>(labProfile?.barcodeShowTubeColor !== false);
+
+  const loadPrinters = useCallback(async () => {
+    setLoadingPrinters(true);
+    try {
+      const list = await getDesktopPrinters();
+      setPrinters(list);
+    } finally {
+      setLoadingPrinters(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPrinters();
+  }, [loadPrinters]);
+
+  const effectiveDims = useMemo(
+    () =>
+      resolveBarcodeLabelDimensions({
+        barcodeLabelSize: labelSize,
+        barcodeLabelWidthMm: customWidthMm,
+        barcodeLabelHeightMm: customHeightMm,
+      }),
+    [labelSize, customWidthMm, customHeightMm]
+  );
+
+  const previewBarcodeText = useMemo(
+    () => formatTubeBarcode(1042, 1, barcodeFormat),
+    [barcodeFormat]
+  );
+
+  const handleSaveSettings = async () => {
+    setSaving(true);
+    try {
+      const wsId = getWorkstationId();
+      const existingPrefs =
+        labProfile?.printerPrefs && typeof labProfile.printerPrefs === 'object'
+          ? { ...labProfile.printerPrefs }
+          : {};
+      existingPrefs[wsId] = {
+        ...(existingPrefs[wsId] || {}),
+        barcodePrinterName: selectedPrinter,
+      };
+
+      await updateLabProfile({
+        barcodePrinterName: selectedPrinter,
+        printerPrefs: existingPrefs,
+        barcodeLabelSize: labelSize,
+        barcodeLabelWidthMm: effectiveDims.widthMm,
+        barcodeLabelHeightMm: effectiveDims.heightMm,
+        barcodeFormat,
+        barcodeSymbology,
+        autoPrintBarcodeOnSave: autoPrintOnSave,
+        splitHormonesTube,
+        separateEsrTube,
+        barcodeMaxTestsPerTube: Math.max(4, Math.min(25, Math.trunc(maxTestsPerTube || 10))),
+        barcodeCopiesPerTube: Math.max(1, Math.min(5, Math.trunc(copiesPerTube || 1))),
+        barcodeOffsetXMm: Math.max(-10, Math.min(10, Number(offsetXMm || 0))),
+        barcodeOffsetYMm: Math.max(-10, Math.min(10, Number(offsetYMm || 0))),
+        barcodeShowLabName: showLabName,
+        barcodeShowAgeSex: showAgeSex,
+        barcodeShowTime: showTime,
+        barcodeShowTestCodes: showTestCodes,
+        barcodeShowTubeColor: showTubeColor,
+      });
+
+      onNotify?.('success', 'تم حفظ إعدادات نظام الباركود والطابعة الحرارية بنجاح');
+    } catch (err: any) {
+      onNotify?.('error', err?.message || 'فشل حفظ إعدادات الباركود');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestPrint = async () => {
+    setTestingPrint(true);
+    try {
+      const res = await printBarcodeTestLabel({
+        labProfile,
+        widthMm: effectiveDims.widthMm,
+        heightMm: effectiveDims.heightMm,
+        offsetXMm,
+        offsetYMm,
+        format: barcodeFormat,
+        deviceName: selectedPrinter,
+      });
+      if (res.success) {
+        onNotify?.(
+          'success',
+          selectedPrinter
+            ? `تم إرسال ملصق المعايرة إلى الطابعة (${selectedPrinter})`
+            : 'تم إرسال ملصق المعايرة للطباعة بنجاح'
+        );
+      } else {
+        onNotify?.('error', res.error || 'تعذر طباعة ملصق المعايرة');
+      }
+    } finally {
+      setTestingPrint(false);
+    }
+  };
+
+  const handleOpenTestLabelPreview = () => {
+    const qs = new URLSearchParams({
+      widthMm: String(effectiveDims.widthMm),
+      heightMm: String(effectiveDims.heightMm),
+      offsetXMm: String(offsetXMm),
+      offsetYMm: String(offsetYMm),
+      format: barcodeFormat,
+    });
+    window.open(`/api/barcode/test-label?${qs.toString()}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const cardStyle: React.CSSProperties = {
+    backgroundColor: 'var(--bg-card)',
+    border: '1px solid var(--border-color)',
+    borderRadius: '12px',
+    padding: '16px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '12px',
+  };
+
+  const labelStyle: React.CSSProperties = {
+    fontSize: '12px',
+    fontWeight: 800,
+    color: 'var(--text-muted)',
+    display: 'block',
+    marginBottom: '5px',
+  };
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    height: '40px',
+    padding: '0 10px',
+    borderRadius: '8px',
+    border: '1px solid var(--border-color)',
+    backgroundColor: 'var(--bg-input)',
+    color: 'var(--text-main)',
+    fontSize: '13px',
+    fontWeight: 700,
+    lineHeight: '1.35',
+  };
+
+  const selectStyle: React.CSSProperties = {
+    ...inputStyle,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  };
+
+  const parseAsciiNum = (raw: string, fallback: number, min: number, max: number): number => {
+    const ascii = raw
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/٫/g, '.')
+      .trim();
+    const n = Number(ascii);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+
+  return (
+    <div
+      dir="rtl"
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1.35fr) minmax(300px, 0.95fr)',
+        gap: '14px',
+        paddingBottom: '20px',
+      }}
+    >
+      {/* Right Column: Core Configuration */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {/* 1. Dedicated Thermal Printer Routing */}
+        <div style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Printer size={18} color="#0f766e" />
+              <div>
+                <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  طابعة الباركود الحرارية المخصصة (Thermal Label Printer)
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  تُفصل تلقائياً عن طابعة التقارير A4/A5 للطباعة الصامتة الفورية بدون نوافذ حوار
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={loadPrinters}
+              disabled={loadingPrinters}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                color: 'var(--text-main)',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={13} className={loadingPrinters ? 'animate-spin' : ''} />
+              <span>تحديث الطابعات</span>
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div>
+              <label style={labelStyle}>اختر طابعة الباركود المثبتة على هذا الجهاز</label>
+              <select
+                value={selectedPrinter}
+                onChange={(e) => setSelectedPrinter(e.target.value)}
+                style={inputStyle}
+              >
+                <option value="">الطابعة الافتراضية لنظام ويندوز</option>
+                {printers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.displayName || p.name} {p.isDefault ? '(الافتراضية)' : ''}
+                  </option>
+                ))}
+                {selectedPrinter && !printers.some((p) => p.name === selectedPrinter) && (
+                  <option value={selectedPrinter}>{selectedPrinter} (محفوظة)</option>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label style={labelStyle}>صيغة رمز الباركود (توافق أجهزة التحليل)</label>
+              <select
+                value={barcodeFormat}
+                onChange={(e) => setBarcodeFormat(e.target.value as BarcodeFormatMode)}
+                style={inputStyle}
+              >
+                <option value="SHORT_DASH">1042-1 — قصير برقم الأنبوب (موصى به عالمياً)</option>
+                <option value="NUMERIC_COMPACT">104201 — رقمي مضغوط Code-128C (للأجهزة الرقمية فقط)</option>
+                <option value="PREFIXED">S1042-1 — مسبوق بحرف S + رقم الأنبوب</option>
+                <option value="SAMPLE_ONLY">S1042 — رقم العينة فقط (للأجهزة القديمة)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Label Dimensions */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.8fr', gap: '10px' }}>
+            <div>
+              <label style={labelStyle}>مقاس رول الملصقات الحراري</label>
+              <select
+                value={labelSize}
+                onChange={(e) => {
+                  const val = e.target.value as BarcodeLabelSizePreset;
+                  setLabelSize(val);
+                  if (val !== 'custom' && BARCODE_LABEL_PRESETS[val]) {
+                    setCustomWidthMm(BARCODE_LABEL_PRESETS[val].widthMm);
+                    setCustomHeightMm(BARCODE_LABEL_PRESETS[val].heightMm);
+                  }
+                }}
+                style={selectStyle}
+              >
+                {(Object.keys(BARCODE_LABEL_PRESETS) as Array<Exclude<BarcodeLabelSizePreset, 'custom'>>).map(
+                  (key) => (
+                    <option key={key} value={key}>
+                      {BARCODE_LABEL_PRESETS[key].label} — {BARCODE_LABEL_PRESETS[key].descriptionAr}
+                    </option>
+                  )
+                )}
+                <option value="custom">مقاس مخصص (Custom mm)</option>
+              </select>
+            </div>
+            <div>
+              <label style={labelStyle}>العرض (mm)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                lang="en-US"
+                disabled={labelSize !== 'custom'}
+                value={String(effectiveDims.widthMm)}
+                onChange={(e) => setCustomWidthMm(parseAsciiNum(e.target.value, effectiveDims.widthMm, 25, 110))}
+                style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace', opacity: labelSize === 'custom' ? 1 : 0.7 }}
+              />
+            </div>
+            <div>
+              <label style={labelStyle}>الارتفاع (mm)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                lang="en-US"
+                disabled={labelSize !== 'custom'}
+                value={String(effectiveDims.heightMm)}
+                onChange={(e) => setCustomHeightMm(parseAsciiNum(e.target.value, effectiveDims.heightMm, 15, 80))}
+                style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace', opacity: labelSize === 'custom' ? 1 : 0.7 }}
+              />
+            </div>
+          </div>
+
+          {/* Calibration & Copies */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
+            <div>
+              <label style={labelStyle}>إزاحة أفقية X (mm)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                lang="en-US"
+                value={String(offsetXMm)}
+                onChange={(e) => setOffsetXMm(parseAsciiNum(e.target.value, offsetXMm, -10, 10))}
+                style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace' }}
+              />
+            </div>
+            <div>
+              <label style={labelStyle}>إزاحة عمودية Y (mm)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                lang="en-US"
+                value={String(offsetYMm)}
+                onChange={(e) => setOffsetYMm(parseAsciiNum(e.target.value, offsetYMm, -10, 10))}
+                style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace' }}
+              />
+            </div>
+            <div>
+              <label style={labelStyle}>نسخ لكل أنبوب</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                lang="en-US"
+                value={String(copiesPerTube)}
+                onChange={(e) => setCopiesPerTube(Math.trunc(parseAsciiNum(e.target.value, copiesPerTube, 1, 5)))}
+                style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace' }}
+              />
+            </div>
+            <div>
+              <label style={labelStyle}>نوع الرمز</label>
+              <select
+                value={barcodeSymbology}
+                onChange={(e) => setBarcodeSymbology(e.target.value as any)}
+                style={selectStyle}
+              >
+                <option value="CODE128">Code-128 فقط</option>
+                <option value="CODE128_WITH_QR">Code-128 + QR</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Clinical Tube Partitioning & Automation */}
+        <div style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <TestTube2 size={18} color="#7c3aed" />
+            <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-main)' }}>
+              قواعد تقسيم الأنابيب والأتمتة السريرية (CLSI Order of Draw)
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: splitHormonesTube ? 'rgba(8, 145, 178, 0.08)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={splitHormonesTube}
+                onChange={(e) => setSplitHormonesTube(e.target.checked)}
+              />
+              <div>
+                <div>فصل أنبوب سيروم الهرمونات والمناعة</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  أنبوب سيروم مستقل للكيمياء وآخر للهرمونات والأمصال
+                </div>
+              </div>
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: separateEsrTube ? 'rgba(51, 65, 85, 0.08)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={separateEsrTube}
+                onChange={(e) => setSeparateEsrTube(e.target.checked)}
+              />
+              <div>
+                <div>فصل ESR في أنبوب أسود مستقل</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  عند الإلغاء يُدمج ESR مع أنبوب EDTA البنفسجي
+                </div>
+              </div>
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: autoPrintOnSave ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={autoPrintOnSave}
+                onChange={(e) => setAutoPrintOnSave(e.target.checked)}
+              />
+              <div>
+                <div>طباعة الباركود تلقائياً عند حفظ مريض جديد</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  يرسل الملصقات صامتاً فور الحفظ (F9) إلى طابعة الباركود
+                </div>
+              </div>
+            </label>
+
+            <div
+              style={{
+                padding: '8px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '12.5px', fontWeight: 700 }}>الحد الأقصى للفحوصات/أنبوب</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  يُقسم تلقائياً لأنبوبين عند التجاوز
+                </div>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                lang="en-US"
+                value={String(maxTestsPerTube)}
+                onChange={(e) => setMaxTestsPerTube(Math.trunc(parseAsciiNum(e.target.value, maxTestsPerTube, 4, 25)))}
+                style={{ ...inputStyle, width: '72px', textAlign: 'center', fontFamily: 'monospace' }}
+              />
+            </div>
+          </div>
+
+          {/* Label Visible Elements */}
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', fontSize: '12px', fontWeight: 800, color: 'var(--text-muted)' }}>
+              <Sliders size={14} />
+              <span>العناصر الظاهرة على الملصق</span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+              {[
+                { label: 'اسم المختبر', value: showLabName, set: setShowLabName },
+                { label: 'العمر والجنس', value: showAgeSex, set: setShowAgeSex },
+                { label: 'شارة لون الأنبوب والقسم', value: showTubeColor, set: setShowTubeColor },
+                { label: 'رموز الفحوصات', value: showTestCodes, set: setShowTestCodes },
+                { label: 'التاريخ والوقت', value: showTime, set: setShowTime },
+              ].map((opt) => (
+                <label
+                  key={opt.label}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 11px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: opt.value ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input type="checkbox" checked={opt.value} onChange={(e) => opt.set(e.target.checked)} />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Left Column: Live Preview & Calibration Actions */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Barcode size={18} color="#0284c7" />
+            <div>
+              <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-main)' }}>
+                معاينة حية للملصق الحراري ({effectiveDims.widthMm}×{effectiveDims.heightMm} mm)
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                تمثيل فوري لتصميم ملصق الأنبوب قبل الطباعة الفعلية
+              </div>
+            </div>
+          </div>
+
+          {/* Scaled White Thermal Label Preview */}
+          <div
+            style={{
+              backgroundColor: '#0f172a',
+              borderRadius: '10px',
+              padding: '22px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '12px',
+            }}
+          >
+            <div
+              style={{
+                width: `${Math.min(280, Math.round(effectiveDims.widthMm * 5.2))}px`,
+                minHeight: `${Math.min(185, Math.round(effectiveDims.heightMm * 5.2))}px`,
+                backgroundColor: '#ffffff',
+                color: '#000000',
+                borderRadius: '4px',
+                padding: '7px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                border: '1px dashed rgba(0,0,0,0.25)',
+                gap: '4px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderBottom: '1px solid #000',
+                  paddingBottom: '2px',
+                  fontSize: '10px',
+                  fontWeight: 900,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '58%' }}>
+                  {showLabName ? labProfile?.labName || 'مختبر لابريو الطبي' : ''}
+                </span>
+                <span dir="ltr" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
+                  <span>#1042</span>
+                  <span style={{ background: '#000', color: '#fff', padding: '0 4px', borderRadius: '2px', fontSize: '9px' }}>
+                    [1/3]
+                  </span>
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', fontWeight: 900 }}>
+                <span>علي محمد حسن</span>
+                {showAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px' }}>34y/M</span>}
+              </div>
+
+              {showTubeColor && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9.5px', fontWeight: 900 }}>
+                  <span style={{ background: '#000', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>
+                    أنبوب بنفسجي
+                  </span>
+                  <span dir="ltr">Hematology</span>
+                </div>
+              )}
+
+              {/* Visual Barcode Bars */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '2px 0' }}>
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                  <div
+                    style={{
+                      width: '88%',
+                      height: '32px',
+                      backgroundImage:
+                        'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
+                    }}
+                  />
+                  <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px', fontWeight: 900, letterSpacing: '1.2px', marginTop: '1px' }}>
+                    {previewBarcodeText}
+                  </div>
+                </div>
+                {barcodeSymbology === 'CODE128_WITH_QR' && (
+                  <div
+                    style={{
+                      width: '34px',
+                      height: '34px',
+                      border: '2px solid #000',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '8px',
+                      fontWeight: 900,
+                    }}
+                  >
+                    QR
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderTop: '1px solid #000',
+                  paddingTop: '2px',
+                  fontSize: '9px',
+                  fontWeight: 800,
+                }}
+              >
+                <span dir="ltr">{showTestCodes ? 'CBC, HbA1c' : ''}</span>
+                <span dir="ltr">{showTime ? '28/11/26 16:50' : ''}</span>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>
+              يدعم كافة الطابعات الحرارية: Zebra · Xprinter · TSC · Rongta · Gprinter · Brother
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={handleSaveSettings}
+              disabled={saving}
+              style={{
+                height: '40px',
+                borderRadius: '9px',
+                border: 'none',
+                backgroundColor: '#0f766e',
+                color: '#ffffff',
+                fontSize: '13.5px',
+                fontWeight: 800,
+                cursor: saving ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '7px',
+              }}
+            >
+              {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              <span>حفظ إعدادات الباركود والطابعة</span>
+            </button>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={handleTestPrint}
+                disabled={testingPrint}
+                style={{
+                  height: '36px',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(2, 132, 199, 0.45)',
+                  backgroundColor: 'rgba(2, 132, 199, 0.1)',
+                  color: '#0284c7',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: testingPrint ? 'wait' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+              >
+                {testingPrint ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+                <span>طباعة ملصق معايرة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenTestLabelPreview}
+                style={{
+                  height: '36px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-main)',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+              >
+                <ExternalLink size={14} />
+                <span>معاينة المعايرة</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Scanner Tip Box */}
+        <div
+          style={{
+            ...cardStyle,
+            backgroundColor: 'rgba(15, 118, 110, 0.06)',
+            borderColor: 'rgba(15, 118, 110, 0.25)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '13px', fontWeight: 800, color: '#0f766e' }}>
+            <CheckCircle2 size={16} />
+            <span>دعم قارئ الباركود USB وأجهزة التحليل (ASTM/HL7)</span>
+          </div>
+          <ul style={{ margin: 0, paddingRight: '18px', fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.7 }}>
+            <li>أي قارئ باركود USB يعمل فوراً (Plug &amp; Play) — امسح أي أنبوب لفتح العينة أو تأكيد استلامها.</li>
+            <li>أجهزة التحليل المربوطة تطابق باركود الأنبوب (<code>1042-1</code>) تلقائياً وتحدّث حالة الأنبوب إلى قيد التحليل.</li>
+            <li>يمكنك تخصيص نوع الأنبوب لكل فحص منفرد من تبويب <strong>دليل التحاليل والأسعار</strong>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}

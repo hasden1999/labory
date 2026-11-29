@@ -144,13 +144,13 @@ export default function PaperDesignerV2() {
   const [accreditationBadge, setAccreditationBadge] = useState(labProfile.accreditationBadge || 'ISO 15189 Certified Lab');
 
   // Master Template & Header Style (Unified Bi-Directional Mapping)
-  const initialHeaderStyle = labProfile.headerStyle || (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) || 'default';
-  const initialReportTemplate = labProfile.reportTemplate || HEADER_STYLE_TO_TEMPLATE_MAP[initialHeaderStyle] || 'BAGHDAD_ROYAL_DUAL';
+  const initialHeaderStyle = labProfile.headerStyle || (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) || 'suspended_wave_orb';
+  const initialReportTemplate = labProfile.reportTemplate || HEADER_STYLE_TO_TEMPLATE_MAP[initialHeaderStyle] || 'SUSPENDED_WAVE_ORB';
 
   const [headerStyle, setHeaderStyle] = useState<string>(initialHeaderStyle);
   const [reportTemplate, setReportTemplate] = useState<string>(initialReportTemplate);
   const [headerMode, setHeaderMode] = useState<'DIGITAL' | 'PREPRINTED'>((labProfile.headerMode as any) || 'DIGITAL');
-  const [primaryColor, setPrimaryColor] = useState<string>(labProfile.primaryColor || '#0284c7');
+  const [primaryColor, setPrimaryColor] = useState<string>(labProfile.primaryColor || '#1e3a8a');
   const [logoUrl, setLogoUrl] = useState<string>(labProfile.logoUrl || '');
   const [logoWidthMm, setLogoWidthMm] = useState<number | null>(labProfile.logoWidthMm ?? null);
   const [logoAlign, setLogoAlign] = useState<'left' | 'center' | 'right' | null>(labProfile.logoAlign ?? null);
@@ -159,10 +159,10 @@ export default function PaperDesignerV2() {
 
   // Paper Size (A4 / A5) & Millimeter Margins Calibration
   const [paperSize, setPaperSize] = useState<'A4' | 'A5'>(labProfile.paperSize === 'A5' ? 'A5' : 'A4');
-  const [topMarginMm, setTopMarginMm] = useState<number>(labProfile.topMarginMm ?? 15);
-  const [bottomMarginMm, setBottomMarginMm] = useState<number>(labProfile.bottomMarginMm ?? 15);
-  const [leftMarginMm, setLeftMarginMm] = useState<number>(labProfile.leftMarginMm ?? 12);
-  const [rightMarginMm, setRightMarginMm] = useState<number>(labProfile.rightMarginMm ?? 12);
+  const [topMarginMm, setTopMarginMm] = useState<number>(labProfile.topMarginMm ?? 6);
+  const [bottomMarginMm, setBottomMarginMm] = useState<number>(labProfile.bottomMarginMm ?? 5);
+  const [leftMarginMm, setLeftMarginMm] = useState<number>(labProfile.leftMarginMm ?? 3);
+  const [rightMarginMm, setRightMarginMm] = useState<number>(labProfile.rightMarginMm ?? 3);
 
   // 8 Elements Visibility Switches
   const [showLabName, setShowLabName] = useState<boolean>(labProfile.showLabName ?? true);
@@ -171,38 +171,38 @@ export default function PaperDesignerV2() {
   const [showDoctorInfo, setShowDoctorInfo] = useState<boolean>(labProfile.showDoctorInfo ?? true);
   const [showPatientBox, setShowPatientBox] = useState<boolean>(labProfile.showPatientBox ?? true);
   const [showReportBorder, setShowReportBorder] = useState<boolean>(labProfile.showReportBorder ?? true);
-  const [showFooter, setShowFooter] = useState<boolean>(labProfile.showFooter ?? true);
-  const [showFooterSignature, setShowFooterSignature] = useState<boolean>(labProfile.showFooterSignature ?? true);
+  const [showFooter, setShowFooter] = useState<boolean>(labProfile.showFooter ?? false);
+  const [showFooterSignature, setShowFooterSignature] = useState<boolean>(labProfile.showFooterSignature ?? false);
 
   // QR Code & 1D Barcode Settings
-  const [enableQrCode, setEnableQrCode] = useState<boolean>(labProfile.enableQrCode ?? true);
+  const [enableQrCode, setEnableQrCode] = useState<boolean>(labProfile.enableQrCode ?? false);
   const [qrCodePosition, setQrCodePosition] = useState<'HEADER' | 'FOOTER'>(labProfile.qrCodePosition || 'HEADER');
   const [qrCodeMode, setQrCodeMode] = useState<'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL'>(
     (labProfile as any).qrCodeMode || 'OFFLINE_CARD'
   );
-  const [showBarcode, setShowBarcode] = useState<boolean>((labProfile as any).showBarcode ?? true);
+  const [showBarcode, setShowBarcode] = useState<boolean>((labProfile as any).showBarcode ?? false);
   const [barcodePosition, setBarcodePosition] = useState<'HEADER' | 'PATIENT_BOX' | 'FOOTER'>(
     ((labProfile as any).barcodePosition as any) || 'HEADER'
   );
 
   // Security Watermark Customization
-  const [enableWatermark, setEnableWatermark] = useState<boolean>(labProfile.enableWatermark ?? false);
+  const [enableWatermark, setEnableWatermark] = useState<boolean>(labProfile.enableWatermark ?? true);
   const [watermarkType, setWatermarkType] = useState<'TEXT' | 'IMAGE'>(
     labProfile.watermarkType || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT')
   );
   const [watermarkImage, setWatermarkImage] = useState<string>(labProfile.watermarkImage || '');
   const [watermarkText, setWatermarkText] = useState<string>(labProfile.watermarkText || '');
-  const [watermarkOpacity, setWatermarkOpacity] = useState<number>(labProfile.watermarkOpacity ?? 0.08);
+  const [watermarkOpacity, setWatermarkOpacity] = useState<number>(labProfile.watermarkOpacity ?? 0.23);
   const [watermarkAngle, setWatermarkAngle] = useState<number>(labProfile.watermarkAngle ?? -30);
-  const [watermarkSize, setWatermarkSize] = useState<number>(labProfile.watermarkSize ?? 46);
+  const [watermarkSize, setWatermarkSize] = useState<number>(labProfile.watermarkSize ?? 75);
   const [watermarkColor, setWatermarkColor] = useState<string>(labProfile.watermarkColor || '#0f172a');
   const watermarkFileInputRef = useRef<HTMLInputElement>(null);
 
   // Header Lab Name Typography
-  const [labNameFontSize, setLabNameFontSize] = useState<number>(labProfile.labNameFontSize ?? 22);
-  const [labNameColor, setLabNameColor] = useState<string>(labProfile.labNameColor || labProfile.primaryColor || '#0284c7');
-  const [labNameAlignment, setLabNameAlignment] = useState<'RIGHT' | 'CENTER' | 'LEFT'>(labProfile.labNameAlignment || 'RIGHT');
-  const [labNameStyle, setLabNameStyle] = useState<'DEFAULT' | 'BOLD' | 'MODERN_BADGE' | 'ELEGANT_BORDER'>(labProfile.labNameStyle || 'DEFAULT');
+  const [labNameFontSize, setLabNameFontSize] = useState<number>(labProfile.labNameFontSize ?? 25);
+  const [labNameColor, setLabNameColor] = useState<string>(labProfile.labNameColor || labProfile.primaryColor || '#1e3a8a');
+  const [labNameAlignment, setLabNameAlignment] = useState<'RIGHT' | 'CENTER' | 'LEFT'>(labProfile.labNameAlignment || 'CENTER');
+  const [labNameStyle, setLabNameStyle] = useState<'DEFAULT' | 'BOLD' | 'MODERN_BADGE' | 'ELEGANT_BORDER'>(labProfile.labNameStyle || 'BOLD');
 
   // Flexible Clinical Design Architecture
   const [labEmblem, setLabEmblem] = useState<'microscope' | 'tubes' | 'dna' | 'badge' | 'blood' | 'none'>(
@@ -211,10 +211,10 @@ export default function PaperDesignerV2() {
   const [emblemPlacement, setEmblemPlacement] = useState<'header_corner' | 'with_logo' | 'watermark' | 'both'>(
     labProfile.emblemPlacement || 'header_corner'
   );
-  const [secondaryColor, setSecondaryColor] = useState<string>(labProfile.secondaryColor || '#0ea5e9');
-  const [showRangeBar, setShowRangeBar] = useState<boolean>(labProfile.showRangeBar ?? true);
+  const [secondaryColor, setSecondaryColor] = useState<string>(labProfile.secondaryColor || '#b45309');
+  const [showRangeBar, setShowRangeBar] = useState<boolean>(labProfile.showRangeBar ?? false);
   const [patientLayout, setPatientLayout] = useState<'grid' | 'cards' | 'compact' | 'classic_box'>(
-    (labProfile.patientLayout as any) || 'grid'
+    (labProfile.patientLayout as any) || 'cards'
   );
   const [tableStyle, setTableStyle] = useState<'zebra' | 'grid' | 'clean_lines' | 'compact'>(
     (labProfile as any).tableStyle || 'clean_lines'
@@ -239,36 +239,36 @@ export default function PaperDesignerV2() {
   const [letterheadMode, setLetterheadMode] = useState<'PREPRINTED' | 'DIGITAL_BACKGROUND'>(
     (labProfile.letterheadMode as any) || (labProfile.headerMode === 'PREPRINTED' ? 'PREPRINTED' : 'DIGITAL_BACKGROUND')
   );
-  const [headerPaddingY, setHeaderPaddingY] = useState<number>(labProfile.headerPaddingY ?? 12);
+  const [headerPaddingY, setHeaderPaddingY] = useState<number>(labProfile.headerPaddingY ?? 6);
   const letterheadFileInputRef = useRef<HTMLInputElement>(null);
 
   // -------------------------------------------------------------
   // TAB 1: VISUAL DESIGN (الشكل والألوان والخطوط لكل عنصر)
   // -------------------------------------------------------------
   const [formBgColor, setFormBgColor] = useState<string>(labProfile.formBgColor || '#ffffff');
-  const [headerBgColor, setHeaderBgColor] = useState<string>(labProfile.headerBgColor || labProfile.primaryColor || '#0284c7');
+  const [headerBgColor, setHeaderBgColor] = useState<string>(labProfile.headerBgColor || labProfile.primaryColor || '#1e3a8a');
   const [headerTextColor, setHeaderTextColor] = useState<string>(labProfile.headerTextColor || '#ffffff');
   const [textColor, setTextColor] = useState<string>(labProfile.textColor || '#0f172a');
   const [borderColor, setBorderColor] = useState<string>(labProfile.borderColor || '#e2e8f0');
 
   const [fontFamily, setFontFamily] = useState<'Tajawal' | 'Cairo' | 'IBM Plex Sans Arabic' | 'Almarai' | 'System'>(
-    (labProfile.fontFamily as any) || 'Tajawal'
+    (labProfile.fontFamily as any) || 'Almarai'
   );
-  const [fontSize, setFontSize] = useState<'SMALL' | 'MEDIUM' | 'LARGE'>((labProfile.fontSize as any) || 'MEDIUM');
+  const [fontSize, setFontSize] = useState<'SMALL' | 'MEDIUM' | 'LARGE'>((labProfile.fontSize as any) || 'LARGE');
 
   // Per-element Font Sizes
   const [reportTitleFontSize, setReportTitleFontSize] = useState<number>(labProfile.reportTitleFontSize ?? 20);
-  const [testNameFontSize, setTestNameFontSize] = useState<number>(labProfile.testNameFontSize ?? 12);
-  const [resultValueFontSize, setResultValueFontSize] = useState<number>(labProfile.resultValueFontSize ?? 12);
-  const [unitFontSize, setUnitFontSize] = useState<number>(labProfile.unitFontSize ?? 11);
-  const [refRangeFontSize, setRefRangeFontSize] = useState<number>(labProfile.refRangeFontSize ?? 11);
-  const [specialFormFontSize, setSpecialFormFontSize] = useState<number>(labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 13);
-  const [patientNameFontSize, setPatientNameFontSize] = useState<number>(labProfile.patientNameFontSize ?? 13);
-  const [patientInfoFontSize, setPatientInfoFontSize] = useState<number>(labProfile.patientInfoFontSize ?? 11);
+  const [testNameFontSize, setTestNameFontSize] = useState<number>(labProfile.testNameFontSize ?? 13.5);
+  const [resultValueFontSize, setResultValueFontSize] = useState<number>(labProfile.resultValueFontSize ?? 13.5);
+  const [unitFontSize, setUnitFontSize] = useState<number>(labProfile.unitFontSize ?? 12);
+  const [refRangeFontSize, setRefRangeFontSize] = useState<number>(labProfile.refRangeFontSize ?? 12);
+  const [specialFormFontSize, setSpecialFormFontSize] = useState<number>(labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 14);
+  const [patientNameFontSize, setPatientNameFontSize] = useState<number>(labProfile.patientNameFontSize ?? 14.5);
+  const [patientInfoFontSize, setPatientInfoFontSize] = useState<number>(labProfile.patientInfoFontSize ?? 12);
 
   // Per-element Font Weights
   const [testNameFontWeight, setTestNameFontWeight] = useState<'normal' | 'bold'>(labProfile.testNameFontWeight || 'bold');
-  const [resultValueFontWeight, setResultValueFontWeight] = useState<'normal' | 'bold'>(labProfile.resultValueFontWeight || 'normal');
+  const [resultValueFontWeight, setResultValueFontWeight] = useState<'normal' | 'bold'>(labProfile.resultValueFontWeight || 'bold');
 
   // -------------------------------------------------------------
   // TAB 2: RESULTS & COLUMNS LAYOUT (تنسيق كتابة النتائج والأعمدة)
@@ -285,10 +285,10 @@ export default function PaperDesignerV2() {
   const [tableRowBorders, setTableRowBorders] = useState<boolean>(labProfile.tableRowBorders ?? true);
   const [tableZebraStriping, setTableZebraStriping] = useState<boolean>(labProfile.tableZebraStriping ?? false);
   const [tableRowSpacing, setTableRowSpacing] = useState<'COMPACT' | 'COMFORTABLE' | 'RELAXED'>(
-    labProfile.tableRowSpacing || 'COMFORTABLE'
+    labProfile.tableRowSpacing || 'RELAXED'
   );
   const [printRangeScope, setPrintRangeScope] = useState<'ALL' | 'APPLICABLE_ONLY'>(
-    labProfile.printRangeScope || 'ALL'
+    labProfile.printRangeScope || 'APPLICABLE_ONLY'
   );
 
   // Camera & File Logo States

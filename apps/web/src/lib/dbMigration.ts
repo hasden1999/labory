@@ -18,7 +18,7 @@ import {
 } from './configLockSnapshot';
 import { withSqliteRetry } from './sqliteLock';
 
-export const SCALE_SCHEMA_VERSION = 148;
+export const SCALE_SCHEMA_VERSION = 150;
 export const DEFAULT_MIGRATION_BATCH_SIZE = 1000;
 
 export const SYSTEM_KV_KEYS = {
@@ -366,6 +366,21 @@ const TABLE_ADDITIVE_COLUMNS: Array<{
     columns: [
       { name: 'isActive', definition: 'BOOLEAN NOT NULL DEFAULT 1' },
       { name: 'calculatedStabilityExpiry', definition: 'DATETIME' },
+      { name: 'testsPerPack', definition: 'REAL NOT NULL DEFAULT 1' },
+      { name: 'consumptionUnit', definition: "TEXT NOT NULL DEFAULT 'فحص'" },
+      { name: 'openBalance', definition: 'REAL NOT NULL DEFAULT 0' },
+      { name: 'activeLotNumber', definition: 'TEXT' },
+      { name: 'autoOpenPack', definition: 'BOOLEAN NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    table: 'InventoryTransaction',
+    columns: [
+      { name: 'lotId', definition: 'TEXT' },
+      { name: 'reason', definition: 'TEXT' },
+      { name: 'unitCost', definition: 'REAL NOT NULL DEFAULT 0' },
+      { name: 'performedBy', definition: 'TEXT' },
+      { name: 'sampleId', definition: 'TEXT' },
     ],
   },
   {
@@ -407,6 +422,17 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "OutboxJob_status_nextRetryAt_idx" ON "OutboxJob"("status", "nextRetryAt");',
   'CREATE INDEX IF NOT EXISTS "OutboxJob_sampleId_idx" ON "OutboxJob"("sampleId");',
   'CREATE UNIQUE INDEX IF NOT EXISTS "OutboxJob_idempotencyKey_key" ON "OutboxJob"("idempotencyKey");',
+  'CREATE UNIQUE INDEX IF NOT EXISTS "SampleTube_barcode_key" ON "SampleTube"("barcode");',
+  'CREATE INDEX IF NOT EXISTS "SampleTube_sampleId_tubeSequence_idx" ON "SampleTube"("sampleId", "tubeSequence");',
+  'CREATE INDEX IF NOT EXISTS "SampleTube_status_createdAt_idx" ON "SampleTube"("status", "createdAt" DESC);',
+  'CREATE INDEX IF NOT EXISTS "InventoryLot_itemId_status_expiryDate_idx" ON "InventoryLot"("itemId", "status", "expiryDate");',
+  'CREATE INDEX IF NOT EXISTS "InventoryLot_expiryDate_idx" ON "InventoryLot"("expiryDate");',
+  'CREATE UNIQUE INDEX IF NOT EXISTS "TestReagentRecipe_testId_inventoryItemId_key" ON "TestReagentRecipe"("testId", "inventoryItemId");',
+  'CREATE INDEX IF NOT EXISTS "TestReagentRecipe_testId_idx" ON "TestReagentRecipe"("testId");',
+  'CREATE INDEX IF NOT EXISTS "TestReagentRecipe_inventoryItemId_idx" ON "TestReagentRecipe"("inventoryItemId");',
+  'CREATE INDEX IF NOT EXISTS "InventoryTransaction_itemId_date_idx" ON "InventoryTransaction"("itemId", "date" DESC);',
+  'CREATE INDEX IF NOT EXISTS "InventoryTransaction_relatedSampleTestId_type_idx" ON "InventoryTransaction"("relatedSampleTestId", "type");',
+  'CREATE INDEX IF NOT EXISTS "InventoryTransaction_sampleId_idx" ON "InventoryTransaction"("sampleId");',
 ];
 
 async function getExistingTables(client: PrismaClient): Promise<Set<string>> {
@@ -456,6 +482,68 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
     );
   `);
 
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "SampleTube" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sampleId" TEXT NOT NULL,
+      "tubeSequence" INTEGER NOT NULL,
+      "barcode" TEXT NOT NULL,
+      "tubeCode" TEXT NOT NULL,
+      "tubeLabel" TEXT NOT NULL,
+      "departmentName" TEXT NOT NULL,
+      "colorHex" TEXT NOT NULL DEFAULT '#d97706',
+      "testIdsJson" TEXT NOT NULL DEFAULT '[]',
+      "status" TEXT NOT NULL DEFAULT 'PENDING_DRAW',
+      "collectedAt" DATETIME,
+      "collectedBy" TEXT,
+      "receivedAt" DATETIME,
+      "receivedBy" TEXT,
+      "rejectedAt" DATETIME,
+      "rejectedBy" TEXT,
+      "rejectionReason" TEXT,
+      "isRecollection" BOOLEAN NOT NULL DEFAULT false,
+      "parentTubeId" TEXT,
+      "printCount" INTEGER NOT NULL DEFAULT 0,
+      "lastPrintedAt" DATETIME,
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "SampleTube_sampleId_fkey" FOREIGN KEY ("sampleId") REFERENCES "Sample" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "InventoryLot" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "itemId" TEXT NOT NULL,
+      "lotNumber" TEXT NOT NULL,
+      "expiryDate" DATETIME,
+      "receivedDate" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "initialPacks" REAL NOT NULL,
+      "remainingPacks" REAL NOT NULL,
+      "costPerPack" REAL NOT NULL DEFAULT 0,
+      "supplier" TEXT,
+      "status" TEXT NOT NULL DEFAULT 'ACTIVE',
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "InventoryLot_itemId_fkey" FOREIGN KEY ("itemId") REFERENCES "InventoryItem" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "TestReagentRecipe" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "testId" TEXT NOT NULL,
+      "inventoryItemId" TEXT NOT NULL,
+      "quantityPerTest" REAL NOT NULL DEFAULT 1,
+      "isOptional" BOOLEAN NOT NULL DEFAULT false,
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "TestReagentRecipe_testId_fkey" FOREIGN KEY ("testId") REFERENCES "TestCatalog" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "TestReagentRecipe_inventoryItemId_fkey" FOREIGN KEY ("inventoryItemId") REFERENCES "InventoryItem" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+
   const tables = await getExistingTables(client);
 
   for (const spec of TABLE_ADDITIVE_COLUMNS) {
@@ -475,6 +563,37 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
   if (tables.has('Expense')) {
     await client.$executeRawUnsafe(
       'UPDATE "Expense" SET "createdAt" = COALESCE("date", ?) WHERE "createdAt" IS NULL;',
+      nowMs
+    );
+  }
+
+  // Idempotent migration of legacy InventoryItem stock into initial InventoryLot records
+  if (tables.has('InventoryItem') && tables.has('InventoryLot')) {
+    await client.$executeRawUnsafe(
+      `INSERT OR IGNORE INTO "InventoryLot" (
+        "id", "itemId", "lotNumber", "expiryDate", "receivedDate",
+        "initialPacks", "remainingPacks", "costPerPack", "supplier", "status", "notes", "createdAt"
+      )
+      SELECT
+        'lot-init-' || i."id",
+        i."id",
+        COALESCE(NULLIF(TRIM(i."lotNumber"), ''), 'LOT-INIT'),
+        i."expiryDate",
+        COALESCE(i."receivedDate", ?),
+        i."quantity",
+        i."quantity",
+        COALESCE(i."costPerUnit", 0),
+        i."supplier",
+        CASE
+          WHEN i."quantity" <= 0 THEN 'DEPLETED'
+          ELSE 'ACTIVE'
+        END,
+        'دفعة مرحّلة تلقائياً من الرصيد السابق',
+        COALESCE(i."receivedDate", ?)
+      FROM "InventoryItem" i
+      WHERE i."quantity" > 0
+        AND NOT EXISTS (SELECT 1 FROM "InventoryLot" l WHERE l."itemId" = i."id");`,
+      nowMs,
       nowMs
     );
   }

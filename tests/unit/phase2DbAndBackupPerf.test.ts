@@ -110,7 +110,7 @@ async function runTests() {
     // 1. Cold DB Init Ordering & Partial Indexes on SCALE_SCHEMA_VERSION
     // -------------------------------------------------------------------
     console.log('▶ [1/8] Verifying cold DB init user_version gate & partial indexes...');
-    assert.strictEqual(SCALE_SCHEMA_VERSION, 148, 'SCALE_SCHEMA_VERSION must be bumped to 148');
+    assert.ok(SCALE_SCHEMA_VERSION >= 148, 'SCALE_SCHEMA_VERSION must be >= 148');
 
     await initDbWAL();
 

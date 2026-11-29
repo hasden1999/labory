@@ -383,64 +383,32 @@ export default function PatientCardPanel({ workspace, className }: PatientCardPa
         transition: 'background-color 0.15s ease, border-color 0.15s ease',
       }}
     >
-      {/* 1. Header: Prominent Royal Blue Section 1 Banner */}
+      {/* 1. Header: Centered Section Title Only */}
       <div
         style={{
           flexShrink: 0,
           margin: '-16px -16px 14px -16px',
-          padding: '13px 16px',
+          padding: '12px 16px',
           background: 'linear-gradient(135deg, #1e40af 0%, #2563eb 100%)',
           color: '#ffffff',
           boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
+          justifyContent: 'center',
+          textAlign: 'center',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '4px 12px',
-              borderRadius: '20px',
-              fontSize: '12px',
-              fontWeight: 900,
-              color: '#ffffff',
-              background: 'rgba(255, 255, 255, 0.24)',
-              border: '1px solid rgba(255, 255, 255, 0.4)',
-            }}
-          >
-            القسم 1
-          </span>
-          <h2
-            style={{
-              fontSize: '16px',
-              fontWeight: 800,
-              color: '#ffffff',
-              margin: 0,
-              letterSpacing: '-0.2px',
-            }}
-          >
-            بيانات المريض
-          </h2>
-        </div>
-        <span
+        <h2
           style={{
-            fontSize: '11.5px',
+            fontSize: '16px',
             fontWeight: 800,
-            padding: '3px 10px',
-            borderRadius: '9999px',
-            background: 'rgba(255, 255, 255, 0.2)',
             color: '#ffffff',
-            border: '1px solid rgba(255, 255, 255, 0.35)',
+            margin: 0,
+            letterSpacing: '-0.2px',
           }}
         >
-          {patient.visitCount
-            ? `🏥 ${patient.visitCount} ${patient.visitCount === 1 ? 'زيارة' : 'زيارات'}`
-            : 'معلومات الزيارة'}
-        </span>
+          بيانات المريض
+        </h2>
       </div>
 
       {/* 2. Main Patient Input Fields */}

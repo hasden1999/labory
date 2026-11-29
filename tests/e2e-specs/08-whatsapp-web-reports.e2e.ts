@@ -9,7 +9,7 @@ import { expect } from 'e2e';
 
 describe('WhatsApp Web Integration & Automated Dispatch', { tags: ['whatsapp', 'reports'] }, () => {
   beforeEach(async ({ app }) => {
-    await app.open('/settings');
+    await app.open('/whatsapp');
   });
 
   test('whatsapp web pairing: opens QR pairing tab and displays interactive connection QR code', async ({ agent, screen }) => {

@@ -304,39 +304,22 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setDiscountPercentState(0);
     setCustomDiscountAmount(null);
     setSearchQuery('');
+    setActiveSampleId(null);
+    setActiveSampleNumber(null);
   }, []);
 
   // -------------------------------------------------------------
-  // 3. Catalog & Cart State
+  // 3. Catalog & Cart State (SSR-safe empty defaults; hydrated from catalogCache on mount to avoid React hydration #425/#422)
   // -------------------------------------------------------------
-  const [catalogTests, setCatalogTests] = useState<any[]>(() => {
-    return (catalogCache.getTests() as any[]) || [];
-  });
-  const [customPanels, setCustomPanels] = useState<any[]>(() => {
-    return (catalogCache.getPanels() as any[]) || [];
-  });
-  const [doctors, setDoctors] = useState<any[]>(() => {
-    return (catalogCache.getDoctors() as any[]) || [];
-  });
+  const [catalogTests, setCatalogTests] = useState<any[]>([]);
+  const [customPanels, setCustomPanels] = useState<any[]>([]);
+  const [doctors, setDoctors] = useState<any[]>([]);
   const [userRole, setUserRole] = useState<string>('OWNER');
   const { labProfile, isServerSynced, applyServerSettingsSnapshot } = useLab();
   const toast = useToast();
 
   // Laboratory Favorites list (read-through cache + SQLite SoT via atomic favoriteTestOp)
-  const [favoriteTestIds, setFavoriteTestIds] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(FAVORITE_TESTS_STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            return Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
-          }
-        }
-      } catch {}
-    }
-    return [];
-  });
+  const [favoriteTestIds, setFavoriteTestIds] = useState<string[]>([]);
 
   const favoriteIdsRef = useRef<string[]>(favoriteTestIds);
   const lastConfirmedFavsRef = useRef<string[]>(favoriteTestIds);
@@ -539,14 +522,43 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   // Authoritative SQLite sample frequencies (from /api/tests via catalogCache) + ephemeral in-memory session delta.
   // Never persists stale unversioned `labryo_test_frequencies` that could shadow SQLite counts across PCs.
   const sessionFreqDeltaRef = useRef<Record<string, number>>({});
-  const [frequencyMap, setFrequencyMap] = useState<Record<string, number>>(() => {
-    return catalogCache.getFrequencies() || {};
-  });
+  const [frequencyMap, setFrequencyMap] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('labryo_test_frequencies');
+      } catch {}
+      // Hydrate read-through caches immediately after mount (avoids SSR/CSR hydration mismatch #425/#422)
+      const cachedTests = catalogCache.getTests();
+      if (Array.isArray(cachedTests) && cachedTests.length > 0) {
+        setCatalogTests((prev) => (prev.length > 0 ? prev : cachedTests));
+      }
+      const cachedPanels = catalogCache.getPanels();
+      if (Array.isArray(cachedPanels) && cachedPanels.length > 0) {
+        setCustomPanels((prev) => (prev.length > 0 ? prev : cachedPanels));
+      }
+      const cachedDocs = catalogCache.getDoctors();
+      if (Array.isArray(cachedDocs) && cachedDocs.length > 0) {
+        setDoctors((prev) => (prev.length > 0 ? prev : cachedDocs));
+      }
+      const cachedFreqs = catalogCache.getFrequencies();
+      if (cachedFreqs && Object.keys(cachedFreqs).length > 0) {
+        setFrequencyMap((prev) => mergeFrequenciesStable(prev, cachedFreqs, sessionFreqDeltaRef.current));
+      }
+      try {
+        const savedFavs = localStorage.getItem(FAVORITE_TESTS_STORAGE_KEY);
+        if (savedFavs) {
+          const parsed = JSON.parse(savedFavs);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const cleanFavs = Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
+            if (cleanFavs.length > 0 && favoriteIdsRef.current.length === 0) {
+              favoriteIdsRef.current = cleanFavs;
+              lastConfirmedFavsRef.current = cleanFavs;
+              setFavoriteTestIds(cleanFavs);
+            }
+          }
+        }
       } catch {}
     }
   }, []);
@@ -593,6 +605,41 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       throw err;
     }
   }, []);
+
+  const updateCatalogTestUnit = useCallback(async (testId: string, newUnit: string) => {
+    const cleanedUnit = String(newUnit ?? '').trim();
+    try {
+      const res = await apiRequest(`/tests/${encodeURIComponent(testId)}`, 'PATCH', { unit: cleanedUnit });
+      if (res) {
+        setCatalogTests((prev) => {
+          const next = prev.map((t) => (t.id === testId ? { ...t, unit: cleanedUnit } : t));
+          catalogCache.update(next);
+          return next;
+        });
+        setSelectedTests((prev) =>
+          prev.map((t) => (t.id === testId ? { ...t, unit: cleanedUnit } : t))
+        );
+        setResults((prev) => {
+          if (!prev[testId]) return prev;
+          return {
+            ...prev,
+            [testId]: {
+              ...prev[testId],
+              unit: cleanedUnit,
+            },
+          };
+        });
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      console.error('Failed to update test unit:', err);
+      throw err;
+    }
+  }, []);
+
+  const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
+  const [activeSampleNumber, setActiveSampleNumber] = useState<string | number | null>(null);
 
   useEffect(() => {
     const syncSelectedCartMetadata = (latestTests: any[]) => {
@@ -1635,6 +1682,175 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     canSeePrices,
   ]);
 
+  // Load an existing today's sample directly into the main workspace (without leaving '/')
+  const loadSampleIntoWorkspace = useCallback(
+    (sample: any) => {
+      if (!sample || !sample.id) return;
+      const p = sample.patient || {};
+      let y: number | '' = '';
+      let m: number | '' = '';
+      let d: number | '' = '';
+      let dob = p.birthDate || '';
+      if (dob) {
+        const breakdown = computeAgeBreakdown(dob);
+        y = breakdown.years;
+        m = breakdown.months;
+        d = breakdown.days;
+      } else if (p.age != null && p.age !== '') {
+        const parsedAge = parseInt(String(p.age), 10);
+        if (!isNaN(parsedAge)) {
+          y = parsedAge;
+          const normalized = normalizeAgeToBirthDate({ years: parsedAge });
+          dob = normalized.birthDate.toISOString().split('T')[0];
+        }
+      }
+
+      const resolvedGender: 'MALE' | 'FEMALE' =
+        p.gender === 'FEMALE' ? 'FEMALE' : 'MALE';
+
+      setPatient({
+        id: p.id || sample.patientId || null,
+        name: p.name || '',
+        phone: p.phone || '',
+        gender: resolvedGender,
+        ageYears: y,
+        ageMonths: m,
+        ageDays: d,
+        birthDate: dob,
+        birthDateEstimated: p.birthDateEstimated !== false,
+        doctorId: sample.doctorId || p.referringDoctorId || p.doctorId || null,
+        doctorName: sample.referringDoctorName || '',
+        companyName: p.companyName || sample.companyName || '',
+        isUrgent: Boolean(sample.isUrgent),
+        notes: sample.notes || p.notes || '',
+        visitCount: p.visitCount || 1,
+        outstandingDebt: p.outstandingDebt || 0,
+        lastTestIds: [],
+        priorVisits: p.priorVisits || [],
+      });
+
+      const sampleTests = Array.isArray(sample.tests) ? sample.tests : [];
+      const nextCart: UnifiedCartItem[] = [];
+      const nextResults: Record<string, UnifiedResultItem> = {};
+
+      sampleTests.forEach((st: any) => {
+        const testId = String(st.testId || st.test?.id || st.id || '');
+        if (!testId) return;
+        const catalogMatch =
+          catalogById.get(testId) ||
+          (st.test?.code ? catalogByCode.get(String(st.test.code).toUpperCase().trim()) : undefined);
+        const src = catalogMatch || st.test || {};
+        const priceNum =
+          st.price !== undefined && st.price !== null
+            ? Number(st.price)
+            : Number(src.price || 0);
+
+        const cartItem: UnifiedCartItem = {
+          id: testId,
+          name: src.name || st.test?.name || src.code || 'Test',
+          code: src.code || st.test?.code,
+          arabicName: src.arabicName ?? st.test?.arabicName ?? null,
+          category: src.category || st.test?.category || 'General',
+          categoryUserEdited: Boolean(src.categoryUserEdited),
+          isUserEdited: Boolean(src.isUserEdited),
+          specialtyId: src.specialtyId ?? null,
+          groupId: src.groupId ?? null,
+          sortOrder: src.sortOrder ?? null,
+          price: Number.isFinite(priceNum) ? priceNum : 0,
+          sampleType: src.sampleType,
+          tubeType: src.tubeType ?? null,
+          unit: src.unit || st.test?.unit || '',
+          refRangeLow: src.refRangeLow ?? st.test?.refRangeLow ?? null,
+          refRangeHigh: src.refRangeHigh ?? st.test?.refRangeHigh ?? null,
+          refRangeText: src.refRangeText ?? st.test?.refRangeText ?? null,
+          referenceRanges: src.referenceRanges ?? st.test?.referenceRanges ?? undefined,
+          isCalculated: Boolean(src.isCalculated),
+        };
+        nextCart.push(cartItem);
+
+        const rawVal = st.resultValue != null ? String(st.resultValue) : '';
+        const classification = classifyResultRange(rawVal, cartItem as any, {
+          gender: resolvedGender,
+          age: typeof y === 'number' ? y : undefined,
+          birthDate: dob || undefined,
+        });
+        const isPanic = evaluatePanicFlag(rawVal, cartItem as any);
+        const status: UnifiedResultItem['status'] = !rawVal.trim()
+          ? 'NONE'
+          : isPanic
+            ? 'PANIC'
+            : classification.flag === 'HIGH'
+              ? 'HIGH'
+              : classification.flag === 'LOW'
+                ? 'LOW'
+                : 'NORMAL';
+
+        nextResults[testId] = {
+          testId,
+          testName: cartItem.name,
+          testCode: cartItem.code,
+          category: cartItem.category,
+          value: rawVal,
+          unit: cartItem.unit || '',
+          refRangeText: cartItem.refRangeText || '',
+          status,
+          arrow: status === 'HIGH' ? '↑' : status === 'LOW' ? '↓' : '',
+          isCalculated: Boolean(cartItem.isCalculated),
+          isDirectOverride: Boolean(cartItem.isCalculated && rawVal.trim() !== ''),
+          sampleTestId: st.id ? String(st.id) : undefined,
+        };
+      });
+
+      setSelectedTests(nextCart);
+      setResults(nextResults);
+      setDirectLdlOverride(null);
+      setActiveSampleId(String(sample.id));
+      setActiveSampleNumber(sample.sampleNumber ?? null);
+
+      const sampleDiscount = Number(sample.discount || 0);
+      const sampleDiscountPct = Number(sample.discountPercent || 0);
+      if (sampleDiscount > 0) {
+        setCustomDiscountAmount(Math.round(sampleDiscount));
+        setDiscountPercentState(sampleDiscountPct);
+      } else {
+        setCustomDiscountAmount(null);
+        setDiscountPercentState(0);
+      }
+
+      const method =
+        sample.paymentMethod === 'DEBT' || sample.paymentMethod === 'CARD'
+          ? sample.paymentMethod
+          : 'CASH';
+      setPaymentMethod(method);
+      if (sample.paidAmount !== undefined && sample.paidAmount !== null) {
+        setPaidAmount(Number(sample.paidAmount) || 0);
+      }
+    },
+    [catalogById, catalogByCode]
+  );
+
+  // Auto-restore active sample when returning from direct Reference Ranges editing (/catalog?editRanges=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const returnSampleId = sessionStorage.getItem('labryo_return_sample_id');
+      if (!returnSampleId) return;
+      sessionStorage.removeItem('labryo_return_sample_id');
+      void apiRequest(`/samples/${encodeURIComponent(returnSampleId)}`)
+        .then((fetched) => {
+          if (fetched?.id) {
+            loadSampleIntoWorkspace(fetched);
+            window.dispatchEvent(
+              new CustomEvent('labryo-bind-saved-sample', {
+                detail: { sample: fetched, mode: 'EDIT' },
+              })
+            );
+          }
+        })
+        .catch(() => {});
+    } catch {}
+  }, [loadSampleIntoWorkspace]);
+
   // -------------------------------------------------------------
   // 6. Tube Badges State
   // -------------------------------------------------------------
@@ -1676,6 +1892,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     applyPanel,
     refreshPanels,
     updateCatalogTestPrice,
+    updateCatalogTestUnit,
+    loadSampleIntoWorkspace,
+    activeSampleId,
+    setActiveSampleId,
+    activeSampleNumber,
+    setActiveSampleNumber,
 
     // Results & Formulas
     results,
@@ -1729,6 +1951,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     applyPanel,
     refreshPanels,
     updateCatalogTestPrice,
+    updateCatalogTestUnit,
+    loadSampleIntoWorkspace,
+    activeSampleId,
+    activeSampleNumber,
     results,
     updateResultValue,
     toggleDirectOverride,

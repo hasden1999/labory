@@ -296,54 +296,24 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
         transition: 'background-color 0.15s ease, border-color 0.15s ease',
       }}
     >
-      {/* 1. Panel Header: Prominent Vivid Teal Section 2 Banner */}
+      {/* 1. Panel Header: Centered Section Title Only */}
       <div
         dir="rtl"
         style={{
-          padding: '13px 16px',
+          padding: '12px 16px',
           background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
           color: '#ffffff',
           boxShadow: '0 2px 8px rgba(13, 148, 136, 0.25)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
+          justifyContent: 'center',
+          textAlign: 'center',
           flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '4px 12px',
-              borderRadius: '20px',
-              fontSize: '12px',
-              fontWeight: 900,
-              color: '#ffffff',
-              background: 'rgba(255, 255, 255, 0.24)',
-              border: '1px solid rgba(255, 255, 255, 0.4)',
-            }}
-          >
-            القسم 2
-          </span>
-          <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.2px' }}>
-            قائمة اختيار الفحوصات
-          </h2>
-        </div>
-        <span
-          style={{
-            fontSize: '11.5px',
-            fontWeight: 800,
-            color: '#ffffff',
-            background: 'rgba(255, 255, 255, 0.2)',
-            border: '1px solid rgba(255, 255, 255, 0.35)',
-            padding: '3px 10px',
-            borderRadius: '9999px',
-          }}
-        >
-          {selectedTests.length} فحص مختار
-        </span>
+        <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.2px' }}>
+          قائمة اختيار الفحوصات
+        </h2>
       </div>
 
       {/* 2. Search Bar */}
@@ -592,7 +562,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
         {/* Category Rail (Right edge inside panel in RTL) */}
         <div
           style={{
-            width: '132px',
+            width: '148px',
             borderLeft: '1px solid var(--border-color)',
             backgroundColor: 'var(--bg-card-subtle)',
             display: 'flex',
@@ -623,7 +593,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  padding: '8px 12px',
+                  gap: '6px',
+                  padding: '8px 10px',
                   background: isActive
                     ? isFavCat
                       ? 'rgba(245, 158, 11, 0.16)'
@@ -641,34 +612,22 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   transition: 'background 0.15s ease',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  {cat.isStar && <Star size={13} fill="var(--accent-teal)" color="var(--accent-teal)" />}
-                  {isFavCat && <Star size={13} fill="#f59e0b" color="#f59e0b" />}
+                <div dir="ltr" style={{ display: 'flex', alignItems: 'center', gap: '5px', flex: 1, minWidth: 0 }}>
+                  {cat.isStar && <Star size={13} fill="var(--accent-teal)" color="var(--accent-teal)" style={{ flexShrink: 0 }} />}
+                  {isFavCat && <Star size={13} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
                   <span
+                    title={cat.label}
                     style={{
-                      fontSize: '12.5px',
+                      fontSize: '12px',
                       fontWeight: isActive ? 700 : 500,
                       color: isActive ? (isFavCat ? '#d97706' : 'var(--accent-teal)') : 'var(--text-main)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
                     }}
                   >
                     {cat.label}
                   </span>
-                  {cat.id === 'MOST_USED' && (
-                    <span
-                      title="قائمة ذكية يتم التعرف عليها وترتيبها تلقائياً حسب الفحوصات الأكثر طلباً واستخداماً في المختبر"
-                      style={{
-                        fontSize: '9.5px',
-                        fontWeight: 700,
-                        color: 'var(--accent-teal)',
-                        backgroundColor: 'rgba(20, 184, 166, 0.18)',
-                        padding: '1px 5px',
-                        borderRadius: '4px',
-                        letterSpacing: '-0.2px',
-                      }}
-                    >
-                      تلقائي
-                    </span>
-                  )}
                 </div>
                 <span
                   style={{
@@ -677,6 +636,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                     color: isActive ? (isFavCat ? '#d97706' : 'var(--accent-teal)') : 'var(--text-muted)',
                     direction: 'ltr',
                     unicodeBidi: 'isolate',
+                    flexShrink: 0,
                   }}
                 >
                   {count}
@@ -695,7 +655,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
             overflow: 'hidden',
           }}
         >
-          {/* Subheader: Sorting hint & Columns */}
+          {/* Subheader: Aligned with RTL row columns (Right: Code & Test + hint | Left: Price) */}
           <div
             style={{
               padding: '6px 16px',
@@ -703,6 +663,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              gap: '12px',
               fontSize: '11px',
               fontWeight: 700,
               color: 'var(--text-muted)',
@@ -710,26 +671,29 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
               flexShrink: 0,
             }}
           >
-            {/* Left columns (Price & Code) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
-              <span>Price (IQD)</span>
+            {/* Right side in RTL (over Checkbox + Star + Code + Test Name) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
               <span>Code</span>
-            </div>
-
-            {/* Right columns (Sorting hint & Test) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+              <span>Test</span>
               <span
                 style={{
                   fontSize: '10.5px',
                   fontWeight: 500,
                   color: selectedCategory === 'FAVORITES' && !searchQuery.trim() ? '#d97706' : 'var(--accent-teal)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
                 }}
               >
                 {selectedCategory === 'FAVORITES' && !searchQuery.trim()
-                  ? 'قائمة تحاليلك المفضلة — اضغط على النجمة بجانب أي تحليل للإضافة أو الإزالة'
+                  ? 'قائمة تحاليلك المفضلة — اضغط على النجمة للإضافة أو الإزالة'
                   : 'مرتبة حسب الأهمية السريرية وتكرار الطلب في المختبر'}
               </span>
-              <span>Test</span>
+            </div>
+
+            {/* Left side in RTL (over Price column) */}
+            <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+              <span>Price (IQD)</span>
             </div>
           </div>
 

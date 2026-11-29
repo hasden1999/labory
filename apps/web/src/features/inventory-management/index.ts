@@ -1,0 +1,35 @@
+export {
+  default as InventoryWorkspaceView,
+  type InventoryWorkspaceViewProps,
+} from './ui/InventoryWorkspaceView';
+export {
+  showGentleReagentAlerts,
+  CATEGORY_LABELS_AR,
+  REASON_LABELS_AR,
+  TX_TYPE_LABELS_AR,
+  type InventoryItemRecord,
+  type InventoryLotItem,
+  type InventoryTransactionItem,
+  type InventoryAlertsResponse,
+  type TestReagentRecipeItem,
+  type ReagentDeductionAlert,
+  type InventoryCategory,
+  type InventoryFinanceMode,
+  type InventoryDispenseReason,
+} from './model/types';
+export {
+  fetchInventoryItems,
+  fetchInventoryAlerts,
+  createInventoryItem,
+  updateInventoryItem,
+  deleteInventoryItem,
+  openInventoryPack,
+  receiveInventoryLot,
+  dispenseInventoryStock,
+  fetchInventoryLots,
+  disposeInventoryLot,
+  fetchInventoryTransactions,
+  fetchTestRecipes,
+  saveTestRecipe,
+  removeTestRecipe,
+} from './api/inventoryApi';

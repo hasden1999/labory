@@ -24,6 +24,7 @@ import {
   Check,
 } from 'lucide-react';
 import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../lib/supervisors';
+import { TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
 
 type WizardStep = 1 | 2 | 3;
 
@@ -37,10 +38,17 @@ const CURRENCY_PRESETS = [
 
 const DIGITAL_TEMPLATES = [
   {
+    id: 'SUSPENDED_WAVE_ORB' as const,
+    title: '🌊 الموجة العلوية والمدار الطافي (Suspended Wave)',
+    desc: 'التصميم الافتراضي المعتمد بهوية كحلي وذهبي بغدادي وبطاقات عصرية وخط المراعي.',
+    badge: 'الافتراضي المعتمد',
+    color: '#1e3a8a',
+  },
+  {
     id: 'CLASSIC' as const,
     title: '🏛️ كلاسيكي أكاديمي (Classic)',
     desc: 'ترويسة طبية معتمدة بإطار أزرق وجداول دقيقة ومفصلة للمختبرات والمستشفيات.',
-    badge: 'الأكثر استخداماً',
+    badge: 'كلاسيكي',
     color: '#0284c7',
   },
   {
@@ -218,7 +226,7 @@ export default function LabOnboardingModal() {
   const [address, setAddress] = useState('');
   const [currency, setCurrency] = useState('د.ع');
   const [headerMode, setHeaderMode] = useState<'DIGITAL' | 'PREPRINTED'>('DIGITAL');
-  const [reportTemplate, setReportTemplate] = useState<LabProfile['reportTemplate']>('CLASSIC');
+  const [reportTemplate, setReportTemplate] = useState<LabProfile['reportTemplate']>('SUSPENDED_WAVE_ORB');
   const [paperSize, setPaperSize] = useState<'A4' | 'A5'>('A4');
   const [saving, setSaving] = useState(false);
 
@@ -247,10 +255,10 @@ export default function LabOnboardingModal() {
       setHeaderMode(isPreprinted ? 'PREPRINTED' : 'DIGITAL');
       setReportTemplate(
         isPreprinted
-          ? 'CLASSIC'
-          : (['CLASSIC', 'MODERN', 'EXECUTIVE', 'COMPACT'].includes(String(labProfile.reportTemplate))
+          ? 'SUSPENDED_WAVE_ORB'
+          : (['SUSPENDED_WAVE_ORB', 'CLASSIC', 'MODERN', 'EXECUTIVE', 'COMPACT'].includes(String(labProfile.reportTemplate))
               ? labProfile.reportTemplate
-              : 'CLASSIC')
+              : 'SUSPENDED_WAVE_ORB')
       );
       setPaperSize(labProfile.paperSize === 'A5' ? 'A5' : 'A4');
     }
@@ -339,6 +347,10 @@ export default function LabOnboardingModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (step < 3) {
+      handleGoNext();
+      return;
+    }
     if (!validateStep1()) {
       setStep(1);
       return;
@@ -354,6 +366,10 @@ export default function LabOnboardingModal() {
         idx === 0 && !s.title ? { ...s, title: 'استشاري التحليلات المرضية والمناعة السريرية' } : s
       );
       const effectiveTemplate = headerMode === 'PREPRINTED' ? 'PREPRINTED' : reportTemplate;
+      const effectiveHeaderStyle =
+        headerMode === 'PREPRINTED'
+          ? 'default'
+          : (TEMPLATE_TO_HEADER_STYLE_MAP[effectiveTemplate] || 'suspended_wave_orb');
 
       await updateLabProfile({
         labName: labName.trim(),
@@ -370,6 +386,7 @@ export default function LabOnboardingModal() {
         address: address.trim(),
         currency: currency.trim() || 'د.ع',
         headerMode,
+        headerStyle: effectiveHeaderStyle,
         reportTemplate: effectiveTemplate,
         paperSize,
         reportHeader: labName.trim(),
@@ -1384,6 +1401,7 @@ export default function LabOnboardingModal() {
             <div>
               {step < 3 ? (
                 <button
+                  key="onboarding-next-btn"
                   type="button"
                   onClick={handleGoNext}
                   className="btn-cyan-primary"
@@ -1399,6 +1417,7 @@ export default function LabOnboardingModal() {
                 </button>
               ) : (
                 <button
+                  key="onboarding-submit-btn"
                   type="submit"
                   disabled={saving}
                   className="btn-primary"

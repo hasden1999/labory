@@ -5,6 +5,14 @@
 
 export * from './model/types';
 export * from './lib/tubeBadges';
+export * from './lib/resultsGridGrouping';
+export {
+  recordLastSavedSampleId,
+  peekLastSavedSampleId,
+  consumeLastSavedSampleId,
+  clearLastSavedSampleId,
+  resolvePatientsLogSelectedSampleId,
+} from './lib/intakeAutoSave';
 export * from './model/useUnifiedWorkspace';
 export { default as UnifiedWorkspace } from './ui/UnifiedWorkspace';
 export { default as PatientCardPanel } from './ui/PatientCardPanel';

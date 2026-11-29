@@ -170,7 +170,8 @@ async function run() {
     path.join(process.cwd(), 'apps/web/src/widgets/unified-workspace/ui/UnifiedActionBar.tsx'),
     'utf8'
   );
-  assert.ok(!actionBarSrc.includes('handleBarcode'), 'Barcode button/handler must be removed from UnifiedActionBar');
+  assert.ok(actionBarSrc.includes('handleBarcode'), 'UnifiedActionBar must provide Tube Barcode print handler (F6)');
+  assert.ok(actionBarSrc.includes('BarcodePrintModal'), 'UnifiedActionBar must mount BarcodePrintModal');
   assert.ok(actionBarSrc.includes('handleDownloadPdf'), 'UnifiedActionBar must provide PDF download');
 
   const patientsPageSrc = fs.readFileSync(

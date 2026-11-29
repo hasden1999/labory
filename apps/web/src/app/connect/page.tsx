@@ -360,7 +360,7 @@ export default function ConnectPage() {
     setShowInstallGuideModal(false);
     if (pairingStatus === 'PENDING') {
       setEnterLabNotice(
-        `بانتظار اعتماد هذا الجهاز من الحاسبة الرئيسية: افتح (الإعدادات ← الشبكة ← ربط جهاز جديد) واضغط «قبول واعتماد» للرمز ${pairCode}.`
+        `بانتظار اعتماد هذا الجهاز من الحاسبة الرئيسية: افتح (الشبكة والنسخ الاحتياطي ← ربط جهاز جديد) واضغط «قبول واعتماد» للرمز ${pairCode}.`
       );
     } else {
       setEnterLabNotice('يجب إتمام ربط الهاتف واعتماده من الحاسبة الرئيسية أولاً قبل فتح شاشة المختبر.');

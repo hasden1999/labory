@@ -17,6 +17,7 @@ import {
   Calendar,
   Printer,
   Receipt,
+  Barcode,
   FileDown,
   Share2,
   FileText,
@@ -37,12 +38,22 @@ import {
   Calculator,
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate, formatClinicalAge, formatTestDisplayName } from '../../lib/formatters';
+import {
+  peekLastSavedSampleId,
+  consumeLastSavedSampleId,
+  resolvePatientsLogSelectedSampleId,
+} from '../../widgets/unified-workspace';
 const PrintPreviewModal = nextDynamic(() => import('../../components/common/PrintPreviewModal'), { ssr: false });
+const BarcodePrintModal = nextDynamic(
+  () => import('../../features/barcode-labels').then((m) => m.BarcodePrintModal),
+  { ssr: false }
+);
 import {
   shareReportToWhatsApp,
   autoSendReportViaWhatsAppWeb,
   downloadReportPdf,
 } from '../../lib/shareReportToWhatsApp';
+import { showGentleReagentAlerts } from '../../features/inventory-management';
 const AddSampleTestsModal = nextDynamic(
   () => import('../../features/add-sample-tests').then((m) => m.AddSampleTestsModal),
   { ssr: false }
@@ -65,6 +76,9 @@ import {
   isFastingGlucoseTest,
   isFastingInsulinTest,
   isHomaIrTest,
+  isGenericReferenceRangeLabel,
+  normalizeStandardRangeLabelToEnglish,
+  normalizeStandardRangeLineToEnglish,
 } from '@lab-manager/domain';
 import QualitativeResultInput from '../../components/common/QualitativeResultInput';
 import {
@@ -141,6 +155,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const { confirm, confirmModal } = useConfirmDialog();
   const isMountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const isInitialMountLoadRef = useRef(true);
+  const userExplicitSelectionRef = useRef(false);
+  const previousSnapshotTopIdRef = useRef<string | null>(
+    _patientsViewSnapshot?.samples?.[0]?.id ? String(_patientsViewSnapshot.samples[0].id) : null
+  );
+  const patientListContainerRef = useRef<HTMLDivElement | null>(null);
   const hasInitialSnapshotRef = useRef(
     Boolean(_patientsViewSnapshot && _patientsViewSnapshot.filter === defaultFilter && _patientsViewSnapshot.samples.length > 0)
   );
@@ -165,7 +185,11 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'TODAY' | 'PENDING' | 'DEBT'>(defaultFilter);
   const [mobileView, setMobileView] = useState<'LIST' | 'DETAIL'>('LIST');
 
-  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(() => initialSnap?.selectedSampleId ?? null);
+  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(() => {
+    const pendingSavedId = peekLastSavedSampleId();
+    if (pendingSavedId) return pendingSavedId;
+    return initialSnap?.samples?.[0]?.id ?? initialSnap?.selectedSampleId ?? null;
+  });
   const [editedResults, setEditedResults] = useState<Record<string, string>>({});
   const [homaOverrides, setHomaOverrides] = useState<Record<string, boolean>>({});
   const [openPatientsHomaCalcKey, setOpenPatientsHomaCalcKey] = useState<string | null>(null);
@@ -173,6 +197,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [savingResults, setSavingResults] = useState(false);
   const [selectedPrintTestsBySample, setSelectedPrintTestsBySample] = useState<Record<string, Record<string, boolean>>>({});
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
+  const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   // Payment Modal State
@@ -276,6 +301,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
       const qSampleId = searchParams?.get('sampleId') || searchParams?.get('sample');
       const qSampleNumber = searchParams?.get('sampleNumber');
+      const pendingSavedSampleId = !qSampleId && !qSampleNumber ? consumeLastSavedSampleId() : null;
       let targetSelectId: string | null = null;
 
       if (qSampleId) {
@@ -304,6 +330,18 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             targetSelectId = exact.id;
           }
         }
+      } else if (pendingSavedSampleId) {
+        const found = list.find((s: any) => s.id === pendingSavedSampleId);
+        if (found) {
+          targetSelectId = found.id;
+        } else {
+          const single = await apiRequest(`/samples/${encodeURIComponent(pendingSavedSampleId)}`).catch(() => null);
+          if (!isMountedRef.current || seq !== loadSeqRef.current) return;
+          if (single?.id) {
+            list = [single, ...list.filter((s: any) => s.id !== single.id)];
+            targetSelectId = single.id;
+          }
+        }
       }
 
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
@@ -324,19 +362,27 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         setServerStats(nextStats);
       }
 
+      const wasInitialMount = isInitialMountLoadRef.current;
+      const prevSnapTopId = previousSnapshotTopIdRef.current;
+      const sampleIds = list.map((s: any) => String(s.id));
       let resolvedSelectedId: string | null = null;
       setSelectedSampleId((prev) => {
-        if (targetSelectId) {
-          resolvedSelectedId = targetSelectId;
-          return targetSelectId;
-        }
-        if (prev && list.some((s: any) => s.id === prev)) {
-          resolvedSelectedId = prev;
-          return prev;
-        }
-        resolvedSelectedId = list.length > 0 ? list[0].id : null;
+        resolvedSelectedId = resolvePatientsLogSelectedSampleId({
+          sampleIds,
+          prevSelectedId: prev,
+          explicitTargetId: targetSelectId,
+          isInitialMountLoad: wasInitialMount,
+          hasUserExplicitSelection: userExplicitSelectionRef.current,
+          page,
+          hasSearchQuery: Boolean(debouncedQuery),
+          previousSnapshotTopId: prevSnapTopId,
+        });
         return resolvedSelectedId;
       });
+      isInitialMountLoadRef.current = false;
+      if (page === 1 && !debouncedQuery && list.length > 0) {
+        previousSnapshotTopIdRef.current = String(list[0].id);
+      }
 
       if (page === 1 && !debouncedQuery) {
         _patientsViewSnapshot = {
@@ -357,6 +403,18 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       if (!isSilent && isMountedRef.current) setLoading(false);
     }
   }, [page, activeFilter, debouncedQuery, searchParams, toast]);
+
+  useEffect(() => {
+    if (!selectedSampleId || !patientListContainerRef.current) return;
+    try {
+      const el = patientListContainerRef.current.querySelector(
+        `[data-patient-card-sample-id="${CSS.escape(selectedSampleId)}"]`
+      ) as HTMLElement | null;
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    } catch {}
+  }, [selectedSampleId, samples.length]);
 
   useEffect(() => {
     if (hasInitialSnapshotRef.current) {
@@ -877,7 +935,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                           ? `<= ${r.high}`
                           : r.text || r.rangeText || '';
                   if (!txt) return '';
-                  return r.label ? `${r.label}: ${txt}` : txt;
+                  const engLbl = normalizeStandardRangeLabelToEnglish(r.label);
+                  return engLbl && !isGenericReferenceRangeLabel(engLbl) ? `${engLbl}: ${txt}` : txt;
                 })
                 .filter(Boolean)
                 .join('\n')
@@ -925,7 +984,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           (r: any) => r.resultValue !== undefined && r.resultValue !== null && String(r.resultValue).trim() !== ''
         );
 
-      await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
+      const savedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
         results: resultsPayload,
         status: allCompleted ? 'COMPLETED' : 'IN_PROGRESS',
         markReady: allCompleted,
@@ -937,6 +996,9 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       }
 
       toast.success(allCompleted ? 'تم حفظ كافة النتائج واعتمادها وتحديث الحالة إلى مكتمل' : 'تم حفظ نتائج التحاليل واعتمادها بنجاح', 'تم الحفظ');
+      if (Array.isArray(savedRes?.reagentAlerts) && savedRes.reagentAlerts.length > 0) {
+        showGentleReagentAlerts(savedRes.reagentAlerts, toast);
+      }
       await loadData();
       const patientPhone = (activeVisit.patient?.phone || '').trim();
 
@@ -975,7 +1037,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
     if (hasEditedChanges || (allHaveVal && !isCompletedStatus(activeVisit.sampleStatus))) {
       try {
-        await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
+        const syncedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
           results: activeVisit.tests.map((st: any) => {
             const key = st.testId || st.id;
             return {
@@ -987,6 +1049,9 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           status: allHaveVal ? 'COMPLETED' : 'IN_PROGRESS',
           markReady: allHaveVal,
         });
+        if (Array.isArray(syncedRes?.reagentAlerts) && syncedRes.reagentAlerts.length > 0) {
+          showGentleReagentAlerts(syncedRes.reagentAlerts, toast);
+        }
         if (allHaveVal) {
           activeVisit.sampleStatus = 'COMPLETED';
           if (activeVisit.rawSample) activeVisit.rawSample.status = 'COMPLETED';
@@ -1141,7 +1206,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     setEditName(activeVisit.patient.name || '');
     setEditPhone(activeVisit.patient.phone || '');
     setEditGender(activeVisit.patient.gender || 'ذكر');
-    setEditAgeYears(String(activeVisit.patient.ageYears ?? ''));
+    setEditAgeYears(String(activeVisit.patient.ageYears ?? activeVisit.patient.age ?? ''));
     const docName =
       activeVisit.rawSample?.referringDoctorName ||
       activeVisit.rawSample?.doctor?.name ||
@@ -1319,6 +1384,30 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           >
             <Receipt size={15} color="#0284c7" />
             <span>وصل الضمان</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => activeVisit?.sampleId && setBarcodeModalSampleId(String(activeVisit.sampleId))}
+            disabled={!activeVisit}
+            title="عرض وطباعة ملصقات باركود الأنابيب وإدارة السحب وإعادة السحب"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              padding: '7px 14px',
+              backgroundColor: 'var(--bg-card)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              fontSize: '13px',
+              fontWeight: 800,
+              cursor: activeVisit ? 'pointer' : 'not-allowed',
+              opacity: activeVisit ? 1 : 0.5,
+            }}
+          >
+            <Barcode size={15} color="#7c3aed" />
+            <span>باركود الأنابيب</span>
           </button>
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -1551,6 +1640,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
           {/* Scrollable Cards List */}
           <div
+            ref={patientListContainerRef}
             style={{
               flex: 1,
               overflowY: 'auto',
@@ -1588,7 +1678,10 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                   return (
                     <div
                       key={visit._patientGroupKey}
+                      data-patient-card-sample-id={visit.sampleId}
+                      data-patient-selected={isSelected ? 'true' : 'false'}
                       onClick={() => {
+                        userExplicitSelectionRef.current = true;
                         setSelectedSampleId(visit.sampleId);
                         setMobileView('DETAIL');
                       }}
@@ -2032,11 +2125,20 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                     >
                       <span>
                         العمر:{' '}
-                        {formatClinicalAge({
-                          ageYears: activeVisit.patient?.ageYears,
-                          ageMonths: activeVisit.patient?.ageMonths,
-                          ageDays: activeVisit.patient?.ageDays,
-                        }) || `${activeVisit.patient?.ageYears || 0} سنة`}
+                        {(() => {
+                          const resolvedYears = activeVisit.patient?.ageYears ?? activeVisit.patient?.age;
+                          const formatted = formatClinicalAge({
+                            ageYears: resolvedYears,
+                            ageMonths: activeVisit.patient?.ageMonths,
+                            ageDays: activeVisit.patient?.ageDays,
+                            birthDate: activeVisit.patient?.birthDate,
+                          });
+                          return formatted && formatted !== '-'
+                            ? formatted
+                            : resolvedYears != null
+                              ? `${resolvedYears} سنة`
+                              : '-';
+                        })()}
                       </span>
                       <span>•</span>
                       <span>الجنس: {activeVisit.patient?.gender || 'ذكر'}</span>
@@ -2267,7 +2369,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                             ? `<= ${r.high}`
                                             : r.text || r.rangeText || '';
                                     if (!txt) return '';
-                                    return r.label ? `${r.label}: ${txt}` : txt;
+                                    const engLbl = normalizeStandardRangeLabelToEnglish(r.label);
+                                    return engLbl && !isGenericReferenceRangeLabel(engLbl) ? `${engLbl}: ${txt}` : txt;
                                   })
                                   .filter(Boolean)
                                   .join('\n')
@@ -2668,10 +2771,10 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                 {(() => {
                                   const lines = String(refRange || '-')
                                     .split(/\r?\n|\||;/)
-                                    .map((s) => s.trim())
+                                    .map((s) => normalizeStandardRangeLineToEnglish(s.trim()))
                                     .filter(Boolean);
                                   if (lines.length <= 1) {
-                                    return <span>{refRange}</span>;
+                                    return <span dir="ltr">{lines[0] || refRange}</span>;
                                   }
                                   return (
                                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
@@ -3183,6 +3286,22 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           onChangeUrl={setPreviewUrl}
           defaultPaperSize={labProfile?.paperSize || 'A4'}
           zIndex={110}
+        />
+      )}
+
+      {/* Tube Barcode & Phlebotomy Modal */}
+      {barcodeModalSampleId && (
+        <BarcodePrintModal
+          isOpen={true}
+          sampleId={barcodeModalSampleId}
+          labProfile={labProfile}
+          onClose={() => setBarcodeModalSampleId(null)}
+          onNotify={(type, msg) => {
+            if (type === 'success') toast.success(msg);
+            else if (type === 'error') toast.error(msg);
+            else if (type === 'warning') toast.warning(msg);
+            else toast.info(msg);
+          }}
         />
       )}
 

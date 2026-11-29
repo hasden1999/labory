@@ -111,13 +111,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'اسم الطبيب مطلوب' }, { status: 400 });
     }
 
+    const rawCommission =
+      body.commissionPercent !== undefined
+        ? Number(body.commissionPercent)
+        : body.commissionRate !== undefined
+          ? Number(body.commissionRate)
+          : 10;
+
     const newDoctor = await withAuditActor(request, () =>
       createDoctorSql({
         name: body.name.trim(),
         phone: body.phone || '',
         specialty: body.specialty || 'General',
-        commissionPercent: body.commissionPercent !== undefined ? Number(body.commissionPercent) : 10,
-        clinicAddress: body.clinicAddress || '',
+        commissionPercent: Number.isFinite(rawCommission) ? rawCommission : 10,
+        clinic: body.clinic ?? body.clinicAddress ?? '',
+        clinicAddress: body.clinicAddress ?? body.clinic ?? '',
         notes: body.notes || '',
         isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
       })

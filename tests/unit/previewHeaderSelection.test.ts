@@ -116,6 +116,8 @@ async function run() {
           letterheadMode: 'PREPRINTED',
           headerStyle: 'prism_wave',
           reportTemplate: 'PRISM_WAVE',
+          showBarcode: true,
+          enableQrCode: true,
         },
       }),
     }) as any

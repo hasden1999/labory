@@ -87,15 +87,25 @@ export default function GlobalQuickBar() {
     const delayDebounce = setTimeout(async () => {
       setSearching(true);
       try {
-        const [patients, samples] = await Promise.all([
-          apiRequest(`/patients/search?q=${encodeURIComponent(searchQuery.trim())}`),
-          apiRequest(`/samples?query=${encodeURIComponent(searchQuery.trim())}&limit=5&page=1`)
+        const rawQ = searchQuery.trim();
+        const [patients, samples, tubeLookup] = await Promise.all([
+          apiRequest(`/patients/search?q=${encodeURIComponent(rawQ)}`),
+          apiRequest(`/samples?query=${encodeURIComponent(rawQ)}&limit=5&page=1`),
+          /^(?:SMP-?|S-?)?\d{1,10}(?:-\d{1,3}R?)?$/i.test(rawQ.replace(/^\*+|\*+$/g, ''))
+            ? apiRequest(`/tubes/lookup?barcode=${encodeURIComponent(rawQ)}`).catch(() => null)
+            : Promise.resolve(null),
         ]);
         const sampleList = Array.isArray(samples)
           ? samples
           : Array.isArray(samples?.samples)
             ? samples.samples
             : [];
+        if (tubeLookup?.sample?.id && !sampleList.some((s: any) => s.id === tubeLookup.sample.id)) {
+          sampleList.unshift({
+            ...tubeLookup.sample,
+            _matchedTubeBarcode: tubeLookup.tube?.barcode || rawQ,
+          });
+        }
         setPatientResults(Array.isArray(patients) ? patients.slice(0, 5) : []);
         setSampleResults(sampleList.slice(0, 5));
         setShowSearchDropdown(true);

@@ -133,32 +133,44 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.strictEqual(reparsed.clinicalImpression, 'Oligoasthenoteratozoospermia (OAT)');
   assert.strictEqual(reparsed.pathologistNotes, 'Repeat after 3 months.');
 
-  // PrintBody SFA A4 rendering (2-page clinical report with reactive Vitality curve, Ovum graphic & Motility bar chart)
+  // PrintBody SFA A4 rendering:
+  // (A) Adaptive / ADVANCED_3PAGE when morphology defects (head/neck/tail) are provided
   const sfaPagesA4 = renderPrintBodyPages(
     createBasePrintParams(
       [{ id: 'st-sfa', testId: 't-sfa', test: { code: 'SFA', name: 'Seminal Fluid Analysis' }, resultValue: semenText }],
       'A4'
     )
   );
-  assert.strictEqual(sfaPagesA4.length, 2, 'SFA report should render 2 dedicated pages');
-  const [sfaPage1A4, sfaPage2A4] = sfaPagesA4;
-  const sfaHtmlA4 = sfaPage1A4 + '\n' + sfaPage2A4;
+  assert.strictEqual(sfaPagesA4.length, 3, 'SFA report with morphology defects should render 3 dedicated pages in adaptive/ADVANCED_3PAGE mode');
+  const [sfaPage1A4, sfaPage2A4, sfaPage3A4] = sfaPagesA4;
+  const sfaHtmlA4 = sfaPage1A4 + '\n' + sfaPage2A4 + '\n' + sfaPage3A4;
   assert.ok(sfaPage1A4.includes('Seminal Fluid Analysis'));
   assert.ok(sfaPage1A4.includes('Collection') && sfaPage1A4.includes('Macroscopic Examination') && sfaPage1A4.includes('Microscopic Examination') && sfaPage1A4.includes('Sperm Vitality'));
-  assert.ok(sfaPage1A4.includes('page 1 from 2'));
+  assert.ok(sfaPage1A4.includes('page 1 from 3'));
   assert.ok(sfaPage1A4.includes('<polyline'), 'Page 1 must include reactive Vitality SVG curve');
   assert.ok(sfaPage2A4.includes('Sperm Motility') && sfaPage2A4.includes('First hour profile'));
   assert.ok(sfaPage2A4.includes('Normal: Grade A &gt; 25%, or Grade (A+B) &gt; 50%'));
   assert.ok(sfaPage2A4.includes('Dead forms in first hour:'));
   assert.ok(sfaPage2A4.includes('Comment:') && sfaPage2A4.includes('Normal sperm') && sfaPage2A4.includes('Abnormal sperm'));
   assert.ok(sfaPage2A4.includes('data-grade="Grade A"'), 'Page 2 must include reactive Motility bar chart');
-  assert.ok(sfaPage2A4.includes('page 2 from 2'));
+  assert.ok(sfaPage2A4.includes('page 2 from 3'));
+  assert.ok(sfaPage3A4.includes('page 3 from 3'), 'Page 3 must render morphology breakdown footer');
   assert.ok(!sfaHtmlA4.includes('Nil%'), 'SFA print must never display ERC: Nil%');
   assert.ok(!sfaHtmlA4.includes('Oligoasthenoteratozoospermia'), 'SFA print must keep Diagnostic Impression omitted');
   assert.ok(sfaHtmlA4.includes('<table'), 'SFA print should render structured tables');
   assert.ok(sfaHtmlA4.includes('#b91c1c'), 'Abnormal SFA values should be highlighted in red');
 
-  // Legacy Nil% cleanup in PrintBody SFA + A5 layout check
+  // (B) Explicit CLASSIC_2PAGE mode must strictly render 2 dedicated pages (A4 & A5)
+  const classicParamsA4 = createBasePrintParams(
+    [{ id: 'st-sfa', testId: 't-sfa', test: { code: 'SFA', name: 'Seminal Fluid Analysis' }, resultValue: semenText }],
+    'A4'
+  );
+  classicParamsA4.settings = { ...classicParamsA4.settings, sfaReportTemplate: 'CLASSIC_2PAGE' };
+  const sfaClassicPagesA4 = renderPrintBodyPages(classicParamsA4);
+  assert.strictEqual(sfaClassicPagesA4.length, 2, 'SFA CLASSIC_2PAGE A4 should render exactly 2 dedicated pages');
+  assert.ok(sfaClassicPagesA4[0].includes('page 1 from 2') && sfaClassicPagesA4[1].includes('page 2 from 2'));
+
+  // Legacy Nil% cleanup in PrintBody SFA + A5 layout check (both CLASSIC_2PAGE and adaptive 3-page)
   const legacySfaText = semenText.replace('ERC: Nil', 'ERC: Nil%');
   const sfaPagesA5 = renderPrintBodyPages(
     createBasePrintParams(
@@ -166,9 +178,18 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
       'A5'
     )
   );
-  assert.strictEqual(sfaPagesA5.length, 2, 'SFA A5 should render 2 dedicated pages');
-  assert.ok(!(sfaPagesA5[0] + sfaPagesA5[1]).includes('Nil%'), 'Legacy stored ERC: Nil% should be sanitized on print');
-  assert.ok(sfaPagesA5[0].includes('page 1 from 2') && sfaPagesA5[1].includes('page 2 from 2'));
+  assert.strictEqual(sfaPagesA5.length, 3, 'SFA A5 with morphology defects should render 3 dedicated pages in adaptive mode');
+  assert.ok(!(sfaPagesA5.join('\n')).includes('Nil%'), 'Legacy stored ERC: Nil% should be sanitized on print');
+  assert.ok(sfaPagesA5[0].includes('page 1 from 3') && sfaPagesA5[1].includes('page 2 from 3') && sfaPagesA5[2].includes('page 3 from 3'));
+
+  const classicParamsA5 = createBasePrintParams(
+    [{ id: 'st-sfa', testId: 't-sfa', test: { code: 'SFA', name: 'Seminal Fluid Analysis' }, resultValue: legacySfaText }],
+    'A5'
+  );
+  classicParamsA5.settings = { ...classicParamsA5.settings, sfaReportTemplate: 'CLASSIC_2PAGE' };
+  const sfaClassicPagesA5 = renderPrintBodyPages(classicParamsA5);
+  assert.strictEqual(sfaClassicPagesA5.length, 2, 'SFA CLASSIC_2PAGE A5 should render 2 dedicated pages');
+  assert.ok(sfaClassicPagesA5[0].includes('page 1 from 2') && sfaClassicPagesA5[1].includes('page 2 from 2'));
 
   // Azoospermia must NOT falsely flag 0% motility/vitality/morphology in red; only count fields flag
   const azooText = serializeSemen({

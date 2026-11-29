@@ -48,7 +48,7 @@ export interface ReceptionCategoryItem {
 
 export const RECEPTION_CATEGORIES: ReceptionCategoryItem[] = [
   { id: 'MOST_USED', label: 'Most used', isStar: true },
-  { id: 'FAVORITES', label: 'المفضلة', isFavorite: true },
+  { id: 'FAVORITES', label: 'Favorites', isFavorite: true },
   { id: 'BIOCHEMISTRY', label: 'Biochemistry' },
   { id: 'HEMATOLOGY', label: 'Hematology' },
   { id: 'HORMONES', label: 'Hormones' },

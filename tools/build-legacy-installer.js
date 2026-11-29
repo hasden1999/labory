@@ -244,6 +244,21 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
         "reportFooter = ''",
         "labLicense = ''",
       ];
+      if (sqliteColumnExists(db, 'Settings', 'reportTemplate')) {
+        resetClauses.push("reportTemplate = 'SUSPENDED_WAVE_ORB'");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'fontFamily')) {
+        resetClauses.push("fontFamily = 'Almarai'");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'fontSize')) {
+        resetClauses.push("fontSize = 'LARGE'");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'printRangeScope')) {
+        resetClauses.push("printRangeScope = 'APPLICABLE_ONLY'");
+      }
+      if (sqliteColumnExists(db, 'Settings', 'enableWatermark')) {
+        resetClauses.push('enableWatermark = 1');
+      }
       if (sqliteColumnExists(db, 'Settings', 'logoUrl')) {
         resetClauses.push("logoUrl = ''");
       }

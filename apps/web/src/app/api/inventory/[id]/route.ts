@@ -14,7 +14,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const body = await request.json();
     const updated = await withAuditActor(request, () => updateInventoryItemSql(params.id, body || {}));
     if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('SETTING', 'UPDATE', params.id);
+      broadcastEvent('INVENTORY', 'UPDATE', params.id);
     }
     return NextResponse.json(updated);
   } catch (err: any) {
@@ -36,7 +36,7 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
       return NextResponse.json({ message: 'الصنف غير موجود' }, { status: 404 });
     }
     if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('SETTING', 'DELETE', params.id);
+      broadcastEvent('INVENTORY', 'DELETE', params.id);
     }
     return NextResponse.json({ success: true, message: 'تم حذف الصنف من المخزون بنجاح' });
   } catch (err: any) {

@@ -6,8 +6,46 @@
 
 import { describe, test } from '../harness/testRunner';
 import { expect } from '../harness/assertions';
-import { GET as getBarcodeRoute } from '../../../apps/web/src/app/api/samples/[id]/barcode/route';
-import { getStore, addSample } from '../../../apps/web/src/lib/serverStore';
+import { getIsolatedE2eEnv } from '../harness/isolatedSqlite';
+import { partitionSampleTestsToTubes } from '../../../packages/domain/src/tubeCatalog';
+
+async function createSampleForBarcodeTest(input: {
+  patientName: string;
+  age: number;
+  gender: string;
+  sampleNumber: number;
+  tests: Array<{ code: string; name: string; category?: string }>;
+}) {
+  const { repos, getBarcodeRoute } = await getIsolatedE2eEnv();
+  const client = await repos.ensureDbReady();
+  const patient = await client.patient.create({
+    data: { name: input.patientName, age: input.age, gender: input.gender, phone: '07700000000' },
+  });
+  const catalogIds: string[] = [];
+  for (const t of input.tests) {
+    const existing = await client.testCatalog.findFirst({ where: { code: t.code } });
+    if (existing) {
+      catalogIds.push(existing.id);
+    } else {
+      const created = await client.testCatalog.create({
+        data: { code: t.code, name: t.name, category: t.category || 'Clinical Chemistry', price: 10000 },
+      });
+      catalogIds.push(created.id);
+    }
+  }
+  const sample = await client.sample.create({
+    data: {
+      sampleNumber: input.sampleNumber,
+      patientId: patient.id,
+      status: 'RECEIVED',
+      priceTotal: catalogIds.length * 10000,
+      paidAmount: catalogIds.length * 10000,
+      paymentMethod: 'CASH',
+      tests: { create: catalogIds.map((testId) => ({ testId, priceAtTime: 10000 })) },
+    },
+  });
+  return { id: sample.id, sampleNumber: sample.sampleNumber, getBarcodeRoute };
+}
 
 describe('Tier 1: Barcode Thermal Labels', () => {
 
@@ -103,65 +141,79 @@ describe('Tier 1: Barcode Thermal Labels', () => {
   });
 
   test('R4.6: Multi-tube sample routing with integrated Arabic tube colors', async () => {
-    const testSample = addSample({
-      patient: { name: 'عمار عبد الكريم', age: 39, gender: 'MALE' },
+    // Also verify combined Arabic category 'أمراض الدم والتخثر' still routes CBC -> EDTA & PT -> CITRATE
+    const planned = partitionSampleTestsToTubes([
+      { testId: 't-cbc', code: 'CBC', name: 'Complete Blood Count', category: 'أمراض الدم والتخثر' },
+      { testId: 't-glu', code: 'GLU', name: 'Fasting Glucose', category: 'الكيمياء السريرية والسكري' },
+      { testId: 't-gue', code: 'GUE', name: 'General Urine Examination', category: 'الفحص المجهري العام' },
+      { testId: 't-pt', code: 'PT', name: 'Prothrombin Time', category: 'أمراض الدم والتخثر' },
+    ]);
+    expect(planned.map((p) => p.tubeCode)).toEqual(['CITRATE', 'SST', 'EDTA', 'URINE']);
+
+    const testSample = await createSampleForBarcodeTest({
+      patientName: 'عمار عبد الكريم',
+      age: 39,
+      gender: 'MALE',
+      sampleNumber: 7101,
       tests: [
-        { testId: 't-cbc', code: 'CBC', name: 'Complete Blood Count', category: 'أمراض الدم والتخثر' },
-        { testId: 't-glu', code: 'GLU', name: 'Fasting Glucose', category: 'الكيمياء السريرية والسكري' },
-        { testId: 't-gue', code: 'GUE', name: 'General Urine Examination', category: 'الفحص المجهري العام' },
-        { testId: 't-pt', code: 'PT', name: 'Prothrombin Time', category: 'أمراض الدم والتخثر' }
+        { code: 'CBC', name: 'Complete Blood Count', category: 'أمراض الدم والتخثر' },
+        { code: 'FBS', name: 'Fasting Blood Sugar', category: 'الكيمياء السريرية والسكري' },
+        { code: 'GUE', name: 'General Urine Examination', category: 'الفحص المجهري العام' },
+        { code: 'PT-INR', name: 'Prothrombin Time', category: 'أمراض الدم والتخثر' },
       ],
-      priceTotal: 40000,
-      paidAmount: 40000,
-      paymentMethod: 'CASH'
-    }, { forceDuplicate: true });
+    });
 
     const req = new Request(`http://localhost:3000/api/samples/${testSample.id}/barcode`);
-    const res = await getBarcodeRoute(req, { params: { id: testSample.id } });
+    const res = await testSample.getBarcodeRoute(req, { params: { id: testSample.id } });
 
     expect(res.status).toBe(200);
     const html = await res.text();
 
     // Verify 4 distinct partitioned tubes with their Arabic color labels
     expect(html).toContain('أنبوب بنفسجي'); // Hematology / CBC
-    expect(html).toContain('أنبوب أزرق');    // Coagulation / PT
-    expect(html).toContain('أنبوب أصفر');   // Chemistry / Glucose
+    expect(html).toContain('أنبوب أزرق');    // Coagulation / PT-INR
+    expect(html).toContain('أنبوب أصفر');   // Chemistry / FBS
     expect(html).toContain('عبوة إدرار');   // Urine / GUE
   });
 
   test('R4.7: Thermal printer 50x25mm height budgeting and zero-margin rules', async () => {
-    const store = getStore();
-    const testSample = store.samples[0] || addSample({
-      patient: { name: 'سناء محمود', age: 29, gender: 'FEMALE' },
-      tests: [{ testId: 't-cbc', code: 'CBC', name: 'Complete Blood Count' }]
-    }, { forceDuplicate: true });
+    const testSample = await createSampleForBarcodeTest({
+      patientName: 'سناء محمود',
+      age: 29,
+      gender: 'FEMALE',
+      sampleNumber: 7102,
+      tests: [{ code: 'CBC', name: 'Complete Blood Count', category: 'Hematology & Coagulation' }],
+    });
 
     const req = new Request(`http://localhost:3000/api/samples/${testSample.id}/barcode`);
-    const res = await getBarcodeRoute(req, { params: { id: testSample.id } });
+    const res = await testSample.getBarcodeRoute(req, { params: { id: testSample.id } });
     const html = await res.text();
 
     expect(html).toContain('size: 50mm 25mm');
     expect(html).toContain('margin: 0');
-    expect(html).toContain('height: 24.4mm');
-    expect(html).toContain('printer-guidance-bar');
-    expect(html).toContain('break-after: page');
+    expect(html).toContain('height: 24.5mm');
+    expect(html).toContain('printer-meta-bar');
+    expect(html).toContain('page-break-after: always');
   });
 
-  test('R4.8: Integrated Patient ID (PID), Sample # and Code 128 Barcode', async () => {
-    const testSample = addSample({
-      patient: { name: 'كرار باسم', age: 33, gender: 'MALE' },
-      tests: [{ testId: 't-fbs', code: 'FBS', name: 'Fasting Blood Sugar' }]
-    }, { forceDuplicate: true });
+  test('R4.8: Integrated Sample #, Tube Sequence and Code-128 SVG Barcode', async () => {
+    const testSample = await createSampleForBarcodeTest({
+      patientName: 'كرار باسم',
+      age: 33,
+      gender: 'MALE',
+      sampleNumber: 7103,
+      tests: [{ code: 'FBS', name: 'Fasting Blood Sugar', category: 'Clinical Chemistry' }],
+    });
 
     const req = new Request(`http://localhost:3000/api/samples/${testSample.id}/barcode`);
-    const res = await getBarcodeRoute(req, { params: { id: testSample.id } });
+    const res = await testSample.getBarcodeRoute(req, { params: { id: testSample.id } });
     const html = await res.text();
 
     expect(html).toContain(`#${testSample.sampleNumber}`);
-    expect(html).toContain(`*S${testSample.sampleNumber}*`);
-    expect(html).toContain('PID: #');
+    expect(html).toContain(`${testSample.sampleNumber}-1`);
+    expect(html).toContain('[1/1]');
     expect(html).toContain('كرار باسم');
-    expect(html).toContain('shape-rendering: crispEdges');
+    expect(html).toContain('shape-rendering="crispEdges"');
   });
 
 });

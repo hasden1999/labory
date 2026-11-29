@@ -9,8 +9,35 @@ export interface ElectronPrinterInfo {
 export interface DirectPrintOptions {
   silent?: boolean;
   paperSize?: 'A4' | 'A5';
+  pageSizeMm?: { width: number; height: number };
   deviceName?: string;
   isBarcode?: boolean;
+}
+
+export function getWorkstationId(): string {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    let wsId = window.localStorage.getItem('labryo_workstation_id');
+    if (!wsId) {
+      wsId = `ws-${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem('labryo_workstation_id', wsId);
+    }
+    return wsId;
+  } catch {
+    return 'default';
+  }
+}
+
+export function resolveConfiguredBarcodePrinter(labProfile?: any): string {
+  if (!labProfile) return '';
+  try {
+    const wsId = getWorkstationId();
+    const wsPref = labProfile?.printerPrefs?.[wsId];
+    if (wsPref && typeof wsPref.barcodePrinterName === 'string' && wsPref.barcodePrinterName.trim()) {
+      return wsPref.barcodePrinterName.trim();
+    }
+  } catch {}
+  return typeof labProfile?.barcodePrinterName === 'string' ? labProfile.barcodePrinterName.trim() : '';
 }
 
 export interface DirectPrintResult {
@@ -57,6 +84,11 @@ export async function printUrlDirectly(
       }
     }
 
+    if (isBarcode && options.pageSizeMm) {
+      urlObj.searchParams.set('widthMm', String(options.pageSizeMm.width));
+      urlObj.searchParams.set('heightMm', String(options.pageSizeMm.height));
+    }
+
     urlObj.searchParams.set('_t', String(Date.now()));
     const finalPath = urlObj.pathname + urlObj.search;
 
@@ -66,6 +98,7 @@ export async function printUrlDirectly(
       const res = await desktop.printDocument(fullUrl, {
         silent: options.silent ?? true,
         paperSize: resolvedPaperSize,
+        ...(options.pageSizeMm ? { pageSizeMm: options.pageSizeMm } : {}),
         deviceName: options.deviceName || '',
       });
       if (res && res.success) {

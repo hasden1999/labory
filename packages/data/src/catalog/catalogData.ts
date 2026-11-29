@@ -1347,7 +1347,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nse-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -1556,7 +1556,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-stfr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -1595,7 +1595,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hapto-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -2841,7 +2841,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vwf-ag-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -3111,7 +3111,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-apcr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -3852,11 +3852,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": null,
+    "normalRange": "70 - 99",
+    "refRangeText": "70 - 99",
     "unit": "mg/dL",
-    "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeLow": 70,
+    "refRangeHigh": 99,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
@@ -3873,11 +3873,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1000,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": null,
+    "normalRange": "70 - 140",
+    "refRangeText": "70 - 140",
     "unit": "mg/dL",
-    "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeLow": 70,
+    "refRangeHigh": 140,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
@@ -3894,11 +3894,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": null,
+    "normalRange": "< 140",
+    "refRangeText": "< 140",
     "unit": "mg/dL",
     "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeHigh": 140,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
@@ -3979,11 +3979,11 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 1250,
     "sampleType": "Serum / Fluoride Plasma",
     "active": true,
-    "normalRange": "—",
-    "refRangeText": null,
+    "normalRange": "< 140",
+    "refRangeText": "< 140",
     "unit": "mg/dL",
     "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeHigh": 140,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
@@ -5069,7 +5069,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-spep-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -5171,7 +5171,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-upep-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -5947,7 +5947,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-hdl-m",
-        "label": "رجال (Male)",
+        "label": "Male",
         "sex": "M",
         "ageMin": 0,
         "ageMax": null,
@@ -5960,7 +5960,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
       },
       {
         "id": "rr-hdl-f",
-        "label": "نساء (Female)",
+        "label": "Female",
         "sex": "F",
         "ageMin": 0,
         "ageMax": null,
@@ -6178,7 +6178,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-lpa-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -7634,7 +7634,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-rt3-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -7715,7 +7715,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-trab-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -9010,7 +9010,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hcg-s-1",
-        "label": "للجميع",
+        "label": "General",
         "sex": "any",
         "ageMin": 0,
         "ageMax": null,
@@ -9407,7 +9407,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-arr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -9743,7 +9743,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-gastrin-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -9803,7 +9803,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-glucagon-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -9863,7 +9863,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cga-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -10639,7 +10639,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ca242-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -10814,7 +10814,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-progrp-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -12961,7 +12961,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-asma-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -14031,7 +14031,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hbeag-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -15022,7 +15022,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vzv-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -15061,7 +15061,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vzv-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -15163,7 +15163,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ebv-ebna-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -16758,7 +16758,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-chlam-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -17091,7 +17091,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cdiff-tox-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -25903,7 +25903,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-serotonin-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30112,7 +30112,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-fact-viii-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30151,7 +30151,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-fact-ix-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30190,7 +30190,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vwf-act-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30229,7 +30229,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-drvvt-sc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30268,7 +30268,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hb-hplc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30307,7 +30307,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-sickle-test-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30346,7 +30346,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-g6pd-quan-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30385,7 +30385,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-dat-coombs-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30424,7 +30424,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-iat-coombs-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30463,7 +30463,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-osm-frag-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30554,7 +30554,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-xa-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30593,7 +30593,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-androst-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30632,7 +30632,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-aldo-s-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30671,7 +30671,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-renin-dir-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30710,7 +30710,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-igfbp-3-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30749,7 +30749,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tg-tumor-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30788,7 +30788,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-u-cort-24-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30827,7 +30827,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-preg-s-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30918,7 +30918,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cyfra-21-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30957,7 +30957,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-scc-ag-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -30996,7 +30996,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ca72-4-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31087,7 +31087,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-pg-ratio-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31126,7 +31126,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ttg-iga-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31165,7 +31165,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ttg-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31204,7 +31204,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-dgp-iga-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31243,7 +31243,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-dgp-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31282,7 +31282,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ema-iga-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31321,7 +31321,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-acl-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31360,7 +31360,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-acl-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31399,7 +31399,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-b2gp1-g-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31438,7 +31438,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-b2gp1-m-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31477,7 +31477,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-c-anca-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31516,7 +31516,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-p-anca-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31815,7 +31815,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ana-profile-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31854,7 +31854,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-ro-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31893,7 +31893,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-la-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31932,7 +31932,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-sm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -31971,7 +31971,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-scl70-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32010,7 +32010,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-jo1-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32049,7 +32049,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-cent-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32088,7 +32088,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ama-m2-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32127,7 +32127,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-lkm1-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32166,7 +32166,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hla-b27-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32205,7 +32205,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-digoxin-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32244,7 +32244,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-phenytoin-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32283,7 +32283,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-valproate-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32322,7 +32322,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tegretol-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32361,7 +32361,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-lithium-s-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32400,7 +32400,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-theophyl-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32439,7 +32439,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vanco-tr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32478,7 +32478,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-methotrex-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32517,7 +32517,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-thc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32556,7 +32556,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-opi-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32595,7 +32595,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-amp-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32634,7 +32634,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-met-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32673,7 +32673,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-coc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32712,7 +32712,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-bzo-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32751,7 +32751,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-tox-tram-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32790,7 +32790,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ethanol-b-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32829,7 +32829,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-urine-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32868,7 +32868,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-blood-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32907,7 +32907,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-stool-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32946,7 +32946,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-sputum-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -32985,7 +32985,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-wound-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33024,7 +33024,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-throat-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33063,7 +33063,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-hvs-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33102,7 +33102,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-semen-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33141,7 +33141,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-ear-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33180,7 +33180,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-eye-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33219,7 +33219,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-cult-fungi-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33258,7 +33258,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-afb-smear-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33297,7 +33297,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-koh-prep-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33336,7 +33336,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-gram-stain-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33375,7 +33375,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-csf-analysis-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33414,7 +33414,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-pleural-fluid-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33453,7 +33453,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-synovial-fluid-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33492,7 +33492,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-peritoneal-fl-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33609,7 +33609,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-lactate-pl-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33648,7 +33648,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-che-pseudo-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33687,7 +33687,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-rbc-folate-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33726,7 +33726,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vit-a-ret-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33765,7 +33765,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vit-e-toc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33804,7 +33804,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vit-c-asc-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33843,7 +33843,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vit-b1-thi-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33882,7 +33882,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vit-b6-pyr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -33973,7 +33973,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ceruloplas-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34077,7 +34077,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-stool-rs-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34116,7 +34116,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-osm-urine-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34155,7 +34155,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-amy-urine-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34246,7 +34246,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-hbe-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34285,7 +34285,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-hbc-tot-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34324,7 +34324,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-anti-hbc-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34363,7 +34363,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hav-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34402,7 +34402,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hav-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34441,7 +34441,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-hev-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34480,7 +34480,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ebv-vca-m-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34519,7 +34519,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-meas-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34558,7 +34558,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-mump-igg-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34597,7 +34597,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-chlam-igm-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34636,7 +34636,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-myco-pn-g-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34675,7 +34675,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-myco-pn-m-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34714,7 +34714,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-parvo-b19-g-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34753,7 +34753,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-parvo-b19-m-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34792,7 +34792,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nb-tsh-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34831,7 +34831,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nb-pku-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34870,7 +34870,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nb-g6pd-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34909,7 +34909,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nb-17ohp-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34948,7 +34948,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-nb-galact-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -34987,7 +34987,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-f5-leiden-pcr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35026,7 +35026,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-proth-pcr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35065,7 +35065,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-mthfr-677-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35104,7 +35104,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-mthfr-1298-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35143,7 +35143,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-jak2-pcr-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35182,7 +35182,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-karyotype-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35221,7 +35221,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-y-microdel-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35260,7 +35260,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ammonia-bld-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35299,7 +35299,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-gad65-ab-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35338,7 +35338,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-ia2-ab-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35377,7 +35377,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-znt8-ab-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35416,7 +35416,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-insulin-ab-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35455,7 +35455,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-adiponect-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35715,7 +35715,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-5-hiaa-24h-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35754,7 +35754,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-vma-24h-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35793,7 +35793,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-metaneph-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,
@@ -35832,7 +35832,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "referenceRanges": [
       {
         "id": "rr-t-bence-jones-1",
-        "label": "المعدل الطبيعي العام",
+        "label": "General",
         "sex": "any",
         "ageMin": null,
         "ageMax": null,

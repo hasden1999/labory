@@ -1,0 +1,60 @@
+import { NextResponse } from 'next/server';
+import {
+  isSqlitePrimaryEnabled,
+  updateTubeStatusSql,
+} from '../../../../lib/repos';
+import { withAuditActor } from '../../../../lib/auditContext';
+import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+
+export const dynamic = 'force-dynamic';
+
+const ALLOWED_ACTIONS = new Set(['COLLECT', 'RECEIVE', 'IN_ANALYSIS', 'REJECT', 'RESET', 'NOTE']);
+
+export async function PATCH(
+  request: Request,
+  { params }: { params: { tubeId: string } }
+) {
+  try {
+    const body = await request.json().catch(() => ({}));
+    const action = String(body?.action || '').trim().toUpperCase();
+    if (!ALLOWED_ACTIONS.has(action)) {
+      return NextResponse.json(
+        { message: 'إجراء غير صالح لتحديث حالة الأنبوب' },
+        { status: 400 }
+      );
+    }
+
+    const result = await withAuditActor(request, () =>
+      updateTubeStatusSql(params.tubeId, {
+        action: action as any,
+        actorName: body?.actorName,
+        rejectionReason: body?.rejectionReason,
+        notes: body?.notes,
+        createRecollection: body?.createRecollection !== false,
+      })
+    );
+
+    if (!result) {
+      return NextResponse.json({ message: 'الأنبوب غير موجود' }, { status: 404 });
+    }
+
+    if (isSqlitePrimaryEnabled()) {
+      broadcastEvent('SAMPLE', 'UPDATE', result.tube.sampleId, {
+        tubeId: result.tube.id,
+        tubeAction: action,
+        tubeStatus: result.tube.status,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      tube: result.tube,
+      recollectionTube: result.recollectionTube ?? null,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { message: err?.message || 'فشل تحديث حالة الأنبوب' },
+      { status: 400 }
+    );
+  }
+}

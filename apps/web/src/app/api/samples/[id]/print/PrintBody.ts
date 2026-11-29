@@ -16,6 +16,8 @@ import {
   CANONICAL_SPECIALTIES,
   CANONICAL_TEST_GROUPS,
   normalizeSectionToEnglish,
+  isGenericReferenceRangeLabel,
+  normalizeStandardRangeLabelToEnglish,
 } from '@lab-manager/domain';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import {
@@ -213,12 +215,15 @@ export function translateRefRangeToEnglish(input: string): string {
   // Exact match for generic labels that should become empty
   const genericExact = new Set([
     'للجميع',
+    'الجميع',
     'عام',
     'المعدل العام',
     'المعدل الطبيعي',
+    'المعدل الطبيعي العام',
     'الطبيعي للجميع',
     'كلا الجنسين',
     'جميع الأعمار',
+    'جميع الاعمار',
     'الكل',
   ]);
   if (genericExact.has(str)) {
@@ -229,15 +234,15 @@ export function translateRefRangeToEnglish(input: string): string {
     [/مرحلة ما قبل السكري|ما قبل السكري|ماقبل السكري|معرض للسكري/g, 'Pre-diabetic'],
     [/غير مصاب بالسكري|غير سكري/g, 'Non-diabetic'],
     [/مصاب بالسكري|مرضى السكري|السكري|سكري/g, 'Diabetic'],
-    [/حديثي الولادة|حديثو الولادة|المواليد|مواليد|خدج/g, 'Newborn'],
-    [/الأطفال الرضع|الرضع|رضع|رضيع/g, 'Infants'],
-    [/الأطفال|اطفال|أطفال|طفل/g, 'Children'],
-    [/كبار السن|المسنين/g, 'Elderly'],
-    [/البالغين|بالغين|البالغون|بالغ|كبار/g, 'Adults'],
-    [/الرجال|رجال|الذكور|ذكور|ذكر/g, 'Male'],
-    [/النساء|نساء|الإناث|إناث|اناث|أنثى|انثى/g, 'Female'],
-    [/غير الحوامل|غير حامل/g, 'Non-pregnant'],
-    [/الحوامل|حوامل|حامل/g, 'Pregnant'],
+    [/لحديثي الولادة|حديثي الولادة|حديثو الولادة|للمواليد|المواليد|مواليد|خدج/g, 'Newborn'],
+    [/للأطفال الرضع|الأطفال الرضع|للرضع|الرضع|رضع|للرضيع|رضيع/g, 'Infants'],
+    [/للأطفال|للاطفال|الأطفال|الاطفال|اطفال|أطفال|للطفل|طفل/g, 'Children'],
+    [/لكبار السن|كبار السن|للمسنين|المسنين/g, 'Elderly'],
+    [/للبالغين|البالغين|بالغين|البالغون|للبالغ|بالغ|كبار/g, 'Adults'],
+    [/للرجال|للذكور|للذكر|الرجال|رجال|الذكور|ذكور|ذكر/g, 'Male'],
+    [/للنساء|للإناث|للاناث|للأنثى|للانثى|النساء|نساء|الإناث|إناث|اناث|أنثى|انثى/g, 'Female'],
+    [/لغير الحوامل|غير الحوامل|غير حوامل|غير حامل/g, 'Non-pregnant'],
+    [/للحوامل|للحامل|الحوامل|حوامل|حامل/g, 'Pregnant'],
     [/الثلث الأول من الحمل|الثلث الأول|ثلث أول|الثلث الاول/g, '1st Trimester'],
     [/الثلث الثاني من الحمل|الثلث الثاني|ثلث ثاني/g, '2nd Trimester'],
     [/الثلث الثالث من الحمل|الثلث الثالث|ثلث ثالث/g, '3rd Trimester'],
@@ -287,6 +292,7 @@ export function translateRefRangeToEnglish(input: string): string {
   str = str
     .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+/g, '')
     .replace(/\(\s*\)/g, '')
+    .replace(/\b([A-Za-z][A-Za-z\s-]+?)\s*\(\s*\1\s*\)/gi, '$1')
     .replace(/^[\s:：\-–—]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -679,16 +685,17 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     ? `> ${effLow}`
                     : '';
           const rawLbl = r.label !== undefined && r.label !== null ? String(r.label).trim() : '';
-          const isPlaceholderLbl = !rawLbl || rawLbl.toLowerCase() === 'default';
+          const displayLbl = normalizeStandardRangeLabelToEnglish(rawLbl);
+          const isPlaceholderLbl = isGenericReferenceRangeLabel(displayLbl);
           const valDir = hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
           const valDirCss = valDir === 'ltr' ? 'direction:ltr;' : '';
 
           if (isPlaceholderLbl) {
             return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 600};">${escapeHtml(verbatimVal || '-')}</span></div>`;
           }
-          const rowDir = hasArabicChars(rawLbl) || hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
+          const rowDir = hasArabicChars(displayLbl) || hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
           const rowDirCss = rowDir === 'ltr' ? 'direction:ltr;' : '';
-          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(rawLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(displayLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(verbatimVal || '-')}</span></div>`;
         }
 
         const rawTxt =
@@ -703,13 +710,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   : '';
         const rawLbl = r.label ? String(r.label).trim() : '';
         const isGeneralRaw =
-          !rawLbl ||
+          isGenericReferenceRangeLabel(rawLbl) ||
           rawLbl.includes('جميع') ||
-          rawLbl.includes('عام') ||
-          rawLbl === 'المعدل العام' ||
-          rawLbl.toLowerCase() === 'general' ||
-          rawLbl.toLowerCase() === 'all' ||
-          rawLbl.toLowerCase() === 'both';
+          rawLbl.includes('عام');
 
         let engLbl = isGeneralRaw ? '' : translateRefRangeToEnglish(rawLbl);
         if (!engLbl && rRanges.length > 1) {
@@ -763,9 +766,35 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         if (verbatim) {
           const rawTrimmed = String(lineStr ?? '').trim();
           if (!rawTrimmed) return '';
-          const lineDir = hasArabicChars(rawTrimmed) ? 'auto' : 'ltr';
+          const normalizeVerbatimLinePrefix = (seg: string): string => {
+            const cIdx = seg.indexOf(':');
+            if (cIdx <= 0) return seg;
+            const rawPrefix = seg.slice(0, cIdx).trim();
+            const rest = seg.slice(cIdx + 1).trim();
+            const mapped = normalizeStandardRangeLabelToEnglish(rawPrefix);
+            if (mapped !== rawPrefix) {
+              if (isGenericReferenceRangeLabel(mapped)) return rest;
+              return rest ? `${mapped}: ${rest}` : mapped;
+            }
+            return seg;
+          };
+          const normalizedParts = rawTrimmed
+            .split(/\r?\n|\||;/)
+            .map((part) => normalizeVerbatimLinePrefix(part.trim()))
+            .filter(Boolean);
+          if (normalizedParts.length > 1) {
+            return normalizedParts
+              .map((part) => {
+                const pDir = hasArabicChars(part) ? 'auto' : 'ltr';
+                const pDirCss = pDir === 'ltr' ? 'direction:ltr;' : '';
+                return `<div dir="${pDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${pDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(part)}</span></div>`;
+              })
+              .join('');
+          }
+          const finalVerbatim = normalizedParts[0] || rawTrimmed;
+          const lineDir = hasArabicChars(finalVerbatim) ? 'auto' : 'ltr';
           const lineDirCss = lineDir === 'ltr' ? 'direction:ltr;' : '';
-          return `<div dir="${lineDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${lineDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(rawTrimmed)}</span></div>`;
+          return `<div dir="${lineDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${lineDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(finalVerbatim)}</span></div>`;
         }
         const engLine = translateRefRangeToEnglish(lineStr);
         if (!engLine) return '';
@@ -1806,6 +1835,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         specialFormFontSize,
         safeFooter,
         safeLabName,
+        settings,
         headerParams,
         patientBoxParams,
         renderWatermark,

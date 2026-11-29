@@ -12,6 +12,83 @@ import { renderEmblemSvg, generateQrSvg, escapeHtml } from '../print/PrintHeader
 
 export const dynamic = 'force-dynamic';
 
+function numberBelow1000ToArabic(n: number): string {
+  const ones = ['', 'واحد', 'اثنان', 'ثلاثة', 'أربعة', 'خمسة', 'ستة', 'سبعة', 'ثمانية', 'تسعة'];
+  const teens = [
+    'عشرة',
+    'أحد عشر',
+    'اثنا عشر',
+    'ثلاثة عشر',
+    'أربعة عشر',
+    'خمسة عشر',
+    'ستة عشر',
+    'سبعة عشر',
+    'ثمانية عشر',
+    'تسعة عشر',
+  ];
+  const tens = ['', '', 'عشرون', 'ثلاثون', 'أربعون', 'خمسون', 'ستون', 'سبعون', 'ثمانون', 'تسعون'];
+  const hundreds = [
+    '',
+    'مائة',
+    'مائتان',
+    'ثلاثمائة',
+    'أربعمائة',
+    'خمسمائة',
+    'ستمائة',
+    'سبعمائة',
+    'ثمانمائة',
+    'تسعمائة',
+  ];
+
+  const parts: string[] = [];
+  const h = Math.floor(n / 100);
+  const rem = n % 100;
+  if (h > 0) parts.push(hundreds[h]);
+  if (rem > 0) {
+    if (rem < 10) {
+      parts.push(ones[rem]);
+    } else if (rem < 20) {
+      parts.push(teens[rem - 10]);
+    } else {
+      const o = rem % 10;
+      const t = Math.floor(rem / 10);
+      if (o > 0) parts.push(`${ones[o]} و${tens[t]}`);
+      else parts.push(tens[t]);
+    }
+  }
+  return parts.join(' و');
+}
+
+function formatIraqiDinarTafqeet(rawAmount: number): string {
+  const n = Math.max(0, Math.round(Number(rawAmount) || 0));
+  if (n === 0) return 'فقط صفر دينار عراقي لا غير';
+
+  const millions = Math.floor(n / 1_000_000);
+  const thousands = Math.floor((n % 1_000_000) / 1_000);
+  const rest = n % 1_000;
+  const parts: string[] = [];
+
+  if (millions > 0) {
+    if (millions === 1) parts.push('مليون');
+    else if (millions === 2) parts.push('مليونان');
+    else if (millions >= 3 && millions <= 10) parts.push(`${numberBelow1000ToArabic(millions)} ملايين`);
+    else parts.push(`${numberBelow1000ToArabic(millions)} مليوناً`);
+  }
+
+  if (thousands > 0) {
+    if (thousands === 1) parts.push('ألف');
+    else if (thousands === 2) parts.push('ألفان');
+    else if (thousands >= 3 && thousands <= 10) parts.push(`${numberBelow1000ToArabic(thousands)} آلاف`);
+    else parts.push(`${numberBelow1000ToArabic(thousands)} ألفاً`);
+  }
+
+  if (rest > 0) {
+    parts.push(numberBelow1000ToArabic(rest));
+  }
+
+  return `فقط ${parts.join(' و')} دينار عراقي لا غير`;
+}
+
 export async function GET(request: Request, { params }: { params: { id: string } }) {
   const rawSample = await lookupSampleByIdOrNumber(params.id);
 
@@ -73,6 +150,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const discount = Number(rawSample.discount || 0);
   const netPayable = Math.max(0, totalGross - discount);
   const paidAmount = Number(rawSample.paidAmount ?? netPayable);
+  const tafqeetText = escapeHtml(formatIraqiDinarTafqeet(netPayable));
 
   // Map tests for receipt table
   const testsList = (rawSample.tests || []).map((st: any, idx: number) => {
@@ -108,20 +186,6 @@ export async function GET(request: Request, { params }: { params: { id: string }
   <meta charset="UTF-8">
   <title>وصل استلام - ${safePatientName}</title>
   <style>
-    @font-face {
-      font-family: 'Cairo';
-      font-style: normal;
-      font-weight: 400;
-      font-display: swap;
-      src: local('Cairo Regular'), local('Cairo'), url('/fonts/Cairo-Regular.ttf') format('truetype');
-    }
-    @font-face {
-      font-family: 'Cairo';
-      font-style: normal;
-      font-weight: 700;
-      font-display: swap;
-      src: local('Cairo Bold'), local('Cairo-Bold'), url('/fonts/Cairo-Bold.ttf') format('truetype');
-    }
     @page {
       size: ${paperSize} portrait;
       margin: 0;
@@ -136,7 +200,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       margin: 0;
       padding: 0;
       background: #f1f5f9;
-      font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'Segoe UI', Tahoma, Arial, -apple-system, BlinkMacSystemFont, sans-serif;
       color: #0f172a;
       direction: rtl;
       text-align: right;
@@ -502,6 +566,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
           <div class="sum-row" style="margin-top: 4px;">
             <span class="sum-label">المبلغ بعد الخصم:</span>
             <span class="net-pill-badge">${netPayable.toLocaleString('en-US')} ${currency}</span>
+          </div>
+          <div style="margin-top: 6px; padding: 5px 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 800; color: #1e293b;">
+            المبلغ كتابةً: ${tafqeetText}
           </div>
         </div>
 

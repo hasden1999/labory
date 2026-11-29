@@ -992,6 +992,14 @@ export async function createDoctorSql(data: Record<string, any>): Promise<any> {
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الطبيب مطلوب');
 
+  const rawPct =
+    data.commissionPercent !== undefined
+      ? Number(data.commissionPercent)
+      : data.commissionRate !== undefined
+        ? Number(data.commissionRate)
+        : 0;
+  const safePct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+
   const client = await ensureDbReady();
   const created = await withSqliteRetry(
     () =>
@@ -1002,7 +1010,7 @@ export async function createDoctorSql(data: Record<string, any>): Promise<any> {
           phone: data.phone ?? null,
           clinic: data.clinic ?? data.clinicAddress ?? null,
           specialty: data.specialty ?? null,
-          commissionPercent: Number(data.commissionPercent ?? 0),
+          commissionPercent: safePct,
           isActive: data.isActive !== false,
         },
       }),
@@ -1024,6 +1032,16 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
     async () => {
       const existing = await client.referringDoctor.findUnique({ where: { id: String(id) } });
       if (!existing) return null;
+      const incomingPct =
+        data.commissionPercent !== undefined
+          ? Number(data.commissionPercent)
+          : data.commissionRate !== undefined
+            ? Number(data.commissionRate)
+            : undefined;
+      const safePct =
+        incomingPct !== undefined && Number.isFinite(incomingPct)
+          ? Math.max(0, Math.min(100, incomingPct))
+          : existing.commissionPercent;
       return client.referringDoctor.update({
         where: { id: existing.id },
         data: {
@@ -1034,10 +1052,7 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
               ? (data.clinic ?? data.clinicAddress ?? null)
               : existing.clinic,
           specialty: data.specialty !== undefined ? (data.specialty ?? null) : existing.specialty,
-          commissionPercent:
-            data.commissionPercent !== undefined
-              ? Number(data.commissionPercent)
-              : existing.commissionPercent,
+          commissionPercent: safePct,
           isActive: data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive,
         },
       });

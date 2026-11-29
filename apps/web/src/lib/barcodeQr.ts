@@ -33,22 +33,38 @@ function normalizeAsciiDigits(val: unknown): string {
 }
 
 /**
- * Generates a scannable Code-128B vector SVG barcode.
+ * Generates a scannable Code-128 (auto Code-128C for dense numeric / Code-128B for alphanumeric)
+ * vector SVG barcode with ISO-compliant quiet zones for thermal label & analyzer scanners.
  */
 export function generateRealCode128Svg(
   text: string,
   height = 32,
-  options?: { moduleWidth?: number; fill?: string; centered?: boolean; maxWidth?: string }
+  options?: {
+    moduleWidth?: number;
+    fill?: string;
+    centered?: boolean;
+    maxWidth?: string;
+    quietZoneModules?: number;
+  }
 ): string {
   const cleanText = normalizeAsciiDigits(text).replace(/[^\x20-\x7E]/g, '').trim() || '000000';
-  const startCode = 104; // Start B
+  const useCode128C = /^\d{4,}$/.test(cleanText) && cleanText.length % 2 === 0;
+  const startCode = useCode128C ? 105 : 104; // 105 = Start C (numeric pairs), 104 = Start B
   let checksum = startCode;
   const codes: number[] = [startCode];
 
-  for (let i = 0; i < cleanText.length; i++) {
-    const codeVal = cleanText.charCodeAt(i) - 32;
-    codes.push(codeVal);
-    checksum += codeVal * (i + 1);
+  if (useCode128C) {
+    for (let i = 0, pos = 1; i < cleanText.length; i += 2, pos++) {
+      const pairVal = parseInt(cleanText.slice(i, i + 2), 10);
+      codes.push(pairVal);
+      checksum += pairVal * pos;
+    }
+  } else {
+    for (let i = 0; i < cleanText.length; i++) {
+      const codeVal = cleanText.charCodeAt(i) - 32;
+      codes.push(codeVal);
+      checksum += codeVal * (i + 1);
+    }
   }
 
   codes.push(checksum % 103);
@@ -65,7 +81,8 @@ export function generateRealCode128Svg(
   }
 
   const moduleWidth = options?.moduleWidth ?? 1.35;
-  const quietZone = moduleWidth * 4;
+  const quietZoneModules = Math.max(4, options?.quietZoneModules ?? 10);
+  const quietZone = moduleWidth * quietZoneModules;
   const totalWidth = modules.length * moduleWidth + quietZone * 2;
   const fill = options?.fill || '#000000';
   const maxWidth = options?.maxWidth || '170px';

@@ -416,7 +416,7 @@ export function toCatalogDbRecord(t: any) {
  */
 export function toReferenceRangeDbRecord(rr: any) {
   return {
-    label: rr.label || 'المعدل العام',
+    label: rr.label || 'General',
     sex: rr.sex || 'any',
     ageMin: toNullableNumber(rr.ageMin),
     ageMax: toNullableNumber(rr.ageMax),

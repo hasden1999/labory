@@ -705,9 +705,13 @@ async function runTests() {
     assert.equal(unauthPost.status, 401, 'MULTI_USER mode must enforce session auth on POST /retry');
     await updateSettingsSql({ authMode: 'SINGLE_USER' } as any);
 
-    // Verify UI panel & lazy mount in settings/page.tsx
-    const settingsSrc = fs.readFileSync(
-      path.join(ROOT, 'apps', 'web', 'src', 'app', 'settings', 'page.tsx'),
+    // Verify UI panel & lazy mount in dedicated WhatsAppSettingsView (/whatsapp)
+    const waPageSrc = fs.readFileSync(
+      path.join(ROOT, 'apps', 'web', 'src', 'app', 'whatsapp', 'page.tsx'),
+      'utf8'
+    );
+    const waViewSrc = fs.readFileSync(
+      path.join(ROOT, 'apps', 'web', 'src', 'components', 'whatsapp', 'WhatsAppSettingsView.tsx'),
       'utf8'
     );
     const panelSrc = fs.readFileSync(
@@ -715,12 +719,16 @@ async function runTests() {
       'utf8'
     );
     assert.ok(
-      settingsSrc.includes("import('../../components/whatsapp/WhatsAppOutboxPanel')"),
-      'settings/page.tsx must lazy-load WhatsAppOutboxPanel via next/dynamic'
+      waPageSrc.includes('WhatsAppSettingsView'),
+      'whatsapp/page.tsx must render WhatsAppSettingsView'
     );
     assert.ok(
-      settingsSrc.includes('<WhatsAppOutboxPanel'),
-      'settings/page.tsx must mount <WhatsAppOutboxPanel /> in WhatsApp tab'
+      waViewSrc.includes("import('./WhatsAppOutboxPanel')"),
+      'WhatsAppSettingsView.tsx must lazy-load WhatsAppOutboxPanel via next/dynamic'
+    );
+    assert.ok(
+      waViewSrc.includes('<WhatsAppOutboxPanel'),
+      'WhatsAppSettingsView.tsx must mount <WhatsAppOutboxPanel /> in dedicated WhatsApp page'
     );
     assert.ok(panelSrc.includes('قيد الإرسال') && panelSrc.includes('تم الإرسال') && panelSrc.includes('فشل / متوقف') && panelSrc.includes('الإجمالي'));
     assert.ok(panelSrc.includes('إعادة إرسال') && panelSrc.includes('تعديل الرقم وإرسال') && panelSrc.includes('مشاركة مباشرة'));

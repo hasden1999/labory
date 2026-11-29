@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
+import { parseTubeBarcode } from '@lab-manager/domain';
 import {
   parseDeviceMessages,
   sanitizeHistograms,
@@ -15,6 +16,10 @@ import {
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
+import {
+  deductReagentsForCompletedTestsInTx,
+  type ReagentDeductionAlert,
+} from './inventoryRepo';
 
 export const CBC_HISTOGRAM_KV_PREFIX = 'cbc:histograms:';
 
@@ -485,26 +490,52 @@ export async function createDeviceSql(data: Record<string, any>): Promise<any> {
           },
         });
 
-        for (const m of presetMappings) {
-          if (!m?.deviceTestCode) continue;
-          const catId = m.testCatalogId || m.catalogId;
-          if (!catId) continue;
-          const catExists = await tx.testCatalog.findUnique({
-            where: { id: String(catId) },
-            select: { id: true },
+        if (Array.isArray(presetMappings) && presetMappings.length > 0) {
+          const allCatalogRows = await tx.testCatalog.findMany({
+            where: { active: true },
+            select: { id: true, code: true, name: true },
           });
-          if (!catExists) continue;
-          await tx.deviceTestMapping.create({
-            data: {
-              id: `map-${deviceId}-${String(m.deviceTestCode)}-${crypto.randomBytes(2).toString('hex')}`,
-              deviceId,
-              deviceTestCode: String(m.deviceTestCode),
-              deviceTestName: m.deviceTestName ?? m.deviceTestCode,
-              testCatalogId: catExists.id,
-              unit: m.unit ?? null,
-              multiplier: m.multiplier ? Number(m.multiplier) : 1.0,
-            },
-          });
+          const catById = new Map<string, string>();
+          const catByCode = new Map<string, string>();
+          for (const row of allCatalogRows) {
+            catById.set(String(row.id), String(row.id));
+            const upperCode = String(row.code || '').toUpperCase().trim();
+            if (upperCode && !catByCode.has(upperCode)) {
+              catByCode.set(upperCode, String(row.id));
+            }
+          }
+
+          const seenDeviceCodes = new Set<string>();
+          for (const m of presetMappings) {
+            const devCode = String(m?.deviceTestCode || '').trim();
+            if (!devCode) continue;
+            const dedupKey = devCode.toUpperCase();
+            if (seenDeviceCodes.has(dedupKey)) continue;
+
+            const explicitId = m.testCatalogId || m.catalogId;
+            const targetCode = String(m.testCatalogCode || m.catalogCode || '').toUpperCase().trim();
+            const resolvedCatalogId =
+              (explicitId && catById.get(String(explicitId))) ||
+              (targetCode && catByCode.get(targetCode)) ||
+              (targetCode === 'HB' && catByCode.get('HGB')) ||
+              (targetCode === 'HGB' && catByCode.get('HB')) ||
+              (targetCode && catByCode.get('CBC')) ||
+              null;
+
+            if (!resolvedCatalogId) continue;
+            seenDeviceCodes.add(dedupKey);
+            await tx.deviceTestMapping.create({
+              data: {
+                id: `map-${deviceId}-${devCode}-${crypto.randomBytes(2).toString('hex')}`,
+                deviceId,
+                deviceTestCode: devCode,
+                deviceTestName: m.deviceTestName ?? devCode,
+                testCatalogId: resolvedCatalogId,
+                unit: m.unit ?? null,
+                multiplier: m.multiplier ? Number(m.multiplier) : 1.0,
+              },
+            });
+          }
         }
 
         return tx.labDevice.findUniqueOrThrow({
@@ -753,6 +784,7 @@ export async function applyIncomingResultSql(
   appliedItems?: number;
   skippedVerifiedItems?: number;
   histogramsSaved?: boolean;
+  reagentAlerts?: ReagentDeductionAlert[];
   sample?: any;
 }> {
   const client = await ensureDbReady();
@@ -934,11 +966,18 @@ export async function applyIncomingResultSql(
             },
           });
 
+          const reagentAlerts = await deductReagentsForCompletedTestsInTx(
+            tx,
+            { sampleId: sample.id, sampleNumber: sample.sampleNumber },
+            [{ sampleTestId: stId, testId: catTest.id, code: catTest.code ?? null }]
+          );
+
           return {
             success: true,
             appliedItems: 1,
             skippedVerifiedItems: 0,
             histogramsSaved,
+            reagentAlerts,
             message:
               sampleLocked && forceOverwrite
                 ? `تم إسناد النتيجة وتحديث العينة المعتمدة #${sample.sampleNumber} بناءً على تأكيد الفني`
@@ -1209,6 +1248,22 @@ export async function applyIncomingResultSql(
           ? 'IN_PROGRESS'
           : sample.status;
 
+        const completedDeductionList = appliedRowMeta
+          .filter((m) => m.sampleTestId && m.testCatalogId)
+          .map((m) => ({
+            sampleTestId: m.sampleTestId!,
+            testId: m.testCatalogId!,
+            code: null as string | null,
+          }));
+        const reagentAlerts =
+          completedDeductionList.length > 0
+            ? await deductReagentsForCompletedTestsInTx(
+                tx,
+                { sampleId: sample.id, sampleNumber: sample.sampleNumber },
+                completedDeductionList
+              )
+            : ([] as ReagentDeductionAlert[]);
+
         const updatedSample = await tx.sample.update({
           where: { id: sample.id },
           data: { status: nextStatus },
@@ -1220,6 +1275,7 @@ export async function applyIncomingResultSql(
           appliedItems,
           skippedVerifiedItems,
           histogramsSaved,
+          reagentAlerts,
           message:
             sampleLocked && forceOverwrite
               ? `تم إسناد (${appliedItems}) قراءة وتحديث العينة المعتمدة #${sample.sampleNumber} بناءً على تأكيد الفني`
@@ -1333,22 +1389,66 @@ async function applySingleParsedMessageSql(params: {
 }): Promise<any> {
   const { client, deviceRow, protocol, rawPayload, parsed } = params;
   const now = new Date();
-  const rawSampleNum = parsed.sampleNumber ? Math.trunc(Number(parsed.sampleNumber)) : null;
+  const parsedBarcodeInfo = parsed.sampleBarcode ? parseTubeBarcode(parsed.sampleBarcode) : null;
+  let matchedTubeId: string | null = null;
+  let targetSample: any = null;
 
-  const targetSample =
-    rawSampleNum && Number.isFinite(rawSampleNum)
-      ? await withSqliteRetry(
-          () =>
-            client.sample.findFirst({
-              where: { sampleNumber: rawSampleNum, isDeleted: false },
+  // 1. Exact Tube Barcode match first (supports `1042-1`, `S1042-1`, `104201`)
+  if (parsed.sampleBarcode && parsedBarcodeInfo?.normalized) {
+    const barcodeCandidates = Array.from(
+      new Set(
+        [
+          parsed.sampleBarcode.trim(),
+          parsedBarcodeInfo.normalized,
+          parsedBarcodeInfo.sampleNumber && parsedBarcodeInfo.tubeSequence
+            ? `${parsedBarcodeInfo.sampleNumber}-${parsedBarcodeInfo.tubeSequence}`
+            : '',
+          parsedBarcodeInfo.sampleNumber && parsedBarcodeInfo.tubeSequence
+            ? `S${parsedBarcodeInfo.sampleNumber}-${parsedBarcodeInfo.tubeSequence}`
+            : '',
+        ].filter(Boolean)
+      )
+    );
+    const tubeMatch = await withSqliteRetry(
+      () =>
+        client.sampleTube.findFirst({
+          where: { barcode: { in: barcodeCandidates } },
+          include: {
+            sample: {
               include: {
                 patient: true,
                 tests: { include: { test: true } },
               },
-            }),
-          'device-ingest-find-sample'
-        )
-      : null;
+            },
+          },
+        }),
+      'device-ingest-find-tube'
+    );
+    if (tubeMatch?.sample && !tubeMatch.sample.isDeleted) {
+      matchedTubeId = tubeMatch.id;
+      targetSample = tubeMatch.sample;
+    }
+  }
+
+  // 2. Fallback: numeric sampleNumber (backward compatible with legacy analyzers & numeric barcodes)
+  const rawSampleNum =
+    parsed.sampleNumber && Number.isFinite(Number(parsed.sampleNumber))
+      ? Math.trunc(Number(parsed.sampleNumber))
+      : parsedBarcodeInfo?.sampleNumber ?? null;
+
+  if (!targetSample && rawSampleNum && Number.isFinite(rawSampleNum)) {
+    targetSample = await withSqliteRetry(
+      () =>
+        client.sample.findFirst({
+          where: { sampleNumber: rawSampleNum, isDeleted: false },
+          include: {
+            patient: true,
+            tests: { include: { test: true } },
+          },
+        }),
+      'device-ingest-find-sample'
+    );
+  }
 
   const dedupHash = crypto
     .createHash('sha256')
@@ -1452,10 +1552,23 @@ async function applySingleParsedMessageSql(params: {
   let appliedCount = 0;
   let conflictCount = 0;
   const cbcComponentMap: Record<string, string> = {};
+  const autoAppliedForDeduction: Array<{ sampleTestId: string; testId: string; code: string | null }> = [];
 
   await withSqliteRetry(
     () =>
       client.$transaction(async (tx: any) => {
+        if (matchedTubeId) {
+          await tx.sampleTube.updateMany({
+            where: {
+              id: matchedTubeId,
+              status: { not: 'REJECTED' },
+            },
+            data: {
+              status: 'IN_ANALYSIS',
+              receivedAt: now,
+            },
+          });
+        }
         for (const item of parsed.items) {
           const code = String(item.testCode || '').trim().toUpperCase();
           const mapping = mappings.find((m: any) => m.deviceTestCode.toUpperCase() === code);
@@ -1493,6 +1606,11 @@ async function applySingleParsedMessageSql(params: {
               });
               applied = true;
               appliedCount += 1;
+              autoAppliedForDeduction.push({
+                sampleTestId: matchedSt.id,
+                testId: matchedSt.testId,
+                code: matchedSt.test?.code ?? code ?? null,
+              });
             }
           } else if (cbcRow && deviceRow?.category === 'CBC' && cbcRowLocked) {
             isConflict = true;
@@ -1553,6 +1671,11 @@ async function applySingleParsedMessageSql(params: {
                 },
               });
               if (appliedCount === 0) appliedCount = 1;
+              autoAppliedForDeduction.push({
+                sampleTestId: cbcRow.id,
+                testId: cbcRow.testId,
+                code: cbcRow.test?.code ?? 'CBC',
+              });
             }
           }
         }
@@ -1564,6 +1687,15 @@ async function applySingleParsedMessageSql(params: {
             deviceName: deviceRow?.name || undefined,
             receivedAt: now.toISOString(),
           });
+        }
+
+        // Deduct reagents idempotently for newly completed analyzer tests
+        if (autoAppliedForDeduction.length > 0) {
+          await deductReagentsForCompletedTestsInTx(
+            tx,
+            { sampleId: targetSample.id, sampleNumber: targetSample.sampleNumber },
+            autoAppliedForDeduction
+          );
         }
 
         // Preserve VERIFIED/DELIVERED sample status — and only advance sample status when >= 1 item was actually applied

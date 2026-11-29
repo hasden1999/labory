@@ -31,7 +31,7 @@ export interface PendingPairRequest {
 
 export interface NetworkEvent {
   eventId: number;
-  type: 'SAMPLE' | 'PATIENT' | 'RESULT' | 'FINANCIAL' | 'SETTING' | 'SYSTEM';
+  type: 'SAMPLE' | 'PATIENT' | 'RESULT' | 'FINANCIAL' | 'INVENTORY' | 'SETTING' | 'SYSTEM';
   action: 'CREATE' | 'UPDATE' | 'DELETE' | 'PING' | 'DEVICE_UPDATE';
   recordId: string;
   timestamp: number;

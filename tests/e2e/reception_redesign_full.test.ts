@@ -167,7 +167,7 @@ async function runReceptionRedesignFullTest() {
   assert.strictEqual(RECEPTION_CATEGORIES[0].id, 'MOST_USED');
   assert.strictEqual(RECEPTION_CATEGORIES[0].label, 'Most used');
   assert.strictEqual(RECEPTION_CATEGORIES[1].id, 'FAVORITES');
-  assert.strictEqual(RECEPTION_CATEGORIES[1].label, 'المفضلة');
+  assert.strictEqual(RECEPTION_CATEGORIES[1].label, 'Favorites');
   assert.strictEqual(RECEPTION_CATEGORIES[2].id, 'BIOCHEMISTRY');
   assert.ok(RECEPTION_CATEGORIES.some((c) => c.id === 'SEROLOGY' && c.label === 'Serology'));
 

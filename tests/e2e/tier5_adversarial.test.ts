@@ -41,19 +41,7 @@ import {
   compareSampleWithHistory,
 } from '../../apps/web/src/lib/deltaCheck';
 
-import {
-  getStore,
-  addPatient,
-  addSample,
-  searchPatients,
-  findSample,
-  clampMargin,
-  updateSettings,
-} from '../../apps/web/src/lib/serverStore';
-
-// Next.js Route Handlers
-import { handleSaveResults, PUT as putResults } from '../../apps/web/src/app/api/samples/[id]/results/route';
-import { GET as getPrintRoute } from '../../apps/web/src/app/api/samples/[id]/print/route';
+import { clampMargin, getIsolatedE2eEnv } from './harness/isolatedSqlite';
 
 // Helper to construct mock Request objects for Route Handlers
 function makeRequest(url: string, options: { method?: string; body?: any; headers?: Record<string, string>; rawBody?: string } = {}): Request {
@@ -85,9 +73,10 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   // Domain 1: XSS & SQL-Like Injections in Patient Intake Fields
   // ==========================================================================
 
-  test('T5.1.1: XSS payload in patient name (<script>alert(1)</script>) handles safely without crashing or corrupting store', () => {
+  test('T5.1.1: XSS payload in patient name (<script>alert(1)</script>) handles safely without crashing or corrupting store', async () => {
+    const { repos } = await getIsolatedE2eEnv();
     const xssName = '<script>alert("XSS_EXPLOIT")</script>';
-    const patient = addPatient({
+    const patient = await repos.createPatientSql({
       name: xssName,
       phone: '07701112233',
       gender: 'MALE',
@@ -98,65 +87,66 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
     expect(patient.name).toBe(xssName);
 
     // Verify search works safely with query containing HTML/script tags
-    const searchRes = searchPatients('<script>');
+    const searchRes = await repos.searchPatientsSql('<script>');
     expect(searchRes.length).toBeGreaterThanOrEqual(1);
-    expect(searchRes.some(p => p.id === patient.id)).toBe(true);
+    expect(searchRes.some((p: any) => p.id === patient.id)).toBe(true);
 
     // Register a sample with this patient and verify sample creation
-    const sample = addSample({
+    const sample = await repos.createSampleSql({
       patientId: patient.id,
       patientName: patient.name,
       testIds: ['t-fbs'],
       notes: '<svg/onload=alert(1)>',
-      forceDuplicate: true,
     });
 
     expect(sample.id).toBeTruthy();
     expect(sample.patient.name).toBe(xssName);
   });
 
-  test('T5.1.2: SQL-like injection in patient name and notes does not corrupt store or alter sample records', () => {
-    const store = getStore();
-    const initialSampleCount = store.samples.length;
+  test('T5.1.2: SQL-like injection in patient name and notes does not corrupt store or alter sample records', async () => {
+    const { repos } = await getIsolatedE2eEnv();
+    const client = await repos.ensureDbReady();
+    const initialSampleCount = await client.sample.count();
 
     const sqlPayloadName = "'; DROP TABLE samples; DROP TABLE patients; --";
     const sqlNotes = "' UNION SELECT * FROM users WHERE '1'='1";
 
-    const patient = addPatient({
+    const patient = await repos.createPatientSql({
       name: sqlPayloadName,
       phone: '07702223344',
       gender: 'FEMALE',
       notes: sqlNotes,
     });
 
-    const sample = addSample({
+    const sample = await repos.createSampleSql({
       patientId: patient.id,
       testIds: ['t-cbc'],
       notes: sqlNotes,
     });
 
     expect(sample.id).toBeTruthy();
-    // Database / In-memory store must not lose existing records
-    expect(store.samples.length).toBe(initialSampleCount + 1);
+    // Database must not lose existing records
+    const afterSampleCount = await client.sample.count();
+    expect(afterSampleCount).toBe(initialSampleCount + 1);
 
     // Verify search with SQL wildcards and comments does not crash
-    const searchSql = searchPatients("'; DROP TABLE");
+    const searchSql = await repos.searchPatientsSql("'; DROP TABLE");
     expect(searchSql.length).toBeGreaterThanOrEqual(1);
-    expect(searchSql.some(p => p.id === patient.id)).toBe(true);
+    expect(searchSql.some((p: any) => p.id === patient.id)).toBe(true);
 
-    const searchInjection = searchPatients("' OR '1'='1");
-    // Should safely treat as literal query without throwing
+    const searchInjection = await repos.searchPatientsSql("' OR '1'='1");
     expect(Array.isArray(searchInjection)).toBe(true);
   });
 
   test('T5.1.3: HTML/XSS special characters are sanitized in A4 Print Route template', async () => {
-    const xssPatient = addPatient({
+    const { repos, getPrintRoute } = await getIsolatedE2eEnv();
+    const xssPatient = await repos.createPatientSql({
       name: 'Adversarial <script>alert("HACK")</script> & "Quotes"',
       phone: '07703334455',
       gender: 'MALE',
     });
 
-    const sample = addSample({
+    const sample = await repos.createSampleSql({
       patientId: xssPatient.id,
       testIds: ['t-fbs'],
       notes: '<b>Bold Note</b> & <script>document.cookie</script>',
@@ -462,11 +452,12 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   // Domain 5: Pre-Printed Letterhead Margin Safety Clamping
   // ==========================================================================
 
-  test('T5.5.1: Negative millimeter margins are clamped safely to non-negative bounds (>= 0)', () => {
+  test('T5.5.1: Negative millimeter margins are clamped safely to non-negative bounds (>= 0)', async () => {
     expect(clampMargin(-25, 0, 100, 35)).toBe(0);
     expect(clampMargin(-100, 0, 50, 15)).toBe(0);
 
-    const updated = updateSettings({
+    const { repos } = await getIsolatedE2eEnv();
+    const updated = await repos.updateSettingsSql({
       topMarginMm: -45,
       bottomMarginMm: -30,
       leftMarginMm: -15,
@@ -479,13 +470,14 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
     expect(updated.rightMarginMm).toBe(0);
   });
 
-  test('T5.5.2: Overly large millimeter margins are clamped to maximum allowable physical limits', () => {
+  test('T5.5.2: Overly large millimeter margins are clamped to maximum allowable physical limits', async () => {
     // 350mm top margin on 297mm A4 page is clamped to 100mm
     expect(clampMargin(350, 0, 100, 35)).toBe(100);
     // 200mm side margin on 210mm A4 page is clamped to 50mm
     expect(clampMargin(200, 0, 50, 15)).toBe(50);
 
-    const updated = updateSettings({
+    const { repos } = await getIsolatedE2eEnv();
+    const updated = await repos.updateSettingsSql({
       topMarginMm: 350,
       bottomMarginMm: 250,
       leftMarginMm: 120,
@@ -506,21 +498,30 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   });
 
   test('T5.5.4: Print Route HTML output generates valid clamped CSS @page margins when settings contain extreme values', async () => {
-    // Inject extreme margins directly into store
-    const store = getStore();
-    store.settings.topMarginMm = -80 as any;
-    store.settings.bottomMarginMm = 500 as any;
-    store.settings.leftMarginMm = -20 as any;
-    store.settings.rightMarginMm = 300 as any;
+    const { repos, getPrintRoute, putResultsRoute } = await getIsolatedE2eEnv();
+    await repos.updateSettingsSql({
+      topMarginMm: -80 as any,
+      bottomMarginMm: 500 as any,
+      leftMarginMm: -20 as any,
+      rightMarginMm: 300 as any,
+    });
 
-    const sample = store.samples[0];
+    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
+    const sample = listRes.samples[0];
+    // Ensure sample has at least one result so print route renders the full report page
+    if (sample.tests?.[0]) {
+      const saveReq = makeRequest(`http://localhost:3000/api/samples/${sample.id}/results`, {
+        method: 'PUT',
+        body: { results: [{ sampleTestId: sample.tests[0].id, resultValue: '95' }] },
+      });
+      await putResultsRoute(saveReq, { params: { id: sample.id } });
+    }
     const req = makeRequest(`http://localhost:3000/api/samples/${sample.id}/print?force=true`);
     const res = await getPrintRoute(req, { params: { id: sample.id } });
     expect(res.status).toBe(200);
 
     const html = await res.text();
     // Clamped bounds: topMm (0mm), bottomMm (100mm), leftMm (0mm), rightMm (50mm)
-    // Applied directly as padded physical page box (.report-card) with @page { margin: 0 } for 1:1 WYSIWYG parity
     expect(html).toContain('padding: 0mm 50mm 100mm 0mm !important;');
   });
 
@@ -529,15 +530,16 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   // ==========================================================================
 
   test('T5.6.1: Empty JSON object ({}) payload completes successfully without crashing or corrupting sample', async () => {
-    const store = getStore();
-    const targetSample = store.samples[0];
+    const { repos, putResultsRoute } = await getIsolatedE2eEnv();
+    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
+    const targetSample = listRes.samples[0];
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
       method: 'PUT',
       body: {},
     });
 
-    const res = await putResults(req, { params: { id: targetSample.id } });
+    const res = await putResultsRoute(req, { params: { id: targetSample.id } });
     expect(res.status).toBe(200);
 
     const json = await res.json();
@@ -546,8 +548,9 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   });
 
   test('T5.6.2: Payload with missing test IDs and orphan items is handled safely without throwing or mutating tests', async () => {
-    const store = getStore();
-    const targetSample = store.samples[0];
+    const { repos, putResultsRoute } = await getIsolatedE2eEnv();
+    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
+    const targetSample = listRes.samples[0];
     const firstTest = targetSample.tests[0];
     const initialVal = firstTest.resultValue;
 
@@ -558,7 +561,7 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
         null,
         undefined,
         {},
-      ]
+      ],
     };
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
@@ -566,23 +569,25 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
       body: corruptPayload,
     });
 
-    const res = await putResults(req, { params: { id: targetSample.id } });
+    const res = await putResultsRoute(req, { params: { id: targetSample.id } });
     expect(res.status).toBe(200);
 
-    // Initial valid test value should remain untouched
-    expect(firstTest.resultValue).toBe(initialVal);
+    const refreshed = await repos.lookupSampleByIdOrNumber(targetSample.id);
+    const refreshedTest = refreshed?.tests?.find((t: any) => t.id === firstTest.id);
+    expect(refreshedTest?.resultValue).toBe(initialVal);
   });
 
   test('T5.6.3: Malformed serialized string (invalid JSON syntax) returns HTTP 400 with clean error response', async () => {
-    const store = getStore();
-    const targetSample = store.samples[0];
+    const { repos, putResultsRoute } = await getIsolatedE2eEnv();
+    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
+    const targetSample = listRes.samples[0];
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
       method: 'PUT',
       rawBody: '{"unclosed_json: true, broken...',
     });
 
-    const res = await putResults(req, { params: { id: targetSample.id } });
+    const res = await putResultsRoute(req, { params: { id: targetSample.id } });
     expect(res.status).toBe(400);
 
     const json = await res.json();
@@ -590,8 +595,9 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   });
 
   test('T5.6.4: Heterogeneous payload with null/corrupt entries updates valid test while discarding invalid ones', async () => {
-    const store = getStore();
-    const targetSample = store.samples[0];
+    const { repos, putResultsRoute } = await getIsolatedE2eEnv();
+    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
+    const targetSample = listRes.samples[0];
     const validTest = targetSample.tests[0];
 
     const mixedPayload = {
@@ -600,8 +606,8 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
         { nonExistentKey: 123 },
         { sampleTestId: validTest.id, resultValue: '77.5', isAbnormal: true, interpretation: 'Verified via Tier 5 Stress' },
         undefined,
-        { testId: 'non-existent-test-id-999', resultValue: 'discard me' }
-      ]
+        { testId: 'non-existent-test-id-999', resultValue: 'discard me' },
+      ],
     };
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
@@ -609,7 +615,7 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
       body: mixedPayload,
     });
 
-    const res = await putResults(req, { params: { id: targetSample.id } });
+    const res = await putResultsRoute(req, { params: { id: targetSample.id } });
     expect(res.status).toBe(200);
 
     const json = await res.json();

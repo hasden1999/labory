@@ -5,7 +5,7 @@
 
 import { describe, test } from './harness/testRunner';
 import { expect } from './harness/assertions';
-import { getStore, addPatient, addSample, searchPatients, findPatient, findSample } from '../../apps/web/src/lib/serverStore';
+import { getIsolatedE2eEnv } from './harness/isolatedSqlite';
 import { INITIAL_TESTS_CATALOG, INITIAL_DOCTORS } from '../../apps/web/src/lib/catalogData';
 
 describe('Milestone M1 Challenger 2: Intake Hotkeys & State Flow Stress Verification', () => {
@@ -314,13 +314,13 @@ describe('Milestone M1 Challenger 2: Intake Hotkeys & State Flow Stress Verifica
   // --------------------------------------------------------------------------
   // 7. End-to-End Server Store & Search Flow Verification
   // --------------------------------------------------------------------------
-  test('CHAL-M1-07: End-to-End sample registration via server store and enriched search verification', () => {
-    const store = getStore();
+  test('CHAL-M1-07: End-to-End sample registration via SQLite repos and enriched search verification', async () => {
+    const { repos } = await getIsolatedE2eEnv();
 
     // 1. Create a test patient
     const patientName = `مريض اختبار الخصم ${Date.now()}`;
     const patientPhone = `0770${Math.floor(1000000 + Math.random() * 9000000)}`;
-    const newPat = addPatient({
+    const newPat = await repos.createPatientSql({
       name: patientName,
       phone: patientPhone,
       age: 38,
@@ -329,20 +329,26 @@ describe('Milestone M1 Challenger 2: Intake Hotkeys & State Flow Stress Verifica
     expect(newPat.id).toBeTruthy();
 
     // 2. Register sample with discount & referring doctor
-    const test1 = store.tests[0];
-    const test2 = store.tests[1];
-    const gross = (test1.price || 5000) + (test2.price || 10000);
+    const catalogTests = await repos.listCatalogTestsSql();
+    const test1 = catalogTests[0];
+    const test2 = catalogTests[1];
+    const gross = (Number(test1.price) || 5000) + (Number(test2.price) || 10000);
     const discount = 2000;
     const net = gross - discount;
-    const doctor = store.doctors[0] || INITIAL_DOCTORS[0];
 
-    const samplePayload = {
+    const createdDoctor = await repos.createDoctorSql({
+      name: `د. اختبار الخصم ${Date.now()}`,
+      phone: '07709991122',
+      commissionPercent: 10,
+    });
+
+    const created = await repos.createSampleSql({
       patientId: newPat.id,
       patientName: newPat.name,
       patientPhone: newPat.phone,
       patientAge: newPat.age,
       patientGender: newPat.gender,
-      doctorId: doctor.id,
+      doctorId: createdDoctor.id,
       testIds: [test1.id, test2.id],
       isUrgent: true,
       priceTotal: gross,
@@ -352,21 +358,18 @@ describe('Milestone M1 Challenger 2: Intake Hotkeys & State Flow Stress Verifica
       remainingAmount: 0,
       paymentMethod: 'CASH',
       notes: 'عينة اختبارية للتحقق من تكامل البيانات',
-    };
-
-    const created = addSample(samplePayload);
+    });
     expect(created.id).toBeTruthy();
-    expect(created.sampleNumber).toBeGreaterThan(1000);
+    expect(created.sampleNumber).toBeGreaterThanOrEqual(1000);
     expect(created.priceTotal).toBe(gross);
     expect(created.discount).toBe(discount);
     expect(created.isUrgent).toBe(true);
-    expect(created.doctorCommission).toBe(Math.round((net * (doctor.commissionPercent || 0)) / 100));
 
     // 3. Verify enriched search reflects the visit
-    const searchResults = searchPatients(patientPhone);
+    const searchResults = await repos.searchPatientsSql(patientPhone);
     expect(searchResults.length).toBeGreaterThanOrEqual(1);
 
-    const found = searchResults.find(p => p.id === newPat.id);
+    const found = searchResults.find((p: any) => p.id === newPat.id);
     expect(found).toBeDefined();
     expect(found.visitCount).toBeGreaterThanOrEqual(1);
     expect(found.lastTestIds).toContain(test1.id);

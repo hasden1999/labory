@@ -7,7 +7,6 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   FlaskConical,
   Users,
-  Settings as SettingsIcon,
   Moon,
   Sun,
   Cpu,
@@ -18,6 +17,13 @@ import {
   LogOut,
   LogIn,
   X,
+  Menu,
+  TestTube2,
+  Package,
+  Layers,
+  Layout,
+  MessageCircle,
+  Server,
 } from 'lucide-react';
 import { useTheme } from '../../../components/ThemeContext';
 import {
@@ -44,17 +50,65 @@ const ROLE_LABELS_AR: Record<string, string> = {
   ACCOUNTANT: 'محاسب',
 };
 
+interface SidebarNavItem {
+  href: string;
+  label: string;
+  icon: React.ComponentType<any>;
+  matchPaths: string[];
+  badgeDot?: 'whatsapp';
+}
+
+interface SidebarNavGroup {
+  id: string;
+  title: string;
+  items: SidebarNavItem[];
+}
+
 export default function ReceptionSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
   const [authUser, setAuthUser] = useState<AdminUser | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [waConnected, setWaConnected] = useState<boolean>(false);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const isFlushingNavRef = useRef(false);
+  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // On the Main Screen ('/'), hide the permanent right sidebar and reveal it smoothly on mouse hover / click
+  const isAutoHideMain = pathname === '/';
+
+  const openHoverMenu = () => {
+    if (hoverCloseTimerRef.current) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setHoverOpen(true);
+  };
+
+  const scheduleCloseHoverMenu = () => {
+    if (hoverCloseTimerRef.current) {
+      clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = setTimeout(() => {
+      setHoverOpen(false);
+      hoverCloseTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    setHoverOpen(false);
+    return () => {
+      if (hoverCloseTimerRef.current) {
+        clearTimeout(hoverCloseTimerRef.current);
+        hoverCloseTimerRef.current = null;
+      }
+    };
+  }, [pathname]);
 
   useEffect(() => {
     const onToggle = (e: Event) => {
@@ -90,6 +144,33 @@ export default function ReceptionSidebar() {
     };
   }, []);
 
+  // Deferred passive read of WhatsApp connection status dot + live sync with WhatsAppSettingsView
+  useEffect(() => {
+    let active = true;
+    const onWaStatus = (e: Event) => {
+      const detail = (e as CustomEvent<{ connected?: boolean }>)?.detail;
+      if (typeof detail?.connected === 'boolean') {
+        setWaConnected(detail.connected);
+      }
+    };
+    window.addEventListener('labryo:whatsapp-status', onWaStatus);
+    const timer = setTimeout(() => {
+      void fetch('/api/whatsapp/status', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (active && data && typeof data.connected === 'boolean') {
+            setWaConnected(data.connected);
+          }
+        })
+        .catch(() => {});
+    }, 2800);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener('labryo:whatsapp-status', onWaStatus);
+    };
+  }, []);
+
   // Close drawer cleanly on route change or Escape key
   useEffect(() => {
     setMobileOpen(false);
@@ -98,7 +179,18 @@ export default function ReceptionSidebar() {
   // Warm up primary section route chunks in the background after initial idle
   useEffect(() => {
     const timer = setTimeout(() => {
-      for (const route of ['/', '/patients', '/financials', '/devices', '/settings']) {
+      for (const route of [
+        '/',
+        '/phlebotomy',
+        '/patients',
+        '/financials',
+        '/inventory',
+        '/devices',
+        '/catalog',
+        '/settings',
+        '/whatsapp',
+        '/system',
+      ]) {
         if (route !== pathname) {
           try {
             router.prefetch(route);
@@ -122,15 +214,54 @@ export default function ReceptionSidebar() {
 
   const isOwner = authMode === 'SINGLE_USER' || authUser?.role === 'OWNER';
 
-  const navItems = [
-    { href: '/', label: 'الشاشة الرئيسية', icon: FlaskConical, matchPaths: ['/'] },
-    { href: '/patients', label: 'سجل المرضى والنتائج', icon: Users, matchPaths: ['/patients', '/samples', '/results'] },
-    { href: '/financials', label: 'الصندوق والحسابات', icon: Wallet, matchPaths: ['/financials', '/debts', '/expenses', '/doctors', '/dashboard'] },
-    { href: '/devices', label: 'الأجهزة والمخزون', icon: Cpu, matchPaths: ['/devices', '/inventory'] },
-    { href: '/settings', label: 'الإعدادات والتحاليل', icon: SettingsIcon, matchPaths: ['/settings', '/catalog', '/staff', '/license'] },
-    ...(isOwner
-      ? [{ href: '/audit-logs', label: 'سجل التدقيق', icon: ClipboardList, matchPaths: ['/audit-logs'] }]
-      : []),
+  const navGroups: SidebarNavGroup[] = [
+    {
+      id: 'daily',
+      title: 'العمل اليومي',
+      items: [
+        { href: '/', label: 'الشاشة الرئيسية', icon: FlaskConical, matchPaths: ['/'] },
+        { href: '/phlebotomy', label: 'سحب العينات والباركود', icon: TestTube2, matchPaths: ['/phlebotomy'] },
+        { href: '/patients', label: 'المرضى والنتائج', icon: Users, matchPaths: ['/patients', '/samples', '/results'] },
+      ],
+    },
+    {
+      id: 'operations',
+      title: 'المالية والتشغيل',
+      items: [
+        {
+          href: '/financials',
+          label: 'الصندوق والحسابات',
+          icon: Wallet,
+          matchPaths: ['/financials', '/debts', '/expenses', '/doctors', '/dashboard'],
+        },
+        { href: '/inventory', label: 'المخزون والكواشف', icon: Package, matchPaths: ['/inventory'] },
+        { href: '/devices', label: 'الأجهزة الطبية', icon: Cpu, matchPaths: ['/devices'] },
+      ],
+    },
+    {
+      id: 'setup',
+      title: 'التهيئة والنظام',
+      items: [
+        { href: '/catalog', label: 'التحاليل والأسعار', icon: Layers, matchPaths: ['/catalog'] },
+        { href: '/settings', label: 'تصميم فورمة المختبر', icon: Layout, matchPaths: ['/settings'] },
+        {
+          href: '/whatsapp',
+          label: 'ربط الواتساب',
+          icon: MessageCircle,
+          matchPaths: ['/whatsapp'],
+          badgeDot: 'whatsapp',
+        },
+        {
+          href: '/system',
+          label: 'الشبكة والنسخ الاحتياطي',
+          icon: Server,
+          matchPaths: ['/system', '/staff', '/license'],
+        },
+        ...(isOwner
+          ? [{ href: '/audit-logs', label: 'سجل التدقيق', icon: ClipboardList, matchPaths: ['/audit-logs'] }]
+          : []),
+      ],
+    },
   ];
 
   const handleLogout = async () => {
@@ -180,6 +311,59 @@ export default function ReceptionSidebar() {
 
   return (
     <>
+      {isAutoHideMain && (
+        <>
+          {/* Right-edge invisible mouse hover sensor (0px layout impact) */}
+          <div
+            onMouseEnter={openHoverMenu}
+            onMouseLeave={scheduleCloseHoverMenu}
+            aria-hidden="true"
+            style={{
+              position: 'fixed',
+              top: 0,
+              right: 0,
+              width: '12px',
+              height: '100vh',
+              zIndex: 88,
+              background: 'transparent',
+            }}
+          />
+          {/* Subtle hidden-until-hover trigger pill on top-right edge */}
+          <button
+            type="button"
+            className="desktop-only-flex"
+            onMouseEnter={openHoverMenu}
+            onMouseLeave={scheduleCloseHoverMenu}
+            onClick={() => setHoverOpen((prev) => !prev)}
+            aria-label="إظهار قائمة الأقسام الرئيسية"
+            title="مرّر الماوس أو اضغط لإظهار القائمة الرئيسية والأقسام"
+            style={{
+              position: 'fixed',
+              top: '8px',
+              right: 0,
+              zIndex: 89,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 9px 6px 11px',
+              borderRadius: '10px 0 0 10px',
+              border: '1px solid var(--border-color)',
+              borderRight: 'none',
+              backgroundColor: hoverOpen ? '#0f766e' : 'var(--bg-card)',
+              color: hoverOpen ? '#ffffff' : 'var(--text-muted)',
+              fontSize: '11.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              opacity: hoverOpen ? 1 : 0.45,
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)',
+              transition: 'opacity 0.18s ease, background-color 0.15s ease, color 0.15s ease',
+            }}
+          >
+            <Menu size={14} />
+            <span>الأقسام</span>
+          </button>
+        </>
+      )}
       {mobileOpen && (
         <div
           className="reception-drawer-backdrop"
@@ -192,277 +376,310 @@ export default function ReceptionSidebar() {
         dir="rtl"
         aria-label="القائمة الرئيسية"
         className={`reception-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}
+        onMouseEnter={isAutoHideMain ? openHoverMenu : undefined}
+        onMouseLeave={isAutoHideMain ? scheduleCloseHoverMenu : undefined}
         style={{
-          width: '190px',
-          minWidth: '190px',
-          maxWidth: '190px',
+          width: isAutoHideMain ? '216px' : '202px',
+          minWidth: isAutoHideMain ? '216px' : '202px',
+          maxWidth: isAutoHideMain ? '216px' : '202px',
           height: '100%',
           backgroundColor: 'var(--bg-card)',
           borderLeft: '1px solid var(--border-color)',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
           flexShrink: 0,
           userSelect: 'none',
-          zIndex: 20,
+          zIndex: isAutoHideMain ? 95 : 20,
           boxSizing: 'border-box',
-          transition: 'background-color 0.15s ease, border-color 0.15s ease',
+          overflow: 'hidden',
+          ...(isAutoHideMain && !mobileOpen
+            ? {
+                position: 'fixed',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                boxShadow: hoverOpen ? '-10px 0 32px rgba(15, 23, 42, 0.24)' : 'none',
+                transform: hoverOpen ? 'translateX(0)' : 'translateX(104%)',
+                opacity: hoverOpen ? 1 : 0,
+                pointerEvents: hoverOpen ? 'auto' : 'none',
+                transition: 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease, background-color 0.15s ease',
+              }
+            : {
+                transition: 'background-color 0.15s ease, border-color 0.15s ease',
+              }),
         }}
       >
         {/* 1. Top Brand Logo & Subtitle */}
-        <div>
-          <div
-            style={{
-              padding: '16px 14px 12px 14px',
-              borderBottom: '1px solid var(--border-subtle)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-              <div
-                style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '9px',
-                  background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#ffffff',
-                  boxShadow: '0 2px 6px rgba(15, 118, 110, 0.25)',
-                  flexShrink: 0,
-                }}
-              >
-                <FlaskConical size={20} />
-              </div>
-              <div style={{ overflow: 'hidden' }}>
-                <h1
-                  style={{
-                    margin: 0,
-                    fontSize: '15px',
-                    fontWeight: 900,
-                    color: 'var(--text-main)',
-                    lineHeight: 1.1,
-                    letterSpacing: '-0.2px',
-                  }}
-                >
-                  Labryo
-                </h1>
-                <span
-                  style={{
-                    fontSize: '9.5px',
-                    color: 'var(--text-muted)',
-                    fontWeight: 600,
-                    display: 'block',
-                    marginTop: '2px',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  نظام إدارة المختبرات الطبية
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileOpen(false)}
-              className="reception-drawer-close"
-              aria-label="إغلاق القائمة"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* 2. Navigation Items List */}
-          <nav
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '4px',
-              padding: '12px 8px',
-            }}
-          >
-            {navItems.map((item) => {
-              const isActive = item.href === '/'
-                ? pathname === '/'
-                : item.matchPaths.some((p) => pathname === p || pathname?.startsWith(p + '/'));
-              const Icon = item.icon;
-              const activeColor = isDark ? '#2dd4bf' : '#0f766e';
-              const activeBg = isDark ? 'rgba(20, 184, 166, 0.16)' : '#e3f4f1';
-
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  prefetch={true}
-                  onClick={(e) => handleNavLinkClick(e, item.href)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    textDecoration: 'none',
-                    fontSize: '13px',
-                    fontWeight: isActive ? 800 : 600,
-                    color: isActive ? activeColor : 'var(--text-muted)',
-                    backgroundColor: isActive ? activeBg : 'transparent',
-                    borderRight: isActive ? `3px solid ${activeColor}` : '3px solid transparent',
-                    transition: 'background 0.12s ease, color 0.12s ease',
-                    position: 'relative',
-                  }}
-                >
-                  <Icon
-                    size={17}
-                    color={isActive ? activeColor : 'var(--text-muted)'}
-                    style={{ flexShrink: 0 }}
-                  />
-                  <span style={{ whiteSpace: 'nowrap' }}>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* 3. Bottom Controls: Guided Tour, Support, Dark Mode Toggle & Signed-in User */}
         <div
           style={{
-            padding: '10px 14px',
+            padding: '13px 13px 10px 13px',
+            borderBottom: '1px solid var(--border-subtle)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+            <div
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
+                background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ffffff',
+                boxShadow: '0 2px 6px rgba(15, 118, 110, 0.25)',
+                flexShrink: 0,
+              }}
+            >
+              <FlaskConical size={19} />
+            </div>
+            <div style={{ overflow: 'hidden' }}>
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: '15px',
+                  fontWeight: 900,
+                  color: 'var(--text-main)',
+                  lineHeight: 1.1,
+                  letterSpacing: '-0.2px',
+                }}
+              >
+                Labryo
+              </h1>
+              <span
+                style={{
+                  fontSize: '9.5px',
+                  color: 'var(--text-muted)',
+                  fontWeight: 600,
+                  display: 'block',
+                  marginTop: '2px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                نظام إدارة المختبرات الطبية
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="reception-drawer-close"
+            aria-label="إغلاق القائمة"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* 2. Grouped Scrollable Navigation List (3 Clean Workflow Groups) */}
+        <nav
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            scrollbarWidth: 'thin',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            padding: '10px 8px',
+          }}
+        >
+          {navGroups.map((group) => (
+            <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <div
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  color: 'var(--text-dim, var(--text-muted))',
+                  padding: '2px 10px 3px 8px',
+                  opacity: 0.78,
+                  letterSpacing: '0.1px',
+                }}
+              >
+                {group.title}
+              </div>
+              {group.items.map((item) => {
+                const isActive =
+                  item.href === '/'
+                    ? pathname === '/'
+                    : item.matchPaths.some((p) => pathname === p || pathname?.startsWith(p + '/'));
+                const Icon = item.icon;
+                const activeColor = isDark ? '#2dd4bf' : '#0f766e';
+                const activeBg = isDark ? 'rgba(20, 184, 166, 0.16)' : '#e3f4f1';
+
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    prefetch={true}
+                    onClick={(e) => handleNavLinkClick(e, item.href)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '6px',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      textDecoration: 'none',
+                      fontSize: '12.5px',
+                      fontWeight: isActive ? 800 : 600,
+                      color: isActive ? activeColor : 'var(--text-muted)',
+                      backgroundColor: isActive ? activeBg : 'transparent',
+                      borderRight: isActive ? `3px solid ${activeColor}` : '3px solid transparent',
+                      transition: 'background 0.12s ease, color 0.12s ease',
+                      position: 'relative',
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                      <Icon
+                        size={16}
+                        color={isActive ? activeColor : 'var(--text-muted)'}
+                        style={{ flexShrink: 0 }}
+                      />
+                      <span
+                        style={{
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {item.label}
+                      </span>
+                    </span>
+                    {item.badgeDot === 'whatsapp' && (
+                      <span
+                        title={waConnected ? 'واتساب متصل ونشط' : 'واتساب غير مرتبط'}
+                        style={{
+                          width: '7px',
+                          height: '7px',
+                          borderRadius: '9999px',
+                          flexShrink: 0,
+                          backgroundColor: waConnected ? '#16a34a' : '#94a3b8',
+                          boxShadow: waConnected ? '0 0 0 2px rgba(22, 163, 74, 0.22)' : 'none',
+                        }}
+                      />
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        {/* 3. Compact Bottom Controls: Horizontal Action Strip + Signed-in User */}
+        <div
+          style={{
+            padding: '9px 10px 10px 10px',
             borderTop: '1px solid var(--border-subtle)',
             display: 'flex',
             flexDirection: 'column',
             gap: '7px',
+            flexShrink: 0,
           }}
         >
-          {/* Interactive Guided Tour Replay Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setMobileOpen(false);
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('labryo:start-guided-tour', { detail: { auto: false } })
-                );
-              }
-            }}
+          {/* Compact 3-Button Horizontal Action Bar: Guided Tour | Support | Theme */}
+          <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              width: '100%',
-              padding: '6px 10px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-color)',
-              backgroundColor: 'var(--bg-input)',
-              color: 'var(--text-main)',
-              cursor: 'pointer',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              transition: 'all 0.15s ease',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: '5px',
             }}
-            title="إعادة تشغيل الجولة التفاعلية لشرح أقسام النظام"
           >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Compass size={14} color="var(--accent-cyan)" />
-              <span>دليل الاستخدام</span>
-            </span>
-            <span
-              style={{
-                fontSize: '9.5px',
-                padding: '1px 5px',
-                borderRadius: '4px',
-                backgroundColor: 'var(--accent-cyan-subtle, rgba(6, 182, 212, 0.12))',
-                color: 'var(--accent-cyan)',
-                fontWeight: 800,
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(
+                    new CustomEvent('labryo:start-guided-tour', { detail: { auto: false } })
+                  );
+                }
               }}
-            >
-              جولة
-            </span>
-          </button>
-
-          {/* Remote Support Button */}
-          <button
-            type="button"
-            onClick={() => setShowSupportModal(true)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              width: '100%',
-              padding: '7px 10px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-color)',
-              backgroundColor: 'var(--bg-input)',
-              color: 'var(--text-main)',
-              cursor: 'pointer',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              transition: 'all 0.15s ease',
-            }}
-            title="طلب المساعدة والدعم الفني المباشر"
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Headphones size={14} color="#0f766e" />
-              <span>الدعم الفني</span>
-            </span>
-            <span
+              aria-label="دليل الاستخدام"
+              title="دليل الاستخدام — إعادة تشغيل الجولة التفاعلية لشرح أقسام النظام"
               style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '3px',
+                padding: '6px 4px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                color: 'var(--text-main)',
+                cursor: 'pointer',
                 fontSize: '10px',
-                padding: '1px 5px',
-                borderRadius: '4px',
-                backgroundColor: 'rgba(15, 118, 110, 0.12)',
-                color: '#0f766e',
                 fontWeight: 800,
+                transition: 'all 0.15s ease',
               }}
             >
-              مباشر
-            </span>
-          </button>
+              <Compass size={14} color="var(--accent-cyan)" />
+              <span>جولة</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              width: '100%',
-              padding: '7px 10px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-color)',
-              backgroundColor: 'var(--bg-input)',
-              color: 'var(--text-main)',
-              cursor: 'pointer',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              transition: 'all 0.15s ease',
-            }}
-            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() => setShowSupportModal(true)}
+              aria-label="الدعم الفني المباشر"
+              title="طلب المساعدة والدعم الفني المباشر"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '3px',
+                padding: '6px 4px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                color: 'var(--text-main)',
+                cursor: 'pointer',
+                fontSize: '10px',
+                fontWeight: 800,
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <Headphones size={14} color="#0f766e" />
+              <span>دعم</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              title={theme === 'dark' ? 'التحويل إلى الوضع النهاري' : 'التحويل إلى الوضع الليلي'}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '3px',
+                padding: '6px 4px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                color: 'var(--text-main)',
+                cursor: 'pointer',
+                fontSize: '10px',
+                fontWeight: 800,
+                transition: 'all 0.15s ease',
+              }}
+            >
               {theme === 'dark' ? (
                 <Sun size={14} color="#f59e0b" />
               ) : (
                 <Moon size={14} color="#0f766e" />
               )}
-              <span>{theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}</span>
-            </span>
-            <span
-              style={{
-                fontSize: '10px',
-                padding: '1px 5px',
-                borderRadius: '4px',
-                backgroundColor: 'var(--bg-card-hover)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              {theme === 'dark' ? 'DARK' : 'LIGHT'}
-            </span>
-          </button>
+              <span>{theme === 'dark' ? 'نهاري' : 'ليلي'}</span>
+            </button>
+          </div>
 
           {authMode === 'MULTI_USER' ? (
             authUser ? (
@@ -549,13 +766,13 @@ export default function ReceptionSidebar() {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                paddingTop: '4px',
+                padding: '2px 4px 0 4px',
               }}
             >
               <div>
                 <div
                   style={{
-                    fontSize: '12.5px',
+                    fontSize: '12px',
                     fontWeight: 800,
                     color: 'var(--text-main)',
                     lineHeight: 1.1,

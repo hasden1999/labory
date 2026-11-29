@@ -42,7 +42,12 @@ import {
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
-import { deductReagentsInTx } from './inventoryStaffRepo';
+import {
+  computeTestRecipeCostMapInTx,
+  deductReagentsForCompletedTestsInTx,
+  refundReagentsForSampleTestsInTx,
+  type ReagentDeductionAlert,
+} from './inventoryRepo';
 import {
   buildFtsMatchStringFromTokens,
   buildLocalDayRange,
@@ -1167,7 +1172,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
           },
         });
 
-        const deductionItems: Array<{ sampleTestId: string; code: string | null }> = [];
+        const recipeCostMap = await computeTestRecipeCostMapInTx(tx, orderedTestIds);
         const createdSampleTests: any[] = [];
         for (const tid of orderedTestIds) {
           const cat = testMap.get(tid);
@@ -1180,6 +1185,9 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
             now
           );
           const stId = `st-${crypto.randomUUID()}`;
+          const recipeCost = recipeCostMap.get(cat.id);
+          const effectiveCost =
+            recipeCost !== undefined && recipeCost > 0 ? recipeCost : Number(cat.costEstimate || 0);
           const createdSt = await tx.sampleTest.create({
             data: {
               id: stId,
@@ -1188,7 +1196,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
               status: 'PENDING',
               isCalculated: cat.sampleType === 'محسوب' && Number(cat.price || 0) === 0,
               priceAtTime: Number(cat.price || 0),
-              costAtTime: Number(cat.costEstimate || 0),
+              costAtTime: effectiveCost,
               refRangeLow: resolvedRange.low ?? cat.refRangeLow ?? null,
               refRangeHigh: resolvedRange.high ?? cat.refRangeHigh ?? null,
               refRangeText: resolvedRange.text ?? cat.refRangeText ?? null,
@@ -1196,10 +1204,10 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
             },
           });
           createdSampleTests.push({ ...createdSt, test: cat });
-          deductionItems.push({ sampleTestId: stId, code: cat.code ?? null });
         }
 
-        const reagentAlerts = await deductReagentsInTx(tx, createdSample.id, deductionItems);
+        // Reagents are deducted upon result completion/verification (idempotent per SampleTest)
+        const reagentAlerts: ReagentDeductionAlert[] = [];
 
         if (fin.paidAmount > 0) {
           const voucherNumber = await allocateNextVoucherInTx(tx);
@@ -1442,17 +1450,30 @@ export async function deleteSampleSql(id: string): Promise<boolean> {
   let sampleNumber = 0;
 
   const removed = await withSqliteRetry(
-    async () => {
-      const existing = await client.sample.findFirst({ where: { id: String(id), isDeleted: false } });
-      if (!existing) return false;
-      deletedDay = toLocalDayString(existing.createdAt);
-      sampleNumber = existing.sampleNumber;
-      await client.sample.update({
-        where: { id: existing.id },
-        data: { isDeleted: true, deletedAt: new Date() },
-      });
-      return true;
-    },
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.sample.findFirst({
+          where: { id: String(id), isDeleted: false },
+          include: { tests: { select: { id: true } } },
+        });
+        if (!existing) return false;
+        deletedDay = toLocalDayString(existing.createdAt);
+        sampleNumber = existing.sampleNumber;
+        const stIds = (existing.tests || []).map((t) => t.id);
+        if (stIds.length > 0) {
+          await refundReagentsForSampleTestsInTx(
+            tx,
+            { sampleId: existing.id, sampleNumber: existing.sampleNumber },
+            stIds,
+            'استرجاع تلقائي عند حذف العينة'
+          );
+        }
+        await tx.sample.update({
+          where: { id: existing.id },
+          data: { isDeleted: true, deletedAt: new Date() },
+        });
+        return true;
+      }, SQLITE_TX_OPTIONS),
     'sample-soft-delete'
   );
 
@@ -1538,7 +1559,7 @@ export async function addSampleTestsSql(
           });
 
           let addedPrice = 0;
-          const deductionItems: Array<{ sampleTestId: string; code: string | null }> = [];
+          const recipeCostMap = await computeTestRecipeCostMapInTx(tx, toAddIds);
 
           for (const cat of catalogTests) {
             const stId = `st-${crypto.randomUUID()}`;
@@ -1553,6 +1574,9 @@ export async function addSampleTestsSql(
               priceOverrides[cat.id] !== undefined && Number.isFinite(Number(priceOverrides[cat.id]))
                 ? Math.max(0, Number(priceOverrides[cat.id]))
                 : Number(cat.price || 0);
+            const recipeCost = recipeCostMap.get(cat.id);
+            const effectiveCost =
+              recipeCost !== undefined && recipeCost > 0 ? recipeCost : Number(cat.costEstimate || 0);
             await tx.sampleTest.create({
               data: {
                 id: stId,
@@ -1561,7 +1585,7 @@ export async function addSampleTestsSql(
                 status: 'PENDING',
                 isCalculated: cat.sampleType === 'محسوب' && effectivePrice === 0,
                 priceAtTime: effectivePrice,
-                costAtTime: Number(cat.costEstimate || 0),
+                costAtTime: effectiveCost,
                 refRangeLow: range.low ?? cat.refRangeLow ?? null,
                 refRangeHigh: range.high ?? cat.refRangeHigh ?? null,
                 refRangeText: range.text ?? cat.refRangeText ?? null,
@@ -1569,10 +1593,7 @@ export async function addSampleTestsSql(
               },
             });
             addedPrice += effectivePrice;
-            deductionItems.push({ sampleTestId: stId, code: cat.code ?? null });
           }
-
-          await deductReagentsInTx(tx, sample.id, deductionItems);
 
           const nextPriceTotal = Number(sample.priceTotal || 0) + addedPrice;
           const nextDiscount =
@@ -1727,6 +1748,12 @@ export async function removeSampleTestSql(sampleId: string, sampleTestId: string
         if (!target) return null;
 
         sampleDay = toLocalDayString(sample.createdAt);
+        await refundReagentsForSampleTestsInTx(
+          tx,
+          { sampleId: sample.id, sampleNumber: sample.sampleNumber },
+          [target.id],
+          'استرجاع تلقائي عند حذف الفحص من العينة'
+        );
         await tx.sampleTest.delete({ where: { id: target.id } });
 
         const remainingTests = sample.tests.filter((st) => st.id !== target.id);
@@ -2070,6 +2097,8 @@ export async function saveSampleResultsSql(
   const catalogLocks = await loadCatalogLockSets(client);
   const now = new Date();
 
+  let resultReagentAlerts: ReagentDeductionAlert[] = [];
+
   const updated = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
@@ -2084,6 +2113,14 @@ export async function saveSampleResultsSql(
           },
         });
         if (!sample) return null;
+
+        const completedForDeduction: Array<{
+          sampleTestId: string;
+          testId: string;
+          code: string | null;
+          isCalculated: boolean;
+        }> = [];
+        const clearedForRefund: string[] = [];
 
         for (const entry of entries) {
           const st = sample.tests.find(
@@ -2157,6 +2194,21 @@ export async function saveSampleResultsSql(
           const nextStatus =
             entry.status || (hasValue ? 'COMPLETED' : 'PENDING');
 
+          if (hasValue && (nextStatus === 'COMPLETED' || nextStatus === 'VERIFIED')) {
+            completedForDeduction.push({
+              sampleTestId: st.id,
+              testId: st.testId,
+              code: st.test?.code ?? null,
+              isCalculated: Boolean(st.isCalculated),
+            });
+          } else if (
+            !hasValue &&
+            nextStatus === 'PENDING' &&
+            (st.status === 'COMPLETED' || st.status === 'VERIFIED')
+          ) {
+            clearedForRefund.push(st.id);
+          }
+
           await tx.sampleTest.update({
             where: { id: st.id },
             data: {
@@ -2194,6 +2246,35 @@ export async function saveSampleResultsSql(
         }
 
         await applyDerivedClinicalCalculations(tx, sample, now);
+
+        if (clearedForRefund.length > 0) {
+          await refundReagentsForSampleTestsInTx(
+            tx,
+            { sampleId: sample.id, sampleNumber: sample.sampleNumber },
+            clearedForRefund,
+            'استرجاع تلقائي عند مسح النتيجة'
+          );
+        }
+        if (completedForDeduction.length > 0) {
+          const recipeCosts = await computeTestRecipeCostMapInTx(
+            tx,
+            completedForDeduction.map((c) => c.testId)
+          );
+          for (const item of completedForDeduction) {
+            const rc = recipeCosts.get(item.testId);
+            if (rc !== undefined && rc > 0) {
+              await tx.sampleTest.update({
+                where: { id: item.sampleTestId },
+                data: { costAtTime: rc },
+              });
+            }
+          }
+          resultReagentAlerts = await deductReagentsForCompletedTestsInTx(
+            tx,
+            { sampleId: sample.id, sampleNumber: sample.sampleNumber },
+            completedForDeduction
+          );
+        }
 
         const refreshedTests = await tx.sampleTest.findMany({
           where: { sampleId: sample.id },
@@ -2251,6 +2332,7 @@ export async function saveSampleResultsSql(
   invalidateSampleQueueStatsCache();
 
   const formatted = formatSampleRow(updated, undefined, catalogLocks);
+  formatted.reagentAlerts = resultReagentAlerts;
   await enrichSamplesWithDeltaCheckSql([formatted]);
   return formatted;
 }
@@ -2261,28 +2343,40 @@ export async function rejectSampleSql(
 ): Promise<any | null> {
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
-    async () => {
-      const existing = await client.sample.findFirst({
-        where: { id: String(sampleId), isDeleted: false },
-      });
-      if (!existing) return null;
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.sample.findFirst({
+          where: { id: String(sampleId), isDeleted: false },
+          include: { tests: { select: { id: true } } },
+        });
+        if (!existing) return null;
 
-      return client.sample.update({
-        where: { id: existing.id },
-        data: {
-          status: 'REJECTED',
-          rejectionReason: String(params.reason || '').trim(),
-          rejectionNotes: params.notes ?? null,
-          rejectedAt: new Date(),
-          rejectedBy: params.rejectedBy || 'المختبر',
-        },
-        include: {
-          patient: true,
-          doctor: true,
-          tests: { include: { test: true } },
-        },
-      });
-    },
+        const stIds = (existing.tests || []).map((t) => t.id);
+        if (stIds.length > 0) {
+          await refundReagentsForSampleTestsInTx(
+            tx,
+            { sampleId: existing.id, sampleNumber: existing.sampleNumber },
+            stIds,
+            'استرجاع تلقائي عند رفض العينة'
+          );
+        }
+
+        return tx.sample.update({
+          where: { id: existing.id },
+          data: {
+            status: 'REJECTED',
+            rejectionReason: String(params.reason || '').trim(),
+            rejectionNotes: params.notes ?? null,
+            rejectedAt: new Date(),
+            rejectedBy: params.rejectedBy || 'المختبر',
+          },
+          include: {
+            patient: true,
+            doctor: true,
+            tests: { include: { test: true } },
+          },
+        });
+      }, SQLITE_TX_OPTIONS),
     'sample-reject'
   );
 

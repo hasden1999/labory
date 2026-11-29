@@ -4,10 +4,31 @@
  * Used by both SemenFormModal (live preview) and SfaPrintTemplate (A4/A5 print, PDF, images).
  */
 
+export {
+  renderSemenMotilityPieChartSvg,
+  renderSemenMorphologyBarChartSvg,
+  renderSemenMorphologyDiagramSvg,
+  type SemenIllustrationThemeOptions,
+  type MorphologyDiagramCategory,
+} from './semenSvgIllustrations';
+
+export type SfaReportTemplateId = 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
+
+export function normalizeSfaReportTemplate(
+  raw: unknown,
+  fallback: SfaReportTemplateId = 'ADVANCED_3PAGE'
+): SfaReportTemplateId {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (s === 'CLASSIC_2PAGE' || s === 'CLASSIC' || s === 'LEGACY_2PAGE') return 'CLASSIC_2PAGE';
+  if (s === 'ADVANCED_3PAGE' || s === 'ADVANCED' || s === 'ILLUSTRATED_3PAGE') return 'ADVANCED_3PAGE';
+  return fallback;
+}
+
 export interface SemenAnalysisData {
   // 1. Collection
   sampleObtainedBy: string;
   abstinenceDays: string;
+  collectionTime?: string;
 
   // 2. Physical / Macroscopic Examination
   volume: string;
@@ -28,6 +49,7 @@ export interface SemenAnalysisData {
   epithelialCells: string;
   immatureGermCells: string; // Displayed as "Spermatogenic cells"
   microorganisms: string;
+  fructose?: string;
 
   // 4. Sperm Vitality (Time-Course Profile)
   vitality30Min: string;
@@ -45,13 +67,35 @@ export interface SemenAnalysisData {
   totalMotility: string; // Grade A + B + C %
   deadFormsFirstHour: string; // Dead forms in first hour %
 
-  // 6. Morphology & Comment
+  // 6. Morphology & Detailed Abnormalities
   normalForms: string; // Normal sperm %
   abnormalForms: string; // Abnormal sperm %
   headDefects: string;
   neckDefects: string;
   tailDefects: string;
   cytoplasmicDroplets: string;
+
+  // 6b. Detailed Sub-Defects (Optional Page 3 Breakdown + Illustrations)
+  headTapered?: string;
+  headPyriform?: string;
+  headRound?: string;
+  headAmorphous?: string;
+  headVacuolated?: string;
+  headOthers?: string;
+  neckBent?: string;
+  neckAsymmetrical?: string;
+  neckThickInsertion?: string;
+  neckOthers?: string;
+  tailShort?: string;
+  tailBent?: string;
+  tailCoiled?: string;
+  microSpermia?: string;
+  includeDetailedMorphologyPage?: boolean;
+
+  // 7. Diagnostic Report (Toggleable Auto / Custom Preset — OFF by default)
+  diagnosticReportEnabled?: boolean;
+  diagnosticReportMode?: 'AUTO' | 'CUSTOM';
+  diagnosticReportText?: string;
 
   clinicalImpression: string;
   pathologistNotes: string;
@@ -61,6 +105,7 @@ export const DEFAULT_SEMEN_DATA: SemenAnalysisData = {
   // 1. Collection
   sampleObtainedBy: 'Masturbation',
   abstinenceDays: '3 days',
+  collectionTime: '',
 
   // 2. Macroscopic
   volume: '3.0',
@@ -81,6 +126,7 @@ export const DEFAULT_SEMEN_DATA: SemenAnalysisData = {
   epithelialCells: 'Nil',
   immatureGermCells: '0-1',
   microorganisms: 'Nil',
+  fructose: '',
 
   // 4. Vitality
   vitality30Min: '',
@@ -98,17 +144,65 @@ export const DEFAULT_SEMEN_DATA: SemenAnalysisData = {
   totalMotility: '75',
   deadFormsFirstHour: '25',
 
-  // 6. Morphology & Comment
+  // 6. Morphology & Detailed Breakdown
   normalForms: '70',
   abnormalForms: '30',
   headDefects: '',
   neckDefects: '',
   tailDefects: '',
   cytoplasmicDroplets: 'Nil',
+  headTapered: '',
+  headPyriform: '',
+  headRound: '',
+  headAmorphous: '',
+  headVacuolated: '',
+  headOthers: '',
+  neckBent: '',
+  neckAsymmetrical: '',
+  neckThickInsertion: '',
+  neckOthers: '',
+  tailShort: '',
+  tailBent: '',
+  tailCoiled: '',
+  microSpermia: '',
+  includeDetailedMorphologyPage: undefined,
+
+  // 7. Diagnostic Report (inherits global default OFF unless toggled)
+  diagnosticReportEnabled: undefined,
+  diagnosticReportMode: 'AUTO',
+  diagnosticReportText: '',
 
   clinicalImpression: 'Normozoospermia',
   pathologistNotes: '',
 };
+
+export interface SemenMorphologyBreakdown {
+  headTotal: number;
+  neckTotal: number;
+  tailTotal: number;
+  microTotal: number;
+  headSub: {
+    tapered: number;
+    pyriform: number;
+    round: number;
+    amorphous: number;
+    vacuolated: number;
+    others: number;
+  };
+  neckSub: {
+    bent: number;
+    asymmetrical: number;
+    thickInsertion: number;
+    others: number;
+  };
+  tailSub: {
+    short: number;
+    bent: number;
+    coiled: number;
+  };
+  hasDetailedData: boolean;
+  shouldRenderMorphologyPage: boolean;
+}
 
 export interface SemenDerivedMetrics {
   isAzoospermia: boolean;
@@ -141,11 +235,22 @@ export interface SemenDerivedMetrics {
   gradeCMillion: string;
   gradeDMillion: string;
   gradeABMillion: string;
+  totalMotilityMillion: string;
   deadFormsMillion: string;
+
+  // Dynamic Total Number (million/ejaculate)
+  gradeAEjac: string;
+  gradeBEjac: string;
+  gradeCEjac: string;
+  gradeDEjac: string;
+  gradeABEjac: string;
+  totalMotilityEjac: string;
+  deadFormsEjac: string;
 
   // Morphology
   normalFormsNum: number;
   abnormalFormsNum: number;
+  morphologyBreakdown: SemenMorphologyBreakdown;
 
   // Clinical abnormal indicators
   abnormal: {
@@ -195,6 +300,13 @@ export function calcMillionPerMl(pct: number | null, conc: number | null, isAzoo
   if (pct === null || conc === null) return '-';
   const millions = (conc * pct) / 100;
   return `${formatCleanDecimal(millions, 2)} million/ml`;
+}
+
+export function calcMillionPerEjac(pct: number | null, totalCount: number | null, isAzoo: boolean): string {
+  if (isAzoo) return '0 million/ejac';
+  if (pct === null || totalCount === null) return '-';
+  const millions = (totalCount * pct) / 100;
+  return `${formatCleanDecimal(millions, 2)} million/ejac`;
 }
 
 /**
@@ -279,6 +391,51 @@ export function applySemenFieldChange(
     if (norm !== null) {
       updated.abnormalForms = formatCleanDecimal(Math.max(0, 100 - norm), 1);
     }
+  }
+
+  // 5. Auto-sum Detailed Morphology Sub-Defects into parent Head / Neck / Tail totals
+  const headSubFields: Array<keyof SemenAnalysisData> = [
+    'headTapered',
+    'headPyriform',
+    'headRound',
+    'headAmorphous',
+    'headVacuolated',
+    'headOthers',
+  ];
+  const neckSubFields: Array<keyof SemenAnalysisData> = [
+    'neckBent',
+    'neckAsymmetrical',
+    'neckThickInsertion',
+    'neckOthers',
+  ];
+  const tailSubFields: Array<keyof SemenAnalysisData> = [
+    'tailShort',
+    'tailBent',
+    'tailCoiled',
+  ];
+
+  const sumSubFields = (fields: Array<keyof SemenAnalysisData>): string | null => {
+    let anyEntered = false;
+    let total = 0;
+    for (const f of fields) {
+      const n = parseNumeric(updated[f]);
+      if (n !== null) {
+        anyEntered = true;
+        total += Math.max(0, n);
+      }
+    }
+    return anyEntered ? formatCleanDecimal(total, 1) : null;
+  };
+
+  if (headSubFields.includes(field)) {
+    const s = sumSubFields(headSubFields);
+    if (s !== null) updated.headDefects = s;
+  } else if (neckSubFields.includes(field)) {
+    const s = sumSubFields(neckSubFields);
+    if (s !== null) updated.neckDefects = s;
+  } else if (tailSubFields.includes(field)) {
+    const s = sumSubFields(tailSubFields);
+    if (s !== null) updated.tailDefects = s;
   }
 
   return updated;
@@ -391,6 +548,67 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
     normalForms: !isAzoospermia && normalFormsNum < 4,
   };
 
+  const headSub = {
+    tapered: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headTapered) ?? 0),
+    pyriform: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headPyriform) ?? 0),
+    round: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headRound) ?? 0),
+    amorphous: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headAmorphous) ?? 0),
+    vacuolated: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headVacuolated) ?? 0),
+    others: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.headOthers) ?? 0),
+  };
+  const neckSub = {
+    bent: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.neckBent) ?? 0),
+    asymmetrical: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.neckAsymmetrical) ?? 0),
+    thickInsertion: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.neckThickInsertion) ?? 0),
+    others: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.neckOthers) ?? 0),
+  };
+  const tailSub = {
+    short: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.tailShort) ?? 0),
+    bent: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.tailBent) ?? 0),
+    coiled: isAzoospermia ? 0 : Math.max(0, parseNumeric(data.tailCoiled) ?? 0),
+  };
+
+  const headSubSum =
+    headSub.tapered + headSub.pyriform + headSub.round + headSub.amorphous + headSub.vacuolated + headSub.others;
+  const neckSubSum = neckSub.bent + neckSub.asymmetrical + neckSub.thickInsertion + neckSub.others;
+  const tailSubSum = tailSub.short + tailSub.bent + tailSub.coiled;
+
+  const headTotal = isAzoospermia
+    ? 0
+    : Math.max(0, parseNumeric(data.headDefects) ?? headSubSum);
+  const neckTotal = isAzoospermia
+    ? 0
+    : Math.max(0, parseNumeric(data.neckDefects) ?? neckSubSum);
+  const tailTotal = isAzoospermia
+    ? 0
+    : Math.max(0, parseNumeric(data.tailDefects) ?? tailSubSum);
+  const microTotal = isAzoospermia ? 0 : Math.max(0, parseNumeric(data.microSpermia) ?? 0);
+
+  const hasDetailedData =
+    headTotal > 0 ||
+    neckTotal > 0 ||
+    tailTotal > 0 ||
+    microTotal > 0 ||
+    headSubSum > 0 ||
+    neckSubSum > 0 ||
+    tailSubSum > 0;
+
+  const shouldRenderMorphologyPage =
+    data.includeDetailedMorphologyPage === true ||
+    (data.includeDetailedMorphologyPage !== false && hasDetailedData);
+
+  const morphologyBreakdown: SemenMorphologyBreakdown = {
+    headTotal: Number(headTotal.toFixed(1)),
+    neckTotal: Number(neckTotal.toFixed(1)),
+    tailTotal: Number(tailTotal.toFixed(1)),
+    microTotal: Number(microTotal.toFixed(1)),
+    headSub,
+    neckSub,
+    tailSub,
+    hasDetailedData,
+    shouldRenderMorphologyPage,
+  };
+
   return {
     isAzoospermia,
     volumeNum,
@@ -417,9 +635,18 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
     gradeCMillion: calcMillionPerMl(gradeCNum, concentrationNum, isAzoospermia),
     gradeDMillion: calcMillionPerMl(gradeDNum, concentrationNum, isAzoospermia),
     gradeABMillion: calcMillionPerMl(gradeABNum, concentrationNum, isAzoospermia),
+    totalMotilityMillion: calcMillionPerMl(totalMotilityNum, concentrationNum, isAzoospermia),
     deadFormsMillion: calcMillionPerMl(deadFormsNum, concentrationNum, isAzoospermia),
+    gradeAEjac: calcMillionPerEjac(gradeANum, totalCountNum, isAzoospermia),
+    gradeBEjac: calcMillionPerEjac(gradeBNum, totalCountNum, isAzoospermia),
+    gradeCEjac: calcMillionPerEjac(gradeCNum, totalCountNum, isAzoospermia),
+    gradeDEjac: calcMillionPerEjac(gradeDNum, totalCountNum, isAzoospermia),
+    gradeABEjac: calcMillionPerEjac(gradeABNum, totalCountNum, isAzoospermia),
+    totalMotilityEjac: calcMillionPerEjac(totalMotilityNum, totalCountNum, isAzoospermia),
+    deadFormsEjac: calcMillionPerEjac(deadFormsNum, totalCountNum, isAzoospermia),
     normalFormsNum,
     abnormalFormsNum,
+    morphologyBreakdown,
     abnormal,
   };
 }
@@ -427,16 +654,22 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
 export function serializeSemen(data: SemenAnalysisData): string {
   const parts: string[] = ['[SEMINAL FLUID ANALYSIS - S.F.A (WHO GUIDELINES)]'];
 
+  const collectionTimePart = String(data.collectionTime || '').trim()
+    ? ` | Time: ${String(data.collectionTime).trim()}`
+    : '';
   parts.push(
-    `COLLECTION: Obtained By: ${data.sampleObtainedBy || 'Masturbation'} | Abstinence: ${data.abstinenceDays || '3 days'}`
+    `COLLECTION: Obtained By: ${data.sampleObtainedBy || 'Masturbation'} | Abstinence: ${data.abstinenceDays || '3 days'}${collectionTimePart}`
   );
 
   parts.push(
     `PHYSICAL: Abstinence: ${data.abstinenceDays || '3 days'} | Volume: ${data.volume} mL | Color: ${data.color} | Appearance: ${data.appearance} | Liquefaction: ${data.liquefactionTime} | Viscosity: ${data.viscosity} | Reaction: ${data.reactionPh} | Odor: ${data.odor}`
   );
 
+  const fructosePart = String(data.fructose || '').trim()
+    ? ` | Fructose: ${String(data.fructose).trim()}`
+    : '';
   parts.push(
-    `COUNT: Concentration: ${data.concentration} M/mL | Total Count: ${data.totalCount} M/ejac | Pus Cells: ${data.pusCells} /HPF | RBCs: ${data.rbcs} /HPF | Agglutination: ${data.agglutination} | Aggregation: ${data.aggregation} | Epith: ${data.epithelialCells} | Spermatogenic Cells: ${data.immatureGermCells} | Bacteria: ${data.microorganisms}`
+    `COUNT: Concentration: ${data.concentration} M/mL | Total Count: ${data.totalCount} M/ejac | Pus Cells: ${data.pusCells} /HPF | RBCs: ${data.rbcs} /HPF | Agglutination: ${data.agglutination} | Aggregation: ${data.aggregation} | Epith: ${data.epithelialCells} | Spermatogenic Cells: ${data.immatureGermCells} | Bacteria: ${data.microorganisms}${fructosePart}`
   );
 
   const vitTokens: string[] = [];
@@ -465,8 +698,35 @@ export function serializeSemen(data: SemenAnalysisData): string {
   if (String(data.headDefects || '').trim()) morphParts.push(`Head Defects: ${String(data.headDefects).replace(/%$/, '').trim()}%`);
   if (String(data.neckDefects || '').trim()) morphParts.push(`Neck Defects: ${String(data.neckDefects).replace(/%$/, '').trim()}%`);
   if (String(data.tailDefects || '').trim()) morphParts.push(`Tail Defects: ${String(data.tailDefects).replace(/%$/, '').trim()}%`);
+  if (String(data.microSpermia || '').trim()) morphParts.push(`Micro Spermia: ${String(data.microSpermia).replace(/%$/, '').trim()}%`);
   morphParts.push(`ERC: ${ercFormatted}`);
   parts.push(`MORPHOLOGY: ${morphParts.join(' | ')}`);
+
+  // Detailed sub-defects & Page 3 toggle (emitted cleanly only when configured or entered)
+  const detailTokens: string[] = [];
+  const pushDetail = (label: string, val?: string) => {
+    const clean = String(val || '').replace(/%$/, '').trim();
+    if (clean !== '') detailTokens.push(`${label}: ${clean}`);
+  };
+  pushDetail('HeadTapered', data.headTapered);
+  pushDetail('HeadPyriform', data.headPyriform);
+  pushDetail('HeadRound', data.headRound);
+  pushDetail('HeadAmorphous', data.headAmorphous);
+  pushDetail('HeadVacuolated', data.headVacuolated);
+  pushDetail('HeadOthers', data.headOthers);
+  pushDetail('NeckBent', data.neckBent);
+  pushDetail('NeckAsymmetrical', data.neckAsymmetrical);
+  pushDetail('NeckThickInsertion', data.neckThickInsertion);
+  pushDetail('NeckOthers', data.neckOthers);
+  pushDetail('TailShort', data.tailShort);
+  pushDetail('TailBent', data.tailBent);
+  pushDetail('TailCoiled', data.tailCoiled);
+  if (typeof data.includeDetailedMorphologyPage === 'boolean') {
+    detailTokens.push(`Page3: ${data.includeDetailedMorphologyPage ? 'ON' : 'OFF'}`);
+  }
+  if (detailTokens.length > 0) {
+    parts.push(`MORPHOLOGY_DETAIL: ${detailTokens.join(' | ')}`);
+  }
 
   if (data.clinicalImpression) {
     parts.push(`IMPRESSION: ${data.clinicalImpression}`);
@@ -474,6 +734,17 @@ export function serializeSemen(data: SemenAnalysisData): string {
 
   if (data.pathologistNotes && data.pathologistNotes.trim()) {
     parts.push(`NOTES: ${data.pathologistNotes.trim()}`);
+  }
+
+  // Diagnostic Report metadata (emitted only when explicitly enabled/disabled or customized)
+  const diagTextClean = String(data.diagnosticReportText || '').replace(/[\r\n]+/g, ' ').trim();
+  if (typeof data.diagnosticReportEnabled === 'boolean' || diagTextClean) {
+    const enabledTag =
+      typeof data.diagnosticReportEnabled === 'boolean'
+        ? (data.diagnosticReportEnabled ? 'ON' : 'OFF')
+        : 'INHERIT';
+    const modeTag = data.diagnosticReportMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+    parts.push(`DIAGNOSTIC_REPORT: Enabled: ${enabledTag} | Mode: ${modeTag} | Text: ${diagTextClean}`);
   }
 
   return parts.join('\n');
@@ -504,6 +775,8 @@ export function parseSemen(raw: string): SemenAnalysisData {
       };
       parsed.sampleObtainedBy = matchVal('Obtained By') || matchVal('Sample obtained by') || parsed.sampleObtainedBy;
       parsed.abstinenceDays = matchVal('Abstinence') || parsed.abstinenceDays;
+      const colTime = matchVal('Time');
+      if (colTime !== null) parsed.collectionTime = colTime;
     } else if (trimmed.toUpperCase().startsWith('PHYSICAL:')) {
       const matchVal = (k: string) => {
         const m = trimmed.match(new RegExp(`${k}:\\s*([^|]+)`, 'i'));
@@ -537,6 +810,8 @@ export function parseSemen(raw: string): SemenAnalysisData {
         .replace(/\/HPF/gi, '')
         .trim();
       parsed.microorganisms = matchVal('Bacteria') || matchVal('Microorganisms') || parsed.microorganisms;
+      const fruc = matchVal('Fructose');
+      if (fruc !== null) parsed.fructose = fruc;
     } else if (trimmed.toUpperCase().startsWith('VITALITY:')) {
       const matchVal = (k: string) => {
         const m = trimmed.match(new RegExp(`${k}:\\s*([^%|]+)`, 'i'));
@@ -575,6 +850,32 @@ export function parseSemen(raw: string): SemenAnalysisData {
         parsed.deadFormsFirstHour = motDead;
         explicitDeadForms = true;
       }
+    } else if (trimmed.toUpperCase().startsWith('MORPHOLOGY_DETAIL:')) {
+      const matchVal = (k: string) => {
+        const m = trimmed.match(new RegExp(`${k}:\\s*([^|]+)`, 'i'));
+        return m ? m[1].trim() : null;
+      };
+      const assignSub = (key: keyof SemenAnalysisData, label: string) => {
+        const v = matchVal(label);
+        if (v !== null) (parsed as any)[key] = v.replace(/%$/, '').trim();
+      };
+      assignSub('headTapered', 'HeadTapered');
+      assignSub('headPyriform', 'HeadPyriform');
+      assignSub('headRound', 'HeadRound');
+      assignSub('headAmorphous', 'HeadAmorphous');
+      assignSub('headVacuolated', 'HeadVacuolated');
+      assignSub('headOthers', 'HeadOthers');
+      assignSub('neckBent', 'NeckBent');
+      assignSub('neckAsymmetrical', 'NeckAsymmetrical');
+      assignSub('neckThickInsertion', 'NeckThickInsertion');
+      assignSub('neckOthers', 'NeckOthers');
+      assignSub('tailShort', 'TailShort');
+      assignSub('tailBent', 'TailBent');
+      assignSub('tailCoiled', 'TailCoiled');
+      const p3 = matchVal('Page3');
+      if (p3) {
+        parsed.includeDetailedMorphologyPage = p3.toUpperCase() === 'ON';
+      }
     } else if (trimmed.toUpperCase().startsWith('MORPHOLOGY:')) {
       const matchVal = (k: string) => {
         const m = trimmed.match(new RegExp(`${k}:\\s*([^%|]+)`, 'i'));
@@ -585,6 +886,8 @@ export function parseSemen(raw: string): SemenAnalysisData {
       parsed.headDefects = matchVal('Head Defects') ?? '';
       parsed.neckDefects = matchVal('Neck Defects') ?? '';
       parsed.tailDefects = matchVal('Tail Defects') ?? '';
+      const microVal = matchVal('Micro Spermia');
+      if (microVal !== null) parsed.microSpermia = microVal;
       const rawErc = matchVal('ERC');
       if (rawErc !== null) {
         parsed.cytoplasmicDroplets = rawErc.replace(/%$/, '').trim();
@@ -593,6 +896,20 @@ export function parseSemen(raw: string): SemenAnalysisData {
       parsed.clinicalImpression = trimmed.replace(/^IMPRESSION:/i, '').trim();
     } else if (trimmed.toUpperCase().startsWith('NOTES:')) {
       parsed.pathologistNotes = trimmed.replace(/^NOTES?:/i, '').trim();
+    } else if (trimmed.toUpperCase().startsWith('DIAGNOSTIC_REPORT:')) {
+      const enabledM = trimmed.match(/Enabled:\s*(ON|OFF|INHERIT)/i);
+      if (enabledM) {
+        const tag = enabledM[1].toUpperCase();
+        parsed.diagnosticReportEnabled = tag === 'ON' ? true : tag === 'OFF' ? false : undefined;
+      }
+      const modeM = trimmed.match(/Mode:\s*(AUTO|CUSTOM)/i);
+      if (modeM) {
+        parsed.diagnosticReportMode = modeM[1].toUpperCase() === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+      }
+      const textM = trimmed.match(/Text:\s*(.*)$/i);
+      if (textM) {
+        parsed.diagnosticReportText = textM[1].trim();
+      }
     }
   }
 

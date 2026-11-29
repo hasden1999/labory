@@ -45,6 +45,9 @@ export interface LabSettings {
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
   showPanicFlags?: boolean;
   showClinicalComments?: boolean;
+  enableCbcDiagnosticReport?: boolean;
+  enableSfaDiagnosticReport?: boolean;
+  sfaReportTemplate?: 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
   showReferenceRanges?: boolean;
   showPreviousResults?: boolean;
   paperSize?: 'A4' | 'A5';
@@ -89,7 +92,7 @@ export interface LabSettings {
   testNameFontWeight?: 'normal' | 'bold';
   resultValueFontWeight?: 'normal' | 'bold';
   tableColumns?: {
-    id: 'testName' | 'result' | 'unit' | 'refRange' | 'notes' | 'method';
+    id: 'testName' | 'result' | 'previous' | 'unit' | 'refRange' | 'notes' | 'method';
     label: string;
     visible: boolean;
     align: 'left' | 'center' | 'right';
@@ -110,12 +113,32 @@ export interface LabSettings {
   emblemPlacement?: 'header_corner' | 'with_logo' | 'watermark' | 'both';
   secondaryColor?: string;
   showRangeBar?: boolean;
-  patientLayout?: 'grid' | 'cards' | 'compact';
+  patientLayout?: 'grid' | 'cards' | 'compact' | 'classic_box';
   headerStyle?: string;
+  tableStyle?: 'zebra' | 'grid' | 'clean_lines' | 'compact';
   favoriteTestIds?: string[];
   settingsRevision?: number;
   cbcConfig?: Record<string, any>;
   printerPrefs?: Record<string, any>;
+  // Tube Barcode & Thermal Label Settings
+  barcodePrinterName?: string;
+  barcodeLabelSize?: '50x25' | '50x30' | '40x25' | '40x20' | '38x25' | '60x40' | 'custom';
+  barcodeLabelWidthMm?: number;
+  barcodeLabelHeightMm?: number;
+  barcodeFormat?: 'SHORT_DASH' | 'NUMERIC_COMPACT' | 'PREFIXED' | 'SAMPLE_ONLY';
+  barcodeSymbology?: 'CODE128' | 'CODE128_WITH_QR';
+  autoPrintBarcodeOnSave?: boolean;
+  splitHormonesTube?: boolean;
+  separateEsrTube?: boolean;
+  barcodeMaxTestsPerTube?: number;
+  barcodeCopiesPerTube?: number;
+  barcodeOffsetXMm?: number;
+  barcodeOffsetYMm?: number;
+  barcodeShowLabName?: boolean;
+  barcodeShowAgeSex?: boolean;
+  barcodeShowTime?: boolean;
+  barcodeShowTestCodes?: boolean;
+  barcodeShowTubeColor?: boolean;
 }
 
 export interface LicenseStore {
@@ -250,7 +273,18 @@ export interface SampleRecord {
   rejectedAt?: string | null;
   rejectedBy?: string | null;
   criticalCallLogs?: CriticalCallLog[];
-  reagentAlerts?: { itemId: string; name: string; remainingQuantity: number; minStockLevel: number; unit: string }[];
+  reagentAlerts?: {
+    itemId: string;
+    name: string;
+    remainingQuantity: number;
+    minStockLevel: number;
+    unit: string;
+    severity?: 'LOW_STOCK' | 'OUT_OF_STOCK' | 'NEEDS_OPEN_PACK' | 'EXPIRED_OPEN_VIAL' | 'AUTO_OPENED_PACK';
+    message?: string;
+    openBalance?: number;
+    sealedPacks?: number;
+    consumptionUnit?: string;
+  }[];
   createdAt: string;
   updatedAt?: string;
   tests: SampleTestRecord[];

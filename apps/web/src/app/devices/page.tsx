@@ -26,8 +26,9 @@ import {
   Link2,
   Terminal,
 } from 'lucide-react';
-import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
+import { toEnglishDigits } from '../../lib/formatters';
 import type { DeviceWorkbenchTabId } from '../../components/devices/DeviceWorkbenchTabs';
+import { InventoryWorkspaceView } from '../../features/inventory-management';
 
 const MindrayBc30Simulator = dynamic(
   () => import('../../components/devices/MindrayBc30Simulator'),
@@ -76,24 +77,12 @@ function UnifiedDevicesInventoryView() {
   const [devPort, setDevPort] = useState<string>(String(defaultBc30Preset?.defaultPort || 5100));
   const [savingDevice, setSavingDevice] = useState(false);
 
-  // Inventory State
-  const [items, setItems] = useState<any[]>(() => _devicesViewSnapshot?.items ?? []);
+  // Inventory State (delegated to FSD InventoryWorkspaceView)
   const [alerts, setAlerts] = useState<any>(
     () => _devicesViewSnapshot?.alerts ?? { expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 }
   );
-  const [invFilter, setInvFilter] = useState<'ALL' | 'LOW' | 'EXPIRED'>('ALL');
-  const [invSearch, setInvSearch] = useState('');
-
-  // Add Inventory Item Modal State
-  const [showAddItemModal, setShowAddItemModal] = useState(false);
-  const [itemName, setItemName] = useState('');
-  const [catalogCode, setCatalogCode] = useState('');
-  const [category, setCategory] = useState<'REAGENT' | 'KIT' | 'CONSUMABLE' | 'CONTROL'>('REAGENT');
-  const [quantity, setQuantity] = useState('');
-  const [reorderThreshold, setReorderThreshold] = useState('5');
-  const [costPerUnit, setCostPerUnit] = useState('');
-  const [expiryDate, setExpiryDate] = useState('');
-  const [savingItem, setSavingItem] = useState(false);
+  const [openAddInventorySeq, setOpenAddInventorySeq] = useState(0);
+  const [deletingDevice, setDeletingDevice] = useState<any | null>(null);
 
   const [loading, setLoading] = useState(() => _devicesViewSnapshot === null);
   const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<'OVERVIEW' | DeviceWorkbenchTabId>('OVERVIEW');
@@ -103,9 +92,8 @@ function UnifiedDevicesInventoryView() {
     const isSilent = silent === true;
     if (!isSilent) setLoading(true);
     try {
-      const [devRes, invRes, alertsRes, inboxRes] = await Promise.all([
+      const [devRes, alertsRes, inboxRes] = await Promise.all([
         apiRequest('/devices').catch(() => []),
-        apiRequest('/inventory').catch(() => []),
         apiRequest('/inventory/alerts').catch(() => ({ expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 })),
         apiRequest('/devices/incoming-results?status=PENDING&limit=100').catch(() => ({ pendingGroupsCount: 0, pendingCount: 0 })),
       ]);
@@ -124,9 +112,7 @@ function UnifiedDevicesInventoryView() {
       setServerIp(nextServerIp);
       setListenerPort(nextListenerPort);
 
-      const nextItems = Array.isArray(invRes) ? invRes : [];
       const nextAlerts = alertsRes || { expiredCount: 0, expiringSoonCount: 0, lowStockCount: 0 };
-      setItems(nextItems);
       setAlerts(nextAlerts);
       let nextBadge = 0;
       if (inboxRes && typeof inboxRes === 'object') {
@@ -142,7 +128,7 @@ function UnifiedDevicesInventoryView() {
         devices: nextDevices,
         serverIp: nextServerIp,
         listenerPort: nextListenerPort,
-        items: nextItems,
+        items: [],
         alerts: nextAlerts,
         pendingInboxCount: nextBadge,
       };
@@ -339,73 +325,11 @@ function UnifiedDevicesInventoryView() {
     setGuideDevice({ name: device.name, preset: matchedPreset || DEVICE_PRESETS[0] });
   };
 
-  const handleSaveInventoryItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!itemName.trim() || !quantity) {
-      toast.warning('يرجى إدخال اسم الكاشف والكمية');
-      return;
-    }
-    setSavingItem(true);
-    try {
-      await apiRequest('/inventory', 'POST', {
-        name: itemName.trim(),
-        catalogCode: catalogCode.trim() || undefined,
-        category,
-        unit: 'عبوة',
-        quantity: Number(toEnglishDigits(quantity)) || 1,
-        reorderThreshold: Number(toEnglishDigits(reorderThreshold)) || 3,
-        costPerUnit: Number(toEnglishDigits(costPerUnit)) || 0,
-        expiryDate: expiryDate || undefined,
-      });
-      toast.success('تمت إضافة الكاشف للمخزون وتفعيل الخصم التلقائي بنجاح');
-      setShowAddItemModal(false);
-      setItemName('');
-      setCatalogCode('');
-      setQuantity('');
-      setCostPerUnit('');
-      await loadAll();
-    } catch (err: any) {
-      toast.error(err.message || 'تعذر حفظ الكاشف');
-    } finally {
-      setSavingItem(false);
-    }
+  const handleConfirmDeleteDevice = async () => {
+    if (!deletingDevice) return;
+    await handleDeleteDevice(deletingDevice.id);
+    setDeletingDevice(null);
   };
-
-  const handleOpenVial = async (id: string) => {
-    try {
-      await apiRequest(`/inventory/${id}/open`, 'POST');
-      toast.success('تم فتح عبوة جديدة وتجهيز الفحوصات للخصم التلقائي');
-      await loadAll();
-    } catch (err: any) {
-      toast.error(err.message || 'تعذر فتح العبوة');
-    }
-  };
-
-  const handleDeleteInventoryItem = async (id: string) => {
-    try {
-      await apiRequest(`/inventory/${id}`, 'DELETE');
-      toast.success('تم حذف المادة من المخزون');
-      await loadAll();
-    } catch (err: any) {
-      toast.error(err.message || 'تعذر حذف المادة');
-    }
-  };
-
-  const filteredItems = useMemo(() => {
-    const q = invSearch.toLowerCase().trim();
-    const now = new Date();
-    return items.filter((item) => {
-      const isLow = Number(item.quantity) <= Number(item.reorderThreshold || 3);
-      const isExpired = item.expiryDate ? new Date(item.expiryDate) <= now : false;
-      if (invFilter === 'LOW' && !isLow) return false;
-      if (invFilter === 'EXPIRED' && !isExpired) return false;
-      if (!q) return true;
-      return (
-        (item.name || '').toLowerCase().includes(q) ||
-        (item.catalogCode || '').toLowerCase().includes(q)
-      );
-    });
-  }, [items, invFilter, invSearch]);
 
   return (
     <div
@@ -456,7 +380,10 @@ function UnifiedDevicesInventoryView() {
 
           <button
             type="button"
-            onClick={() => setShowAddItemModal(true)}
+            onClick={() => {
+              setActiveWorkbenchTab('OVERVIEW');
+              setOpenAddInventorySeq((n) => n + 1);
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -788,8 +715,9 @@ function UnifiedDevicesInventoryView() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteDevice(dev.id)}
+                        onClick={() => setDeletingDevice(dev)}
                         title="حذف الجهاز"
+                        aria-label="حذف الجهاز"
                         style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer' }}
                       >
                         <Trash2 size={15} />
@@ -873,210 +801,14 @@ function UnifiedDevicesInventoryView() {
           </div>
         </section>
 
-        {/* LEFT PANEL: Inventory & Reagents Table (Flexible) */}
-        <section
-          style={{
-            flex: 1,
-            height: '100%',
-            backgroundColor: 'var(--bg-card)',
-            border: '1px solid var(--border-color)',
-            borderRadius: '12px',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            boxShadow: 'var(--shadow-card)',
-            minWidth: 0,
-          }}
-        >
-          {/* Top Filter Bar */}
-          <div
-            style={{
-              padding: '12px 16px',
-              borderBottom: '1px solid var(--border-subtle)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)', marginLeft: '8px' }}>
-                المخزون والكواشف الطبية
-              </span>
-              {[
-                { id: 'ALL', label: `الكل (${items.length})` },
-                { id: 'LOW', label: `نواقص الرصيد (${alerts.lowStockCount || 0})` },
-                { id: 'EXPIRED', label: `منتهية الصلاحية (${alerts.expiredCount || 0})` },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setInvFilter(f.id as any)}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: '999px',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    border: invFilter === f.id ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
-                    backgroundColor: invFilter === f.id ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
-                    color: invFilter === f.id ? '#0f766e' : 'var(--text-muted)',
-                  }}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ position: 'relative', width: '230px' }}>
-              <Search
-                size={15}
-                color="var(--text-muted)"
-                style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }}
-              />
-              <input
-                type="text"
-                value={invSearch}
-                onChange={(e) => setInvSearch(e.target.value)}
-                placeholder="بحث عن كاشف أو كود تحليل..."
-                style={{
-                  width: '100%',
-                  height: '34px',
-                  padding: '0 10px 0 30px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-color)',
-                  backgroundColor: 'var(--bg-input)',
-                  color: 'var(--text-main)',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Scrollable Inventory Table */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '0 14px' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', fontSize: '12px' }}>
-                  <th style={{ textAlign: 'right', padding: '10px 8px', fontWeight: 700 }}>اسم الكاشف / المادة</th>
-                  <th style={{ textAlign: 'center', padding: '10px 8px', fontWeight: 700 }}>الربط التلقائي بالتحليل</th>
-                  <th style={{ textAlign: 'center', padding: '10px 8px', fontWeight: 700 }}>العبوات المتبقية</th>
-                  <th style={{ textAlign: 'center', padding: '10px 8px', fontWeight: 700 }}>الصلاحية</th>
-                  <th style={{ textAlign: 'center', padding: '10px 8px', fontWeight: 700 }}>الإجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={5} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      جاري تحميل المخزون...
-                    </td>
-                  </tr>
-                ) : filteredItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      لا توجد مواد مطابقة في المخزون
-                    </td>
-                  </tr>
-                ) : (
-                  filteredItems.map((item) => {
-                    const isLow = Number(item.quantity) <= Number(item.reorderThreshold || 3);
-                    return (
-                      <tr key={item.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                        <td style={{ padding: '10px 8px' }}>
-                          <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>{item.name}</div>
-                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                            التكلفة: {Number(item.costPerUnit || 0).toLocaleString('en-US')} {currency}
-                          </div>
-                        </td>
-
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                          {item.catalogCode ? (
-                            <span
-                              style={{
-                                padding: '3px 10px',
-                                borderRadius: '999px',
-                                fontSize: '11.5px',
-                                fontWeight: 800,
-                                backgroundColor: '#f0fdf4',
-                                color: '#15803d',
-                                border: '1px solid #bbf7d0',
-                              }}
-                            >
-                              🔗 يخصم مع #{item.catalogCode}
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>يدوي</span>
-                          )}
-                        </td>
-
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                          <span
-                            style={{
-                              fontWeight: 900,
-                              fontSize: '14px',
-                              color: isLow ? '#dc2626' : 'var(--text-main)',
-                            }}
-                          >
-                            {item.quantity} {item.unit || 'عبوة'}
-                          </span>
-                          {isLow && (
-                            <span
-                              style={{
-                                display: 'block',
-                                fontSize: '10.5px',
-                                fontWeight: 800,
-                                color: '#dc2626',
-                              }}
-                            >
-                              ⚠️ رصيد منخفض
-                            </span>
-                          )}
-                        </td>
-
-                        <td style={{ padding: '10px 8px', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
-                          {item.expiryDate ? formatEnglishDate(item.expiryDate) : 'مفتوح'}
-                        </td>
-
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenVial(item.id)}
-                              style={{
-                                padding: '5px 10px',
-                                borderRadius: '6px',
-                                border: '1px solid #0f766e',
-                                backgroundColor: 'rgba(15, 118, 110, 0.08)',
-                                color: '#0f766e',
-                                fontSize: '11.5px',
-                                fontWeight: 800,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              فتح عبوة
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteInventoryItem(item.id)}
-                              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer' }}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        {/* LEFT PANEL: Upgraded FSD Inventory & Reagents Workspace */}
+        <div style={{ flex: 1, height: '100%', minWidth: 0, minHeight: 0, display: 'flex' }}>
+          <InventoryWorkspaceView
+            mode="EMBEDDED"
+            onAlertsChanged={setAlerts}
+            externalOpenAddTrigger={openAddInventorySeq}
+          />
+        </div>
       </div>
       )}
 
@@ -1128,13 +860,14 @@ function UnifiedDevicesInventoryView() {
                 onChange={(e) => handleSelectPreset(e.target.value)}
                 style={{
                   width: '100%',
-                  height: '40px',
+                  height: '42px',
                   padding: '0 12px',
                   borderRadius: '8px',
                   border: '1.5px solid #0284c7',
                   backgroundColor: 'var(--bg-input)',
-                  fontSize: '13.5px',
+                  fontSize: '13px',
                   fontWeight: 800,
+                  lineHeight: '1.35',
                 }}
               >
                 {DEVICE_PRESETS.map((p) => (
@@ -1331,9 +1064,12 @@ function UnifiedDevicesInventoryView() {
         </div>
       )}
 
-      {/* Add Inventory Reagent Modal */}
-      {showAddItemModal && (
+      {/* Delete Device Confirmation Modal */}
+      {deletingDevice && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تأكيد حذف الجهاز"
           style={{
             position: 'fixed',
             inset: 0,
@@ -1341,13 +1077,15 @@ function UnifiedDevicesInventoryView() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 100,
+            zIndex: 120,
+            padding: '16px',
           }}
         >
-          <form
-            onSubmit={handleSaveInventoryItem}
+          <div
+            dir="rtl"
             style={{
-              width: '420px',
+              width: '410px',
+              maxWidth: '95vw',
               backgroundColor: 'var(--bg-card)',
               borderRadius: '14px',
               border: '1px solid var(--border-color)',
@@ -1357,74 +1095,45 @@ function UnifiedDevicesInventoryView() {
               gap: '12px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 900 }}>إضافة كاشف أو مستلزم للمخزون</h3>
-              <button type="button" onClick={() => setShowAddItemModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
-                <X size={18} />
-              </button>
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>اسم الكاشف / المادة</label>
-              <input
-                type="text"
-                value={itemName}
-                onChange={(e) => setItemName(e.target.value)}
-                placeholder="مثال: Glucose Reagent Kit"
-                style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>
-                كود التحليل المربوط بالخصم التلقائي (اختياري)
-              </label>
-              <input
-                type="text"
-                value={catalogCode}
-                onChange={(e) => setCatalogCode(e.target.value)}
-                placeholder="مثال: GLU أو CBC أو CRP"
-                style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
-              />
-            </div>
-            <div style={{ display: 'flex', gap: '10px' }}>
-              <div style={{ flex: 1 }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>الكمية المتوفرة</label>
-                <input
-                  type="text"
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  placeholder="10"
-                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
-                />
-              </div>
-              <div style={{ flex: 1 }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>سعر التكلفة ({currency})</label>
-                <input
-                  type="text"
-                  value={costPerUnit}
-                  onChange={(e) => setCostPerUnit(e.target.value)}
-                  placeholder="25000"
-                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>تاريخ الصلاحية</label>
-              <input
-                type="date"
-                value={expiryDate}
-                onChange={(e) => setExpiryDate(e.target.value)}
-                style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', boxSizing: 'border-box' }}
-              />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
-              <button type="button" onClick={() => setShowAddItemModal(false)} style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-color)', cursor: 'pointer' }}>
+            <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 900, color: '#dc2626' }}>
+              تأكيد حذف الجهاز الطبي
+            </h3>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-main)', lineHeight: 1.6 }}>
+              هل أنت متأكد من حذف الجهاز <strong>{deletingDevice.name}</strong>؟
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setDeletingDevice(null)}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-main)',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
                 إلغاء
               </button>
-              <button type="submit" disabled={savingItem} style={{ padding: '8px 20px', borderRadius: '8px', border: 'none', background: '#0f766e', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
-                {savingItem ? 'جاري الحفظ...' : 'حفظ في المخزون'}
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteDevice()}
+                style={{
+                  padding: '8px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                نعم، احذف الجهاز
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 

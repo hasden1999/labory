@@ -16,7 +16,7 @@ console.log('🧪 Running Favorites List & Post-Discount Net Price Unit Tests...
 // 1. Category Rail ordering: FAVORITES must appear directly below MOST_USED
 assert.strictEqual(RECEPTION_CATEGORIES[0].id, 'MOST_USED', 'MOST_USED must stay first');
 assert.strictEqual(RECEPTION_CATEGORIES[1].id, 'FAVORITES', 'FAVORITES must be directly below MOST_USED');
-assert.strictEqual(RECEPTION_CATEGORIES[1].label, 'المفضلة', 'FAVORITES label should be المفضلة');
+assert.strictEqual(RECEPTION_CATEGORIES[1].label, 'Favorites', 'FAVORITES label should be Favorites');
 assert.strictEqual(RECEPTION_CATEGORIES[1].isFavorite, true, 'FAVORITES should carry isFavorite flag');
 assert.strictEqual(RECEPTION_CATEGORIES[2].id, 'BIOCHEMISTRY', 'BIOCHEMISTRY follows FAVORITES');
 

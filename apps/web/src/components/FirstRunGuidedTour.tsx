@@ -74,9 +74,9 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
     title: 'النسخ الاحتياطي والفترة التجريبية (48 ساعة)',
     badge: 'الخطوة ٥ — الأمان والترخيص',
     description:
-      'من قسم الإعدادات يمكنك إنشاء نسخة احتياطية مشفّرة يومياً واستعادتها بأمان، كما يمكنك تفعيل الترخيص الدائم في أي وقت خلال أو بعد الفترة التجريبية المجانية (48 ساعة).',
-    tip: 'يمكنك إعادة تشغيل هذا الدليل التفاعلي في أي وقت عبر زر «دليل الاستخدام» أسفل القائمة الجانبية.',
-    selector: 'a[href="/settings"]',
+      'من قسم الشبكة والنسخ الاحتياطي يمكنك إنشاء نسخة احتياطية مشفّرة يومياً واستعادتها بأمان، كما يمكنك تفعيل الترخيص الدائم في أي وقت خلال أو بعد الفترة التجريبية المجانية (48 ساعة).',
+    tip: 'يمكنك إعادة تشغيل هذا الدليل التفاعلي في أي وقت عبر زر «جولة» أسفل القائمة الجانبية.',
+    selector: 'a[href="/system"]',
     icon: ShieldCheck,
   },
 ];
@@ -92,6 +92,16 @@ const CARD_WIDTH = 390;
 const CARD_ESTIMATED_HEIGHT = 270;
 const VIEWPORT_MARGIN = 16;
 
+function getRootCssZoom(): number {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return 1;
+  try {
+    const raw = parseFloat(window.getComputedStyle(document.documentElement).zoom || '1');
+    return Number.isFinite(raw) && raw > 0.2 ? raw : 1;
+  } catch {
+    return 1;
+  }
+}
+
 function computePopoverStyle(rect: TargetRect | null): React.CSSProperties {
   if (!rect || typeof window === 'undefined') {
     return {
@@ -103,8 +113,9 @@ function computePopoverStyle(rect: TargetRect | null): React.CSSProperties {
     };
   }
 
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const rootZoom = getRootCssZoom();
+  const vw = window.innerWidth / rootZoom;
+  const vh = window.innerHeight / rootZoom;
   const effectiveCardWidth = Math.min(CARD_WIDTH, vw - VIEWPORT_MARGIN * 2);
 
   // Prefer placing to the left of the highlighted element (natural for RTL right-hand panels/sidebar)
@@ -211,11 +222,12 @@ export default function FirstRunGuidedTour() {
         setTargetRect(null);
         return;
       }
+      const rootZoom = getRootCssZoom();
       setTargetRect({
-        top: Math.max(4, rect.top - 4),
-        left: Math.max(4, rect.left - 4),
-        width: rect.width + 8,
-        height: rect.height + 8,
+        top: Math.max(4, rect.top / rootZoom - 4),
+        left: Math.max(4, rect.left / rootZoom - 4),
+        width: rect.width / rootZoom + 8,
+        height: rect.height / rootZoom + 8,
       });
     } catch {
       setTargetRect(null);

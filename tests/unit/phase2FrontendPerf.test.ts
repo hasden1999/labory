@@ -391,13 +391,16 @@ async function runTests() {
     assert.ok(providersSrc.includes('<LabOnboardingModal />') && providersSrc.includes('<FirstRunGuidedTour />'), 'Providers must keep mounting onboarding and tour');
 
     const settingsSrc = readSource('apps/web/src/app/settings/page.tsx');
-    assert.ok(settingsSrc.includes("import('../../components/network/NetworkSettingsPanel')"), 'settings/page.tsx must lazy-load NetworkSettingsPanel');
-    assert.ok(!settingsSrc.includes('handleConnectWhatsApp(false, true)'), 'settings/page.tsx must NOT silently auto-connect Baileys on tab switch');
-    assert.ok(settingsSrc.includes('اتصال واتساب'), 'settings/page.tsx must provide explicit اتصال واتساب connect button');
-    assert.ok(settingsSrc.includes('وضع الدخول وصلاحيات الموظفين'), 'settings/page.tsx must render Auth Mode card');
-    assert.ok(settingsSrc.includes('مختبر فردي (دخول سريع تلقائي)'), 'Auth Mode card must include SINGLE_USER Arabic option');
-    assert.ok(settingsSrc.includes('متعدد الموظفين (تسجيل دخول وصلاحيات PIN)'), 'Auth Mode card must include MULTI_USER Arabic option');
-    assert.ok(settingsSrc.includes("updateLabProfile({ authMode: nextMode })"), 'Auth Mode card must persist via updateLabProfile({ authMode })');
+    const systemSrc = readSource('apps/web/src/components/settings/SystemSettingsView.tsx');
+    const waSrc = readSource('apps/web/src/components/whatsapp/WhatsAppSettingsView.tsx');
+    assert.ok(settingsSrc.includes("import('../../components/workspace/PaperDesignerV2')"), 'settings/page.tsx must lazy-load PaperDesignerV2');
+    assert.ok(systemSrc.includes("import('../network/NetworkSettingsPanel')"), 'SystemSettingsView.tsx must lazy-load NetworkSettingsPanel');
+    assert.ok(!waSrc.includes('handleConnectWhatsApp(false, true)'), 'WhatsAppSettingsView.tsx must NOT silently auto-connect Baileys on mount');
+    assert.ok(waSrc.includes('اتصال واتساب'), 'WhatsAppSettingsView.tsx must provide explicit اتصال واتساب connect button');
+    assert.ok(systemSrc.includes('وضع الدخول وصلاحيات الموظفين'), 'SystemSettingsView.tsx must render Auth Mode card');
+    assert.ok(systemSrc.includes('مختبر فردي (دخول سريع تلقائي)'), 'Auth Mode card must include SINGLE_USER Arabic option');
+    assert.ok(systemSrc.includes('متعدد الموظفين (تسجيل دخول وصلاحيات PIN)'), 'Auth Mode card must include MULTI_USER Arabic option');
+    assert.ok(systemSrc.includes("updateLabProfile({ authMode: nextMode })"), 'Auth Mode card must persist via updateLabProfile({ authMode })');
 
     pass('All Wave 2A runtime smoothness, bundle-splitting, PrintPreviewModal, and Settings Auth-Mode contracts verified');
 

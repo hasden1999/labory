@@ -582,6 +582,239 @@ function testInstallersAndBuilderConfigs() {
   console.log('   ✓ NSIS installers & electron-builder filters verified');
 }
 
+async function testRendererCacheGuardAndSelfHeal() {
+  console.log('▶ [6/6] Testing rendererCacheGuard (version cache purge, /_next/static self-heal, loop guard & main.js wiring)...');
+
+  const guardPath = path.join(DESKTOP_DIR, 'services', 'rendererCacheGuard.js');
+  delete require.cache[require.resolve(guardPath)];
+  const guard = require(guardPath);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-cache-guard-'));
+  try {
+    const userDataDir = path.join(tmpRoot, 'userData');
+    const dataDir = path.join(userDataDir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const sentinelDb = path.join(dataDir, 'lab.db');
+    fs.writeFileSync(sentinelDb, 'SENTINEL-LAB-DB-DO-NOT-TOUCH', 'utf8');
+
+    const storageCalls: any[] = [];
+    let cacheClears = 0;
+    let codeCacheClears = 0;
+
+    let completedListener: ((details: any) => void) | null = null;
+    let errorListener: ((details: any) => void) | null = null;
+    const mockSession = {
+      clearCache: async () => {
+        cacheClears += 1;
+      },
+      clearCodeCaches: async (_opts: any) => {
+        codeCacheClears += 1;
+      },
+      clearStorageData: async (opts: any) => {
+        storageCalls.push(opts);
+      },
+      webRequest: {
+        onCompleted: (_filter: any, fn: any) => {
+          completedListener = typeof _filter === 'function' ? _filter : fn || null;
+        },
+        onErrorOccurred: (_filter: any, fn: any) => {
+          errorListener = typeof _filter === 'function' ? _filter : fn || null;
+        },
+      },
+    };
+
+    // 6a. First launch with stamp missing -> clears ONLY ephemeral caches, never touches data/ or localStorage/cookies
+    const first = await guard.ensureVersionCacheHygiene({
+      userDataDir,
+      appVersion: '2.5.3',
+      session: mockSession,
+    });
+    assert.strictEqual(first.purged, true, 'First version-stamped launch must purge stale Chromium caches');
+    assert.strictEqual(cacheClears, 1);
+    assert.strictEqual(codeCacheClears, 1);
+    assert.strictEqual(storageCalls.length, 1);
+    assert.deepStrictEqual(
+      storageCalls[0].storages,
+      ['serviceworkers', 'cachestorage'],
+      'clearStorageData MUST ONLY clear serviceworkers and cachestorage (never localStorage or cookies)'
+    );
+    assert.strictEqual(
+      fs.readFileSync(sentinelDb, 'utf8'),
+      'SENTINEL-LAB-DB-DO-NOT-TOUCH',
+      'Cache hygiene must NEVER modify or delete <userData>/data/lab.db'
+    );
+
+    // 6b. Second launch with same version -> no-op (zero extra cache clears)
+    const second = await guard.ensureVersionCacheHygiene({
+      userDataDir,
+      appVersion: '2.5.3',
+      session: mockSession,
+    });
+    assert.strictEqual(second.purged, false, 'Repeated launch on identical version must skip cache purge');
+    assert.strictEqual(second.reason, 'version_unchanged');
+    assert.strictEqual(cacheClears, 1);
+
+    // 6c. Upgrade to new version -> automatically purges stale caches again
+    const upgraded = await guard.ensureVersionCacheHygiene({
+      userDataDir,
+      appVersion: '2.5.4',
+      session: mockSession,
+    });
+    assert.strictEqual(upgraded.purged, true, 'App version upgrade must automatically purge stale Chromium caches');
+    assert.strictEqual(upgraded.previousVersion, '2.5.3');
+    assert.strictEqual(upgraded.currentVersion, '2.5.4');
+    assert.strictEqual(cacheClears, 2);
+
+    // 6d. URL & status classification checks
+    assert.strictEqual(
+      guard.shouldTriggerStaticAssetHeal({
+        url: 'http://127.0.0.1:8080/_next/static/css/app-abc123.css',
+        statusCode: 404,
+        allowedOrigin: 'http://127.0.0.1:8080',
+      }),
+      true
+    );
+    assert.strictEqual(
+      guard.shouldTriggerStaticAssetHeal({
+        url: 'http://192.168.1.50:8080/_next/static/chunks/main-xyz.js',
+        error: 'net::ERR_FAILED',
+        allowedOrigin: 'http://192.168.1.50:8080',
+      }),
+      true
+    );
+    assert.strictEqual(
+      guard.shouldTriggerStaticAssetHeal({
+        url: 'http://127.0.0.1:8080/_next/static/chunks/main-xyz.js',
+        error: 'net::ERR_ABORTED',
+        allowedOrigin: 'http://127.0.0.1:8080',
+      }),
+      false,
+      'Normal aborted navigations (net::ERR_ABORTED) must NEVER trigger self-heal'
+    );
+    assert.strictEqual(
+      guard.shouldTriggerStaticAssetHeal({
+        url: 'http://127.0.0.1:8080/_next/static/media/cairo.woff2',
+        statusCode: 404,
+        allowedOrigin: 'http://127.0.0.1:8080',
+      }),
+      false,
+      'Non-CSS/JS static assets must not trigger full-window reloads'
+    );
+    assert.strictEqual(
+      guard.shouldTriggerStaticAssetHeal({
+        url: 'http://evil.example/_next/static/chunks/main.js',
+        statusCode: 404,
+        allowedOrigin: 'http://127.0.0.1:8080',
+      }),
+      false,
+      'Foreign origins must never trigger self-heal'
+    );
+
+    // 6e. attachStaticAssetSelfHeal: burst coalescing, hidden-window isolation, and loop guard
+    let nowMs = 100_000;
+    let hardReloadCount = 0;
+    let shuttingDown = false;
+    const fakeMainWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        id: 101,
+        isDestroyed: () => false,
+        reloadIgnoringCache: () => {
+          hardReloadCount += 1;
+        },
+      },
+    };
+
+    const handle = guard.attachStaticAssetSelfHeal({
+      session: mockSession,
+      getWindow: () => fakeMainWindow,
+      getAllowedOrigin: () => 'http://127.0.0.1:8080',
+      isShuttingDown: () => shuttingDown,
+      nowFn: () => nowMs,
+      minIntervalMs: 5000,
+      windowMs: 60000,
+      maxHealsPerWindow: 2,
+    });
+    assert.strictEqual(handle.attached, true);
+    assert.ok(completedListener && errorListener, 'webRequest onCompleted & onErrorOccurred must be attached');
+
+    // Failure from a hidden print window (different webContentsId) must be ignored
+    completedListener!({
+      url: 'http://127.0.0.1:8080/_next/static/css/old.css',
+      statusCode: 404,
+      webContentsId: 999,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(hardReloadCount, 0, 'Hidden print window asset failures must NOT reload mainWindow');
+
+    // Burst of 4 failing chunks within same tick must coalesce into exactly 1 cache purge + 1 hard reload
+    for (let i = 0; i < 4; i++) {
+      completedListener!({
+        url: `http://127.0.0.1:8080/_next/static/chunks/chunk-${i}.js`,
+        statusCode: 404,
+        webContentsId: 101,
+      });
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(hardReloadCount, 1, 'Burst of failing chunks must coalesce into a single reload');
+
+    // Second failure after minIntervalMs -> allowed (attempt 2/2)
+    nowMs += 6000;
+    errorListener!({
+      url: 'http://127.0.0.1:8080/_next/static/css/old.css',
+      error: 'net::ERR_FAILED',
+      webContentsId: 101,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(hardReloadCount, 2, 'Second failure after cooldown must trigger attempt 2/2');
+
+    // Third failure within sliding window -> blocked by loop guard (maxHealsPerWindow=2)
+    nowMs += 6000;
+    completedListener!({
+      url: 'http://127.0.0.1:8080/_next/static/chunks/main.js',
+      statusCode: 404,
+      webContentsId: 101,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(hardReloadCount, 2, 'Loop guard MUST prevent a 3rd automatic reload within the same window');
+
+    // Shutdown guard check (after window expires)
+    nowMs += 70000;
+    shuttingDown = true;
+    completedListener!({
+      url: 'http://127.0.0.1:8080/_next/static/chunks/main.js',
+      statusCode: 404,
+      webContentsId: 101,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(hardReloadCount, 2, 'Self-heal must not run when app is shutting down');
+    handle.detach();
+
+    // 6f. Verify main.js wiring (startup version hygiene, static self-heal, hard reload shortcuts)
+    const mainSrc = readDesktopFile('main.js');
+    assert.ok(
+      mainSrc.includes("require('./services/rendererCacheGuard')"),
+      'main.js must load rendererCacheGuard service'
+    );
+    assert.ok(
+      mainSrc.includes('rendererCacheGuard.ensureVersionCacheHygiene'),
+      'main.js must run version-stamped Chromium cache hygiene on startup'
+    );
+    assert.ok(
+      mainSrc.includes('rendererCacheGuard.attachStaticAssetSelfHeal'),
+      'main.js must attach /_next/static self-heal guard on startup'
+    );
+    assert.ok(
+      mainSrc.includes('mainWindow.webContents.reloadIgnoringCache()'),
+      'main.js F5 / Ctrl+R / Ctrl+Shift+R shortcuts must use reloadIgnoringCache()'
+    );
+
+    console.log('   ✓ rendererCacheGuard version purge, static self-heal, loop guard & main.js wiring verified');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 let completedAllTests = false;
 process.on('beforeExit', () => {
   if (!completedAllTests) {
@@ -596,6 +829,7 @@ async function run() {
   testPreloadAndWhatsappScript();
   await testUpdateServiceResilience();
   testInstallersAndBuilderConfigs();
+  await testRendererCacheGuardAndSelfHeal();
   completedAllTests = true;
   console.log('✅ ALL DESKTOP RESILIENCE & UPDATER UNIT TESTS PASSED.');
 }

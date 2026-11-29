@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   addSampleTestsSql,
   ensureDbReady,
+  ensureSampleTubesSql,
   isSqlitePrimaryEnabled,
   lookupSampleByIdOrNumber,
   removeSampleTestSql,
@@ -46,6 +47,11 @@ export async function POST(request: Request, { params }: { params: { id: string 
     }
 
     if (isSqlitePrimaryEnabled()) {
+      try {
+        await ensureSampleTubesSql(String(updated.id), { syncNewTests: true });
+      } catch (tubeErr) {
+        console.warn('[API /samples/[id]/tests POST] Tube sync note:', tubeErr);
+      }
       broadcastEvent('SAMPLE', 'UPDATE', updated.id, {
         sampleNumber: updated.sampleNumber,
         status: updated.status,
@@ -111,6 +117,11 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     }
 
     if (isSqlitePrimaryEnabled()) {
+      try {
+        await ensureSampleTubesSql(String(updated.id), { syncNewTests: true });
+      } catch (tubeErr) {
+        console.warn('[API /samples/[id]/tests POST] Tube sync note:', tubeErr);
+      }
       broadcastEvent('SAMPLE', 'UPDATE', updated.id, {
         sampleNumber: updated.sampleNumber,
         status: updated.status,

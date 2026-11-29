@@ -7,4 +7,6 @@ export * from './inventoryStaffRepo';
 export * from './patientRepo';
 export * from './sampleRepo';
 export * from './financialRepo';
+export * from './doctorCommissionRepo';
 export * from './deviceRepo';
+export * from './tubeRepo';

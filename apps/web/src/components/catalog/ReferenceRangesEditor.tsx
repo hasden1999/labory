@@ -42,14 +42,43 @@ interface ReferenceRangesEditorProps {
 }
 
 const COMMON_LABELS = [
-  'للجميع',
-  'رجال',
-  'نساء',
-  'أطفال',
-  'حديثي الولادة',
-  'رضع',
-  'كبار السن',
+  'General',
+  'Male',
+  'Female',
+  'Children',
+  'Newborn',
+  'Infants',
+  'Adults',
+  'Elderly',
+  'Pregnant',
+  'Non-pregnant',
 ];
+
+const AUTO_SYNCABLE_SEX_LABELS = new Set([
+  '',
+  'general',
+  'all',
+  'default',
+  'male',
+  'female',
+  'للجميع',
+  'المعدل العام',
+  'المعدل الطبيعي العام',
+  'رجال',
+  'للرجال',
+  'ذكور',
+  'للذكور',
+  'نساء',
+  'للنساء',
+  'إناث',
+  'للإناث',
+]);
+
+function isAutoSyncableSexLabel(label?: string | null): boolean {
+  const clean = String(label || '').trim().toLowerCase();
+  if (AUTO_SYNCABLE_SEX_LABELS.has(clean)) return true;
+  return /^(?:category|فئة)\s*\d+$/i.test(clean);
+}
 
 export default function ReferenceRangesEditor({
   testName,
@@ -77,7 +106,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_qual_${timestamp}`,
-          label: 'للجميع',
+          label: 'General',
           sex: 'any',
           ageMin: 0,
           ageMax: null,
@@ -95,7 +124,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_bg_${timestamp}`,
-          label: 'فصيلة الدم والعامل الريسي',
+          label: 'Blood Group & Rh',
           sex: 'any',
           ageMin: 0,
           ageMax: null,
@@ -113,7 +142,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_preg_${timestamp}`,
-          label: 'فحص الحمل',
+          label: 'Pregnancy',
           sex: 'F',
           ageMin: 12,
           ageMax: 55,
@@ -131,7 +160,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_imm_${timestamp}`,
-          label: 'المناعة والتطعيم',
+          label: 'Immunity',
           sex: 'any',
           ageMin: 0,
           ageMax: null,
@@ -149,7 +178,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_all_${timestamp}`,
-          label: 'للجميع',
+          label: 'General',
           sex: 'any',
           ageMin: 0,
           ageMax: null,
@@ -165,7 +194,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_m_${timestamp}`,
-          label: 'رجال',
+          label: 'Male',
           sex: 'M',
           ageMin: 18,
           ageMax: null,
@@ -178,7 +207,7 @@ export default function ReferenceRangesEditor({
         },
         {
           id: `rr_f_${timestamp + 1}`,
-          label: 'نساء',
+          label: 'Female',
           sex: 'F',
           ageMin: 18,
           ageMax: null,
@@ -194,7 +223,7 @@ export default function ReferenceRangesEditor({
       newRanges = [
         {
           id: `rr_c_${timestamp}`,
-          label: 'أطفال',
+          label: 'Children',
           sex: 'any',
           ageMin: 0,
           ageMax: 17,
@@ -207,7 +236,7 @@ export default function ReferenceRangesEditor({
         },
         {
           id: `rr_m_${timestamp + 1}`,
-          label: 'رجال',
+          label: 'Male',
           sex: 'M',
           ageMin: 18,
           ageMax: null,
@@ -220,7 +249,7 @@ export default function ReferenceRangesEditor({
         },
         {
           id: `rr_f_${timestamp + 2}`,
-          label: 'نساء',
+          label: 'Female',
           sex: 'F',
           ageMin: 18,
           ageMax: null,
@@ -242,7 +271,7 @@ export default function ReferenceRangesEditor({
   const handleAddRow = () => {
     const newRow: ReferenceRangeItem = {
       id: `rr_custom_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      label: ranges.length === 0 ? 'للجميع' : `فئة ${ranges.length + 1}`,
+      label: ranges.length === 0 ? 'General' : `Category ${ranges.length + 1}`,
       sex: 'any',
       ageMin: 0,
       ageMax: null,
@@ -264,6 +293,15 @@ export default function ReferenceRangesEditor({
       [field]: val,
       isUserEdited: true,
     };
+    if (field === 'sex' && isAutoSyncableSexLabel(current.label)) {
+      if (val === 'M') {
+        nextRow.label = 'Male';
+      } else if (val === 'F') {
+        nextRow.label = 'Female';
+      } else if (val === 'any') {
+        nextRow.label = 'General';
+      }
+    }
     if ((field === 'low' || field === 'high') && nextRow.valueType !== 'text') {
       const nextLow = field === 'low' ? val : current.low;
       const nextHigh = field === 'high' ? val : current.high;
@@ -632,9 +670,10 @@ export default function ReferenceRangesEditor({
                     <div style={{ display: 'flex', gap: '4px' }}>
                       <input
                         type="text"
+                        dir="ltr"
                         value={row.label || ''}
                         onChange={(e) => handleUpdateRow(idx, 'label', e.target.value)}
-                        placeholder="مثال: رجال"
+                        placeholder="e.g. Male, Female, Children"
                         className="input-control"
                         list={`labels-list-${idx}`}
                         style={{ fontSize: '11.5px', padding: '4px 8px', height: '32px' }}

@@ -533,13 +533,53 @@ export default function MindrayBc30Simulator({
 
     const fullHl7Payload = [msh, pid, obr, ...obxSegments].join('\r');
 
-    // 2. Dispatch to Labryo Ingestion API
+    // 2. Resolve an active registered Mindray/CBC device (auto-register simulator device if none exists yet)
     let ingestSuccess = false;
     let ingestMessage = '';
     try {
+      let targetDeviceId = '';
+      let targetApiKey = '';
+      const devListRes = await apiRequest('/devices').catch(() => null);
+      const devList: any[] = Array.isArray(devListRes)
+        ? devListRes
+        : Array.isArray(devListRes?.devices)
+          ? devListRes.devices
+          : [];
+      const existingSim =
+        devList.find((d: any) => d?.id === 'dev-mindray-bc30') ||
+        devList.find((d: any) => /mindray|bc-?30|cbc|hematol/i.test(`${d?.brand || ''} ${d?.model || ''} ${d?.name || ''} ${d?.category || ''}`)) ||
+        devList[0];
+
+      if (existingSim?.id) {
+        targetDeviceId = String(existingSim.id);
+        targetApiKey = String(existingSim.apiKey || '');
+      } else {
+        const created = await apiRequest('/devices', 'POST', {
+          name: 'Mindray BC-30s (Simulator)',
+          brand: 'Mindray',
+          model: 'BC-30 / BC-30s / BC-20s (LAN)',
+          category: 'CBC',
+          presetId: 'mindray_bc30',
+          protocol: 'HL7_V2',
+          connectionType: 'TCP_CLIENT',
+          ipAddress: '127.0.0.1',
+          port: 5100,
+          autoMatchSample: true,
+        });
+        const dev = created?.device || created;
+        if (dev?.id) {
+          targetDeviceId = String(dev.id);
+          targetApiKey = String(dev.apiKey || '');
+        }
+      }
+
+      if (!targetDeviceId) {
+        throw new Error('تعذر العثور على جهاز مسجل أو إنشاء جهاز محاكاة محلي');
+      }
+
       const res = await apiRequest('/devices/ingest', 'POST', {
-        deviceId: 'dev-mindray-bc30',
-        apiKey: 'dev-mindray-bc30',
+        deviceId: targetDeviceId,
+        ...(targetApiKey ? { apiKey: targetApiKey } : {}),
         rawPayload: fullHl7Payload,
         protocol: 'HL7_V2',
         sampleNumber: Number(toEnglishDigits(sampleId)) || 1001,
@@ -548,11 +588,14 @@ export default function MindrayBc30Simulator({
       ingestSuccess = res?.success !== false;
       ingestMessage = res?.message || 'تم استقبال النتيجة ومطابقتها بالعينة بنجاح';
     } catch (err: any) {
-      ingestMessage = err?.message || 'تعذر الإرسال المباشر';
+      ingestSuccess = false;
+      ingestMessage = err?.message || 'تعذر الإرسال المباشر إلى الخادم';
     }
 
-    // 3. Log to Terminal
+    // 3. Log to Terminal (honestly reflect ACK AA vs AE)
     const logTime = formatEnglishTime(new Date(), true);
+    const ackCode = ingestSuccess ? 'AA' : 'AE';
+    const ackNote = ingestSuccess ? 'Message accepted successfully' : `Transmission failed: ${ingestMessage}`;
     const newLogs: Hl7FrameLog[] = [
       { id: `tx-msh-${Date.now()}`, time: logTime, direction: 'TX', segment: 'MSH', text: msh },
       { id: `tx-pid-${Date.now()}`, time: logTime, direction: 'TX', segment: 'PID', text: pid },
@@ -563,7 +606,7 @@ export default function MindrayBc30Simulator({
         time: logTime,
         direction: 'RX',
         segment: 'ACK',
-        text: `MSH|^~\\&|LIS_HOST|LABRYO|MINDRAY_BC30|MINDRAY|${nowTimeStr}||ACK^R01|ACK${Date.now().toString().slice(-6)}|P|2.3.1\rMSA|AA|${msgId}|Message accepted successfully`,
+        text: `MSH|^~\\&|LIS_HOST|LABRYO|MINDRAY_BC30|MINDRAY|${nowTimeStr}||ACK^R01|ACK${Date.now().toString().slice(-6)}|P|2.3.1\rMSA|${ackCode}|${msgId}|${ackNote}`,
       },
     ];
 
@@ -576,22 +619,27 @@ export default function MindrayBc30Simulator({
       patientName,
       timeStr: currentTime,
       params,
+      ingestSuccess,
     });
     setThermalReceipt(receiptText);
 
     setRunProgress(100);
-    setRunStage('اكتمل التحليل وإرسال النتيجة للـ LIS بنجاح!');
-    setLedStatus('READY');
+    setRunStage(
+      ingestSuccess
+        ? 'اكتمل التحليل وإرسال النتيجة للـ LIS بنجاح!'
+        : `اكتمل التحليل على الجهاز لكن فشل الإرسال للخادم: ${ingestMessage}`
+    );
+    setLedStatus(ingestSuccess ? 'READY' : 'ERROR');
     setIsAspirating(false);
-    sfx.successChime();
-
     if (ingestSuccess) {
+      sfx.successChime();
       toast.success(
         `تم فحص العينة #${sampleId} (${patientName}) وإرسال 21 نتيجة ومطابقتها في كونسول المختبر فوراً!`,
         'تم تحليل العينة بنجاح'
       );
     } else {
-      toast.info(`اكتمل التحليل على الجهاز. رد الخادم: ${ingestMessage}`, 'محاكاة الجهاز');
+      sfx.beep(320, 0.25, 'sawtooth');
+      toast.error(`فشل إرسال حزمة المحاكي إلى الخادم: ${ingestMessage}`, 'فشل الإرسال');
     }
   };
 
@@ -652,12 +700,14 @@ export default function MindrayBc30Simulator({
     patientName,
     timeStr,
     params,
+    ingestSuccess = true,
   }: {
     sampleId: string;
     sampleBarcode: string;
     patientName: string;
     timeStr: string;
     params: MindrayParameter[];
+    ingestSuccess?: boolean;
   }) {
     const lines = [
       '================================',
@@ -687,8 +737,8 @@ export default function MindrayBc30Simulator({
     lines.push('RBC Hist: [   /\\               ]');
     lines.push('PLT Hist: [|\\                  ]');
     lines.push('--------------------------------');
-    lines.push('  HOST TRANSMISSION: COMPLETED  ');
-    lines.push('  Labryo LIMS HL7 v2.3.1 (OK)   ');
+    lines.push(ingestSuccess ? '  HOST TRANSMISSION: COMPLETED  ' : '   HOST TRANSMISSION: FAILED    ');
+    lines.push(ingestSuccess ? '  Labryo LIMS HL7 v2.3.1 (OK)   ' : '  Labryo LIMS HL7 v2.3.1 (ERR)  ');
     lines.push('================================\n');
 
     return lines.join('\n');

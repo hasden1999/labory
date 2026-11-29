@@ -89,6 +89,9 @@ async function handleSaveResults(request: Request, params: { id: string }) {
   }
 
   // Respect explicit requested status override (e.g. 'COMPLETED' or 'DELIVERED') cleanly
+  const savedReagentAlerts = Array.isArray((updated as any).reagentAlerts)
+    ? (updated as any).reagentAlerts
+    : [];
   if (
     typeof body.status === 'string' &&
     body.status.trim() &&
@@ -98,13 +101,21 @@ async function handleSaveResults(request: Request, params: { id: string }) {
     const statusPatched = await withAuditActor(request, () =>
       updateSampleSql(existing.id, { status: body.status.trim() })
     );
-    if (statusPatched) updated = statusPatched;
+    if (statusPatched) {
+      updated = { ...statusPatched, reagentAlerts: savedReagentAlerts };
+    }
   }
 
   broadcastEvent('RESULT', 'UPDATE', updated.id, {
     sampleNumber: updated.sampleNumber,
     status: updated.status,
   });
+  if (normalizedEntries.length > 0) {
+    broadcastEvent('INVENTORY', 'UPDATE', updated.id, {
+      sampleNumber: updated.sampleNumber,
+      reagentAlertsCount: savedReagentAlerts.length,
+    });
+  }
 
   return NextResponse.json(updated);
 }

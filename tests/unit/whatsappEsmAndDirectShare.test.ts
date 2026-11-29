@@ -89,19 +89,19 @@ async function runTests() {
     assert.ok(waEngineSrc.includes('nodeCrypto?.webcrypto'), 'loadNodeModule must polyfill globalThis.crypto on Node 18');
     pass('whatsappWebEngine.ts enforces ESM dynamic import fallback and Node 18 webcrypto guard');
 
-    // 4. Settings page & /api/whatsapp/connect surface failures instead of hiding HTTP 500
-    const settingsSrc = fs.readFileSync(
-      path.join(ROOT, 'apps', 'web', 'src', 'app', 'settings', 'page.tsx'),
+    // 4. Dedicated WhatsAppSettingsView & /api/whatsapp/connect surface failures instead of hiding HTTP 500
+    const waViewSrc = fs.readFileSync(
+      path.join(ROOT, 'apps', 'web', 'src', 'components', 'whatsapp', 'WhatsAppSettingsView.tsx'),
       'utf8'
     );
     const connectRouteSrc = fs.readFileSync(
       path.join(ROOT, 'apps', 'web', 'src', 'app', 'api', 'whatsapp', 'connect', 'route.ts'),
       'utf8'
     );
-    assert.ok(settingsSrc.includes('if (!res.ok)'), 'settings/page.tsx handleConnectWhatsApp must check res.ok');
-    assert.ok(settingsSrc.includes('waStatus.lastError'), 'settings/page.tsx must display waStatus.lastError');
+    assert.ok(waViewSrc.includes('if (!res.ok)'), 'WhatsAppSettingsView.tsx handleConnectWhatsApp must check res.ok');
+    assert.ok(waViewSrc.includes('waStatus.lastError'), 'WhatsAppSettingsView.tsx must display waStatus.lastError');
     assert.ok(connectRouteSrc.includes('lastError:'), 'connect/route.ts must return lastError');
-    pass('Settings UI and /api/whatsapp/connect properly surface QR initialization errors');
+    pass('WhatsApp UI and /api/whatsapp/connect properly surface QR initialization errors');
 
     // 5. whatsappAutoPaste.ps1 invariants (WebView2, LTR/RTL center click, AttachThreadInput, no blind Enter)
     const ps1Path = path.join(ROOT, 'apps', 'desktop', 'services', 'whatsappAutoPaste.ps1');

@@ -21,9 +21,18 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useLab } from '../LabContext';
+import DiagnosticReportControl from './DiagnosticReportControl';
+import {
+  evaluateSemenDiagnosticReport,
+  SEMEN_DIAGNOSTIC_PRESETS,
+  SEMEN_DIAGNOSTIC_SOURCE,
+} from '@lab-manager/domain';
 import { toEnglishDigits } from '../../lib/formatters';
 import {
   SemenAnalysisData,
+  SfaReportTemplateId,
+  normalizeSfaReportTemplate,
   DEFAULT_SEMEN_DATA,
   serializeSemen,
   parseSemen,
@@ -34,6 +43,9 @@ import {
   renderSemenVitalityCurveSvg,
   renderSemenVitalityOvumSvg,
   renderSemenMotilityBarChartSvg,
+  renderSemenMotilityPieChartSvg,
+  renderSemenMorphologyBarChartSvg,
+  renderSemenMorphologyDiagramSvg,
 } from '../../lib/semenReportModel';
 
 export type { SemenAnalysisData };
@@ -151,11 +163,44 @@ export default function SemenFormModal({
   sampleNumber = '---',
 }: SemenFormModalProps) {
   const toast = useToast();
+  const { labProfile, updateLabProfile } = useLab();
 
-  const [activeTab, setActiveTab] = useState<'ALL' | 'PHYSICAL' | 'COUNT' | 'VITALITY' | 'MOTILITY'>('ALL');
-  const [previewPageMode, setPreviewPageMode] = useState<'BOTH' | 'P1' | 'P2'>('BOTH');
+  const [activeTab, setActiveTab] = useState<'ALL' | 'PHYSICAL' | 'COUNT' | 'VITALITY' | 'MOTILITY' | 'MORPHOLOGY'>('ALL');
+  const [previewPageMode, setPreviewPageMode] = useState<'ALL' | 'P1' | 'P2' | 'P3'>('ALL');
   const [autoBalanceD, setAutoBalanceD] = useState<boolean>(true);
   const [data, setData] = useState<SemenAnalysisData>(DEFAULT_SEMEN_DATA);
+  const [selectedSfaTemplate, setSelectedSfaTemplate] = useState<SfaReportTemplateId>(() =>
+    normalizeSfaReportTemplate(labProfile?.sfaReportTemplate, 'ADVANCED_3PAGE')
+  );
+  const [savingTemplate, setSavingTemplate] = useState(false);
+
+  useEffect(() => {
+    setSelectedSfaTemplate(
+      normalizeSfaReportTemplate(labProfile?.sfaReportTemplate, 'ADVANCED_3PAGE')
+    );
+  }, [labProfile?.sfaReportTemplate]);
+
+  const handleSelectSfaTemplate = async (nextTemplate: SfaReportTemplateId) => {
+    setSelectedSfaTemplate(nextTemplate);
+    if (nextTemplate === 'CLASSIC_2PAGE' && previewPageMode === 'P3') {
+      setPreviewPageMode('ALL');
+    }
+    if (nextTemplate === labProfile?.sfaReportTemplate) return;
+    setSavingTemplate(true);
+    try {
+      await updateLabProfile({ sfaReportTemplate: nextTemplate }, true);
+      toast.success(
+        nextTemplate === 'CLASSIC_2PAGE'
+          ? 'تم اعتماد «التقرير السابق (صفحتان كلاسيكي)» كخيار ثابت للتقارير ✓'
+          : 'تم اعتماد «التقرير الحالي المتقدم (3 صفحات + رسوم تشريحية)» كخيار ثابت للتقارير ✓',
+        'تم حفظ النموذج'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ اختيار نموذج التقرير على السيرفر');
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -178,17 +223,82 @@ export default function SemenFormModal({
 
   const metrics = useMemo(() => computeSemenDerivedMetrics(data), [data]);
 
+  const globalSfaDiagEnabled = labProfile?.enableSfaDiagnosticReport === true;
+  const isSfaDiagEnabled =
+    typeof data.diagnosticReportEnabled === 'boolean'
+      ? data.diagnosticReportEnabled
+      : globalSfaDiagEnabled;
+  const diagMode: 'AUTO' | 'CUSTOM' = data.diagnosticReportMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+
+  const semenDiagEval = useMemo(
+    () =>
+      evaluateSemenDiagnosticReport({
+        volume: data.volume,
+        liquefactionTime: data.liquefactionTime,
+        viscosity: data.viscosity,
+        seminalPh: data.reactionPh,
+        color: data.color,
+        concentration: data.concentration,
+        totalCount: data.totalCount,
+        rapidProgressivePR: data.rapidProgressivePR,
+        slowProgressivePR: data.slowProgressivePR,
+        nonProgressiveNP: data.nonProgressiveNP,
+        immotileIM: data.immotileIM,
+        totalProgressivePR: data.totalProgressivePR,
+        totalMotility: data.totalMotility,
+        vitalityViability: data.vitalityViability,
+        deadFormsFirstHour: data.deadFormsFirstHour,
+        normalForms: data.normalForms,
+        abnormalForms: data.abnormalForms,
+        pusCells: data.pusCells,
+        rbcs: data.rbcs,
+        agglutination: data.agglutination,
+        microorganisms: data.microorganisms,
+        fructose: data.fructose,
+      }),
+    [data]
+  );
+
+  const effectiveSfaDiagText =
+    diagMode === 'CUSTOM' ? (data.diagnosticReportText || '') : semenDiagEval.reportText;
+
+  const primaryAccent = labProfile?.primaryColor || '#0f766e';
+
   const vitalityCurveSvg = useMemo(
-    () => renderSemenVitalityCurveSvg(metrics, { accentColor: '#0f766e', compact: true }),
-    [metrics]
+    () => renderSemenVitalityCurveSvg(metrics, { accentColor: primaryAccent, compact: true }),
+    [metrics, primaryAccent]
   );
   const vitalityOvumSvg = useMemo(
-    () => renderSemenVitalityOvumSvg(metrics, { accentColor: '#0f766e', compact: true }),
-    [metrics]
+    () => renderSemenVitalityOvumSvg(metrics, { accentColor: primaryAccent, compact: true }),
+    [metrics, primaryAccent]
   );
   const motilityBarSvg = useMemo(
-    () => renderSemenMotilityBarChartSvg(metrics, { accentColor: '#0f766e', compact: true }),
-    [metrics]
+    () => renderSemenMotilityBarChartSvg(metrics, { accentColor: primaryAccent, compact: true }),
+    [metrics, primaryAccent]
+  );
+  const motilityPieSvg = useMemo(
+    () => renderSemenMotilityPieChartSvg(metrics, { accentColor: primaryAccent, compact: true }),
+    [metrics, primaryAccent]
+  );
+  const morphologyBarSvg = useMemo(
+    () => renderSemenMorphologyBarChartSvg(metrics.morphologyBreakdown, { accentColor: primaryAccent, compact: true }),
+    [metrics.morphologyBreakdown, primaryAccent]
+  );
+  const headDiagramSvg = useMemo(
+    () => renderSemenMorphologyDiagramSvg('HEAD', metrics.morphologyBreakdown.headTotal, { compact: true }),
+    [metrics.morphologyBreakdown.headTotal]
+  );
+  const neckDiagramSvg = useMemo(
+    () => renderSemenMorphologyDiagramSvg('NECK', metrics.morphologyBreakdown.neckTotal, { compact: true }),
+    [metrics.morphologyBreakdown.neckTotal]
+  );
+  const tailDiagramSvg = useMemo(
+    () => renderSemenMorphologyDiagramSvg('TAIL', metrics.morphologyBreakdown.tailTotal, { compact: true }),
+    [metrics.morphologyBreakdown.tailTotal]
+  );
+  const microDiagramSvg = useMemo(
+    () => renderSemenMorphologyDiagramSvg('MICRO', metrics.morphologyBreakdown.microTotal, { compact: true }),
+    [metrics.morphologyBreakdown.microTotal]
   );
 
   if (!isOpen) return null;
@@ -259,7 +369,7 @@ export default function SemenFormModal({
         clinicalImpression: 'Oligoasthenoteratozoospermia (OAT Syndrome)',
         pathologistNotes: '',
       }));
-      toast.error('Applied OAT Syndrome template', 'Loaded');
+      toast.info('Applied OAT Syndrome template', 'Loaded');
     } else if (preset === 'AZOO') {
       setData((prev) => ({
         ...prev,
@@ -286,7 +396,7 @@ export default function SemenFormModal({
         clinicalImpression: 'Azoospermia (Confirmed)',
         pathologistNotes: 'No spermatozoa detected in centrifuged ejaculate.',
       }));
-      toast.error('Applied Azoospermia template', 'Loaded');
+      toast.info('Applied Azoospermia template', 'Loaded');
     } else if (preset === 'LEUKO') {
       setData((prev) => ({
         ...prev,
@@ -325,20 +435,30 @@ export default function SemenFormModal({
   };
 
   const handleSaveAndApply = () => {
-    const formatted = serializeSemen(data);
-    onApply(formatted, data);
+    const payloadToSave: SemenAnalysisData = {
+      ...data,
+      diagnosticReportMode: diagMode,
+      diagnosticReportText: isSfaDiagEnabled ? effectiveSfaDiagText.trim() : (data.diagnosticReportText || ''),
+    };
+    const formatted = serializeSemen(payloadToSave);
+    onApply(formatted, payloadToSave);
     toast.success('Semen analysis report saved and applied successfully!', 'Saved');
     onClose();
   };
 
   const previewSectionHead = (title: string) => (
     <div style={{ marginBottom: '4px', display: 'flex', alignItems: 'center' }}>
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', borderBottom: '1.2px solid #0f766e', paddingBottom: '1px', paddingRight: '10px' }}>
-        <span style={{ display: 'inline-block', width: '5px', height: '5px', background: '#0f766e' }} />
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', borderBottom: `1.2px solid ${primaryAccent}`, paddingBottom: '1px', paddingRight: '10px' }}>
+        <span style={{ display: 'inline-block', width: '5px', height: '5px', background: primaryAccent }} />
         <span style={{ fontSize: '10px', fontWeight: 800, color: '#0f172a' }}>{title}</span>
       </div>
     </div>
   );
+
+  const isClassicTemplate = selectedSfaTemplate === 'CLASSIC_2PAGE';
+  const showPage3InPreview =
+    !isClassicTemplate && data.includeDetailedMorphologyPage !== false;
+  const totalPreviewPages = showPage3InPreview ? 3 : 2;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -388,7 +508,9 @@ export default function SemenFormModal({
                   Seminal Fluid Analysis (S.F.A) Workstation
                 </h2>
                 <span className="badge badge-received" style={{ fontSize: '10px', padding: '2px 8px' }}>
-                  2-Page Clinical Report + Reactive Curves
+                  {isClassicTemplate
+                    ? 'Classic 2-Page Clinical Report'
+                    : 'Advanced 3-Page Illustrated Report'}
                 </span>
               </div>
               <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
@@ -416,6 +538,100 @@ export default function SemenFormModal({
               <X size={17} />
             </button>
           </div>
+        </div>
+
+        {/* PERSISTENT REPORT TEMPLATE SWITCHER BAR (CLASSIC 2-PAGE vs ADVANCED 3-PAGE) */}
+        <div
+          dir="rtl"
+          style={{
+            padding: '7px 16px',
+            background: 'linear-gradient(90deg, rgba(15, 118, 110, 0.09) 0%, rgba(2, 132, 199, 0.08) 100%)',
+            borderBottom: '1px solid var(--border-color)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '12px', fontWeight: 900, color: 'var(--text-main)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <FileText size={14} color={primaryAccent} />
+              <span>اختيار نموذج التقرير المعتمد (يبقى ثابتاً للطباعة):</span>
+            </span>
+
+            <div
+              role="radiogroup"
+              aria-label="اختيار نموذج تقرير السائل المنوي"
+              style={{
+                display: 'inline-flex',
+                gap: '4px',
+                padding: '3px',
+                borderRadius: '9px',
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-color)',
+              }}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isClassicTemplate}
+                disabled={savingTemplate}
+                onClick={() => void handleSelectSfaTemplate('CLASSIC_2PAGE')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '5px 12px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  cursor: savingTemplate ? 'wait' : 'pointer',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  background: isClassicTemplate ? primaryAccent : 'transparent',
+                  color: isClassicTemplate ? '#ffffff' : 'var(--text-muted)',
+                  boxShadow: isClassicTemplate ? '0 1px 4px rgba(15, 118, 110, 0.25)' : 'none',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {isClassicTemplate && <Check size={13} strokeWidth={3} />}
+                <span>التقرير السابق (صفحتان كلاسيكي)</span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!isClassicTemplate}
+                disabled={savingTemplate}
+                onClick={() => void handleSelectSfaTemplate('ADVANCED_3PAGE')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '5px 12px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  cursor: savingTemplate ? 'wait' : 'pointer',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  background: !isClassicTemplate ? '#0284c7' : 'transparent',
+                  color: !isClassicTemplate ? '#ffffff' : 'var(--text-muted)',
+                  boxShadow: !isClassicTemplate ? '0 1px 4px rgba(2, 132, 199, 0.25)' : 'none',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {!isClassicTemplate && <Check size={13} strokeWidth={3} />}
+                <span>التقرير الحالي المتقدم (3 صفحات + رسوم تشريحية)</span>
+              </button>
+            </div>
+          </div>
+
+          <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)' }}>
+            {savingTemplate
+              ? 'جارٍ تثبيت الاختيار...'
+              : '✓ اختيار محفوظ دائماً — يمكنك التبديل للمقارنة الحية قبل الطباعة'}
+          </span>
         </div>
 
         {/* CLINICAL PRESET BAR */}
@@ -519,6 +735,7 @@ export default function SemenFormModal({
             { id: 'COUNT' as const, label: '2. Microscopic & Count', icon: <Microscope size={13} /> },
             { id: 'VITALITY' as const, label: '3. Vitality & Curve', icon: <HeartPulse size={13} /> },
             { id: 'MOTILITY' as const, label: '4. Motility & Comment', icon: <Activity size={13} /> },
+            { id: 'MORPHOLOGY' as const, label: '5. Detailed Morphology (P3)', icon: <Sparkles size={13} /> },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -578,13 +795,13 @@ export default function SemenFormModal({
                 </div>
 
                 {/* Collection Row */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 0.75fr', gap: '10px' }}>
                   <PillSelector
                     label="Sample obtained by"
                     refRange="Masturbation"
                     value={data.sampleObtainedBy}
                     onChange={(val) => setField('sampleObtainedBy', val)}
-                    options={['Masturbation', 'Coitus Interruptus', 'Collection Condom', 'Surgical']}
+                    options={['Masturbation', 'Masturbation at lab', 'Coitus Interruptus', 'Collection Condom', 'Surgical']}
                     allowCustom={true}
                     customPlaceholder="Method"
                   />
@@ -598,6 +815,50 @@ export default function SemenFormModal({
                     allowCustom={true}
                     customPlaceholder="Days"
                   />
+
+                  <div style={{
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '4px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                        Collection Time
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nowStr = new Date().toLocaleTimeString('en-US', {
+                            hour: 'numeric',
+                            minute: '2-digit',
+                          });
+                          setField('collectionTime', nowStr);
+                        }}
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '5px',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          border: '1px solid var(--accent-cyan)',
+                          background: 'var(--accent-cyan-subtle)',
+                          color: 'var(--accent-cyan)',
+                        }}
+                      >
+                        Now
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={data.collectionTime || ''}
+                      onChange={(e) => setField('collectionTime', e.target.value)}
+                      placeholder="e.g. 7:40 PM"
+                      className="input-control"
+                      style={{ width: '100%', height: '29px', fontSize: '12px', fontWeight: 700, padding: '2px 8px', textAlign: 'center' }}
+                    />
+                  </div>
                 </div>
 
                 {/* Volume & Liquefaction */}
@@ -635,13 +896,15 @@ export default function SemenFormModal({
                         </button>
                       ))}
                       <input
-                        type="number" lang="en"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        lang="en-US"
                         value={data.volume}
                         onChange={(e) => setField('volume', e.target.value)}
                         placeholder="mL"
                         className="input-control"
-                        style={{ width: '70px', height: '27px', fontSize: '12px', fontWeight: 800, padding: '2px 6px', textAlign: 'center' }}
+                        style={{ width: '70px', height: '27px', fontSize: '12px', fontWeight: 800, padding: '2px 6px', textAlign: 'center', fontFamily: 'monospace' }}
                       />
                     </div>
                   </div>
@@ -875,8 +1138,8 @@ export default function SemenFormModal({
                   />
                 </div>
 
-                {/* Epithelial Cells & Optional Microorganisms */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                {/* Epithelial Cells, Microorganisms & Optional Fructose */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Epithelial cells"
                     refRange="Nil / Few"
@@ -895,6 +1158,17 @@ export default function SemenFormModal({
                     onChange={(val) => setField('microorganisms', val)}
                     options={['Nil', 'Few', 'Bacteria seen (+)', 'Many (++)', 'Trichomonas seen']}
                     abnormalValues={['Bacteria seen (+)', 'Many (++)', 'Trichomonas seen']}
+                    allowCustom={true}
+                    customPlaceholder="Custom"
+                  />
+
+                  <PillSelector
+                    label="Fructose (Optional)"
+                    refRange="Positive"
+                    value={data.fructose || ''}
+                    onChange={(val) => setField('fructose', val === 'Not tested' ? '' : val)}
+                    options={['Not tested', 'Positive', 'Negative', 'Normal', 'Low']}
+                    abnormalValues={['Negative', 'Low']}
                     allowCustom={true}
                     customPlaceholder="Custom"
                   />
@@ -1300,39 +1574,54 @@ export default function SemenFormModal({
                     </div>
                   </div>
 
-                  {/* Optional Detailed Defects */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                  {/* Optional Detailed Defects Quick Summary */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '8px' }}>
                     <div>
-                      <label className="input-label" style={{ fontSize: '10.5px' }}>Head Defects % (Opt.)</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Head Defect %</label>
                       <input
-                        type="text"
+                        type="number" lang="en"
+                        min="0" max="100"
                         value={data.headDefects}
                         onChange={(e) => setField('headDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
-                        placeholder="Optional"
+                        style={{ textAlign: 'center', fontWeight: 800, height: '27px', fontSize: '11.5px', borderColor: '#22c55e' }}
+                        placeholder="0"
                       />
                     </div>
                     <div>
-                      <label className="input-label" style={{ fontSize: '10.5px' }}>Neck Defects % (Opt.)</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Neck / Mid %</label>
                       <input
-                        type="text"
+                        type="number" lang="en"
+                        min="0" max="100"
                         value={data.neckDefects}
                         onChange={(e) => setField('neckDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
-                        placeholder="Optional"
+                        style={{ textAlign: 'center', fontWeight: 800, height: '27px', fontSize: '11.5px', borderColor: '#eab308' }}
+                        placeholder="0"
                       />
                     </div>
                     <div>
-                      <label className="input-label" style={{ fontSize: '10.5px' }}>Tail Defects % (Opt.)</label>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Tail Defect %</label>
                       <input
-                        type="text"
+                        type="number" lang="en"
+                        min="0" max="100"
                         value={data.tailDefects}
                         onChange={(e) => setField('tailDefects', e.target.value)}
                         className="input-control"
-                        style={{ textAlign: 'center', fontWeight: 700, height: '27px', fontSize: '11.5px' }}
-                        placeholder="Optional"
+                        style={{ textAlign: 'center', fontWeight: 800, height: '27px', fontSize: '11.5px', borderColor: '#2563eb' }}
+                        placeholder="0"
+                      />
+                    </div>
+                    <div>
+                      <label className="input-label" style={{ fontSize: '10.5px' }}>Micro Spermia %</label>
+                      <input
+                        type="number" lang="en"
+                        min="0" max="100"
+                        value={data.microSpermia || ''}
+                        onChange={(e) => setField('microSpermia', e.target.value)}
+                        className="input-control"
+                        style={{ textAlign: 'center', fontWeight: 800, height: '27px', fontSize: '11.5px', borderColor: '#ef4444' }}
+                        placeholder="0"
                       />
                     </div>
                     <div>
@@ -1412,11 +1701,271 @@ export default function SemenFormModal({
                 </div>
               </div>
             )}
+
+            {/* SECTION 6: DETAILED SPERM MORPHOLOGY SUB-DEFECTS & PAGE 3 ILLUSTRATIONS */}
+            {(activeTab === 'ALL' || activeTab === 'MORPHOLOGY') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                  borderBottom: '1px solid var(--border-color)',
+                  paddingBottom: '5px',
+                }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    5. Detailed Sperm Morphology &amp; Anatomical Illustrations (Page 3)
+                  </span>
+                  {isClassicTemplate ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectSfaTemplate('ADVANCED_3PAGE')}
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '999px',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        border: '1px solid #0284c7',
+                        background: 'rgba(2, 132, 199, 0.08)',
+                        color: '#0369a1',
+                      }}
+                    >
+                      مُغلق في النموذج السابق (صفحتان) — اضغط لتفعيل «التقرير المتقدم 3 صفحات»
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setData((prev) => ({
+                          ...prev,
+                          includeDetailedMorphologyPage: !showPage3InPreview,
+                        }))
+                      }
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '999px',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        border: showPage3InPreview
+                          ? '1.5px solid #0f766e'
+                          : '1px solid var(--border-color)',
+                        background: showPage3InPreview
+                          ? 'rgba(15, 118, 110, 0.14)'
+                          : 'var(--bg-input)',
+                        color: showPage3InPreview ? '#0f766e' : 'var(--text-muted)',
+                      }}
+                    >
+                      {showPage3InPreview
+                        ? '✓ Page 3 Illustrations: ON (3-Page Report)'
+                        : 'Page 3 Illustrations: OFF (2-Page Report)'}
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+                  {/* 1. Head Defects Card */}
+                  <div style={{ background: 'var(--bg-card)', border: '1px solid rgba(34, 197, 94, 0.45)', borderRadius: '8px', padding: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '7px' }}>
+                      <strong style={{ fontSize: '11.5px', color: '#15803d' }}>Head Abnormality %</strong>
+                      <input
+                        type="number" lang="en" min="0" max="100"
+                        value={data.headDefects}
+                        onChange={(e) => setField('headDefects', e.target.value)}
+                        className="input-control"
+                        style={{ width: '54px', height: '24px', textAlign: 'center', fontWeight: 900, fontSize: '12px', color: '#15803d' }}
+                        placeholder="0"
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 52px', gap: '4px 6px', alignItems: 'center', fontSize: '11px' }}>
+                      {(
+                        [
+                          ['headTapered', 'Tapered'],
+                          ['headPyriform', 'Pyriform'],
+                          ['headRound', 'Round'],
+                          ['headAmorphous', 'Amorphous'],
+                          ['headVacuolated', 'Vacuolated'],
+                          ['headOthers', 'Others'],
+                        ] as Array<[keyof SemenAnalysisData, string]>
+                      ).map(([k, lbl]) => (
+                        <React.Fragment key={k}>
+                          <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{lbl}</span>
+                          <input
+                            type="number" lang="en" min="0" max="100"
+                            value={String(data[k] || '')}
+                            onChange={(e) => setField(k, e.target.value)}
+                            className="input-control"
+                            style={{ height: '23px', textAlign: 'center', fontSize: '11px', fontWeight: 700, padding: '1px 4px' }}
+                            placeholder="0"
+                          />
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 2. Neck / Midpiece Defects Card */}
+                  <div style={{ background: 'var(--bg-card)', border: '1px solid rgba(234, 179, 8, 0.5)', borderRadius: '8px', padding: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '7px' }}>
+                      <strong style={{ fontSize: '11.5px', color: '#a16207' }}>Neck / Midpiece %</strong>
+                      <input
+                        type="number" lang="en" min="0" max="100"
+                        value={data.neckDefects}
+                        onChange={(e) => setField('neckDefects', e.target.value)}
+                        className="input-control"
+                        style={{ width: '54px', height: '24px', textAlign: 'center', fontWeight: 900, fontSize: '12px', color: '#a16207' }}
+                        placeholder="0"
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 52px', gap: '4px 6px', alignItems: 'center', fontSize: '11px' }}>
+                      {(
+                        [
+                          ['neckBent', 'Bent neck'],
+                          ['neckAsymmetrical', 'Asymmetrical'],
+                          ['neckThickInsertion', 'Thick insertion'],
+                          ['neckOthers', 'Others'],
+                        ] as Array<[keyof SemenAnalysisData, string]>
+                      ).map(([k, lbl]) => (
+                        <React.Fragment key={k}>
+                          <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{lbl}</span>
+                          <input
+                            type="number" lang="en" min="0" max="100"
+                            value={String(data[k] || '')}
+                            onChange={(e) => setField(k, e.target.value)}
+                            className="input-control"
+                            style={{ height: '23px', textAlign: 'center', fontSize: '11px', fontWeight: 700, padding: '1px 4px' }}
+                            placeholder="0"
+                          />
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3. Tail & Micro Spermia Card */}
+                  <div style={{ background: 'var(--bg-card)', border: '1px solid rgba(37, 99, 235, 0.45)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}>
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '7px' }}>
+                        <strong style={{ fontSize: '11.5px', color: '#1d4ed8' }}>Tail Abnormality %</strong>
+                        <input
+                          type="number" lang="en" min="0" max="100"
+                          value={data.tailDefects}
+                          onChange={(e) => setField('tailDefects', e.target.value)}
+                          className="input-control"
+                          style={{ width: '54px', height: '24px', textAlign: 'center', fontWeight: 900, fontSize: '12px', color: '#1d4ed8' }}
+                          placeholder="0"
+                        />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 52px', gap: '4px 6px', alignItems: 'center', fontSize: '11px' }}>
+                        {(
+                          [
+                            ['tailShort', 'Short'],
+                            ['tailBent', 'Bent'],
+                            ['tailCoiled', 'Coiled'],
+                          ] as Array<[keyof SemenAnalysisData, string]>
+                        ).map(([k, lbl]) => (
+                          <React.Fragment key={k}>
+                            <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{lbl}</span>
+                            <input
+                              type="number" lang="en" min="0" max="100"
+                              value={String(data[k] || '')}
+                              onChange={(e) => setField(k, e.target.value)}
+                              className="input-control"
+                              style={{ height: '23px', textAlign: 'center', fontSize: '11px', fontWeight: 700, padding: '1px 4px' }}
+                              placeholder="0"
+                            />
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ borderTop: '1px dashed var(--border-color)', paddingTop: '7px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: '11.5px', color: '#dc2626' }}>Micro Spermia %</strong>
+                      <input
+                        type="number" lang="en" min="0" max="100"
+                        value={data.microSpermia || ''}
+                        onChange={(e) => setField('microSpermia', e.target.value)}
+                        className="input-control"
+                        style={{ width: '54px', height: '24px', textAlign: 'center', fontWeight: 900, fontSize: '12px', color: '#dc2626' }}
+                        placeholder="0"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TOGGLEABLE EVIDENCE-BASED DIAGNOSTIC REPORT (WHO 6TH ED. 2021 — OFF BY DEFAULT) */}
+            <DiagnosticReportControl
+              testTitleAr="السائل المنوي S.F.A"
+              enabled={isSfaDiagEnabled}
+              globalEnabled={globalSfaDiagEnabled}
+              mode={diagMode}
+              autoText={semenDiagEval.reportText}
+              effectiveText={effectiveSfaDiagText}
+              severity={semenDiagEval.severity}
+              summaryBadge={semenDiagEval.hasSufficientData ? semenDiagEval.classification : undefined}
+              sourceLabel={SEMEN_DIAGNOSTIC_SOURCE}
+              accentColor="#0f766e"
+              presets={SEMEN_DIAGNOSTIC_PRESETS}
+              onToggleEnabled={(nextEnabled) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportEnabled: nextEnabled,
+                  diagnosticReportMode: prev.diagnosticReportMode || 'AUTO',
+                  diagnosticReportText:
+                    nextEnabled && prev.diagnosticReportMode !== 'CUSTOM'
+                      ? semenDiagEval.reportText
+                      : prev.diagnosticReportText,
+                }));
+              }}
+              onSaveGlobalDefault={async (nextEnabled) => {
+                try {
+                  await updateLabProfile({ enableSfaDiagnosticReport: nextEnabled }, true);
+                  toast.success(
+                    nextEnabled
+                      ? 'تم تثبيت تفعيل التقرير التشخيصي للسائل المنوي دائماً للمختبر ✓'
+                      : 'تم تثبيت إيقاف التقرير التشخيصي للسائل المنوي دائماً للمختبر',
+                    'إعدادات المختبر'
+                  );
+                } catch (err: any) {
+                  toast.error(err?.message || 'تعذر حفظ الإعداد الافتراضي');
+                }
+              }}
+              onResetToAuto={() => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'AUTO',
+                  diagnosticReportText: semenDiagEval.reportText,
+                }));
+              }}
+              onSelectPreset={(preset) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: preset.reportText,
+                }));
+              }}
+              onChangeCustomText={(text) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: text,
+                }));
+              }}
+              onClearText={() => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: '',
+                }));
+              }}
+            />
           </div>
 
-          {/* RIGHT: LIVE 2-PAGE REPORT PREVIEW WITH REACTIVE CHARTS */}
+          {/* RIGHT: LIVE 2/3-PAGE REPORT PREVIEW WITH REACTIVE CHARTS & ANATOMICAL ILLUSTRATIONS */}
           <div className="sfa-preview-pane" style={{
-            width: '440px',
+            width: '450px',
             flexShrink: 0,
             borderLeft: '1px solid var(--border-color)',
             background: 'var(--bg-input-deep)',
@@ -1435,13 +1984,18 @@ export default function SemenFormModal({
             }}>
               <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '5px' }}>
                 <FileText size={13} color="var(--accent-cyan)" />
-                <span>Live Print Preview (2 Pages)</span>
+                <span>
+                  Live Preview ({totalPreviewPages}p • {isClassicTemplate ? 'Classic' : 'Advanced'})
+                </span>
               </span>
               <div style={{ display: 'flex', gap: '4px' }}>
                 {[
-                  { id: 'BOTH' as const, label: 'Both' },
-                  { id: 'P1' as const, label: 'Page 1' },
-                  { id: 'P2' as const, label: 'Page 2' },
+                  { id: 'ALL' as const, label: 'All' },
+                  { id: 'P1' as const, label: 'P1' },
+                  { id: 'P2' as const, label: 'P2' },
+                  ...(showPage3InPreview
+                    ? [{ id: 'P3' as const, label: 'P3 (Morph)' }]
+                    : []),
                 ].map((m) => (
                   <button
                     key={m.id}
@@ -1467,7 +2021,7 @@ export default function SemenFormModal({
             <div style={{ flex: 1, overflowY: 'auto', padding: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
 
               {/* LIVE PAPER PREVIEW — PAGE 1 */}
-              {(previewPageMode === 'BOTH' || previewPageMode === 'P1') && (
+              {(previewPageMode === 'ALL' || previewPageMode === 'P1') && (
                 <div style={{
                   background: '#ffffff',
                   color: '#0f172a',
@@ -1483,8 +2037,8 @@ export default function SemenFormModal({
                     <span style={{
                       display: 'inline-block',
                       padding: '2px 16px',
-                      borderTop: '1.5px solid #0f766e',
-                      borderBottom: '1.5px solid #0f766e',
+                      borderTop: `1.5px solid ${primaryAccent}`,
+                      borderBottom: `1.5px solid ${primaryAccent}`,
                       fontWeight: 800,
                       fontSize: '11.5px',
                       color: '#0f172a',
@@ -1499,6 +2053,9 @@ export default function SemenFormModal({
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '9.5px' }}>
                       <div><strong>Sample obtained by:</strong> {data.sampleObtainedBy || 'Masturbation'}</div>
                       <div><strong>Abstinence period:</strong> {data.abstinenceDays || '3 days'}</div>
+                      {String(data.collectionTime || '').trim() && (
+                        <div><strong>Collection time:</strong> {data.collectionTime}</div>
+                      )}
                     </div>
                   </div>
 
@@ -1511,10 +2068,11 @@ export default function SemenFormModal({
                         <span style={metrics.abnormal.volume ? { color: '#b91c1c', fontWeight: 800, fontStyle: 'italic', textDecoration: 'underline' } : { fontWeight: 600 }}>
                           {data.volume} mL
                         </span>
+                        {!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥1.5)</span>}
                       </div>
-                      <div><strong>Liquefaction time:</strong> {data.liquefactionTime}</div>
+                      <div><strong>Liquefaction:</strong> {data.liquefactionTime}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≤60m)</span>}</div>
                       <div><strong>Color:</strong> {data.color}</div>
-                      <div><strong>Reaction:</strong> {data.reactionPh}</div>
+                      <div><strong>Reaction:</strong> {data.reactionPh}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥7.2)</span>}</div>
                       <div>
                         <strong>Viscosity:</strong>{' '}
                         <span style={metrics.abnormal.viscosity ? { color: '#b91c1c', fontWeight: 700 } : {}}>
@@ -1538,6 +2096,9 @@ export default function SemenFormModal({
                       <div><strong>Agglutination:</strong> {data.agglutination}</div>
                       <div><strong>Spermatogenic cells:</strong> {formatHpfDisplay(data.immatureGermCells)}</div>
                       <div><strong>Epithelial cells:</strong> {data.epithelialCells || 'Nil'}</div>
+                      {String(data.fructose || '').trim() && (
+                        <div><strong>Fructose:</strong> {data.fructose}</div>
+                      )}
                     </div>
                   </div>
 
@@ -1556,13 +2117,13 @@ export default function SemenFormModal({
                   </div>
 
                   <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
-                    page 1 from 2
+                    page 1 from {totalPreviewPages}
                   </div>
                 </div>
               )}
 
               {/* LIVE PAPER PREVIEW — PAGE 2 */}
-              {(previewPageMode === 'BOTH' || previewPageMode === 'P2') && (
+              {(previewPageMode === 'ALL' || previewPageMode === 'P2') && (
                 <div style={{
                   background: '#ffffff',
                   color: '#0f172a',
@@ -1574,56 +2135,58 @@ export default function SemenFormModal({
                   lineHeight: 1.45,
                 }}>
                   {previewSectionHead('Sperm Motility')}
-                  <div style={{ marginBottom: '6px', display: 'inline-flex', alignItems: 'center', gap: '4px', borderBottom: '1px solid #0f766e', paddingRight: '8px', fontSize: '9.5px', fontWeight: 800 }}>
-                    <span style={{ color: '#0f766e' }}>&#9656;</span>
+                  <div style={{ marginBottom: '6px', display: 'inline-flex', alignItems: 'center', gap: '4px', borderBottom: `1px solid ${primaryAccent}`, paddingRight: '8px', fontSize: '9.5px', fontWeight: 800 }}>
+                    <span style={{ color: primaryAccent }}>&#9656;</span>
                     <span>First hour profile</span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-                    <div style={{ flex: 1.35, minWidth: 0, fontSize: '9px' }}>
+                    <div style={{ flex: 1.4, minWidth: 0, fontSize: '8.8px' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                         <tbody>
                           <tr>
-                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade A (Rapid, straight line)</td>
-                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade A (Rapid)</td>
+                            <td style={{ padding: '2px 2px', fontWeight: 700 }}>:</td>
                             <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeANum, 1)} %</td>
-                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeAMillion}</td>
+                            <td style={{ padding: '2px 0 2px 4px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeAMillion}</td>
                           </tr>
                           <tr>
-                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade B (Slower, lateral)</td>
-                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade B (Slow)</td>
+                            <td style={{ padding: '2px 2px', fontWeight: 700 }}>:</td>
                             <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeBNum, 1)} %</td>
-                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeBMillion}</td>
+                            <td style={{ padding: '2px 0 2px 4px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeBMillion}</td>
                           </tr>
                           <tr>
-                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade C (No forward prog.)</td>
-                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade C (Non-prog.)</td>
+                            <td style={{ padding: '2px 2px', fontWeight: 700 }}>:</td>
                             <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeCNum, 1)} %</td>
-                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeCMillion}</td>
+                            <td style={{ padding: '2px 0 2px 4px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeCMillion}</td>
                           </tr>
                           <tr>
-                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade D (No movement)</td>
-                            <td style={{ padding: '2px 3px', fontWeight: 700 }}>:</td>
+                            <td style={{ padding: '2px 0', fontWeight: 700 }}>Grade D (Immotile)</td>
+                            <td style={{ padding: '2px 2px', fontWeight: 700 }}>:</td>
                             <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatCleanDecimal(metrics.gradeDNum, 1)} %</td>
-                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeDMillion}</td>
+                            <td style={{ padding: '2px 0 2px 4px', color: '#334155', whiteSpace: 'nowrap' }}>{metrics.gradeDMillion}</td>
                           </tr>
                           <tr>
-                            <td style={{ padding: '2px 0', fontWeight: 800 }}>Grade A+B</td>
-                            <td style={{ padding: '2px 3px', fontWeight: 800 }}>:</td>
+                            <td style={{ padding: '2px 0', fontWeight: 800 }}>Grade A+B (PR)</td>
+                            <td style={{ padding: '2px 2px', fontWeight: 800 }}>:</td>
                             <td style={{ padding: '2px 2px', textAlign: 'right', fontWeight: 800, color: metrics.abnormal.gradeAB ? '#b91c1c' : '#0f172a', whiteSpace: 'nowrap' }}>
                               {formatCleanDecimal(metrics.gradeABNum, 1)} %
                             </td>
-                            <td style={{ padding: '2px 0 2px 5px', color: '#334155', fontWeight: 700, whiteSpace: 'nowrap' }}>{metrics.gradeABMillion}</td>
+                            <td style={{ padding: '2px 0 2px 4px', color: '#334155', fontWeight: 700, whiteSpace: 'nowrap' }}>{metrics.gradeABMillion}</td>
                           </tr>
                         </tbody>
                       </table>
 
-                      <div style={{ margin: '5px 0 4px', fontSize: '8.5px', fontWeight: 800, fontStyle: 'italic', color: '#1e293b' }}>
-                        Normal: Grade A &gt; 25%, or Grade (A+B) &gt; 50%
+                      <div style={{ margin: '4px 0 3px', fontSize: '8.2px', fontWeight: 800, fontStyle: 'italic', color: '#1e293b' }}>
+                        {isClassicTemplate
+                          ? 'Normal: Grade A > 25%, or Grade (A+B) > 50%'
+                          : 'Normal: Grade A > 25%, or Grade (A+B) > 50% (WHO 6th: PR ≥ 30%)'}
                       </div>
 
-                      <div style={{ fontSize: '9px', display: 'flex', gap: '8px', alignItems: 'baseline' }}>
-                        <strong style={{ textDecoration: 'underline' }}>Dead forms in first hour:</strong>
+                      <div style={{ fontSize: '8.8px', display: 'flex', gap: '6px', alignItems: 'baseline' }}>
+                        <strong style={{ textDecoration: 'underline' }}>Dead forms (1st hr):</strong>
                         <strong style={{ color: metrics.abnormal.deadForms ? '#b91c1c' : '#0f172a' }}>{formatCleanDecimal(metrics.deadFormsNum, 1)} %</strong>
                         <span style={{ color: '#334155' }}>{metrics.deadFormsMillion}</span>
                       </div>
@@ -1632,8 +2195,15 @@ export default function SemenFormModal({
                     <div style={{ flex: 0.95, minWidth: 0 }} dangerouslySetInnerHTML={{ __html: motilityBarSvg }} />
                   </div>
 
+                  {/* Reactive PR / NP / IM Pie Chart (Advanced Template Only) */}
+                  {!isClassicTemplate && (
+                    <div style={{ marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '6px' }}>
+                      <div dangerouslySetInnerHTML={{ __html: motilityPieSvg }} />
+                    </div>
+                  )}
+
                   {/* Comment Preview */}
-                  <div style={{ marginTop: '10px' }}>
+                  <div style={{ marginTop: '8px' }}>
                     <div style={{ fontSize: '10px', fontWeight: 900, fontStyle: 'italic', textDecoration: 'underline', marginBottom: '3px' }}>
                       Comment:
                     </div>
@@ -1646,11 +2216,87 @@ export default function SemenFormModal({
                     </div>
                   </div>
 
+                  {/* Diagnostic Report Preview (STRICTLY HIDDEN WHEN OFF) */}
+                  {isSfaDiagEnabled && effectiveSfaDiagText.trim() && (
+                    <div style={{
+                      marginTop: '8px',
+                      padding: '7px 9px',
+                      borderRadius: '5px',
+                      border: `1px solid ${primaryAccent}`,
+                      borderLeft: `3.5px solid ${primaryAccent}`,
+                      background: '#f8fafc',
+                      fontSize: '9px',
+                      lineHeight: 1.45,
+                    }}>
+                      <div style={{ fontWeight: 900, color: primaryAccent, marginBottom: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                        Diagnostic Interpretation (WHO 6th Ed. 2021):
+                      </div>
+                      <div style={{ color: '#0f172a', fontWeight: 600 }}>{effectiveSfaDiagText.trim()}</div>
+                    </div>
+                  )}
+
                   <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
-                    page 2 from 2
+                    page 2 from {totalPreviewPages}
                   </div>
                 </div>
               )}
+
+              {/* LIVE PAPER PREVIEW — PAGE 3 (DETAILED MORPHOLOGY & ANATOMICAL ILLUSTRATIONS — ADVANCED TEMPLATE) */}
+              {showPage3InPreview &&
+                (previewPageMode === 'ALL' || previewPageMode === 'P3') && (
+                  <div style={{
+                    background: '#ffffff',
+                    color: '#0f172a',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '6px',
+                    padding: '12px 14px',
+                    boxShadow: '0 2px 8px rgba(15,23,42,0.08)',
+                    fontSize: '9.5px',
+                    lineHeight: 1.4,
+                  }}>
+                    {previewSectionHead('Detailed Sperm Morphology & Illustrations')}
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', fontSize: '9px', background: '#f8fafc', padding: '4px 8px', borderRadius: '4px', border: '1px solid #e2e8f0' }}>
+                      <span><strong>Normal Sperms:</strong> {formatCleanDecimal(metrics.normalFormsNum, 1)}%</span>
+                      <span><strong>Terato / Abnormal:</strong> {formatCleanDecimal(metrics.abnormalFormsNum, 1)}%</span>
+                      <span style={{ color: '#64748b', fontWeight: 700 }}>≥ 4% accepted</span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', alignItems: 'center', marginBottom: '7px' }}>
+                      <div style={{ fontSize: '8.5px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #e2e8f0', paddingBottom: '2px' }}>
+                          <strong style={{ color: '#15803d' }}>Head Abnormality</strong>
+                          <strong>{formatCleanDecimal(metrics.morphologyBreakdown.headTotal, 1)} %</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #e2e8f0', paddingBottom: '2px' }}>
+                          <strong style={{ color: '#a16207' }}>Neck / Midpiece</strong>
+                          <strong>{formatCleanDecimal(metrics.morphologyBreakdown.neckTotal, 1)} %</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #e2e8f0', paddingBottom: '2px' }}>
+                          <strong style={{ color: '#1d4ed8' }}>Tail Abnormality</strong>
+                          <strong>{formatCleanDecimal(metrics.morphologyBreakdown.tailTotal, 1)} %</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <strong style={{ color: '#dc2626' }}>Micro Spermia</strong>
+                          <strong>{formatCleanDecimal(metrics.morphologyBreakdown.microTotal, 1)} %</strong>
+                        </div>
+                      </div>
+                      <div dangerouslySetInnerHTML={{ __html: morphologyBarSvg }} />
+                    </div>
+
+                    {/* 4 Anatomical Vector Panels */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <div dangerouslySetInnerHTML={{ __html: headDiagramSvg }} />
+                      <div dangerouslySetInnerHTML={{ __html: neckDiagramSvg }} />
+                      <div dangerouslySetInnerHTML={{ __html: tailDiagramSvg }} />
+                      <div dangerouslySetInnerHTML={{ __html: microDiagramSvg }} />
+                    </div>
+
+                    <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
+                      page 3 from 3
+                    </div>
+                  </div>
+                )}
 
             </div>
 
@@ -1662,7 +2308,7 @@ export default function SemenFormModal({
                 style={{ width: '100%', height: '35px', fontSize: '12.5px', fontWeight: 800, borderRadius: '8px' }}
               >
                 <Check size={15} />
-                <span>Apply &amp; Save 2-Page Report Now</span>
+                <span>Apply &amp; Save {totalPreviewPages}-Page Report Now</span>
               </button>
             </div>
           </div>
@@ -1682,7 +2328,11 @@ export default function SemenFormModal({
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-            <span>S.F.A 2-Page Clinical Report • Reactive Vitality Curve, Fertilization Visual &amp; Motility Bar Chart • Auto Grade D Balance</span>
+            <span>
+              {selectedSfaTemplate === 'CLASSIC_2PAGE'
+                ? 'S.F.A 2-Page Clinical Report • Classic Layout • Auto Grade D Balance'
+                : 'S.F.A 3-Page Clinical Report • Reactive Vitality Curve, Motility Charts & Anatomical Morphology • Auto Grade D Balance'}
+            </span>
           </div>
 
           <div style={{ display: 'flex', gap: '8px' }}>
@@ -1690,7 +2340,8 @@ export default function SemenFormModal({
               <button
                 type="button"
                 onClick={() => {
-                  if (activeTab === 'MOTILITY') setActiveTab('VITALITY');
+                  if (activeTab === 'MORPHOLOGY') setActiveTab('MOTILITY');
+                  else if (activeTab === 'MOTILITY') setActiveTab('VITALITY');
                   else if (activeTab === 'VITALITY') setActiveTab('COUNT');
                   else if (activeTab === 'COUNT') setActiveTab('PHYSICAL');
                 }}
@@ -1702,13 +2353,14 @@ export default function SemenFormModal({
               </button>
             )}
 
-            {activeTab !== 'ALL' && activeTab !== 'MOTILITY' && (
+            {activeTab !== 'ALL' && activeTab !== 'MORPHOLOGY' && (
               <button
                 type="button"
                 onClick={() => {
                   if (activeTab === 'PHYSICAL') setActiveTab('COUNT');
                   else if (activeTab === 'COUNT') setActiveTab('VITALITY');
                   else if (activeTab === 'VITALITY') setActiveTab('MOTILITY');
+                  else if (activeTab === 'MOTILITY') setActiveTab('MORPHOLOGY');
                 }}
                 className="btn-secondary"
                 style={{ padding: '3px 10px', fontSize: '11px', color: 'var(--accent-cyan)' }}

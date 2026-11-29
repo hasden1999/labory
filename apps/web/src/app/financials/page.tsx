@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime } from '../../lib/formatters';
 import { downloadArabicCsv } from '../../lib/csvExport';
+import { formatDoctorDisplayName } from '../../lib/doctorCommissionReport';
 
 const PrintPreviewModal = dynamicImport(
   () => import('../../components/common/PrintPreviewModal'),
@@ -37,6 +38,11 @@ const PrintPreviewModal = dynamicImport(
 
 const ShiftsAndProfitabilityPanel = dynamicImport(
   () => import('../../components/financials/ShiftsAndProfitabilityPanel'),
+  { ssr: false }
+);
+
+const DoctorCommissionsPanel = dynamicImport(
+  () => import('../../components/financials/DoctorCommissionsPanel'),
   { ssr: false }
 );
 
@@ -65,9 +71,11 @@ let _financialsViewSnapshot: FinancialsViewSnapshot | null = null;
 function UnifiedFinancialsView({
   initialRightTab = 'DEBTS',
   initialLeftFilter = 'ALL',
+  initialSection = 'OVERVIEW',
 }: {
   initialRightTab?: 'DEBTS' | 'DOCTORS';
   initialLeftFilter?: 'ALL' | 'INCOME' | 'EXPENSE';
+  initialSection?: 'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY';
 }) {
   const toast = useToast();
   const { labProfile } = useLab();
@@ -78,7 +86,10 @@ function UnifiedFinancialsView({
       ? _financialsViewSnapshot
       : null;
 
-  const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'SHIFTS' | 'PROFITABILITY'>('OVERVIEW');
+  const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY'>(
+    initialSection
+  );
+  const [focusedCommissionDoctorId, setFocusedCommissionDoctorId] = useState<string | null>(null);
   const [timeframe, setTimeframe] = useState<'today' | 'week' | 'month' | 'all'>(
     () => initialSnap?.timeframe ?? 'month'
   );
@@ -480,7 +491,7 @@ function UnifiedFinancialsView({
         name: docName.trim(),
         specialty: docSpecialty.trim(),
         phone: toEnglishDigits(docPhone.trim()),
-        commissionRate: Number(toEnglishDigits(docCommission)) || 0,
+        commissionPercent: Number(toEnglishDigits(docCommission)) || 0,
       });
       toast.success('تمت إضافة الطبيب المحيل بنجاح');
       setShowDoctorModal(false);
@@ -918,6 +929,7 @@ function UnifiedFinancialsView({
       >
         {[
           { id: 'OVERVIEW' as const, label: 'الملخص والصندوق', icon: Wallet },
+          { id: 'DOCTORS' as const, label: 'نسب الأطباء', icon: Stethoscope },
           { id: 'SHIFTS' as const, label: 'الشفتات و Z-Report', icon: Clock },
           { id: 'PROFITABILITY' as const, label: 'ربحية التحاليل', icon: TrendingUp },
         ].map((tab) => {
@@ -992,8 +1004,13 @@ function UnifiedFinancialsView({
         </div>
       )}
 
-      {/* 2. Section Content: Overview (existing split workspace) | Lazy Shifts & Z-Report | Lazy Test Profitability */}
-      {activeSection !== 'OVERVIEW' ? (
+      {/* 2. Section Content: Overview (existing split workspace) | Lazy Doctor Commissions | Lazy Shifts & Z-Report | Lazy Test Profitability */}
+      {activeSection === 'DOCTORS' ? (
+        <DoctorCommissionsPanel
+          initialDoctorId={focusedCommissionDoctorId}
+          onFinancialChanged={() => void loadAll(true)}
+        />
+      ) : activeSection !== 'OVERVIEW' ? (
         <ShiftsAndProfitabilityPanel
           mode={activeSection}
           onShiftChanged={() => void loadAll(true)}
@@ -1300,25 +1317,48 @@ function UnifiedFinancialsView({
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--text-main)' }}>د. {doc.name}</div>
+                    <div style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--text-main)' }}>
+                      {formatDoctorDisplayName(doc.name)}
+                    </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600, marginTop: '2px' }}>
-                      {doc.specialty || 'طب عام'} • العمولة: {doc.commissionRate ?? 0}%
+                      {doc.specialty || 'طب عام'} • العمولة: {doc.commissionPercent ?? doc.commissionRate ?? 0}%
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteDoctor(doc.id)}
-                    title="حذف الطبيب"
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      color: '#ef4444',
-                      cursor: 'pointer',
-                      padding: '4px',
-                    }}
-                  >
-                    <Trash2 size={15} />
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusedCommissionDoctorId(doc.id);
+                        setActiveSection('DOCTORS');
+                      }}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: '7px',
+                        border: '1px solid #0284c7',
+                        backgroundColor: 'rgba(2, 132, 199, 0.08)',
+                        color: '#0284c7',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      تقرير النسبة
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteDoctor(doc.id)}
+                      title="حذف الطبيب"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#ef4444',
+                        cursor: 'pointer',
+                        padding: '4px',
+                      }}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -1476,9 +1516,11 @@ function UnifiedFinancialsView({
                           <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{item.subtitle}</div>
                         </td>
                         <td style={{ padding: '10px 8px', color: 'var(--text-muted)', fontWeight: 600 }}>{item.category}</td>
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                        <td style={{ padding: '10px 8px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                           <span
                             style={{
+                              display: 'inline-block',
+                              whiteSpace: 'nowrap',
                               padding: '3px 10px',
                               borderRadius: '999px',
                               fontSize: '11px',
@@ -1490,7 +1532,7 @@ function UnifiedFinancialsView({
                             {isIncome ? 'مقبوضات +' : 'مصروف -'}
                           </span>
                         </td>
-                        <td style={{ padding: '10px 8px', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        <td style={{ padding: '10px 8px', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600, whiteSpace: 'nowrap' }}>
                           {formatEnglishDate(item.date)}
                         </td>
                         <td
@@ -1499,6 +1541,7 @@ function UnifiedFinancialsView({
                             textAlign: 'left',
                             fontWeight: 900,
                             fontSize: '14px',
+                            whiteSpace: 'nowrap',
                             color: isIncome ? '#15803d' : '#dc2626',
                           }}
                         >
@@ -1847,7 +1890,15 @@ function UnifiedFinancialsView({
 
 export default function FinancialsPage() {
   const pathname = usePathname();
-  const initialRightTab = pathname?.startsWith('/doctors') ? 'DOCTORS' : 'DEBTS';
+  const isDoctorsRoute = Boolean(pathname?.startsWith('/doctors'));
+  const initialRightTab = isDoctorsRoute ? 'DOCTORS' : 'DEBTS';
   const initialLeftFilter = pathname?.startsWith('/expenses') ? 'EXPENSE' : 'ALL';
-  return <UnifiedFinancialsView initialRightTab={initialRightTab} initialLeftFilter={initialLeftFilter} />;
+  const initialSection = isDoctorsRoute ? 'DOCTORS' : 'OVERVIEW';
+  return (
+    <UnifiedFinancialsView
+      initialRightTab={initialRightTab}
+      initialLeftFilter={initialLeftFilter}
+      initialSection={initialSection}
+    />
+  );
 }

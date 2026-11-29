@@ -25,7 +25,7 @@ tracer.mark('Process Entry (T0)');
 // Ensure Node 18+ platform check is always bypassed on Windows 7 / 8 / 8.1
 process.env.NODE_SKIP_PLATFORM_CHECK = '1';
 
-const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage, Notification, powerMonitor, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage, Notification, powerMonitor, screen, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -930,6 +930,8 @@ function initializeUpdateService(targetWindow = mainWindow) {
 }
 
 const displayScaleHelper = require('./services/displayScaleHelper');
+const rendererCacheGuard = require('./services/rendererCacheGuard');
+let _staticAssetSelfHealHandle = null;
 let deviceBridgeService = null;
 try {
   deviceBridgeService = require('./services/deviceBridgeService');
@@ -3401,7 +3403,27 @@ function resolvePrintPageSize(rawUrl, explicitPaperSize) {
     if (parsed.pathname.includes('/receipt')) {
       return 'A5';
     }
+    if (parsed.pathname.includes('/barcode')) {
+      const w = Number(parsed.searchParams.get('widthMm'));
+      const h = Number(parsed.searchParams.get('heightMm'));
+      if (Number.isFinite(w) && w >= 20 && w <= 120 && Number.isFinite(h) && h >= 12 && h <= 100) {
+        return { width: Math.round(w * 1000), height: Math.round(h * 1000) };
+      }
+      return { width: 50000, height: 25000 };
+    }
   } catch {}
+  if (
+    explicitPaperSize &&
+    typeof explicitPaperSize === 'object' &&
+    Number.isFinite(Number(explicitPaperSize.width)) &&
+    Number.isFinite(Number(explicitPaperSize.height))
+  ) {
+    const wMm = Number(explicitPaperSize.width);
+    const hMm = Number(explicitPaperSize.height);
+    if (wMm >= 20 && wMm <= 120 && hMm >= 12 && hMm <= 100) {
+      return { width: Math.round(wMm * 1000), height: Math.round(hMm * 1000) };
+    }
+  }
   const fallback = String(explicitPaperSize || '').toUpperCase().trim();
   if (fallback === 'A5' || fallback === 'A4') return fallback;
   return undefined;
@@ -3454,7 +3476,10 @@ async function executeSilentPrint(rawUrl, printOptions) {
   const opts = printOptions || {};
   const cleanUrl = new URL(rawUrl);
   cleanUrl.searchParams.delete('autoprint');
-  const resolvedPageSize = resolvePrintPageSize(cleanUrl.toString(), opts.paperSize);
+  const resolvedPageSize = resolvePrintPageSize(
+    cleanUrl.toString(),
+    opts.pageSizeMm || opts.paperSize
+  );
   const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
 
   const electronPrintOpts = {
@@ -3463,6 +3488,9 @@ async function executeSilentPrint(rawUrl, printOptions) {
     deviceName: opts.deviceName || '',
     margins: { marginType: 'none' },
   };
+  if (opts.pageSizeMm || cleanUrl.pathname.includes('/barcode')) {
+    electronPrintOpts.scaleFactor = 100;
+  }
   if (resolvedPageSize) {
     electronPrintOpts.pageSize = resolvedPageSize;
   }
@@ -3710,11 +3738,23 @@ function createMainWindow() {
     }
   });
 
-  // Live Dev Mode & Display Zoom Keyboard Shortcuts (F5/Ctrl+R refresh, F12 DevTools, Ctrl +/-/0 Zoom)
+  // Live Dev Mode & Display Zoom Keyboard Shortcuts (F5/Ctrl+R hard refresh, Ctrl+Shift+R full cache purge + refresh, F12 DevTools, Ctrl +/-/0 Zoom)
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown') {
       if (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r')) {
-        mainWindow.reload();
+        event.preventDefault();
+        if (input.shift) {
+          const targetSession = mainWindow?.webContents?.session || (session && session.defaultSession) || null;
+          Promise.resolve(rendererCacheGuard.clearRendererCaches(targetSession, { logger: appendDesktopLog }))
+            .catch(() => {})
+            .finally(() => {
+              if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+                mainWindow.webContents.reloadIgnoringCache();
+              }
+            });
+        } else {
+          mainWindow.webContents.reloadIgnoringCache();
+        }
       } else if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
         if (!app.isPackaged || process.env.LABRYO_ALLOW_DEVTOOLS === '1') {
           mainWindow.webContents.toggleDevTools();
@@ -4668,6 +4708,32 @@ app.whenReady().then(async () => {
   // Show lightweight splash window first so Node.js backend gets 100% of CPU & Disk I/O during cold boot
   createSplashWindow();
   tracer.mark('Splash Window Created');
+
+  // Run version-stamped Chromium cache hygiene & attach /_next/static self-heal in parallel with backend startup,
+  // ensuring stale HTTP/Code/SW caches are purged BEFORE mainWindow sends its first request (preserves data/, localStorage & cookies).
+  const defaultSession = session && session.defaultSession ? session.defaultSession : null;
+  if (defaultSession) {
+    try {
+      await rendererCacheGuard.ensureVersionCacheHygiene({
+        userDataDir: app.getPath('userData'),
+        appVersion: app.getVersion(),
+        session: defaultSession,
+        logger: appendDesktopLog,
+      });
+    } catch (err) {
+      appendDesktopLog(`[Desktop CacheGuard] Startup version cache hygiene skipped: ${err?.message || err}`);
+    }
+
+    if (!_staticAssetSelfHealHandle) {
+      _staticAssetSelfHealHandle = rendererCacheGuard.attachStaticAssetSelfHeal({
+        session: defaultSession,
+        getWindow: () => mainWindow,
+        getAllowedOrigin: () => getTargetBaseUrl(),
+        isShuttingDown: () => isQuitting || isShuttingDown,
+        logger: appendDesktopLog,
+      });
+    }
+  }
 
   startAndLoadApp(trackedStartPromise).then(() => {
     startBackgroundHealthWatchdog();

@@ -13,12 +13,20 @@ import {
   CheckCircle2,
   Percent,
   X,
+  Barcode,
+  SlidersHorizontal,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
 const PrintPreviewModal = nextDynamic(
   () => import('../../../components/common/PrintPreviewModal'),
   { ssr: false }
 );
+const BarcodePrintModal = nextDynamic(
+  () => import('../../../features/barcode-labels').then((m) => m.BarcodePrintModal),
+  { ssr: false }
+);
+import { printSampleBarcodeLabels } from '../../../features/barcode-labels';
+import { showGentleReagentAlerts } from '../../../features/inventory-management';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { parseIraqiPriceInput } from '../lib/discountPricing';
 import { useToast } from '../../../components/Toast';
@@ -33,6 +41,7 @@ import {
   evaluateIntakeAutoSaveAction,
   IntakeAutoSaveReason,
   IntakeFlushResult,
+  recordLastSavedSampleId,
   registerIntakeAutoSaveFlush,
 } from '../lib/intakeAutoSave';
 import {
@@ -75,6 +84,8 @@ export default function UnifiedActionBar({
     sampleNumber: string | number;
   } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
+  const [isPrintingBarcode, setIsPrintingBarcode] = useState<boolean>(false);
   const [netPriceDraft, setNetPriceDraft] = useState<string>('');
   const [isEditingNetPrice, setIsEditingNetPrice] = useState<boolean>(false);
   const netPriceBeforeEditRef = React.useRef<{
@@ -408,14 +419,18 @@ export default function UnifiedActionBar({
               (testCode
                 ? Object.values(snap.results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
                 : undefined);
-            if (!entered || String(entered.value || '').trim() === '') return null;
+            const enteredValue = entered ? String(entered.value ?? '').trim() : '';
+            const hadServerResult = String(st.resultValue ?? '').trim() !== '';
+            if (!enteredValue && !hadServerResult) return null;
             return {
               sampleTestId: st.id,
               testId: st.testId,
               testCode: st.test?.code,
-              resultValue: entered.value,
-              isAbnormal: entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC',
-              interpretation: entered.status || 'Normal',
+              resultValue: enteredValue ? entered!.value : '',
+              isAbnormal: enteredValue
+                ? entered!.status === 'HIGH' || entered!.status === 'LOW' || entered!.status === 'PANIC'
+                : false,
+              interpretation: enteredValue ? entered!.status || 'Normal' : 'Normal',
             };
           })
           .filter(Boolean);
@@ -428,6 +443,9 @@ export default function UnifiedActionBar({
             markReady: snap.isComplete,
           });
           if (updated?.id) currentSample = updated;
+          if (Array.isArray(updated?.reagentAlerts) && updated.reagentAlerts.length > 0) {
+            showGentleReagentAlerts(updated.reagentAlerts, toast);
+          }
         }
       }
 
@@ -443,6 +461,13 @@ export default function UnifiedActionBar({
         }
         latestRef.current.savedSample = currentSample;
         setSavedSample(currentSample);
+        workspace.setActiveSampleId?.(String(currentSample.id));
+        if (currentSample.sampleNumber != null) {
+          workspace.setActiveSampleNumber?.(currentSample.sampleNumber);
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('labryo-sample-saved', { detail: { sample: currentSample } }));
+        }
         if (onSavedSample) onSavedSample(currentSample);
       }
       return currentSample;
@@ -552,6 +577,9 @@ export default function UnifiedActionBar({
               if (updated && updated.id) {
                 finalSample = updated;
               }
+              if (Array.isArray(updated?.reagentAlerts) && updated.reagentAlerts.length > 0) {
+                showGentleReagentAlerts(updated.reagentAlerts, toast);
+              }
             } catch (resErr) {
               console.warn('Results sync note:', resErr);
             }
@@ -562,10 +590,31 @@ export default function UnifiedActionBar({
         lastSavedSampleFpRef.current = snap.currentSampleFp;
         latestRef.current.savedSample = finalSample;
         setSavedSample(finalSample);
+        if (finalSample?.id) {
+          recordLastSavedSampleId(String(finalSample.id));
+        }
+        workspace.setActiveSampleId?.(String(finalSample.id));
+        if (finalSample?.sampleNumber != null) {
+          workspace.setActiveSampleNumber?.(finalSample.sampleNumber);
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('labryo-sample-saved', { detail: { sample: finalSample } }));
+        }
         if (onSavedSample) onSavedSample(finalSample);
 
         if (!silent) {
           toast.success(`تم حفظ الطلب #${result.sampleNumber || result.id} بنجاح (F9)`);
+          if (labProfile?.autoPrintBarcodeOnSave && finalSample?.id) {
+            void printSampleBarcodeLabels({
+              sampleId: String(finalSample.id),
+              labProfile,
+              silent: true,
+            }).then((bcRes) => {
+              if (bcRes.success) {
+                toast.info(`تمت طباعة ملصقات باركود الأنابيب للعينة #${result.sampleNumber || result.id} تلقائياً`);
+              }
+            });
+          }
         }
 
         // Auto-send via linked WhatsApp Web if enabled and all results are complete
@@ -678,6 +727,9 @@ export default function UnifiedActionBar({
               targetSample.tests || [],
               { syncTestsAndMeta: action === 'SAVE_SAMPLE_SYNC' }
             );
+            if (synced?.id) {
+              recordLastSavedSampleId(String(synced.id));
+            }
             if (reason === 'navigation' && synced?.id) {
               toast.success(
                 `تم حفظ تحديثات المريض (${latestRef.current.patient.name.trim()}) — العينة #${synced.sampleNumber || synced.id} تلقائياً`
@@ -924,6 +976,7 @@ export default function UnifiedActionBar({
           syncTestsAndMeta: true,
         });
         if (synced?.id) {
+          recordLastSavedSampleId(synced.id);
           toast.success(`تم تحديث العينة #${synced.sampleNumber || synced.id} بنجاح بدون تكرار`);
         }
         return synced;
@@ -967,6 +1020,7 @@ export default function UnifiedActionBar({
       const existing = await apiRequest(`/samples/${encodeURIComponent(candidate.sampleId)}`);
       const merged = await syncIntoExistingSample(candidate.sampleId, existing?.tests || []);
       if (merged?.id) {
+        recordLastSavedSampleId(merged.id);
         toast.success(`تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح ✓`);
       }
     } catch (err: any) {
@@ -1119,6 +1173,70 @@ export default function UnifiedActionBar({
     setPreviewUrl(receiptUrl);
   }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, labProfile?.paperSize, toast]);
 
+  // Print Tube Barcodes (F6 = instant thermal silent print, Shift+F6 = open tube manager modal)
+  const handleBarcode = useCallback(
+    async (openModal = false) => {
+      if (isPrintingBarcode) return;
+      let target = savedSample;
+      if (!target?.id) {
+        if (!canSave) {
+          if (!hasName) toast.warning('يرجى إدخال اسم المريض أولاً لطباعة الباركود');
+          else if (!hasAge) toast.warning('يرجى إدخال عمر المريض');
+          else if (!hasSex) toast.warning('يرجى تحديد جنس المريض');
+          else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
+          return;
+        }
+        target = await executeCreateNewSample();
+        if (!target?.id) return;
+      } else {
+        try {
+          target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+        } catch (err) {
+          console.warn('[Barcode] Failed pre-print sample sync:', err);
+        }
+      }
+
+      const hasElectronSilentPrint =
+        typeof window !== 'undefined' &&
+        Boolean((window as any).electronDesktop && typeof (window as any).electronDesktop.printDocument === 'function');
+
+      if (openModal || !hasElectronSilentPrint) {
+        setBarcodeModalSampleId(String(target.id));
+        return;
+      }
+
+      setIsPrintingBarcode(true);
+      try {
+        const res = await printSampleBarcodeLabels({
+          sampleId: String(target.id),
+          labProfile,
+          silent: true,
+        });
+        if (res.success) {
+          toast.success(`تم إرسال ملصقات باركود الأنابيب (#${target.sampleNumber || target.id}) للطباعة`);
+        } else {
+          toast.warning(res.error || 'تعذرت الطباعة الصامتة — تم فتح نافذة إدارة الأنابيب');
+          setBarcodeModalSampleId(String(target.id));
+        }
+      } finally {
+        setIsPrintingBarcode(false);
+      }
+    },
+    [
+      isPrintingBarcode,
+      savedSample,
+      canSave,
+      hasName,
+      hasAge,
+      hasSex,
+      hasTests,
+      executeCreateNewSample,
+      syncIntoExistingSample,
+      labProfile,
+      toast,
+    ]
+  );
+
   // Send WhatsApp (F8) - Supports image or PDF format
   const handleWhatsApp = useCallback(async (overrideFormat?: 'image' | 'pdf') => {
     const activeFormat = overrideFormat || waFormat;
@@ -1206,6 +1324,7 @@ export default function UnifiedActionBar({
       setAutoSavedPatientId(null);
 
       workspace.resetPatient();
+      workspace.setActiveSampleId?.(null);
       setSavedSample(null);
       setPreviewUrl(null);
       setIsEditingNetPrice(false);
@@ -1272,7 +1391,7 @@ export default function UnifiedActionBar({
   }, [flushCurrentPatient, executeNewPatientReset, toast]);
 
   // --------------------------------------------------------------------------
-  // Keyboard Shortcuts Listener (F1, F7, F8, F9, F10)
+  // Keyboard Shortcuts Listener (F1, F6, F7, F8, F9, F10)
   // --------------------------------------------------------------------------
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1282,6 +1401,9 @@ export default function UnifiedActionBar({
       } else if (e.key === 'F10') {
         e.preventDefault();
         handlePrint();
+      } else if (e.key === 'F6') {
+        e.preventDefault();
+        void handleBarcode(Boolean(e.shiftKey));
       } else if (e.key === 'F7') {
         e.preventDefault();
         handleReceipt();
@@ -1296,9 +1418,9 @@ export default function UnifiedActionBar({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, handlePrint, handleReceipt, handleWhatsApp, handleNewPatient]);
+  }, [handleSave, handlePrint, handleBarcode, handleReceipt, handleWhatsApp, handleNewPatient]);
 
-  // Synchronize Top Header Actions (New Patient, Print, WhatsApp)
+  // Synchronize Top Header Actions (New Patient, Print, Barcode, WhatsApp) & Today's Patients binding
   useEffect(() => {
     const handleLabryoAction = (e: any) => {
       const action = e.detail?.action;
@@ -1306,6 +1428,8 @@ export default function UnifiedActionBar({
         handleNewPatient();
       } else if (action === 'print') {
         handlePrint();
+      } else if (action === 'barcode') {
+        void handleBarcode(Boolean(e.detail?.openModal));
       } else if (action === 'receipt') {
         handleReceipt();
       } else if (action === 'whatsapp') {
@@ -1315,21 +1439,98 @@ export default function UnifiedActionBar({
       }
     };
 
+    const handleBindSavedSample = (e: any) => {
+      const sample = e.detail?.sample;
+      const mode = e.detail?.mode as 'EDIT' | 'PRINT' | 'WHATSAPP' | undefined;
+      if (!sample?.id) return;
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      const pId = sample.patientId || sample.patient?.id || null;
+      knownPatientIdRef.current = pId ? String(pId) : null;
+      setAutoSavedPatientId(pId ? String(pId) : null);
+      latestRef.current.savedSample = sample;
+      setSavedSample(sample);
+      workspace.setActiveSampleId?.(String(sample.id));
+
+      // Defer fingerprint sync slightly so React commits workspace state before marking clean
+      setTimeout(() => {
+        const snap = latestRef.current;
+        lastSavedPatientFpRef.current = snap.currentPatientFp;
+        lastSavedResultsFpRef.current = snap.currentResultsFp;
+        lastSavedSampleFpRef.current = snap.currentSampleFp;
+
+        if (mode === 'PRINT') {
+          const currentSize = labProfile?.paperSize || 'A4';
+          const completedIds = (Array.isArray(sample.tests) ? sample.tests : [])
+            .filter((st: any) => st?.resultValue !== undefined && st?.resultValue !== null && String(st.resultValue).trim() !== '')
+            .map((st: any) => st.testId || st.test?.id)
+            .filter(Boolean);
+          if (completedIds.length === 0) {
+            toast.warning('لا يمكن طباعة التقرير: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
+            return;
+          }
+          const qs = new URLSearchParams({
+            force: 'true',
+            paperSize: currentSize,
+            testIds: completedIds.join(','),
+            _t: String(Date.now()),
+          });
+          setPreviewUrl(`/api/samples/${encodeURIComponent(sample.id)}/print?${qs.toString()}`);
+        } else if (mode === 'WHATSAPP') {
+          const phone = normalizeIraqiPhone(sample.patient?.phone || '');
+          const completedIds = (Array.isArray(sample.tests) ? sample.tests : [])
+            .filter((st: any) => st?.resultValue !== undefined && st?.resultValue !== null && String(st.resultValue).trim() !== '')
+            .map((st: any) => st.testId || st.test?.id)
+            .filter(Boolean);
+          if (!phone) {
+            toast.warning('رقم هاتف المريض مطلوب للإرسال عبر واتساب');
+            return;
+          }
+          if (completedIds.length === 0) {
+            toast.warning('لا يمكن إرسال واتساب: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
+            return;
+          }
+          const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
+          const caption = `مرحباً ${sample.patient?.name || ''}، يسر ${currentLabName} إرفاق نتائج فحصكم رقم (#${sample.sampleNumber || sample.id}). نتمنى لكم دوام الصحة والعافية.`;
+          toast.info('جاري تجهيز التقرير وإرساله عبر واتساب...');
+          void shareReportToWhatsApp({
+            sampleId: sample.id,
+            phone,
+            caption,
+            format: waFormat,
+            paperSize: labProfile?.paperSize || 'A4',
+            testIds: completedIds,
+          }).then((shareResult) => {
+            if (shareResult.ok) toast.success(shareResult.message);
+            else toast.error(shareResult.message, 'واتساب');
+          });
+        }
+      }, 60);
+    };
+
     window.addEventListener('labryo-action', handleLabryoAction);
-    return () => window.removeEventListener('labryo-action', handleLabryoAction);
-  }, [handleNewPatient, handlePrint, handleReceipt, handleWhatsApp, handleSave]);
+    window.addEventListener('labryo-bind-saved-sample', handleBindSavedSample);
+    return () => {
+      window.removeEventListener('labryo-action', handleLabryoAction);
+      window.removeEventListener('labryo-bind-saved-sample', handleBindSavedSample);
+    };
+  }, [handleNewPatient, handlePrint, handleReceipt, handleWhatsApp, handleSave, labProfile, waFormat, toast, workspace]);
 
   return (
     <div
       className="unified-action-bar"
       style={{
-        height: '56px',
+        minHeight: '54px',
         backgroundColor: 'var(--bg-card)',
         borderTop: '1px solid var(--border-color)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 16px',
+        flexWrap: 'wrap',
+        gap: '6px 10px',
+        padding: '6px 12px',
         boxSizing: 'border-box',
         flexShrink: 0,
         zIndex: 20,
@@ -1338,7 +1539,7 @@ export default function UnifiedActionBar({
       }}
     >
       {/* 1. Right to Left Actions (In RTL layout: Save is rightmost) */}
-      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
         {/* Save (F9) Primary Teal */}
         <button
           type="button"
@@ -1346,22 +1547,23 @@ export default function UnifiedActionBar({
           onClick={handleSave}
           disabled={!canSave}
           style={{
-            height: '38px',
-            padding: '0 18px',
+            height: '36px',
+            padding: '0 14px',
             backgroundColor: canSave ? '#0f766e' : 'var(--border-color)',
             color: canSave ? '#ffffff' : 'var(--text-dim)',
             border: 'none',
             borderRadius: '8px',
-            fontSize: '13.5px',
+            fontSize: '13px',
             fontWeight: 700,
             cursor: canSave ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '8px',
+            gap: '6px',
+            whiteSpace: 'nowrap',
             transition: 'background-color 0.15s ease',
           }}
         >
-          {isProcessing ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+          {isProcessing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
           <span>حفظ</span>
           <span
             style={{
@@ -1384,22 +1586,23 @@ export default function UnifiedActionBar({
           onClick={handlePrint}
           disabled={!canPrint}
           style={{
-            height: '38px',
-            padding: '0 14px',
+            height: '36px',
+            padding: '0 11px',
             backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
             borderRadius: '8px',
-            fontSize: '13px',
+            fontSize: '12.5px',
             fontWeight: 600,
             cursor: canPrint ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '5px',
+            whiteSpace: 'nowrap',
             transition: 'all 0.15s ease',
           }}
         >
-          <Printer size={15} />
+          <Printer size={14} />
           <span>طباعة التقرير</span>
           <span
             style={{
@@ -1416,6 +1619,75 @@ export default function UnifiedActionBar({
           </span>
         </button>
 
+        {/* Barcode Tube Labels Split Button (F6 = Instant Print, Icon = Manage Tubes Modal) */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={() => void handleBarcode(false)}
+            disabled={!canPrint || isPrintingBarcode}
+            title="طباعة ملصقات باركود الأنابيب مباشرة على الطابعة الحرارية (F6) — أو Shift+F6 لإدارة الأنابيب"
+            style={{
+              height: '36px',
+              padding: '0 10px',
+              backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
+              color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              fontSize: '12.5px',
+              fontWeight: 600,
+              cursor: canPrint && !isPrintingBarcode ? 'pointer' : 'not-allowed',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              whiteSpace: 'nowrap',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            {isPrintingBarcode ? (
+              <Loader2 size={14} className="animate-spin" color="#7c3aed" />
+            ) : (
+              <Barcode size={14} color="#7c3aed" />
+            )}
+            <span>باركود</span>
+            <span
+              style={{
+                fontSize: '11px',
+                color: 'var(--text-muted)',
+                backgroundColor: 'var(--bg-card-hover)',
+                padding: '1px 5px',
+                borderRadius: '4px',
+                direction: 'ltr',
+                unicodeBidi: 'isolate',
+              }}
+            >
+              F6
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBarcode(true)}
+            disabled={!canPrint || isPrintingBarcode}
+            aria-label="إدارة أنابيب وملصقات الباركود"
+            title="فتح نافذة إدارة الأنابيب (سحب، طباعة أنبوب منفرد، رفض وإعادة سحب، أنبوب فرعي)"
+            style={{
+              height: '36px',
+              width: '30px',
+              padding: 0,
+              backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
+              color: canPrint ? '#7c3aed' : 'var(--text-dim)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              cursor: canPrint && !isPrintingBarcode ? 'pointer' : 'not-allowed',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <SlidersHorizontal size={14} />
+          </button>
+        </div>
+
         {/* Social Security Receipt (F7) */}
         <button
           type="button"
@@ -1423,22 +1695,23 @@ export default function UnifiedActionBar({
           disabled={!canPrint}
           title="طباعة وصل مالي رسمي لغرض الضمان الاجتماعي أو التأمين"
           style={{
-            height: '38px',
-            padding: '0 12px',
+            height: '36px',
+            padding: '0 10px',
             backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
             borderRadius: '8px',
-            fontSize: '13px',
+            fontSize: '12.5px',
             fontWeight: 600,
             cursor: canPrint ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '5px',
+            whiteSpace: 'nowrap',
             transition: 'all 0.15s ease',
           }}
         >
-          <Receipt size={15} color="#0284c7" />
+          <Receipt size={14} color="#0284c7" />
           <span>وصل ضمان</span>
           <span
             style={{
@@ -1466,27 +1739,28 @@ export default function UnifiedActionBar({
               : 'حفظ النتيجة كملف PDF'
           }
           style={{
-            height: '38px',
-            padding: '0 12px',
+            height: '36px',
+            padding: '0 10px',
             backgroundColor: completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
             borderRadius: '8px',
-            fontSize: '13px',
+            fontSize: '12.5px',
             fontWeight: 600,
             cursor: completedCount > 0 && !isDownloadingPdf ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '5px',
+            whiteSpace: 'nowrap',
             transition: 'all 0.15s ease',
           }}
         >
-          {isDownloadingPdf ? <Loader2 size={15} className="animate-spin" /> : <FileDown size={15} color="#dc2626" />}
+          {isDownloadingPdf ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} color="#dc2626" />}
           <span>PDF</span>
         </button>
 
         {/* WhatsApp (F8) + Image/PDF toggle */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
           <button
             type="button"
             onClick={() => handleWhatsApp()}
@@ -1501,22 +1775,23 @@ export default function UnifiedActionBar({
                 : 'إرسال التقرير كصورة عبر واتساب'
             }
             style={{
-              height: '38px',
-              padding: '0 12px',
+              height: '36px',
+              padding: '0 10px',
               backgroundColor: hasPhone && completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
               color: hasPhone && completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
               border: '1px solid var(--border-color)',
               borderRadius: '8px',
-              fontSize: '13px',
+              fontSize: '12.5px',
               fontWeight: 600,
               cursor: hasPhone && completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
+              gap: '5px',
+              whiteSpace: 'nowrap',
               transition: 'all 0.15s ease',
             }}
           >
-            <Send size={15} color="#16a34a" />
+            <Send size={14} color="#16a34a" />
             <span>{waFormat === 'pdf' ? 'واتساب PDF' : 'واتساب'}</span>
             <span
               style={{
@@ -1537,14 +1812,15 @@ export default function UnifiedActionBar({
             onClick={() => setWaFormat((prev) => (prev === 'image' ? 'pdf' : 'image'))}
             title={waFormat === 'image' ? 'التبديل لإرسال النتيجة كملف PDF' : 'التبديل لإرسال النتيجة كصورة'}
             style={{
-              height: '38px',
-              padding: '0 8px',
+              height: '36px',
+              padding: '0 7px',
               backgroundColor: waFormat === 'pdf' ? 'rgba(220, 38, 38, 0.1)' : 'var(--bg-input)',
               color: waFormat === 'pdf' ? '#dc2626' : 'var(--text-muted)',
               border: waFormat === 'pdf' ? '1px solid rgba(220, 38, 38, 0.35)' : '1px solid var(--border-color)',
               borderRadius: '8px',
               fontSize: '11px',
               fontWeight: 800,
+              whiteSpace: 'nowrap',
               cursor: 'pointer',
             }}
           >
@@ -1557,22 +1833,23 @@ export default function UnifiedActionBar({
           type="button"
           onClick={handleNewPatient}
           style={{
-            height: '38px',
-            padding: '0 12px',
+            height: '36px',
+            padding: '0 10px',
             backgroundColor: 'var(--bg-input)',
             color: 'var(--text-main)',
             border: '1px solid var(--border-color)',
             borderRadius: '8px',
-            fontSize: '13px',
+            fontSize: '12.5px',
             fontWeight: 600,
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '5px',
+            whiteSpace: 'nowrap',
             transition: 'all 0.15s ease',
           }}
         >
-          <UserPlus size={15} />
+          <UserPlus size={14} />
           <span>مريض جديد</span>
           <span
             style={{
@@ -1591,28 +1868,39 @@ export default function UnifiedActionBar({
       </div>
 
       {/* 2. Middle & Left Side: Discount Control + Status + Test Count + Total */}
-      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+      <div
+        className="unified-action-bar-group"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          flexWrap: 'wrap',
+          justifyContent: 'flex-end',
+          minWidth: 0,
+        }}
+      >
         {/* Interactive Discount Controls: Quick Percent Presets + Direct Post-Discount Price Input */}
         {invoice.canSeePrices && invoice.grossTotal > 0 && (
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '7px',
+              gap: '5px',
               backgroundColor: 'var(--bg-card-subtle)',
               border: '1px solid var(--border-color)',
               borderRadius: '8px',
-              padding: '3px 9px',
-              height: '38px',
+              padding: '2px 7px',
+              height: '36px',
+              flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)' }}>
-              <Percent size={13} color="var(--accent-teal)" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+              <Percent size={12} color="var(--accent-teal)" />
               <span>خصم:</span>
             </div>
 
             {/* Quick Preset Buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '1px' }}>
               {[0, 10, 20, 25, 50, 100].map((pct) => {
                 const isActive =
                   pct === 0
@@ -1728,9 +2016,9 @@ export default function UnifiedActionBar({
                   }
                 }}
                 style={{
-                  width: '86px',
+                  width: '74px',
                   height: '26px',
-                  padding: '0 7px',
+                  padding: '0 6px',
                   fontSize: '12px',
                   fontWeight: 800,
                   color: invoice.discountMode === 'CUSTOM_NET' ? 'var(--accent-teal)' : 'var(--text-main)',
@@ -1790,7 +2078,16 @@ export default function UnifiedActionBar({
         )}
 
         {/* Real Status Indicator */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontSize: '12px',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
           {isAutoSaving || isProcessing ? (
             <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '5px' }}>
               <Loader2 size={13} className="animate-spin" />
@@ -1902,6 +2199,22 @@ export default function UnifiedActionBar({
           onClose={() => setPreviewUrl(null)}
           onChangeUrl={setPreviewUrl}
           defaultPaperSize={labProfile?.paperSize || 'A4'}
+        />
+      )}
+
+      {/* Tube Barcode & Phlebotomy Management Modal */}
+      {barcodeModalSampleId && (
+        <BarcodePrintModal
+          isOpen={true}
+          sampleId={barcodeModalSampleId}
+          labProfile={labProfile}
+          onClose={() => setBarcodeModalSampleId(null)}
+          onNotify={(type, msg) => {
+            if (type === 'success') toast.success(msg);
+            else if (type === 'error') toast.error(msg);
+            else if (type === 'warning') toast.warning(msg);
+            else toast.info(msg);
+          }}
         />
       )}
     </div>

@@ -281,10 +281,29 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
 
   if (segments.length < 2) {
     if (/\s+\/\s+/.test(refRangeText)) {
-      const slashParts = refRangeText
-        .split(/\s+\/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      // Split by " / " ONLY at top-level (parenDepth === 0) so parenthetical clinical summaries
+      // like "Normal (Pus: 0-4 / RBCs: 0-2 / Prot: Nil)" are never torn apart into unbalanced fragments.
+      const slashParts: string[] = [];
+      let depth = 0;
+      let chunkStart = 0;
+      for (let i = 0; i < refRangeText.length; i++) {
+        const ch = refRangeText[i];
+        if (ch === '(' || ch === '[') {
+          depth++;
+        } else if (ch === ')' || ch === ']') {
+          if (depth > 0) depth--;
+        } else if (depth === 0 && ch === '/') {
+          const beforeChar = i > 0 ? refRangeText[i - 1] : '';
+          const afterChar = i + 1 < refRangeText.length ? refRangeText[i + 1] : '';
+          if (/\s/.test(beforeChar) && /\s/.test(afterChar)) {
+            const piece = refRangeText.slice(chunkStart, i).trim();
+            if (piece) slashParts.push(piece);
+            chunkStart = i + 1;
+          }
+        }
+      }
+      const tail = refRangeText.slice(chunkStart).trim();
+      if (tail) slashParts.push(tail);
       if (slashParts.length >= 2) {
         segments = slashParts;
       }
@@ -338,6 +357,7 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
           normLabel === 'male' ||
           normLabel === 'm' ||
           normLabel.includes('ذكر') ||
+          normLabel.includes('ذكور') ||
           normLabel.includes('رجال') ||
           normLabel.startsWith('m:') ||
           normLabel.startsWith('m ') ||
@@ -349,6 +369,9 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
           normLabel === 'female' ||
           normLabel === 'f' ||
           normLabel.includes('أنثى') ||
+          normLabel.includes('انثى') ||
+          normLabel.includes('إناث') ||
+          normLabel.includes('اناث') ||
           normLabel.includes('نساء') ||
           normLabel.startsWith('f:') ||
           normLabel.startsWith('f ') ||
@@ -358,9 +381,11 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
           sex = 'F';
         }
 
+        const normalizedLabel = normalizeStandardRangeLabelToEnglish(label);
+
         rows.push({
           sex,
-          label,
+          label: normalizedLabel,
           min: bounds.low,
           max: bounds.high,
           low: bounds.low,
@@ -374,29 +399,228 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
   return rows.length >= 2 ? rows : [];
 }
 
-function isGenericPlaceholderLabel(label?: string | null): boolean {
+const GENERIC_RANGE_LABELS = new Set([
+  'للجميع',
+  'الجميع',
+  'عام',
+  'المعدل العام',
+  'المعدل العام (general)',
+  'المعدل الطبيعي',
+  'المعدل الطبيعي العام',
+  'الطبيعي للجميع',
+  'كلا الجنسين',
+  'جميع الأعمار',
+  'جميع الاعمار',
+  'الكل',
+  'general',
+  'all',
+  'all ages',
+  'default',
+  'both',
+  'both sexes',
+  'any',
+]);
+
+const STANDARD_ARABIC_RANGE_LABEL_MAP: Record<string, string> = {
+  // Generic
+  'للجميع': 'General',
+  'الجميع': 'General',
+  'عام': 'General',
+  'المعدل العام': 'General',
+  'المعدل العام (General)': 'General',
+  'المعدل الطبيعي': 'General',
+  'المعدل الطبيعي العام': 'General',
+  'الطبيعي للجميع': 'General',
+  'كلا الجنسين': 'General',
+  'جميع الأعمار': 'General',
+  'جميع الاعمار': 'General',
+  'الكل': 'General',
+  // Male
+  'رجال': 'Male',
+  'الرجال': 'Male',
+  'للرجال': 'Male',
+  'ذكور': 'Male',
+  'الذكور': 'Male',
+  'للذكور': 'Male',
+  'ذكر': 'Male',
+  'للذكر': 'Male',
+  'رجال (Male)': 'Male',
+  'الرجال (Male)': 'Male',
+  'للرجال (Male)': 'Male',
+  'ذكور (Male)': 'Male',
+  'الذكور (Male)': 'Male',
+  'ذكر (Male)': 'Male',
+  'Male (Male)': 'Male',
+  // Female
+  'نساء': 'Female',
+  'النساء': 'Female',
+  'للنساء': 'Female',
+  'إناث': 'Female',
+  'الإناث': 'Female',
+  'اناث': 'Female',
+  'الاناث': 'Female',
+  'للإناث': 'Female',
+  'للاناث': 'Female',
+  'أنثى': 'Female',
+  'انثى': 'Female',
+  'للأنثى': 'Female',
+  'للانثى': 'Female',
+  'نساء (Female)': 'Female',
+  'النساء (Female)': 'Female',
+  'للنساء (Female)': 'Female',
+  'إناث (Female)': 'Female',
+  'الإناث (Female)': 'Female',
+  'أنثى (Female)': 'Female',
+  'Female (Female)': 'Female',
+  // Children / Pediatric
+  'أطفال': 'Children',
+  'اطفال': 'Children',
+  'الأطفال': 'Children',
+  'الاطفال': 'Children',
+  'للأطفال': 'Children',
+  'للاطفال': 'Children',
+  'طفل': 'Children',
+  'للطفل': 'Children',
+  'أطفال (Children)': 'Children',
+  'الأطفال (Children)': 'Children',
+  'Children (Children)': 'Children',
+  // Newborn
+  'حديثي الولادة': 'Newborn',
+  'حديثو الولادة': 'Newborn',
+  'لحديثي الولادة': 'Newborn',
+  'مواليد': 'Newborn',
+  'المواليد': 'Newborn',
+  'للمواليد': 'Newborn',
+  'خدج': 'Newborn',
+  'حديثي الولادة (Newborn)': 'Newborn',
+  // Infants
+  'رضع': 'Infants',
+  'الرضع': 'Infants',
+  'للرضع': 'Infants',
+  'رضيع': 'Infants',
+  'للرضيع': 'Infants',
+  'الأطفال الرضع': 'Infants',
+  'للأطفال الرضع': 'Infants',
+  'رضع (Infants)': 'Infants',
+  // Adults
+  'بالغين': 'Adults',
+  'البالغين': 'Adults',
+  'للبالغين': 'Adults',
+  'بالغون': 'Adults',
+  'البالغون': 'Adults',
+  'بالغ': 'Adults',
+  'للبالغ': 'Adults',
+  'بالغين (Adults)': 'Adults',
+  // Elderly
+  'كبار السن': 'Elderly',
+  'لكبار السن': 'Elderly',
+  'المسنين': 'Elderly',
+  'للمسنين': 'Elderly',
+  'كبار السن (Elderly)': 'Elderly',
+  // Pregnancy
+  'حوامل': 'Pregnant',
+  'الحوامل': 'Pregnant',
+  'للحوامل': 'Pregnant',
+  'حامل': 'Pregnant',
+  'للحامل': 'Pregnant',
+  'غير حوامل': 'Non-pregnant',
+  'غير الحوامل': 'Non-pregnant',
+  'غير حامل': 'Non-pregnant',
+  'لغير الحوامل': 'Non-pregnant',
+  // Qualitative presets
+  'فصيلة الدم والعامل الريسي': 'Blood Group & Rh',
+  'فحص الحمل': 'Pregnancy',
+  'المناعة والتطعيم': 'Immunity',
+};
+
+const STANDARD_ARABIC_RANGE_LABEL_MAP_LOWER: Record<string, string> = Object.fromEntries(
+  Object.entries(STANDARD_ARABIC_RANGE_LABEL_MAP).map(([k, v]) => [k.toLowerCase(), v])
+);
+
+export function isGenericReferenceRangeLabel(label?: string | null): boolean {
   if (!label) return true;
-  const clean = label.trim();
+  const clean = label.trim().replace(/\s+/g, ' ');
   if (!clean) return true;
   const lower = clean.toLowerCase();
   return (
-    clean === 'المعدل العام' ||
-    clean === 'المعدل العام (General)' ||
-    clean === 'عام' ||
+    GENERIC_RANGE_LABELS.has(lower) ||
     clean.includes('جميع الأعمار') ||
-    clean.includes('جميع الاعمار') ||
-    lower === 'general' ||
-    lower === 'all' ||
-    lower === 'all ages' ||
-    lower === 'default'
+    clean.includes('جميع الاعمار')
   );
+}
+
+/**
+ * Normalizes built-in/standard Arabic reference range category labels (e.g. "للرجال", "للنساء",
+ * "رجال", "نساء", "أطفال", "للجميع", "المعدل الطبيعي العام") to canonical English labels,
+ * while leaving custom user-authored free-text labels untouched.
+ */
+export function normalizeStandardRangeLabelToEnglish(label?: string | null): string {
+  if (!label) return '';
+  const clean = String(label).trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+
+  const exact = STANDARD_ARABIC_RANGE_LABEL_MAP_LOWER[clean.toLowerCase()];
+  if (exact) return exact;
+
+  const numberedCat = clean.match(/^فئة\s*(\d+)$/);
+  if (numberedCat) {
+    return `Category ${numberedCat[1]}`;
+  }
+
+  // Collapse duplicated English parentheticals like "Male (Male)"
+  const dupParen = clean.match(/^([A-Za-z][A-Za-z\s-]+?)\s*\(\s*\1\s*\)$/i);
+  if (dupParen) {
+    return dupParen[1].trim();
+  }
+
+  return clean;
+}
+
+/**
+ * Normalizes a single reference range text line (e.g. "للرجال: 13 - 17" or "35 - 80 (للنساء)")
+ * when it uses standard built-in Arabic demographic labels, keeping custom free-text verbatim.
+ */
+export function normalizeStandardRangeLineToEnglish(line?: string | null): string {
+  if (!line) return '';
+  const clean = String(line).trim();
+  if (!clean) return '';
+
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx > 0) {
+    const rawPrefix = clean.slice(0, colonIdx).trim();
+    const rest = clean.slice(colonIdx + 1).trim();
+    const mappedPrefix = normalizeStandardRangeLabelToEnglish(rawPrefix);
+    if (mappedPrefix !== rawPrefix) {
+      if (isGenericReferenceRangeLabel(mappedPrefix)) {
+        return rest;
+      }
+      return rest ? `${mappedPrefix}: ${rest}` : mappedPrefix;
+    }
+  }
+
+  // Parenthetical standard Arabic label: e.g. "13 - 17 (للرجال)" or "40 - 80 (نساء)"
+  const parenReplaced = clean.replace(/\(\s*([^()]+?)\s*\)/g, (full, inner) => {
+    const trimmedInner = String(inner).trim();
+    const mappedInner = normalizeStandardRangeLabelToEnglish(trimmedInner);
+    if (mappedInner !== trimmedInner) {
+      if (isGenericReferenceRangeLabel(mappedInner)) return '';
+      return `(${mappedInner})`;
+    }
+    return full;
+  }).replace(/\s{2,}/g, ' ').trim();
+
+  return parenReplaced;
+}
+
+function isGenericPlaceholderLabel(label?: string | null): boolean {
+  return isGenericReferenceRangeLabel(label);
 }
 
 function formatBracketDisplay(
   bracket: StructuredReferenceRangeRow,
   totalApplicableCount = 1
 ): string {
-  const lbl = (bracket.label || '').trim();
+  const lbl = normalizeStandardRangeLabelToEnglish(bracket.label);
   const bBounds = parseBracketRangeBounds(bracket).displayBounds;
 
   if (lbl && (!isGenericPlaceholderLabel(lbl) || totalApplicableCount > 1)) {
@@ -738,7 +962,7 @@ export function resolveDynamicReferenceRange(
       formatBracketDisplay(activeBracket, applicable.length) ||
       (legacyTextField ? String(legacyTextField).trim() : null);
 
-    const rawLabel = activeBracket?.label ? activeBracket.label.trim() : null;
+    const rawLabel = normalizeStandardRangeLabelToEnglish(activeBracket?.label) || null;
     const matchedLabel =
       rawLabel && (!isGenericPlaceholderLabel(rawLabel) || applicable.length > 1)
         ? rawLabel

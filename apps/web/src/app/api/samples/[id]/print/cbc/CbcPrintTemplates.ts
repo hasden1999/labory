@@ -1,4 +1,8 @@
-import { classifyResultRange, getPatientCbcDemographicRanges } from '@lab-manager/domain';
+import {
+  classifyResultRange,
+  getPatientCbcDemographicRanges,
+  evaluateCbcDiagnosticReport,
+} from '@lab-manager/domain';
 import { escapeHtml, sanitizeCssColor, toEnglishDigits } from '../PrintHeader';
 import {
   renderCbcHistogramsSvg,
@@ -124,6 +128,11 @@ export interface ParsedCbc {
 
   morphology: string;
   comments: string;
+
+  // Toggleable Evidence-Based Diagnostic Report (OFF by default)
+  diagnosticReportEnabled?: boolean;
+  diagnosticReportMode?: 'AUTO' | 'CUSTOM';
+  diagnosticReportText?: string;
 }
 
 export function parseCbcData(rawVal: string): ParsedCbc {
@@ -162,6 +171,9 @@ export function parseCbcData(rawVal: string): ParsedCbc {
     basophilsAbs: '-',
     morphology: '',
     comments: '',
+    diagnosticReportEnabled: undefined,
+    diagnosticReportMode: 'AUTO',
+    diagnosticReportText: '',
   };
   if (!rawVal) return res;
 
@@ -244,6 +256,20 @@ export function parseCbcData(rawVal: string): ParsedCbc {
       res.morphology = trimmed.replace(/MORPHOLOGY:/i, '').trim();
     } else if (upper.startsWith('COMMENTS:') || upper.startsWith('COMMENT:')) {
       res.comments = trimmed.replace(/COMMENTS?:/i, '').trim();
+    } else if (upper.startsWith('DIAGNOSTIC_REPORT:')) {
+      const enabledM = trimmed.match(/Enabled:\s*(ON|OFF|INHERIT)/i);
+      if (enabledM) {
+        const tag = enabledM[1].toUpperCase();
+        res.diagnosticReportEnabled = tag === 'ON' ? true : tag === 'OFF' ? false : undefined;
+      }
+      const modeM = trimmed.match(/Mode:\s*(AUTO|CUSTOM)/i);
+      if (modeM) {
+        res.diagnosticReportMode = modeM[1].toUpperCase() === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+      }
+      const textM = trimmed.match(/Text:\s*(.*)$/i);
+      if (textM) {
+        res.diagnosticReportText = textM[1].trim();
+      }
     } else {
       const rbcM = trimmed.match(/\bRBC\b[:\s=]+([0-9.]+)/i);
       if (rbcM && res.rbc === '-') res.rbc = rbcM[1];
@@ -411,12 +437,101 @@ function buildMentzerHtml(_parsed: ParsedCbc, _specialFormFontSize: number): str
   return '';
 }
 
-function buildMorphologyAndCommentsHtml(_parsed: ParsedCbc, _settings: any, _specialFormFontSize: number): string {
-  // Removed per user requirement so CBC reports always fit cleanly on a single A4 page without bottom commentary boxes
-  return '';
+function buildMorphologyAndCommentsHtml(
+  parsed: ParsedCbc,
+  settings: any,
+  specialFormFontSize: number,
+  patient?: any,
+  isA5?: boolean
+): string {
+  // Strictly OFF by default: render ONLY when explicitly enabled per-result or globally via settings.enableCbcDiagnosticReport
+  const isEnabled =
+    typeof parsed.diagnosticReportEnabled === 'boolean'
+      ? parsed.diagnosticReportEnabled
+      : settings?.enableCbcDiagnosticReport === true;
+
+  if (!isEnabled) {
+    return '';
+  }
+
+  let reportText = '';
+  if (parsed.diagnosticReportMode === 'CUSTOM') {
+    reportText = String(parsed.diagnosticReportText || '').trim();
+  } else {
+    const savedText = String(parsed.diagnosticReportText || '').trim();
+    if (savedText) {
+      reportText = savedText;
+    } else {
+      const evaluated = evaluateCbcDiagnosticReport({
+        rbc: parsed.rbc,
+        hgb: parsed.hgb,
+        hct: parsed.hct,
+        mcv: parsed.mcv,
+        mch: parsed.mch,
+        mchc: parsed.mchc,
+        rdw: parsed.rdw,
+        plt: parsed.plt,
+        mpv: parsed.mpv,
+        wbc: parsed.wbc,
+        neutrophils: parsed.neutrophils,
+        lymphocytes: parsed.lymphocytes,
+        monocytes: parsed.monocytes,
+        eosinophils: parsed.eosinophils,
+        basophils: parsed.basophils,
+        graPct: parsed.graPct,
+        lymPct: parsed.lymPct,
+        midPct: parsed.midPct,
+        gender: patient?.gender,
+        ageYears: patient?.ageYears ?? patient?.age,
+        ageMonths: patient?.ageMonths,
+        ageDays: patient?.ageDays,
+      });
+      reportText = evaluated.reportText;
+    }
+  }
+
+  if (!reportText) {
+    return '';
+  }
+
+  const tmplUpper = String(settings?.reportTemplate || '').toUpperCase();
+  const isMono =
+    tmplUpper === 'BLACK_WHITE' ||
+    tmplUpper === 'MONOCHROME_LASER' ||
+    tmplUpper === 'MINIMAL_PURE_LINE';
+  const accent = isMono ? '#0f172a' : sanitizeCssColor(settings?.primaryColor, '#b91c1c');
+  const titleSize = isA5 ? Math.max(7.6, specialFormFontSize - 2.2) : Math.max(8.8, specialFormFontSize - 2.6);
+  const bodySize = isA5 ? Math.max(7.8, specialFormFontSize - 2.0) : Math.max(9.2, specialFormFontSize - 2.2);
+
+  return `
+    <div style="margin-top: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '4px 7px' : '6px 10px'}; border: 1px solid ${isMono ? '#334155' : '#cbd5e1'}; border-left: 3.5px solid ${accent}; border-radius: 4px; background: ${isMono ? '#ffffff' : '#f8fafc'}; page-break-inside: avoid;" dir="ltr">
+      <div style="font-size: ${titleSize}px; font-weight: 900; color: ${accent}; text-transform: uppercase; letter-spacing: 0.35px; margin-bottom: 2px;">
+        Diagnostic Interpretation:
+      </div>
+      <div style="font-size: ${bodySize}px; font-weight: 600; color: #0f172a; line-height: 1.42; white-space: pre-wrap;">
+        ${escapeHtml(toEnglishDigits(reportText))}
+      </div>
+    </div>
+  `;
 }
 
 export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
+  const isA5 = (ctx.paperSize || ctx.settings?.paperSize) === 'A5';
+  const resolvedFontSize = isA5
+    ? Math.max(8.5, ctx.specialFormFontSize - 2.5)
+    : ctx.specialFormFontSize;
+  const layoutHtml = renderCbcLayoutBody(ctx);
+  const diagHtml = buildMorphologyAndCommentsHtml(
+    ctx.parsed,
+    ctx.settings,
+    resolvedFontSize,
+    ctx.patient,
+    isA5
+  );
+  return `${layoutHtml}${diagHtml}`;
+}
+
+function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   const {
     layout,
     cbc,
@@ -1250,7 +1365,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${mentzerHtml}
         </div>
       </div>
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      
     `;
   }
 
@@ -1375,7 +1490,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${mentzerHtml ? `<div style="padding: 8px;">${mentzerHtml}</div>` : ''}
         </div>
       </div>
-      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1438,7 +1553,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           ${mentzerHtml}
         </div>
       </div>
-      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1514,7 +1629,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </tbody>
         </table>
       </div>
-      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1569,7 +1684,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </tbody>
         </table>
       </div>
-      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1647,7 +1762,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
           </table>
         </div>
       </div>
-      ${compactAttachedHistogramStrip}${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      ${compactAttachedHistogramStrip}
     `;
   }
 
@@ -1763,7 +1878,7 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
         ${generateHistogramSvg('PLT', (cbc as any).pltCurve)}
       </div>`
       }
-      ${buildMorphologyAndCommentsHtml(parsed, settings, specialFormFontSize)}
+      
     `;
   }
 

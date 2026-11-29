@@ -100,6 +100,7 @@ model Sample {
   createdAt            DateTime         @default(now())
   updatedAt            DateTime?        @updatedAt
   tests                SampleTest[]
+  tubes                SampleTube[]
   debtRecords          DebtRecord[]
   financialTransactions FinancialTransaction[]
 
@@ -141,6 +142,7 @@ model TestCatalog {
   panelItems       TestPanelItem[]
   deviceMappings   DeviceTestMapping[]
   referenceRanges  ReferenceRange[]
+  reagentRecipes   TestReagentRecipe[]
 
   @@index([code])
   @@index([name])
@@ -198,6 +200,37 @@ model SampleTest {
   @@unique([sampleId, testId])
   @@index([testId, resultValue])
   @@index([sampleId])
+}
+
+model SampleTube {
+  id              String    @id @default(cuid())
+  sampleId        String
+  sample          Sample    @relation(fields: [sampleId], references: [id], onDelete: Cascade)
+  tubeSequence    Int
+  barcode         String    @unique
+  tubeCode        String    // BLOOD_CULTURE, CITRATE, SST, SST_HORMONES, PLAIN, HEPARIN, EDTA, ESR_BLACK, FLUORIDE, URINE, STOOL, SEMEN, SWAB, ALIQUOT
+  tubeLabel       String
+  departmentName  String
+  colorHex        String    @default("#d97706")
+  testIdsJson     String    @default("[]")
+  status          String    @default("PENDING_DRAW") // PENDING_DRAW, COLLECTED, RECEIVED, IN_ANALYSIS, REJECTED
+  collectedAt     DateTime?
+  collectedBy     String?
+  receivedAt      DateTime?
+  receivedBy      String?
+  rejectedAt      DateTime?
+  rejectedBy      String?
+  rejectionReason String?
+  isRecollection  Boolean   @default(false)
+  parentTubeId    String?
+  printCount      Int       @default(0)
+  lastPrintedAt   DateTime?
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([sampleId, tubeSequence])
+  @@index([status, createdAt(sort: Desc)])
 }
 
 model LabDevice {
@@ -375,36 +408,87 @@ model CashDrawerShift {
 }
 
 model InventoryItem {
-  id                 String                 @id @default(cuid())
-  catalogCode        String?                // رمز الكتالوج / الباركود
-  name               String
-  category           String                 @default("REAGENT") // REAGENT (كواشف), KIT (أطقم فحص), CONSUMABLE (مستهلكات), CONTROL (محاليل ضبط)
-  unit               String                 // عبوة / مل / شريط / فحص / أنبوب
-  quantity           Float
-  reorderThreshold   Float
-  expiryDate         DateTime?
-  receivedDate       DateTime?              @default(now())
-  openVialDays       Int?                   // استقرار العبوة بعد الفتح بالأيام
-  openedAt           DateTime?              // تاريخ فتح العبوة
-  alertThresholdDays Int                    @default(30) // مهلة التنبيه قبل انتهاء الصلاحية بالأيام
+  id                        String                 @id @default(cuid())
+  catalogCode               String?                // رمز الكتالوج / الباركود
+  name                      String
+  category                  String                 @default("REAGENT") // REAGENT (كواشف), KIT (أطقم فحص), CONSUMABLE (مستهلكات), CONTROL (محاليل ضبط)
+  unit                      String                 // عبوة / مل / شريط / فحص / أنبوب
+  quantity                  Float
+  reorderThreshold          Float
+  expiryDate                DateTime?
+  receivedDate              DateTime?              @default(now())
+  openVialDays              Int?                   // استقرار العبوة بعد الفتح بالأيام
+  openedAt                  DateTime?              // تاريخ فتح العبوة
+  alertThresholdDays        Int                    @default(30) // مهلة التنبيه قبل انتهاء الصلاحية بالأيام
   storageCondition          String?                @default("2-8°C") // 2-8°C, 15-25°C, -20°C
   supplier                  String?
   costPerUnit               Float
   lotNumber                 String?
   isActive                  Boolean                @default(true)
   calculatedStabilityExpiry DateTime?
+  testsPerPack              Float                  @default(1) // عدد الفحوصات/الوحدات في العبوة المغلقة الواحدة
+  consumptionUnit           String                 @default("فحص") // وحدة الصرف الفعلية (فحص / مل / شريط / أنبوب)
+  openBalance               Float                  @default(0) // الرصيد المتبقي في العبوة المفتوحة قيد التشغيل
+  activeLotNumber           String?                // رقم تشغيلة العبوة المفتوحة حالياً
+  autoOpenPack              Boolean                @default(false) // فتح عبوة تلقائياً عند نفاد المفتوح (اختياري)
+  lots                      InventoryLot[]
+  recipes                   TestReagentRecipe[]
   transactions              InventoryTransaction[]
+}
+
+model InventoryLot {
+  id             String        @id @default(cuid())
+  itemId         String
+  item           InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  lotNumber      String
+  expiryDate     DateTime?
+  receivedDate   DateTime      @default(now())
+  initialPacks   Float
+  remainingPacks Float
+  costPerPack    Float         @default(0)
+  supplier       String?
+  status         String        @default("ACTIVE") // ACTIVE, DEPLETED, EXPIRED, DISPOSED
+  notes          String?
+  createdAt      DateTime      @default(now())
+
+  @@index([itemId, status, expiryDate])
+  @@index([expiryDate])
+}
+
+model TestReagentRecipe {
+  id              String        @id @default(cuid())
+  testId          String
+  test            TestCatalog   @relation(fields: [testId], references: [id], onDelete: Cascade)
+  inventoryItemId String
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  quantityPerTest Float         @default(1)
+  isOptional      Boolean       @default(false)
+  notes           String?
+  createdAt       DateTime      @default(now())
+
+  @@unique([testId, inventoryItemId])
+  @@index([testId])
+  @@index([inventoryItemId])
 }
 
 model InventoryTransaction {
   id                  String        @id @default(cuid())
   itemId              String
   item                InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  type                String        // IN / OUT / EXPENSE / DEDUCTION
+  type                String        // IN / OUT / EXPENSE / DEDUCTION / REFUND / OPEN_PACK
   quantity            Float
   notes               String?
   relatedSampleTestId String?
+  lotId               String?
+  reason              String?       // PURCHASE, OPEN_PACK, TEST_DEDUCTION, TEST_REFUND, MANUAL_OUT, QC, CALIBRATION, WASTE, EXPIRED_DISPOSAL, ADJUSTMENT
+  unitCost            Float         @default(0)
+  performedBy         String?
+  sampleId            String?
   date                DateTime      @default(now())
+
+  @@index([itemId, date(sort: Desc)])
+  @@index([relatedSampleTestId, type])
+  @@index([sampleId])
 }
 
 model Expense {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, 
   Check, 
@@ -28,6 +28,12 @@ import {
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { useLab } from '../LabContext';
+import DiagnosticReportControl from './DiagnosticReportControl';
+import {
+  evaluateCbcDiagnosticReport,
+  CBC_DIAGNOSTIC_PRESETS,
+  CBC_DIAGNOSTIC_SOURCE,
+} from '@lab-manager/domain';
 import { apiRequest } from '../../lib/api';
 import {
   buildSmoothHistogramSvgPath,
@@ -121,6 +127,11 @@ export interface CbcAnalysisData {
   // Morphology & Comments
   morphology: string;
   comments: string;
+
+  // Toggleable Evidence-Based Diagnostic Report (OFF by default)
+  diagnosticReportEnabled?: boolean;
+  diagnosticReportMode?: 'AUTO' | 'CUSTOM';
+  diagnosticReportText?: string;
 }
 
 export const EMPTY_CBC_DATA: CbcAnalysisData = {
@@ -158,6 +169,9 @@ export const EMPTY_CBC_DATA: CbcAnalysisData = {
   basophilsAbs: '',
   morphology: '',
   comments: '',
+  diagnosticReportEnabled: undefined,
+  diagnosticReportMode: 'AUTO',
+  diagnosticReportText: '',
 };
 
 export const DEFAULT_CBC_DATA: CbcAnalysisData = {
@@ -194,7 +208,10 @@ export const DEFAULT_CBC_DATA: CbcAnalysisData = {
   basophils: '1.0',
   basophilsAbs: '0.07',
   morphology: '',
-  comments: ''
+  comments: '',
+  diagnosticReportEnabled: undefined,
+  diagnosticReportMode: 'AUTO',
+  diagnosticReportText: '',
 };
 
 export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MINDRAY_5PART'): string {
@@ -291,6 +308,16 @@ export function serializeCbc(data: CbcAnalysisData, deviceId: CbcDeviceId = 'MIN
   }
   if (data.comments && data.comments.trim()) {
     parts.push(`COMMENTS: ${data.comments.trim()}`);
+  }
+
+  const diagTextClean = String(data.diagnosticReportText || '').replace(/[\r\n]+/g, ' ').trim();
+  if (typeof data.diagnosticReportEnabled === 'boolean' || diagTextClean) {
+    const enabledTag =
+      typeof data.diagnosticReportEnabled === 'boolean'
+        ? (data.diagnosticReportEnabled ? 'ON' : 'OFF')
+        : 'INHERIT';
+    const modeTag = data.diagnosticReportMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+    parts.push(`DIAGNOSTIC_REPORT: Enabled: ${enabledTag} | Mode: ${modeTag} | Text: ${diagTextClean}`);
   }
 
   return parts.join('\n');
@@ -391,6 +418,20 @@ export function parseCbc(raw: string): CbcAnalysisData {
       parsed.morphology = trimmed.replace(/MORPHOLOGY:/i, '').trim();
     } else if (upper.startsWith('COMMENTS:') || upper.startsWith('COMMENT:')) {
       parsed.comments = trimmed.replace(/COMMENTS?:/i, '').trim();
+    } else if (upper.startsWith('DIAGNOSTIC_REPORT:')) {
+      const enabledM = trimmed.match(/Enabled:\s*(ON|OFF|INHERIT)/i);
+      if (enabledM) {
+        const tag = enabledM[1].toUpperCase();
+        parsed.diagnosticReportEnabled = tag === 'ON' ? true : tag === 'OFF' ? false : undefined;
+      }
+      const modeM = trimmed.match(/Mode:\s*(AUTO|CUSTOM)/i);
+      if (modeM) {
+        parsed.diagnosticReportMode = modeM[1].toUpperCase() === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+      }
+      const textM = trimmed.match(/Text:\s*(.*)$/i);
+      if (textM) {
+        parsed.diagnosticReportText = textM[1].trim();
+      }
     }
   }
 
@@ -436,7 +477,7 @@ export default function CbcModal({
   onApply,
 }: CbcModalProps) {
   const toast = useToast();
-  const { applyServerSettingsSnapshot } = useLab();
+  const { labProfile, updateLabProfile, applyServerSettingsSnapshot } = useLab();
 
   // Tab State: 'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'
   const [activeTab, setActiveTab] = useState<'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'>('ERYTHROID');
@@ -557,6 +598,50 @@ export default function CbcModal({
       cancelled = true;
     };
   }, [isOpen, initialValue, sample?.id, sample?.patient, sample?.cbcHistograms, sample?.histograms, histograms, applyServerSettingsSnapshot]);
+
+  const globalCbcDiagEnabled = labProfile?.enableCbcDiagnosticReport === true;
+  const isCbcDiagEnabled =
+    typeof data.diagnosticReportEnabled === 'boolean'
+      ? data.diagnosticReportEnabled
+      : globalCbcDiagEnabled;
+  const cbcDiagMode: 'AUTO' | 'CUSTOM' = data.diagnosticReportMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+
+  const cbcDiagEval = useMemo(() => {
+    const refOverrides: Record<string, { min?: number; max?: number }> = {};
+    for (const f of deviceFields) {
+      if (f.refMin !== undefined || f.refMax !== undefined) {
+        refOverrides[f.key] = { min: f.refMin, max: f.refMax };
+      }
+    }
+    return evaluateCbcDiagnosticReport({
+      rbc: data.rbc,
+      hgb: data.hgb,
+      hct: data.hct,
+      mcv: data.mcv,
+      mch: data.mch,
+      mchc: data.mchc,
+      rdw: data.rdw,
+      plt: data.plt,
+      mpv: data.mpv,
+      wbc: data.wbc,
+      neutrophils: data.neutrophils,
+      lymphocytes: data.lymphocytes,
+      monocytes: data.monocytes,
+      eosinophils: data.eosinophils,
+      basophils: data.basophils,
+      graPct: data.graPct,
+      lymPct: data.lymPct,
+      midPct: data.midPct,
+      gender: sample?.patient?.gender,
+      ageYears: sample?.patient?.ageYears ?? sample?.patient?.age,
+      ageMonths: sample?.patient?.ageMonths,
+      ageDays: sample?.patient?.ageDays,
+      refRanges: refOverrides,
+    });
+  }, [data, deviceFields, sample?.patient]);
+
+  const effectiveCbcDiagText =
+    cbcDiagMode === 'CUSTOM' ? (data.diagnosticReportText || '') : cbcDiagEval.reportText;
 
   if (!isOpen) return null;
 
@@ -982,10 +1067,14 @@ export default function CbcModal({
   const mcvNum = parseNum(data.mcv) || 0;
   const mentzer = rbcNum > 0 && mcvNum > 0 ? calculateMentzerIndex(mcvNum, rbcNum) : null;
 
-  // Panic Flag Evaluations
-  const hgbPanic = evaluatePanicFlag('HGB', parseNum(data.hgb) || 0);
-  const pltPanic = evaluatePanicFlag('PLT', parseNum(data.plt) || 0);
-  const wbcPanic = evaluatePanicFlag('WBC', parseNum(data.wbc) || 0);
+  // Panic Flag Evaluations (skip empty/blank fields so empty inputs never trigger false panic alerts)
+  const noPanic = { isPanic: false, reason: '' };
+  const hgbParsed = String(data.hgb ?? '').trim() !== '' ? parseNum(data.hgb) : null;
+  const pltParsed = String(data.plt ?? '').trim() !== '' ? parseNum(data.plt) : null;
+  const wbcParsed = String(data.wbc ?? '').trim() !== '' ? parseNum(data.wbc) : null;
+  const hgbPanic = hgbParsed !== null ? evaluatePanicFlag('HGB', hgbParsed) : noPanic;
+  const pltPanic = pltParsed !== null ? evaluatePanicFlag('PLT', pltParsed) : noPanic;
+  const wbcPanic = wbcParsed !== null ? evaluatePanicFlag('WBC', wbcParsed) : noPanic;
   const hasCriticalPanic = hgbPanic.isPanic || pltPanic.isPanic || wbcPanic.isPanic;
 
   const isAbnormal =
@@ -1242,12 +1331,17 @@ export default function CbcModal({
   const handleSaveAndApply = async () => {
     try {
       setSaving(true);
-      const serialized = serializeCbc(data, selectedDevice);
+      const payloadToSave: CbcAnalysisData = {
+        ...data,
+        diagnosticReportMode: cbcDiagMode,
+        diagnosticReportText: isCbcDiagEnabled ? effectiveCbcDiagText.trim() : (data.diagnosticReportText || ''),
+      };
+      const serialized = serializeCbc(payloadToSave, selectedDevice);
       if (onSave) {
         await onSave(serialized, isAbnormal);
       }
       if (onApply) {
-        onApply(serialized, data);
+        onApply(serialized, payloadToSave);
       }
       toast.success('تم حفظ وإدراج تقرير فحص الدم الكامل (CBC) بنجاح!', 'تم الحفظ');
       onClose();
@@ -3554,6 +3648,73 @@ export default function CbcModal({
                 </div>
               </div>
             )}
+
+            {/* TOGGLEABLE EVIDENCE-BASED DIAGNOSTIC REPORT (WHO / Dacie & Lewis / ICSH — OFF BY DEFAULT) */}
+            <DiagnosticReportControl
+              testTitleAr="صورة الدم CBC"
+              enabled={isCbcDiagEnabled}
+              globalEnabled={globalCbcDiagEnabled}
+              mode={cbcDiagMode}
+              autoText={cbcDiagEval.reportText}
+              effectiveText={effectiveCbcDiagText}
+              severity={cbcDiagEval.severity}
+              summaryBadge={cbcDiagEval.hasSufficientData ? cbcDiagEval.summaryTitle : undefined}
+              sourceLabel={CBC_DIAGNOSTIC_SOURCE}
+              accentColor="#dc2626"
+              presets={CBC_DIAGNOSTIC_PRESETS}
+              onToggleEnabled={(nextEnabled) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportEnabled: nextEnabled,
+                  diagnosticReportMode: prev.diagnosticReportMode || 'AUTO',
+                  diagnosticReportText:
+                    nextEnabled && prev.diagnosticReportMode !== 'CUSTOM'
+                      ? cbcDiagEval.reportText
+                      : prev.diagnosticReportText,
+                }));
+              }}
+              onSaveGlobalDefault={async (nextEnabled) => {
+                try {
+                  await updateLabProfile({ enableCbcDiagnosticReport: nextEnabled }, true);
+                  toast.success(
+                    nextEnabled
+                      ? 'تم تثبيت تفعيل التقرير التشخيصي لـ CBC دائماً للمختبر ✓'
+                      : 'تم تثبيت إيقاف التقرير التشخيصي لـ CBC دائماً للمختبر',
+                    'إعدادات المختبر'
+                  );
+                } catch (err: any) {
+                  toast.error(err?.message || 'تعذر حفظ الإعداد الافتراضي');
+                }
+              }}
+              onResetToAuto={() => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'AUTO',
+                  diagnosticReportText: cbcDiagEval.reportText,
+                }));
+              }}
+              onSelectPreset={(preset) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: preset.reportText,
+                }));
+              }}
+              onChangeCustomText={(text) => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: text,
+                }));
+              }}
+              onClearText={() => {
+                setData((prev) => ({
+                  ...prev,
+                  diagnosticReportMode: 'CUSTOM',
+                  diagnosticReportText: '',
+                }));
+              }}
+            />
           </div>
 
           {/* ----------------------------------------------------
@@ -3912,6 +4073,38 @@ export default function CbcModal({
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* Toggle-Gated Diagnostic Report Preview (HIDDEN COMPLETELY WHEN OFF) */}
+              {isCbcDiagEnabled && effectiveCbcDiagText.trim() && (
+                <div
+                  dir="ltr"
+                  style={{
+                    marginTop: '6px',
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #fecaca',
+                    borderLeft: '3.5px solid #dc2626',
+                    background: '#fffafa',
+                    textAlign: 'left',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '9.5px',
+                      fontWeight: 900,
+                      color: '#b91c1c',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.3px',
+                      marginBottom: '3px',
+                    }}
+                  >
+                    Diagnostic Interpretation
+                  </div>
+                  <div style={{ fontSize: '10px', color: '#0f172a', lineHeight: 1.45, fontWeight: 600 }}>
+                    {effectiveCbcDiagText.trim()}
                   </div>
                 </div>
               )}

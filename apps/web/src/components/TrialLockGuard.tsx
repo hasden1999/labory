@@ -777,7 +777,7 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginTop: '4px' }}>
                 <Link
-                  href="/settings?tab=license"
+                  href="/system?tab=license"
                   onClick={() => setShowActivateModal(false)}
                   style={{
                     fontSize: '11.5px',

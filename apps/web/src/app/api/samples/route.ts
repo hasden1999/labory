@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import {
   createSampleSql,
+  ensureSampleTubesSql,
   getSampleRepoCacheVersion,
   isSqlitePrimaryEnabled,
   listSamplesSql,
@@ -170,6 +171,18 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const newSample = await withAuditActor(request, () => createSampleSql(body));
+
+    // Lazily materialize CLSI-ordered SampleTube records for immediate barcode printing & phlebotomy queue
+    if (newSample?.id && isSqlitePrimaryEnabled()) {
+      try {
+        const ensured = await ensureSampleTubesSql(String(newSample.id), { syncNewTests: false });
+        if (ensured?.tubes) {
+          (newSample as any).tubes = ensured.tubes;
+        }
+      } catch (tubeErr) {
+        console.warn('[API /samples POST] Tube initialization note:', tubeErr);
+      }
+    }
 
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SAMPLE', 'CREATE', newSample.id, {

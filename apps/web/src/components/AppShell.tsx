@@ -28,30 +28,43 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
     const applyBrowserAdaptiveScale = () => {
       const root = document.documentElement;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
+      const body = document.body;
+
+      // Clear overflow lock briefly if needed? Better: lock overflow first when scaling so
+      // clientWidth/clientHeight reflect the true scrollbar-free viewport without 17px drift.
+      const rawVw = window.innerWidth;
+      const rawVh = window.innerHeight;
 
       // Mobile viewports (<768px) use the dedicated responsive drawer/tab layout.
-      if (vw < 768) {
+      if (rawVw < 768) {
         root.style.zoom = '';
+        root.style.overflow = '';
+        if (body) body.style.overflow = '';
         root.style.removeProperty('--app-viewport-w');
         root.style.removeProperty('--app-viewport-h');
         return;
       }
 
-      const raw = Math.min(vw / REF_W, vh / REF_H);
+      const raw = Math.min(rawVw / REF_W, rawVh / REF_H);
       if (raw >= 0.99) {
         root.style.zoom = '';
+        root.style.overflow = '';
+        if (body) body.style.overflow = '';
         root.style.removeProperty('--app-viewport-w');
         root.style.removeProperty('--app-viewport-h');
         return;
       }
 
-      const z = Math.round(Math.max(MIN_Z, Math.min(1, raw)) * 100) / 100;
+      root.style.overflow = 'hidden';
+      if (body) body.style.overflow = 'hidden';
+      const vw = root.clientWidth || rawVw;
+      const vh = root.clientHeight || rawVh;
+
+      const z = Math.round(Math.max(MIN_Z, Math.min(1, Math.min(vw / REF_W, vh / REF_H))) * 100) / 100;
       root.style.zoom = String(z);
-      // Compensate viewport units so the shell fills 100% of the physical window cleanly
-      root.style.setProperty('--app-viewport-w', `${Math.ceil(vw / z)}px`);
-      root.style.setProperty('--app-viewport-h', `${Math.ceil(vh / z)}px`);
+      // Floor compensated dimensions so (floor(dim / z) * z) <= dim — never triggers outer scrollbars or RTL left clipping
+      root.style.setProperty('--app-viewport-w', `${Math.floor(vw / z)}px`);
+      root.style.setProperty('--app-viewport-h', `${Math.floor(vh / z)}px`);
     };
 
     applyBrowserAdaptiveScale();
@@ -66,6 +79,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       if (timer) clearTimeout(timer);
       const root = document.documentElement;
       root.style.zoom = '';
+      root.style.overflow = '';
+      if (document.body) document.body.style.overflow = '';
       root.style.removeProperty('--app-viewport-w');
       root.style.removeProperty('--app-viewport-h');
     };

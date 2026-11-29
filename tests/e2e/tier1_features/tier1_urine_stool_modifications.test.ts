@@ -24,10 +24,74 @@ import {
   DEFAULT_YEAST_SUGGESTIONS, 
   QUANTITY_OPTIONS 
 } from '../../../apps/web/src/components/UrineFormModal';
-import { 
-  migrateGueResult, 
-  migrateGseResult 
-} from '../../../tools/migrations/migrate-urine-stool';
+// Pure legacy migration helpers preserved inline after one-off CLI script removal
+function migrateGueResult(raw: string): string {
+  if (!raw || !raw.includes('G.U.E')) return raw;
+  return raw
+    .split('\n')
+    .map((line) => {
+      if (!line.trim().startsWith('MICROSCOPIC:')) return line;
+      const parts = line
+        .replace('MICROSCOPIC:', '')
+        .split('|')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      let otherVal = '';
+      const filteredParts: string[] = [];
+      parts.forEach((part) => {
+        if (/^trichomonas:/i.test(part)) {
+          const val = part.replace(/^trichomonas:\s*/i, '').trim();
+          if (val && !['nil', 'none', 'not seen', '-', 'not detected'].includes(val.toLowerCase())) {
+            otherVal = `Trichomonas: ${val}`;
+          }
+        } else if (/^other:/i.test(part)) {
+          const val = part.replace(/^other:\s*/i, '').trim();
+          if (val && !['nil', 'none', 'not seen'].includes(val.toLowerCase())) {
+            otherVal = otherVal ? `${otherVal}, ${val}` : val;
+          }
+        } else {
+          filteredParts.push(part);
+        }
+      });
+      if (otherVal) filteredParts.push(`Other: ${otherVal}`);
+      return `MICROSCOPIC: ${filteredParts.join(' | ')}`;
+    })
+    .join('\n');
+}
+
+function migrateGseResult(raw: string): string {
+  if (!raw || !raw.includes('G.S.E')) return raw;
+  return raw
+    .split('\n')
+    .map((line) => {
+      if (!line.trim().startsWith('PARASITOLOGY:')) return line;
+      const val = line.replace('PARASITOLOGY:', '').trim();
+      if (!val || val.toLowerCase().startsWith('nil')) {
+        return 'PARASITOLOGY: Nil (No ova, cysts, or parasites seen)';
+      }
+      const migratedItems = val
+        .split('|')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((item) => {
+          let cleaned = item
+            .replace(/\s*\(\s*\+{1,4}\s*\)/g, '')
+            .replace(/\s*:\s*\+{1,4}(?=\s|$)/g, '')
+            .replace(/\s+\+{1,4}(?=\s|$)/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (cleaned && !cleaned.includes('–') && !cleaned.includes(' - ')) {
+            cleaned = cleaned
+              .replace(/\s*\[([^\]]+)\]/g, ' – $1')
+              .replace(/\s*\(([^)]+)\)/g, ' – $1');
+          }
+          return cleaned;
+        })
+        .filter(Boolean);
+      return `PARASITOLOGY: ${migratedItems.join(' | ') || 'Nil (No ova, cysts, or parasites seen)'}`;
+    })
+    .join('\n');
+}
 
 describe('Tier 1: Urine (G.U.E) & Stool (G.S.E) Modifications', () => {
 

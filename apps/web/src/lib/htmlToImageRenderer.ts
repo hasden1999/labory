@@ -1,0 +1,126 @@
+import { getSharedBrowser } from './puppeteerLauncher';
+import {
+  renderImagesViaElectron,
+  type ReportImageResult,
+} from './puppeteerImageGenerator';
+import {
+  resolveElectronRenderConfig,
+  resolveSafePuppeteerBaseUrl,
+} from './puppeteerPdfGenerator';
+
+export interface RenderHtmlToImagesOptions {
+  format?: 'png' | 'jpeg';
+  quality?: number;
+  width?: number;
+  requestUrl?: string | URL;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Renders any self-contained HTML report document containing `.report-card` sections
+ * into high-resolution (2x Retina) PNG/JPEG images using Electron's pooled renderer
+ * when available, with automatic Puppeteer fallback.
+ */
+export async function renderHtmlToImages(
+  rawHtml: string,
+  options: RenderHtmlToImagesOptions = {}
+): Promise<ReportImageResult[]> {
+  let parsedBase = options.baseUrl;
+  let fallbackPort: string | undefined;
+  if (!parsedBase && options.requestUrl) {
+    try {
+      const u = new URL(String(options.requestUrl));
+      parsedBase = `${u.protocol}//${u.host}`;
+      fallbackPort = u.port || undefined;
+    } catch {}
+  }
+
+  const safeBaseUrl = resolveSafePuppeteerBaseUrl(parsedBase, fallbackPort);
+  let html = String(rawHtml || '');
+  if (!html.includes('<base ')) {
+    html = html.replace('<head>', `<head>\n  <base href="${safeBaseUrl}/">`);
+  }
+
+  const format: 'png' | 'jpeg' =
+    String(options.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
+  const quality = options.quality ?? 92;
+  const width = options.width ?? 840;
+  const timeoutMs = options.timeoutMs ?? 25000;
+
+  const electronCfg = resolveElectronRenderConfig();
+  if (electronCfg) {
+    try {
+      return await renderImagesViaElectron(html, {
+        baseUrl: safeBaseUrl,
+        format,
+        quality,
+        width,
+        timeoutMs,
+        config: electronCfg,
+      });
+    } catch (electronErr: any) {
+      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+        throw electronErr;
+      }
+      console.warn(
+        '[HtmlToImageRenderer] Electron pooled renderer unavailable, falling back to Puppeteer:',
+        electronErr?.message || electronErr
+      );
+    }
+  }
+
+  const browser = await getSharedBrowser();
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({
+      width,
+      height: 1120,
+      deviceScaleFactor: 2,
+    });
+    await page.setContent(html, {
+      waitUntil: 'domcontentloaded',
+      timeout: Math.min(timeoutMs, 20000),
+    });
+    await page.evaluateHandle('document.fonts.ready').catch(() => {});
+
+    const cards = await page.$$('.report-card');
+    const isPng = format === 'png';
+    const mime = isPng ? 'image/png' : 'image/jpeg';
+
+    if (cards.length === 0) {
+      const buf = await page.screenshot({
+        type: isPng ? 'png' : 'jpeg',
+        ...(isPng ? {} : { quality }),
+        fullPage: true,
+      });
+      const nodeBuffer = Buffer.from(buf);
+      return [
+        {
+          buffer: nodeBuffer,
+          dataUrl: `data:${mime};base64,${nodeBuffer.toString('base64')}`,
+          pageIndex: 0,
+          totalPages: 1,
+        },
+      ];
+    }
+
+    const results: ReportImageResult[] = [];
+    for (let i = 0; i < cards.length; i++) {
+      const buf = await cards[i].screenshot({
+        type: isPng ? 'png' : 'jpeg',
+        ...(isPng ? {} : { quality }),
+      });
+      const nodeBuffer = Buffer.from(buf);
+      results.push({
+        buffer: nodeBuffer,
+        dataUrl: `data:${mime};base64,${nodeBuffer.toString('base64')}`,
+        pageIndex: i,
+        totalPages: cards.length,
+      });
+    }
+    return results;
+  } finally {
+    await page.close().catch(() => {});
+  }
+}

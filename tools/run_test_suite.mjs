@@ -45,6 +45,8 @@ const SUITES = {
       'issue7_favoritesPersistenceRace.test.ts',
       'step4_stateAndLanHandshake.test.ts',
       'desktopRecoveryAndDiagnostics.test.ts',
+      'englishNormalRangeLabels.test.ts',
+      'inventoryReagentsSystem.test.ts',
     ]),
   },
   security: {
@@ -87,9 +89,13 @@ function resolveTsxCli() {
     return localTsx;
   }
   try {
-    return require.resolve('tsx/dist/cli.mjs', { paths: [ROOT] });
+    return require.resolve('tsx/cli', { paths: [ROOT] });
   } catch {
-    return null;
+    try {
+      return require.resolve('tsx/dist/cli.mjs', { paths: [ROOT] });
+    } catch {
+      return null;
+    }
   }
 }
 

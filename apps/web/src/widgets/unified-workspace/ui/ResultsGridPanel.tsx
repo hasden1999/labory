@@ -2,17 +2,27 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import nextDynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import { Activity, Calculator, ChevronDown, CheckCircle2, FileText, Printer, Save } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
+import { useToast } from '../../../components/Toast';
+import {
+  flushIntakeBeforeNavigation,
+  hasPendingIntakeChanges,
+  hasRegisteredIntakeFlush,
+} from '../lib/intakeAutoSave';
 import {
   classifyResultRange,
   matchPatientReferenceRange,
-  groupTests,
   isHomaIrTest,
   isFastingGlucoseTest,
   isFastingInsulinTest,
   calculateHomaIr,
+  isGenericReferenceRangeLabel,
+  normalizeStandardRangeLabelToEnglish,
+  normalizeStandardRangeLineToEnglish,
 } from '@lab-manager/domain';
+import { buildResultsGridGroupedView } from '../lib/resultsGridGrouping';
 import QualitativeResultInput from '@/components/common/QualitativeResultInput';
 import {
   evaluateQualitativeResult,
@@ -122,6 +132,8 @@ export default function ResultsGridPanel({
   onOpenSpecialModal,
   className,
 }: ResultsGridPanelProps) {
+  const router = useRouter();
+  const toast = useToast();
   const { selectedTests, results, updateResultValue, patient } = workspace;
   const toggleDirectOverride = (workspace as any).toggleDirectOverride as ((testId: string) => void) | undefined;
 
@@ -134,6 +146,40 @@ export default function ResultsGridPanel({
 
   const [openHomaCalcId, setOpenHomaCalcId] = useState<string | null>(null);
   const [homaHelperInputs, setHomaHelperInputs] = useState<Record<string, { fbs: string; insulin: string }>>({});
+  const [editingUnitTestId, setEditingUnitTestId] = useState<string | null>(null);
+  const [unitDraft, setUnitDraft] = useState<string>('');
+  const [savingUnit, setSavingUnit] = useState<boolean>(false);
+
+  const handleSaveInlineUnit = async (testId: string, originalUnit: string) => {
+    if (editingUnitTestId !== testId || savingUnit) return;
+    const cleaned = unitDraft.trim();
+    setEditingUnitTestId(null);
+    if (cleaned === (originalUnit || '').trim()) return;
+    if (!workspace.updateCatalogTestUnit) return;
+    try {
+      setSavingUnit(true);
+      await workspace.updateCatalogTestUnit(testId, cleaned);
+      toast.success(`تم تحديث الوحدة إلى (${cleaned || '—'}) بنجاح`);
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ تعديل الوحدة');
+    } finally {
+      setSavingUnit(false);
+    }
+  };
+
+  const handleOpenRangesForTest = async (testId: string) => {
+    try {
+      if (hasRegisteredIntakeFlush() && hasPendingIntakeChanges()) {
+        await flushIntakeBeforeNavigation();
+      }
+      if (typeof window !== 'undefined' && workspace.activeSampleId) {
+        try {
+          sessionStorage.setItem('labryo_return_sample_id', String(workspace.activeSampleId));
+        } catch {}
+      }
+    } catch {}
+    router.push(`/catalog?editRanges=${encodeURIComponent(testId)}&returnTo=${encodeURIComponent('/')}`);
+  };
 
   const hasHomaGridInputs = useMemo(() => {
     const hasFbs = selectedTests.some((t) => isFastingGlucoseTest(t));
@@ -143,113 +189,11 @@ export default function ResultsGridPanel({
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  // Hierarchical clinical grouping (Department -> Subgroup -> Tests)
-  const hierarchicalSections = useMemo(() => {
-    const res = groupTests(selectedTests, 'specialty');
-    return res.sections;
-  }, [selectedTests]);
-
-  // 1. Collapsed Strip State (When no test is selected)
-  if (selectedTests.length === 0) {
-    return (
-      <div
-        className={className}
-        style={{
-          width: '68px',
-          backgroundColor: 'var(--bg-card)',
-          borderRadius: '14px',
-          border: '2.5px solid #059669',
-          boxShadow: '0 4px 16px rgba(5, 150, 105, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          height: '100%',
-          flexShrink: 0,
-          boxSizing: 'border-box',
-          overflow: 'hidden',
-          userSelect: 'none',
-          transition: 'background-color 0.15s ease, border-color 0.15s ease',
-        }}
-      >
-        <div
-          style={{
-            width: '100%',
-            padding: '10px 4px',
-            background: 'linear-gradient(135deg, #047857 0%, #059669 100%)',
-            color: '#ffffff',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '4px',
-            boxShadow: '0 2px 8px rgba(5, 150, 105, 0.25)',
-          }}
-        >
-          <span
-            style={{
-              fontSize: '10.5px',
-              fontWeight: 900,
-              padding: '2px 6px',
-              borderRadius: '12px',
-              background: 'rgba(255, 255, 255, 0.24)',
-              border: '1px solid rgba(255, 255, 255, 0.4)',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            القسم 3
-          </span>
-        </div>
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '20px',
-            padding: '16px 8px',
-          }}
-        >
-          <div
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '50%',
-              backgroundColor: 'rgba(5, 150, 105, 0.14)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#059669',
-            }}
-          >
-            <Activity size={20} />
-          </div>
-          <div
-            style={{
-              writingMode: 'vertical-rl',
-              transform: 'rotate(180deg)',
-              fontSize: '12px',
-              fontWeight: 700,
-              color: '#047857',
-              letterSpacing: '0.5px',
-              textAlign: 'center',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            القسم 3: إدخال نتائج المريض — تظهر بعد اختيار الفحوصات
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // 2. Expanded State Calculations
-  const totalCount = selectedTests.length;
-  const completedCount = selectedTests.filter((t) => {
-    const val = results[t.id]?.value;
-    return val !== undefined && val !== null && String(val).trim() !== '';
-  }).length;
-  const progressPercent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  // Hierarchical clinical grouping (Department -> Subgroup + Direct Tests)
+  const { sections: hierarchicalSections, orderedVisibleTestIds } = useMemo(
+    () => buildResultsGridGroupedView(selectedTests),
+    [selectedTests]
+  );
 
   // Feature 2: Clinical Panic Value Detection
   const evaluatePanicValue = (testObj: any, rawVal?: string | null): boolean => {
@@ -272,11 +216,12 @@ export default function ResultsGridPanel({
 
   const panicTests = selectedTests.filter((t) => evaluatePanicValue(t, results[t.id]?.value));
 
-  // Keyboard navigation helper (Tab / Enter moves to next input)
+  // Keyboard navigation helper (Tab / Enter moves to next input in exact visual render order)
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLElement>, currentTestId: string) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const allIds = selectedTests.map((t) => t.id);
+      const allIds =
+        orderedVisibleTestIds.length > 0 ? orderedVisibleTestIds : selectedTests.map((t) => t.id);
       const currentIndex = allIds.indexOf(currentTestId);
       if (e.shiftKey) {
         if (currentIndex > 0) {
@@ -305,9 +250,9 @@ export default function ResultsGridPanel({
       dir="ltr"
       className={`results-panel-shell${className ? ` ${className}` : ''}`}
       style={{
-        width: 'clamp(360px, 30vw, 480px)',
-        maxWidth: '520px',
-        minWidth: '340px',
+        width: 'clamp(425px, 34%, 560px)',
+        maxWidth: '560px',
+        minWidth: '415px',
         backgroundColor: 'var(--bg-card)',
         borderRadius: '14px',
         border: '2.5px solid #059669',
@@ -320,76 +265,24 @@ export default function ResultsGridPanel({
         transition: 'background-color 0.15s ease, border-color 0.15s ease',
       }}
     >
-      {/* 1. Header: Prominent Emerald Green Section 3 Banner */}
+      {/* 1. Header: Centered Section Title Only */}
       <div
         dir="rtl"
         style={{
-          padding: '13px 16px',
+          padding: '12px 16px',
           background: 'linear-gradient(135deg, #047857 0%, #059669 100%)',
           color: '#ffffff',
           boxShadow: '0 2px 8px rgba(5, 150, 105, 0.25)',
           display: 'flex',
-          flexDirection: 'column',
-          gap: '8px',
+          alignItems: 'center',
+          justifyContent: 'center',
+          textAlign: 'center',
           flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '4px 12px',
-                borderRadius: '20px',
-                fontSize: '12px',
-                fontWeight: 900,
-                color: '#ffffff',
-                background: 'rgba(255, 255, 255, 0.24)',
-                border: '1px solid rgba(255, 255, 255, 0.4)',
-              }}
-            >
-              القسم 3
-            </span>
-            <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.2px' }}>
-              إدخال نتائج المريض
-            </h2>
-          </div>
-          <span
-            style={{
-              fontSize: '11.5px',
-              fontWeight: 800,
-              color: '#ffffff',
-              background: 'rgba(255, 255, 255, 0.2)',
-              border: '1px solid rgba(255, 255, 255, 0.35)',
-              padding: '3px 10px',
-              borderRadius: '9999px',
-            }}
-          >
-            تم إدخال {completedCount} من أصل {totalCount} فحص
-          </span>
-        </div>
-
-        {/* Progress bar */}
-        <div
-          style={{
-            width: '100%',
-            height: '4px',
-            backgroundColor: 'rgba(255, 255, 255, 0.25)',
-            borderRadius: '2px',
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              width: `${progressPercent}%`,
-              height: '100%',
-              backgroundColor: '#ffffff',
-              transition: 'width 0.2s ease',
-            }}
-          />
-        </div>
+        <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.2px' }}>
+          إدخال نتائج المريض
+        </h2>
       </div>
 
       {/* 2. Grid Table Header (Exactly 4 columns: Test | Result | Unit | Reference range) */}
@@ -418,8 +311,8 @@ export default function ResultsGridPanel({
         className="results-grid-header"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(115px, 1.2fr) minmax(148px, 1.2fr) 56px minmax(105px, 1.2fr)',
-          padding: '8px 16px',
+          gridTemplateColumns: 'minmax(94px, 1.05fr) minmax(112px, 0.95fr) 54px minmax(128px, 1.45fr)',
+          padding: '8px 12px',
           backgroundColor: 'var(--table-header-bg)',
           borderBottom: '1px solid var(--border-color)',
           fontSize: '12px',
@@ -430,11 +323,11 @@ export default function ResultsGridPanel({
       >
         <div style={{ minWidth: 0 }}>Test (الفحص)</div>
         <div style={{ minWidth: 0 }}>Result (النتيجة)</div>
-        <div style={{ minWidth: 0 }}>Unit (الوحدة)</div>
-        <div style={{ minWidth: 0 }}>Ref. Range (المعدل)</div>
+        <div style={{ minWidth: 0 }} title="اضغط على الوحدة لتعديلها مباشرة">Unit ✎</div>
+        <div style={{ minWidth: 0 }} title="اضغط على النسبة لفتح صفحة تعديل النسب مباشرة">Normal Range</div>
       </div>
 
-      {/* 3. Grid Table Body (Grouped by Category) */}
+      {/* 3. Grid Table Body (Grouped by Category, Fixed Panel Even When Empty) */}
       <div
         style={{
           flex: 1,
@@ -443,66 +336,46 @@ export default function ResultsGridPanel({
           padding: '4px 0',
         }}
       >
-        {hierarchicalSections.map((sec) => (
-          <div key={sec.id || sec.nameEn} style={{ marginBottom: '10px' }}>
-            {/* Department Master Header */}
+        {selectedTests.length === 0 ? (
+          <div
+            dir="rtl"
+            style={{
+              height: '100%',
+              minHeight: '220px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '12px',
+              padding: '28px 20px',
+              textAlign: 'center',
+              color: 'var(--text-muted)',
+            }}
+          >
             <div
               style={{
-                padding: '7px 16px',
-                backgroundColor: 'var(--bg-card-subtle)',
-                borderTop: '2px solid var(--accent-teal)',
-                borderBottom: '1px solid var(--border-color)',
+                width: '46px',
+                height: '46px',
+                borderRadius: '50%',
+                backgroundColor: 'rgba(5, 150, 105, 0.12)',
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                fontSize: '12.5px',
-                fontWeight: 800,
-                color: 'var(--text-main)',
+                justifyContent: 'center',
+                color: '#059669',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span>🏥</span>
-                <span>{sec.nameEn}</span>
-              </div>
+              <Activity size={22} />
             </div>
-
-            {/* Subgroups and tests in Department */}
-            {sec.groups.map((grp) => (
-              <div key={grp.id} style={{ marginBottom: '4px' }}>
-                <div
-                  style={{
-                    padding: '6px 18px',
-                    backgroundColor: 'rgba(20, 184, 166, 0.09)',
-                    borderBottom: '1px solid var(--border-subtle)',
-                    borderLeft: '3px solid var(--accent-teal)',
-                    fontSize: '11.5px',
-                    fontWeight: 800,
-                    color: 'var(--accent-teal)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '6px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span>📁</span>
-                    <span>{grp.nameEn}</span>
-                    <span
-                      style={{
-                        fontSize: '10px',
-                        padding: '1px 6px',
-                        borderRadius: '999px',
-                        backgroundColor: 'rgba(20, 184, 166, 0.16)',
-                        color: 'var(--accent-teal)',
-                        fontWeight: 800,
-                      }}
-                    >
-                      {grp.tests.length}
-                    </span>
-                  </div>
-                </div>
-                {grp.tests.map((test) => {
+            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-main)' }}>
+              شاشة إدخال النتائج جاهزة وثابتة
+            </div>
+            <div style={{ fontSize: '12.5px', maxWidth: '280px', lineHeight: 1.6 }}>
+              اختر أي فحص من قائمة اختيار الفحوصات أو اختر مريضاً من حقل «مرضى اليوم» بالأعلى لإدخال النتائج مباشرة.
+            </div>
+          </div>
+        ) : (
+          (() => {
+            const renderTestRow = (test: (typeof selectedTests)[number]) => {
               const res = results[test.id] || {
                 testId: test.id,
                 testName: test.name,
@@ -549,9 +422,13 @@ export default function ResultsGridPanel({
               const matchedRange = test.referenceRanges
                 ? matchPatientReferenceRange(test.referenceRanges, patientCtx)
                 : null;
+              const normalizedChipCandidate = normalizeStandardRangeLabelToEnglish(
+                resolvedRange.matchedLabel || matchedRange?.label
+              );
               const rangeChipText =
-                resolvedRange.matchedLabel ||
-                matchedRange?.label ||
+                (normalizedChipCandidate && !isGenericReferenceRangeLabel(normalizedChipCandidate)
+                  ? normalizedChipCandidate
+                  : '') ||
                 (patient.gender === 'FEMALE' ? 'F' : patient.gender === 'MALE' ? 'M' : 'Any');
 
               return (
@@ -561,9 +438,9 @@ export default function ResultsGridPanel({
                     className="results-grid-row"
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'minmax(115px, 1.2fr) minmax(148px, 1.2fr) 56px minmax(105px, 1.2fr)',
+                      gridTemplateColumns: 'minmax(94px, 1.05fr) minmax(112px, 0.95fr) 54px minmax(128px, 1.45fr)',
                       alignItems: 'center',
-                      padding: '8px 16px',
+                      padding: '8px 12px',
                       borderBottom: '1px solid var(--border-subtle)',
                       fontSize: '13px',
                     }}
@@ -945,7 +822,7 @@ export default function ResultsGridPanel({
                       })()}
                     </div>
 
-                    {/* Column 3: Unit (LTR isolate) */}
+                    {/* Column 3: Unit (Click to Edit Inline) */}
                     <div
                       style={{
                         minWidth: 0,
@@ -959,10 +836,74 @@ export default function ResultsGridPanel({
                         lineHeight: '1.2',
                       }}
                     >
-                      {test.unit || (specialModalType ? 'Form' : '—')}
+                      {!specialModalType && editingUnitTestId === test.id ? (
+                        <input
+                          type="text"
+                          value={unitDraft}
+                          autoFocus
+                          onChange={(e) => setUnitDraft(e.target.value)}
+                          onBlur={() => void handleSaveInlineUnit(test.id, test.unit || '')}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSaveInlineUnit(test.id, test.unit || '');
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingUnitTestId(null);
+                            }
+                          }}
+                          aria-label={`تعديل وحدة ${test.code || test.name}`}
+                          style={{
+                            width: '58px',
+                            height: '25px',
+                            padding: '0 4px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            borderRadius: '5px',
+                            border: '1.5px solid var(--accent-teal)',
+                            backgroundColor: 'var(--bg-input)',
+                            color: 'var(--text-main)',
+                            outline: 'none',
+                            direction: 'ltr',
+                          }}
+                        />
+                      ) : !specialModalType ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUnitTestId(test.id);
+                            setUnitDraft(test.unit || '');
+                          }}
+                          title="اضغط لفتح الكتابة وتعديل الوحدة مباشرة"
+                          style={{
+                            background: 'none',
+                            border: '1px dashed transparent',
+                            padding: '2px 4px',
+                            borderRadius: '4px',
+                            color: 'var(--text-muted)',
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            transition: 'all 0.12s ease',
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.borderColor = 'var(--accent-teal)';
+                            e.currentTarget.style.backgroundColor = 'rgba(20, 184, 166, 0.1)';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.borderColor = 'transparent';
+                            e.currentTarget.style.backgroundColor = 'transparent';
+                          }}
+                        >
+                          {test.unit || '—'}
+                        </button>
+                      ) : (
+                        test.unit || 'Form'
+                      )}
                     </div>
 
-                    {/* Column 4: All Reference Ranges + Interactive Click-to-Select Bracket */}
+                    {/* Column 4: Normal Range (Click to Open Reference Ranges Page Directly for This Test) */}
                     <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '3px' }}>
                       {(() => {
                         if (specialModalType && !test.refRangeText && (!test.referenceRanges || test.referenceRanges.length === 0)) {
@@ -987,19 +928,19 @@ export default function ResultsGridPanel({
                                   : rHigh !== null
                                     ? `<= ${rHigh}`
                                     : '');
-                            let lbl = r.label ? String(r.label).trim() : '';
+                            let lbl = normalizeStandardRangeLabelToEnglish(r.label);
                             if (!lbl && test.referenceRanges && test.referenceRanges.length > 1) {
                               if (r.sex === 'M') lbl = 'Male';
                               else if (r.sex === 'F') lbl = 'Female';
                             }
-                            let cleanVal = String(rawTxt || '').trim();
+                            let cleanVal = normalizeStandardRangeLineToEnglish(String(rawTxt || '').trim());
                             if (lbl && cleanVal.toLowerCase().startsWith(lbl.toLowerCase())) {
                               const stripped = cleanVal.slice(lbl.length).replace(/^[\s:：\-–—]+/, '').trim();
                               if (stripped) cleanVal = stripped;
                             }
                             if (!lbl && cleanVal.includes(':')) {
                               const cIdx = cleanVal.indexOf(':');
-                              lbl = cleanVal.slice(0, cIdx).trim();
+                              lbl = normalizeStandardRangeLabelToEnglish(cleanVal.slice(0, cIdx).trim());
                               cleanVal = cleanVal.slice(cIdx + 1).trim();
                             }
                             rList.push({
@@ -1020,8 +961,10 @@ export default function ResultsGridPanel({
                             let valPart = seg;
                             if (seg.includes(':')) {
                               const cIdx = seg.indexOf(':');
-                              lbl = seg.slice(0, cIdx).trim();
+                              lbl = normalizeStandardRangeLabelToEnglish(seg.slice(0, cIdx).trim());
                               valPart = seg.slice(cIdx + 1).trim();
+                            } else {
+                              valPart = normalizeStandardRangeLineToEnglish(seg);
                             }
                             const mRange = valPart.match(/(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/);
                             rList.push({
@@ -1033,33 +976,6 @@ export default function ResultsGridPanel({
                           });
                         }
 
-                        const computeBracketSampleValue = (item: { label: string; valueText: string; low: number | null; high: number | null }): string => {
-                          if (item.low !== null && item.high !== null && !isNaN(item.low) && !isNaN(item.high)) {
-                            const mid = (item.low + item.high) / 2;
-                            const hasDecimals = String(item.low).includes('.') || String(item.high).includes('.') || (item.high - item.low) < 4;
-                            return hasDecimals ? mid.toFixed(1).replace(/\.0$/, '.0') : String(Math.round(mid));
-                          }
-                          if (item.low !== null && !isNaN(item.low)) {
-                            return (item.low + 0.5).toFixed(1).replace(/\.0$/, '');
-                          }
-                          if (item.high !== null && !isNaN(item.high)) {
-                            return (item.high * 0.8).toFixed(1).replace(/\.0$/, '');
-                          }
-                          const txt = item.valueText;
-                          const m1 = txt.match(/(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/);
-                          if (m1) {
-                            const a = parseFloat(m1[1]);
-                            const b = parseFloat(m1[2]);
-                            const mid = (a + b) / 2;
-                            return (m1[1].includes('.') || m1[2].includes('.') || (b - a) < 4) ? mid.toFixed(1) : String(Math.round(mid));
-                          }
-                          const mGe = txt.match(/>=?\s*(\d+(?:\.\d+)?)/);
-                          if (mGe) return (parseFloat(mGe[1]) + 0.5).toFixed(1).replace(/\.0$/, '');
-                          const mLe = txt.match(/<=?\s*(\d+(?:\.\d+)?)/);
-                          if (mLe) return (parseFloat(mLe[1]) * 0.8).toFixed(1).replace(/\.0$/, '');
-                          return txt !== '—' ? txt : '';
-                        };
-
                         if (rList.length > 1) {
                           const hasVal = String(res.value || '').trim() !== '';
                           return (
@@ -1070,33 +986,13 @@ export default function ResultsGridPanel({
                                   ((item.rawObj && resolvedRange.matchedRange === item.rawObj) ||
                                     (resolvedRange.matchedLabel && item.label && resolvedRange.matchedLabel === item.label) ||
                                     (resolvedRange.text && resolvedRange.text.includes(item.valueText)));
-                                const isGenericLbl =
-                                  !item.label ||
-                                  item.label === 'للجميع' ||
-                                  item.label === 'عام' ||
-                                  item.label === 'المعدل العام' ||
-                                  item.label.toLowerCase() === 'all' ||
-                                  item.label.toLowerCase() === 'general';
+                                const isGenericLbl = isGenericReferenceRangeLabel(item.label);
                                 return (
                                   <button
                                     key={idx}
                                     type="button"
-                                    onClick={() => {
-                                      const sampleVal = computeBracketSampleValue(item);
-                                      if (sampleVal) {
-                                        updateResultValue(test.id, sampleVal);
-                                      }
-                                      setTimeout(() => {
-                                        const el = inputRefs.current[test.id];
-                                        if (el) {
-                                          el.focus();
-                                          if ('select' in el && typeof (el as HTMLInputElement).select === 'function') {
-                                            (el as HTMLInputElement).select();
-                                          }
-                                        }
-                                      }, 20);
-                                    }}
-                                    title="اضغط لاختيار هذا المدى وإظهار نتيجة الفحص المطابقة"
+                                    onClick={() => void handleOpenRangesForTest(test.id)}
+                                    title="اضغط لفتح صفحة تعديل النسب الطبيعية (Reference Ranges) لهذا الفحص مباشرة"
                                     style={{
                                       display: 'inline-flex',
                                       alignItems: 'center',
@@ -1118,9 +1014,11 @@ export default function ResultsGridPanel({
                                       transition: 'all 0.12s ease',
                                       width: 'fit-content',
                                       maxWidth: '100%',
+                                      whiteSpace: 'normal',
+                                      wordBreak: 'break-word',
                                     }}
                                   >
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }} dir="rtl">
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', maxWidth: '100%', whiteSpace: 'normal', wordBreak: 'break-word' }} dir="ltr">
                                       {!isGenericLbl && (
                                         <span dir="auto" style={{ fontWeight: 700 }}>
                                           {item.label}:
@@ -1142,20 +1040,17 @@ export default function ResultsGridPanel({
                           );
                         }
 
-                        const raw =
+                        const rawUnnormalized =
                           resolvedRange.text ||
                           (resolvedRange.low !== null && resolvedRange.high !== null
                             ? `${resolvedRange.low} - ${resolvedRange.high}`
                             : specialModalType
                             ? 'Structured Report'
                             : '—');
-
-                        const singleItem = rList[0] || {
-                          label: resolvedRange.matchedLabel || '',
-                          valueText: raw,
-                          low: resolvedRange.low,
-                          high: resolvedRange.high,
-                        };
+                        const raw =
+                          rawUnnormalized && rawUnnormalized !== '—' && rawUnnormalized !== 'Structured Report'
+                            ? normalizeStandardRangeLineToEnglish(rawUnnormalized) || rawUnnormalized
+                            : rawUnnormalized;
 
                         return (
                           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px' }}>
@@ -1163,41 +1058,50 @@ export default function ResultsGridPanel({
                               type="button"
                               onClick={() => {
                                 if (specialModalType) return;
-                                const sampleVal = computeBracketSampleValue(singleItem);
-                                if (sampleVal && !res.value) {
-                                  updateResultValue(test.id, sampleVal);
-                                }
-                                setTimeout(() => {
-                                  const el = inputRefs.current[test.id];
-                                  if (el) {
-                                    el.focus();
-                                    if ('select' in el && typeof (el as HTMLInputElement).select === 'function') {
-                                      (el as HTMLInputElement).select();
-                                    }
-                                  }
-                                }, 20);
+                                void handleOpenRangesForTest(test.id);
                               }}
-                              title="اضغط لاختيار المدى وإدخال النتيجة"
+                              title="اضغط لفتح صفحة تعديل النسب الطبيعية لهذا الفحص مباشرة"
                               style={{
                                 background: 'none',
-                                border: 'none',
-                                padding: '1px 3px',
+                                border: '1px dashed transparent',
+                                padding: '2px 4px',
                                 borderRadius: '4px',
                                 fontSize: '11.5px',
-                                lineHeight: '1.3',
+                                lineHeight: '1.35',
                                 color: specialModalType ? 'var(--text-muted)' : 'var(--text-main)',
                                 cursor: specialModalType ? 'default' : 'pointer',
-                                direction: 'rtl',
+                                direction: 'ltr',
                                 unicodeBidi: 'isolate',
+                                textAlign: 'left',
+                                whiteSpace: 'normal',
+                                wordBreak: 'break-word',
+                                maxWidth: '100%',
+                                transition: 'all 0.12s ease',
+                              }}
+                              onMouseEnter={(e) => {
+                                if (specialModalType) return;
+                                e.currentTarget.style.borderColor = 'var(--accent-teal)';
+                                e.currentTarget.style.backgroundColor = 'rgba(20, 184, 166, 0.1)';
+                              }}
+                              onMouseLeave={(e) => {
+                                if (specialModalType) return;
+                                e.currentTarget.style.borderColor = 'transparent';
+                                e.currentTarget.style.backgroundColor = 'transparent';
                               }}
                             >
                               {(() => {
-                                if (raw && raw.includes(':')) {
-                                  const [lbl, ...rest] = raw.split(':');
-                                  const rangePart = rest.join(':').trim();
+                                const colonIdx = raw ? raw.indexOf(':') : -1;
+                                const parenIdx = raw ? raw.indexOf('(') : -1;
+                                if (raw && colonIdx > 0 && (parenIdx === -1 || colonIdx < parenIdx)) {
+                                  const lbl = raw.slice(0, colonIdx);
+                                  const rangePart = raw.slice(colonIdx + 1).trim();
+                                  const engLbl = normalizeStandardRangeLabelToEnglish(lbl);
+                                  if (isGenericReferenceRangeLabel(engLbl)) {
+                                    return <span dir="ltr" style={{ unicodeBidi: 'isolate', fontWeight: 600 }}>{rangePart}</span>;
+                                  }
                                   return (
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }} dir="rtl">
-                                      <span dir="auto" style={{ fontWeight: 700, color: 'var(--text-main)' }}>{lbl}:</span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }} dir="ltr">
+                                      <span dir="auto" style={{ fontWeight: 700, color: 'var(--text-main)' }}>{engLbl}:</span>
                                       <span dir="ltr" style={{ unicodeBidi: 'isolate', display: 'inline-block', fontWeight: 600 }}>{rangePart}</span>
                                     </span>
                                   );
@@ -1208,7 +1112,7 @@ export default function ResultsGridPanel({
                                   const rangePart = raw.slice(openIdx).trim();
                                   if (lbl) {
                                     return (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }} dir="ltr">
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }} dir="ltr">
                                         <span dir="auto" style={{ fontWeight: 700, color: 'var(--text-main)', unicodeBidi: 'isolate' }}>{lbl}</span>
                                         <span dir="ltr" style={{ unicodeBidi: 'isolate', display: 'inline-block', fontWeight: 600 }}>{rangePart}</span>
                                       </span>
@@ -1243,11 +1147,81 @@ export default function ResultsGridPanel({
                   </div>
                 </div>
               );
-            })}
+            };
+
+            return hierarchicalSections.map((sec) => (
+              <div key={sec.id || sec.nameEn} style={{ marginBottom: '10px' }}>
+                {/* Department Master Header */}
+                <div
+                  style={{
+                    padding: '7px 16px',
+                    backgroundColor: 'var(--bg-card-subtle)',
+                    borderTop: '2px solid var(--accent-teal)',
+                    borderBottom: '1px solid var(--border-color)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    color: 'var(--text-main)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span>🏥</span>
+                    <span>{sec.nameEn}</span>
+                  </div>
+                </div>
+
+                {/* Subgroups and tests in Department */}
+                {sec.groups.map((grp) => (
+                  <div key={grp.id} style={{ marginBottom: '4px' }}>
+                    <div
+                      style={{
+                        padding: '6px 18px',
+                        backgroundColor: 'rgba(20, 184, 166, 0.09)',
+                        borderBottom: '1px solid var(--border-subtle)',
+                        borderLeft: '3px solid var(--accent-teal)',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        color: 'var(--accent-teal)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span>📁</span>
+                        <span>{grp.nameEn}</span>
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            padding: '1px 6px',
+                            borderRadius: '999px',
+                            backgroundColor: 'rgba(20, 184, 166, 0.16)',
+                            color: 'var(--accent-teal)',
+                            fontWeight: 800,
+                          }}
+                        >
+                          {grp.tests.length}
+                        </span>
+                      </div>
+                    </div>
+                    {grp.tests.map((test) => renderTestRow(test))}
+                  </div>
+                ))}
+
+                {/* Direct tests in Department (categoryUserEdited tests e.g. UREA/CREAT/VITD/CRP, custom tests, or ungrouped specialty tests) */}
+                {sec.directTests && sec.directTests.length > 0 && (
+                  <div style={{ marginBottom: '4px' }}>
+                    {sec.directTests.map((test) => renderTestRow(test))}
+                  </div>
+                )}
               </div>
-            ))}
-          </div>
-        ))}
+            ));
+          })()
+        )}
       </div>
 
       {/* 4. Panel Footer: Quick Save & Print directly under results + Clinical Flags Legend */}

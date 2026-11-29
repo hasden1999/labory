@@ -83,11 +83,15 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
   );
 
   // Construct synthetic sample context ONLY when a clinical workstation modal is actually open
+  const displaySampleNumber = workspace.activeSampleNumber
+    ? String(workspace.activeSampleNumber)
+    : 'INTAKE';
+
   const syntheticSample = useMemo(() => {
     if (!activeSpecialModal) return null;
     return {
-      id: workspace.patient.id || 'new-intake',
-      sampleNumber: 'INTAKE',
+      id: workspace.activeSampleId || workspace.patient.id || 'new-intake',
+      sampleNumber: displaySampleNumber,
       patient: {
         name: workspace.patient.name || 'Walk-in Patient',
         gender: workspace.patient.gender,
@@ -108,7 +112,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
         },
       })),
     };
-  }, [activeSpecialModal, workspace.patient, workspace.results]);
+  }, [activeSpecialModal, displaySampleNumber, workspace.activeSampleId, workspace.patient, workspace.results]);
 
   return (
     <div
@@ -238,7 +242,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           isOpen={activeSpecialModal === 'GUE'}
           onClose={handleCloseSpecialModal}
           patientName={workspace.patient.name || 'Walk-in Patient'}
-          sampleNumber="INTAKE"
+          sampleNumber={displaySampleNumber}
           initialData={
             (() => {
               const item = findTargetResultItem(isGueTest);
@@ -305,7 +309,7 @@ export default function UnifiedWorkspace({ workspace }: UnifiedWorkspaceProps) {
           isOpen={activeSpecialModal === 'SFA'}
           onClose={handleCloseSpecialModal}
           patientName={workspace.patient.name || 'Walk-in Patient'}
-          sampleNumber="INTAKE"
+          sampleNumber={displaySampleNumber}
           initialData={
             (() => {
               const item = findTargetResultItem(isSfaTest);

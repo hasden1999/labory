@@ -9,9 +9,11 @@ import { broadcastEvent } from '../../../lib/networkDeviceManager';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const items = await listInventoryItemsSql();
+    const { searchParams } = new URL(request.url);
+    const includeInactive = searchParams.get('includeInactive') === '1' || searchParams.get('includeInactive') === 'true';
+    const items = await listInventoryItemsSql({ includeInactive });
     return NextResponse.json(items);
   } catch (err: any) {
     return NextResponse.json(
@@ -32,13 +34,16 @@ export async function POST(request: Request) {
     }
     const item = await withAuditActor(request, () => addInventoryItemSql(body));
     if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('SETTING', 'CREATE', item.id);
+      broadcastEvent('INVENTORY', 'CREATE', item.id);
+      if (body?.financeMode === 'EXPENSE' || body?.financeMode === 'SUPPLIER_DEBT') {
+        broadcastEvent('FINANCIAL', 'CREATE', item.id);
+      }
     }
     return NextResponse.json(item, { status: 201 });
   } catch (err: any) {
     return NextResponse.json(
       { message: err?.message || 'فشل في إضافة الصنف إلى المخزون' },
-      { status: 500 }
+      { status: 400 }
     );
   }
 }

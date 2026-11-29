@@ -64,6 +64,146 @@ export function hasPendingIntakeChanges(): boolean {
   }
 }
 
+export const LAST_SAVED_SAMPLE_STORAGE_KEY = 'labryo_last_saved_sample_id_v1';
+
+interface LastSavedSampleRecord {
+  sampleId: string;
+  recordedAt: number;
+}
+
+let _inMemoryLastSavedSample: LastSavedSampleRecord | null = null;
+
+/**
+ * Records the most recently saved/created sample ID from reception so that
+ * navigating to `/patients` immediately highlights that exact patient/sample
+ * instead of retaining a stale cached selection from an earlier visit.
+ */
+export function recordLastSavedSampleId(sampleId: string | null | undefined, nowMs = Date.now()): void {
+  const clean = String(sampleId ?? '').trim();
+  if (!clean) return;
+  const record: LastSavedSampleRecord = { sampleId: clean, recordedAt: nowMs };
+  _inMemoryLastSavedSample = record;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(LAST_SAVED_SAMPLE_STORAGE_KEY, JSON.stringify(record));
+    }
+  } catch {
+    // Ignore storage quota/privacy mode errors; in-memory fallback remains active
+  }
+}
+
+function readLastSavedSampleRecord(): LastSavedSampleRecord | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(LAST_SAVED_SAMPLE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.sampleId === 'string' && parsed.sampleId.trim()) {
+          return {
+            sampleId: parsed.sampleId.trim(),
+            recordedAt: Number(parsed.recordedAt) || 0,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fallback to in-memory record
+  }
+  return _inMemoryLastSavedSample;
+}
+
+export function clearLastSavedSampleId(): void {
+  _inMemoryLastSavedSample = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(LAST_SAVED_SAMPLE_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function peekLastSavedSampleId(maxAgeMs = 15 * 60 * 1000, nowMs = Date.now()): string | null {
+  const rec = readLastSavedSampleRecord();
+  if (!rec || !rec.sampleId) return null;
+  if (maxAgeMs > 0 && rec.recordedAt > 0 && nowMs - rec.recordedAt > maxAgeMs) {
+    clearLastSavedSampleId();
+    return null;
+  }
+  return rec.sampleId;
+}
+
+export function consumeLastSavedSampleId(maxAgeMs = 15 * 60 * 1000, nowMs = Date.now()): string | null {
+  const id = peekLastSavedSampleId(maxAgeMs, nowMs);
+  if (id) {
+    clearLastSavedSampleId();
+  }
+  return id;
+}
+
+export interface ResolvePatientsLogSelectionInput {
+  sampleIds: string[];
+  prevSelectedId: string | null;
+  explicitTargetId: string | null;
+  isInitialMountLoad: boolean;
+  hasUserExplicitSelection: boolean;
+  page: number;
+  hasSearchQuery: boolean;
+  previousSnapshotTopId?: string | null;
+}
+
+/**
+ * Pure selection resolver for `/patients`:
+ * 1. Explicit URL/just-saved sample target always wins.
+ * 2. On fresh entry to `/patients` (before the user clicks a specific row) on page 1 without search,
+ *    always highlight the latest registered patient (`sampleIds[0]`) instead of keeping a stale
+ *    snapshot selection (which would otherwise land on the 2nd patient after a new registration).
+ * 3. While staying on `/patients` and browsing manually, preserve the user's chosen row if present.
+ * 4. Fallback to `sampleIds[0]`.
+ */
+export function resolvePatientsLogSelectedSampleId(
+  input: ResolvePatientsLogSelectionInput
+): string | null {
+  const {
+    sampleIds,
+    prevSelectedId,
+    explicitTargetId,
+    isInitialMountLoad,
+    hasUserExplicitSelection,
+    page,
+    hasSearchQuery,
+    previousSnapshotTopId,
+  } = input;
+
+  if (explicitTargetId) {
+    return explicitTargetId;
+  }
+
+  if (sampleIds.length === 0) {
+    return null;
+  }
+
+  const topId = sampleIds[0];
+
+  if (isInitialMountLoad && !hasUserExplicitSelection && page === 1 && !hasSearchQuery) {
+    return topId;
+  }
+
+  if (
+    !hasUserExplicitSelection &&
+    page === 1 &&
+    !hasSearchQuery &&
+    previousSnapshotTopId &&
+    topId !== previousSnapshotTopId
+  ) {
+    return topId;
+  }
+
+  if (prevSelectedId && sampleIds.includes(prevSelectedId)) {
+    return prevSelectedId;
+  }
+
+  return topId;
+}
+
 export async function flushIntakeBeforeNavigation(timeoutMs = 8000): Promise<IntakeFlushResult> {
   const handler = _registeredFlushHandler;
   if (!handler) {

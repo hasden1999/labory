@@ -1,6 +1,7 @@
 'use client';
 
+import { InventoryWorkspaceView } from '../../features/inventory-management';
 
-import DevicesPage from '../devices/page';
-
-export default DevicesPage;
+export default function InventoryPage() {
+  return <InventoryWorkspaceView mode="FULL" />;
+}

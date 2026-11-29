@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   FileText,
@@ -9,36 +9,100 @@ import {
   Users,
   Download,
   Menu,
+  ChevronDown,
+  Send,
+  RefreshCw,
 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useToast } from '../../../components/Toast';
+import { apiRequest } from '../../../lib/api';
 import {
   flushIntakeBeforeNavigation,
   hasPendingIntakeChanges,
   hasRegisteredIntakeFlush,
 } from '../lib/intakeAutoSave';
+import {
+  lookupTubeByBarcode,
+  useBarcodeScanner,
+} from '../../../features/barcode-labels';
 
 interface ReceptionHeaderProps {
   workspace: UnifiedWorkspaceReturn;
 }
 
+interface TodaySampleSummary {
+  id: string;
+  sampleNumber?: string | number;
+  createdAt?: string;
+  status?: string;
+  patient?: any;
+  tests?: any[];
+  discount?: number;
+  discountPercent?: number;
+  paidAmount?: number;
+  paymentMethod?: string;
+  notes?: string | null;
+  doctorId?: string | null;
+  isUrgent?: boolean;
+}
+
+function getTodaySampleProgress(sample: TodaySampleSummary): {
+  total: number;
+  done: number;
+  isReady: boolean;
+} {
+  const list = Array.isArray(sample?.tests) ? sample.tests : [];
+  const total = list.length;
+  const done = list.filter((st: any) => {
+    const v = st?.resultValue;
+    return v !== undefined && v !== null && String(v).trim() !== '';
+  }).length;
+  return { total, done, isReady: total > 0 && done === total };
+}
+
+function formatTodayTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
 export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
   const router = useRouter();
   const toast = useToast();
-  const [currentDate, setCurrentDate] = useState<string>('');
   const [isClientBrowser, setIsClientBrowser] = useState(false);
   const isNavigatingRef = useRef(false);
 
-  useEffect(() => {
-    // Format date like '8 Oct 2026'
-    const now = new Date();
-    const formatted = now.toLocaleDateString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-    setCurrentDate(formatted);
+  // Today's Patients Smart Field state
+  const [todaySamples, setTodaySamples] = useState<TodaySampleSummary[]>([]);
+  const [loadingToday, setLoadingToday] = useState(false);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [todayQuery, setTodayQuery] = useState('');
+  const [todayFilter, setTodayFilter] = useState<'ALL' | 'PENDING' | 'READY'>('ALL');
+  const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
+  const comboWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const loadTodaySamples = useCallback(async (silent = true) => {
+    if (!silent) setLoadingToday(true);
+    try {
+      const res = await apiRequest('/samples?dateFilter=today&includeDeltaCheck=false&page=1&limit=100');
+      const rows = Array.isArray(res?.samples)
+        ? res.samples
+        : Array.isArray(res)
+          ? res
+          : [];
+      setTodaySamples(rows);
+    } catch (err) {
+      if (!silent) {
+        console.warn('[ReceptionHeader] Failed to load today patients:', err);
+      }
+    } finally {
+      if (!silent) setLoadingToday(false);
+    }
+  }, []);
+
+  useEffect(() => {
     if (typeof window !== 'undefined') {
       const isElectron = Boolean((window as any).electronDesktop);
       const isStandalone =
@@ -54,24 +118,156 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
     try {
       router.prefetch('/patients');
     } catch {}
-  }, [router]);
+    void loadTodaySamples(true);
+  }, [router, loadTodaySamples]);
+
+  // Keep Today's Patients list fresh on save or LAN SSE reconnect
+  useEffect(() => {
+    const refreshToday = () => {
+      void loadTodaySamples(true);
+    };
+    window.addEventListener('labryo-sample-saved', refreshToday);
+    window.addEventListener('labryo:sync-reconnect', refreshToday);
+    return () => {
+      window.removeEventListener('labryo-sample-saved', refreshToday);
+      window.removeEventListener('labryo:sync-reconnect', refreshToday);
+    };
+  }, [loadTodaySamples]);
+
+  // Close Today's Patients dropdown on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (comboWrapRef.current && !comboWrapRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+        setTodayQuery('');
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const handleSelectTodaySample = useCallback(
+    async (sampleSummary: TodaySampleSummary, mode: 'EDIT' | 'PRINT' | 'WHATSAPP' = 'EDIT') => {
+      if (!sampleSummary?.id || loadingSampleId) return;
+      setDropdownOpen(false);
+      setTodayQuery('');
+      setLoadingSampleId(sampleSummary.id);
+      try {
+        // Flush any unsaved changes on the previously active patient first
+        if (
+          workspace.activeSampleId !== sampleSummary.id &&
+          hasRegisteredIntakeFlush() &&
+          hasPendingIntakeChanges()
+        ) {
+          await flushIntakeBeforeNavigation();
+        }
+
+        // Fetch full sample details to ensure latest tests & results are loaded
+        let fullSample = sampleSummary;
+        try {
+          const fetched = await apiRequest(`/samples/${encodeURIComponent(sampleSummary.id)}`);
+          if (fetched?.id) fullSample = fetched;
+        } catch {
+          // Fall back to summary payload if single fetch fails
+        }
+
+        workspace.loadSampleIntoWorkspace?.(fullSample);
+        window.dispatchEvent(
+          new CustomEvent('labryo-bind-saved-sample', {
+            detail: { sample: fullSample, mode },
+          })
+        );
+
+        const patientName = fullSample.patient?.name || 'المريض';
+        const sampleNo = fullSample.sampleNumber || fullSample.id;
+        if (mode === 'EDIT') {
+          toast.success(`تم فتح فحوصات (#${sampleNo} ${patientName}) لإدخال النتائج`);
+          setTimeout(() => {
+            const resultInputs = Array.from(
+              document.querySelectorAll<HTMLInputElement>('input[data-shift-nav="result"]')
+            );
+            const firstEmpty = resultInputs.find((inp) => !inp.value.trim()) || resultInputs[0];
+            if (firstEmpty) {
+              firstEmpty.focus();
+              firstEmpty.select();
+            }
+          }, 90);
+        }
+      } catch (err: any) {
+        toast.error(err?.message || 'تعذر فتح بيانات المريض');
+      } finally {
+        setLoadingSampleId(null);
+      }
+    },
+    [loadingSampleId, workspace, toast]
+  );
+
+  // Global USB Barcode Scanner listener on the main workspace ('/') -> instantly loads scanned tube's sample
+  useBarcodeScanner({
+    enabled: !dropdownOpen,
+    onScan: useCallback(
+      async (scannedCode: string) => {
+        try {
+          const found = await lookupTubeByBarcode(scannedCode);
+          if (found?.sample?.id) {
+            await handleSelectTodaySample(
+              {
+                id: found.sample.id,
+                sampleNumber: found.sample.sampleNumber,
+                patient: found.sample.patient,
+              },
+              'EDIT'
+            );
+            if (found.tube) {
+              toast.info(`باركود ${found.tube.barcode} — ${found.tube.tubeLabel} (${found.tube.departmentName})`);
+            }
+          }
+        } catch {
+          toast.warning(`لم يتم العثور على عينة مطابقة للباركود (${scannedCode})`);
+        }
+      },
+      [handleSelectTodaySample, toast]
+    ),
+  });
+
+  const filteredTodaySamples = useMemo(() => {
+    const q = todayQuery.trim().toLowerCase();
+    return todaySamples.filter((s) => {
+      const prog = getTodaySampleProgress(s);
+      if (todayFilter === 'READY' && !prog.isReady) return false;
+      if (todayFilter === 'PENDING' && prog.isReady) return false;
+      if (!q) return true;
+      const pName = String(s.patient?.name || '').toLowerCase();
+      const pPhone = String(s.patient?.phone || '').toLowerCase();
+      const sNum = String(s.sampleNumber || s.id || '').toLowerCase();
+      return pName.includes(q) || pPhone.includes(q) || sNum.includes(q);
+    });
+  }, [todaySamples, todayQuery, todayFilter]);
+
+  const activeTodaySample = useMemo(() => {
+    if (!workspace.activeSampleId) return null;
+    return todaySamples.find((s) => s.id === workspace.activeSampleId) || null;
+  }, [todaySamples, workspace.activeSampleId]);
+
+  const activeDisplayLabel = useMemo(() => {
+    if (dropdownOpen) return todayQuery;
+    if (activeTodaySample) {
+      const prog = getTodaySampleProgress(activeTodaySample);
+      return `#${activeTodaySample.sampleNumber || ''} ${activeTodaySample.patient?.name || ''} (${prog.done}/${prog.total})`;
+    }
+    return '';
+  }, [dropdownOpen, todayQuery, activeTodaySample]);
 
   const handleSendReports = () => {
-    window.dispatchEvent(
-      new CustomEvent('labryo-action', { detail: { action: 'whatsapp' } })
-    );
+    window.dispatchEvent(new CustomEvent('labryo-action', { detail: { action: 'whatsapp' } }));
   };
 
   const handleNewPatient = () => {
-    window.dispatchEvent(
-      new CustomEvent('labryo-action', { detail: { action: 'new-patient' } })
-    );
+    window.dispatchEvent(new CustomEvent('labryo-action', { detail: { action: 'new-patient' } }));
   };
 
   const handlePrintReport = () => {
-    window.dispatchEvent(
-      new CustomEvent('labryo-action', { detail: { action: 'print' } })
-    );
+    window.dispatchEvent(new CustomEvent('labryo-action', { detail: { action: 'print' } }));
   };
 
   const navigateWithAutoSave = async (targetPath: string) => {
@@ -101,21 +297,25 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '10px 16px 4px 16px',
+        gap: '10px',
+        padding: '8px 82px 4px 14px',
         backgroundColor: 'var(--bg-primary)',
         flexShrink: 0,
         userSelect: 'none',
         boxSizing: 'border-box',
+        position: 'relative',
+        zIndex: 40,
         transition: 'background-color 0.15s ease',
       }}
     >
-      {/* 1. Left Actions Group (4 Distinct Colored Pill Buttons matching user screenshot) */}
+      {/* 1. Right Area: Today's Patients Smart Field + Quick Switch Chips (Replaces removed top static text) */}
       <div
-        className="reception-header-actions"
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '10px',
+          gap: '8px',
+          flex: 1,
+          minWidth: 0,
         }}
       >
         <button
@@ -125,8 +325,8 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
           aria-label="فتح قائمة التنقل"
           style={{
             display: 'none',
-            minWidth: '40px',
-            minHeight: '40px',
+            minWidth: '38px',
+            minHeight: '38px',
             borderRadius: '8px',
             border: '1px solid var(--border-color)',
             backgroundColor: 'var(--bg-card)',
@@ -137,120 +337,395 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
             flexShrink: 0,
           }}
         >
-          <Menu size={19} />
-        </button>
-        {/* Button 1: ارسال تقارير (Emerald / Teal) */}
-        <button
-          type="button"
-          onClick={handleSendReports}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 16px',
-            backgroundColor: '#0f766e',
-            color: '#ffffff',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '13.5px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 2px 5px rgba(15, 118, 110, 0.25)',
-            transition: 'opacity 0.15s ease, transform 0.1s ease',
-          }}
-          onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.98)')}
-          onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-        >
-          <FileText size={16} />
-          <span>ارسال تقارير</span>
+          <Menu size={18} />
         </button>
 
-        {/* Button 2: اضافة مريض (Sky Blue) */}
-        <button
-          type="button"
-          onClick={handleNewPatient}
+        {/* Searchable Today's Patients Combobox */}
+        <div
+          ref={comboWrapRef}
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 16px',
-            backgroundColor: '#0284c7',
-            color: '#ffffff',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '13.5px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 2px 5px rgba(2, 132, 199, 0.25)',
-            transition: 'opacity 0.15s ease, transform 0.1s ease',
+            position: 'relative',
+            width: 'clamp(240px, 24vw, 330px)',
+            flexShrink: 0,
           }}
-          onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.98)')}
-          onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
         >
-          <UserPlus size={16} />
-          <span>اضافة مريض</span>
-        </button>
+          <div
+            onClick={() => {
+              setDropdownOpen(true);
+              void loadTodaySamples(true);
+              setTimeout(() => searchInputRef.current?.focus(), 10);
+            }}
+            style={{
+              width: '100%',
+              height: '36px',
+              backgroundColor: 'var(--bg-card)',
+              border: '1.5px solid #0d9488',
+              borderRadius: '9px',
+              padding: '0 9px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '7px',
+              cursor: 'pointer',
+              boxShadow: '0 2px 6px rgba(13, 148, 136, 0.09)',
+              boxSizing: 'border-box',
+            }}
+          >
+            <span
+              style={{
+                backgroundColor: 'rgba(13, 148, 136, 0.14)',
+                color: 'var(--accent-teal)',
+                fontSize: '11px',
+                fontWeight: 900,
+                padding: '2px 7px',
+                borderRadius: '6px',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              مرضى اليوم ({todaySamples.length})
+            </span>
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={activeDisplayLabel}
+              onFocus={() => {
+                setDropdownOpen(true);
+                setTodayQuery('');
+                void loadTodaySamples(true);
+              }}
+              onChange={(e) => {
+                setTodayQuery(e.target.value);
+                setDropdownOpen(true);
+              }}
+              placeholder="اختر مريض اليوم لكتابة نتيجته..."
+              aria-label="حقل أسماء مرضى اليوم"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                color: 'var(--text-main)',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            />
+            <ChevronDown size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+          </div>
 
-        {/* Button 3: طباعه تقرير (Purple) */}
-        <button
-          type="button"
-          onClick={handlePrintReport}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 16px',
-            backgroundColor: '#7c3aed',
-            color: '#ffffff',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '13.5px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 2px 5px rgba(124, 58, 237, 0.25)',
-            transition: 'opacity 0.15s ease, transform 0.1s ease',
-          }}
-          onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.98)')}
-          onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-        >
-          <Printer size={16} />
-          <span>طباعه تقرير</span>
-        </button>
+          {dropdownOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(100% + 6px)',
+                right: 0,
+                width: '450px',
+                maxWidth: '92vw',
+                backgroundColor: 'var(--bg-card)',
+                border: '1.5px solid var(--border-color)',
+                borderRadius: '12px',
+                boxShadow: '0 16px 38px rgba(15, 23, 42, 0.24)',
+                zIndex: 999,
+                overflow: 'hidden',
+              }}
+            >
+              {/* Filter bar inside dropdown */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '8px 10px',
+                  backgroundColor: 'var(--bg-card-subtle)',
+                  borderBottom: '1px solid var(--border-color)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  {(
+                    [
+                      { id: 'ALL', label: 'الكل' },
+                      { id: 'PENDING', label: 'بانتظار النتيجة' },
+                      { id: 'READY', label: 'مكتمل للإرسال' },
+                    ] as const
+                  ).map((f) => {
+                    const isAct = todayFilter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setTodayFilter(f.id)}
+                        style={{
+                          padding: '3.5px 9px',
+                          borderRadius: '6px',
+                          border: isAct ? '1px solid #0f766e' : '1px solid var(--border-color)',
+                          backgroundColor: isAct ? '#0f766e' : 'var(--bg-card)',
+                          color: isAct ? '#ffffff' : 'var(--text-muted)',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadTodaySamples(false)}
+                  title="تحديث قائمة مرضى اليوم"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '3.5px 8px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-card)',
+                    color: 'var(--text-muted)',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={12} className={loadingToday ? 'animate-spin' : ''} />
+                  <span>تحديث</span>
+                </button>
+              </div>
 
-        {/* Button 4: سجل المرضى (Slate Navy) */}
-        <button
-          type="button"
-          onClick={handlePatientLog}
+              {/* Today's patients list */}
+              <div style={{ maxHeight: '320px', overflowY: 'auto' }}>
+                {filteredTodaySamples.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '22px 14px',
+                      textAlign: 'center',
+                      fontSize: '12.5px',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {todaySamples.length === 0
+                      ? 'لا يوجد مرضى مسجلون اليوم بعد'
+                      : 'لا توجد نتائج مطابقة للبحث في مرضى اليوم'}
+                  </div>
+                ) : (
+                  filteredTodaySamples.map((s) => {
+                    const prog = getTodaySampleProgress(s);
+                    const isAct = workspace.activeSampleId === s.id;
+                    const statusColor = prog.isReady
+                      ? '#059669'
+                      : prog.done > 0
+                        ? '#d97706'
+                        : '#2563eb';
+                    const statusBg = prog.isReady
+                      ? 'rgba(16, 185, 129, 0.14)'
+                      : prog.done > 0
+                        ? 'rgba(245, 158, 11, 0.16)'
+                        : 'rgba(37, 99, 235, 0.12)';
+                    const statusTxt = prog.isReady
+                      ? `✓ مكتمل (${prog.done}/${prog.total})`
+                      : prog.done > 0
+                        ? `قيد الإدخال (${prog.done}/${prog.total})`
+                        : `جديد (0/${prog.total})`;
+
+                    return (
+                      <div
+                        key={s.id}
+                        onClick={() => void handleSelectTodaySample(s, 'EDIT')}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          padding: '9px 12px',
+                          borderBottom: '1px solid var(--border-subtle)',
+                          backgroundColor: isAct ? 'rgba(13, 148, 136, 0.12)' : 'transparent',
+                          borderRight: isAct ? '3px solid #0d9488' : '3px solid transparent',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <span
+                              dir="ltr"
+                              style={{
+                                fontSize: '11.5px',
+                                fontWeight: 900,
+                                color: 'var(--accent-teal)',
+                              }}
+                            >
+                              #{s.sampleNumber || s.id.slice(0, 6)}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '13px',
+                                fontWeight: 800,
+                                color: 'var(--text-main)',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                maxWidth: '170px',
+                              }}
+                            >
+                              {s.patient?.name || 'مريض'}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                padding: '1.5px 7px',
+                                borderRadius: '99px',
+                                backgroundColor: statusBg,
+                                color: statusColor,
+                              }}
+                            >
+                              {statusTxt}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                            {formatTodayTime(s.createdAt)}
+                            {s.patient?.phone ? ` • ${s.patient.phone}` : ''}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleSelectTodaySample(s, 'WHATSAPP')}
+                            title="إرسال تقرير المريض عبر واتساب مباشرة"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              border: '1px solid rgba(22, 163, 74, 0.35)',
+                              backgroundColor: 'rgba(22, 163, 74, 0.12)',
+                              color: '#15803d',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Send size={11} />
+                            <span>إرسال</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSelectTodaySample(s, 'PRINT')}
+                            title="معاينة وطباعة تقرير المريض مباشرة"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '4px 7px',
+                              borderRadius: '6px',
+                              border: '1px solid var(--border-color)',
+                              backgroundColor: 'var(--bg-input)',
+                              color: 'var(--text-main)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Printer size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Quick 1-click Today's Patients chips right beside the field */}
+        <div
+          className="desktop-only-flex"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '8px',
-            padding: '7px 16px',
-            backgroundColor: '#334155',
-            color: '#ffffff',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '13.5px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 2px 5px rgba(30, 41, 59, 0.25)',
-            transition: 'opacity 0.15s ease, transform 0.1s ease',
+            gap: '5px',
+            overflowX: 'auto',
+            minWidth: 0,
+            flex: 1,
+            scrollbarWidth: 'none',
           }}
-          onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.98)')}
-          onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
         >
-          <Users size={16} />
-          <span>سجل المرضى</span>
-        </button>
+          {todaySamples.slice(0, 6).map((s) => {
+            const prog = getTodaySampleProgress(s);
+            const isAct = workspace.activeSampleId === s.id;
+            const shortName = String(s.patient?.name || 'مريض').split(' ').slice(0, 2).join(' ');
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => void handleSelectTodaySample(s, 'EDIT')}
+                title={`فتح المريض #${s.sampleNumber || ''} (${s.patient?.name || ''}) لكتابة نتيجته أو إرسال تقريره`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  height: '32px',
+                  padding: '0 9px',
+                  borderRadius: '8px',
+                  border: isAct ? '1px solid #0f766e' : '1px solid var(--border-color)',
+                  backgroundColor: isAct ? '#0f766e' : 'var(--bg-card)',
+                  color: isAct ? '#ffffff' : 'var(--text-main)',
+                  fontSize: '11.5px',
+                  fontWeight: isAct ? 800 : 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  transition: 'all 0.12s ease',
+                }}
+              >
+                <span dir="ltr" style={{ fontWeight: 900, opacity: 0.85 }}>
+                  #{s.sampleNumber || ''}
+                </span>
+                <span>{shortName}</span>
+                <span dir="ltr" style={{ fontSize: '10.5px', opacity: 0.8 }}>
+                  ({prog.done}/{prog.total})
+                </span>
+                {prog.isReady && (
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleSelectTodaySample(s, 'WHATSAPP');
+                    }}
+                    title="مكتمل — اضغط لإرسال التقرير عبر واتساب"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      padding: '1px 4px',
+                      borderRadius: '4px',
+                      backgroundColor: isAct ? 'rgba(255,255,255,0.22)' : 'rgba(22, 163, 74, 0.15)',
+                      color: isAct ? '#ffffff' : '#16a34a',
+                      fontSize: '10px',
+                      fontWeight: 900,
+                    }}
+                  >
+                    ✓
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* 2. Right Title & Status Info (Desktop only - mobile uses compact tab switcher) */}
+      {/* 2. Left Actions Group (Preserved Quick Action Buttons) */}
       <div
-        className="desktop-only-flex"
+        className="reception-header-actions"
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '12px',
+          gap: '8px',
+          flexShrink: 0,
         }}
       >
         {isClientBrowser && (
@@ -260,150 +735,110 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '5px 12px',
+              gap: '5px',
+              padding: '6px 11px',
               background: 'linear-gradient(135deg, #0284c7 0%, #06b6d4 100%)',
               color: '#ffffff',
               border: 'none',
-              borderRadius: '9999px',
+              borderRadius: '8px',
               fontSize: '12px',
               fontWeight: 800,
               cursor: 'pointer',
-              boxShadow: '0 2px 8px rgba(6, 182, 212, 0.3)',
             }}
             title="تثبيت أيقونة البرنامج على هذا الجهاز"
           >
             <Download size={13} />
-            <span>تثبيت البرنامج</span>
+            <span>تثبيت</span>
           </button>
         )}
 
-        {/* Saved status pill */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '7px',
-            padding: '4px 12px',
-            backgroundColor: 'var(--bg-card)',
-            border: '1px solid var(--border-color)',
-            borderRadius: '9999px',
-            fontSize: '12px',
-            fontWeight: 600,
-            color: 'var(--text-main)',
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
-          }}
-        >
-          <span>{isClientBrowser ? 'متصل بالسيرفر المركزي' : 'محفوظ محلياً على هذا الجهاز'}</span>
-          <span
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: '#16a34a',
-              display: 'inline-block',
-            }}
-          />
-        </div>
-
-        {/* Date display */}
-        <div
-          style={{
-            fontSize: '13px',
-            fontWeight: 600,
-            color: 'var(--text-muted)',
-          }}
-        >
-          {currentDate || '8 Oct 2026'}
-        </div>
-
-        {/* Sequence Guide Pills (Prominent 3 Sections Indicator) */}
-        <div
+        <button
+          type="button"
+          onClick={handleSendReports}
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
-            backgroundColor: 'var(--bg-card)',
-            border: '1px solid var(--border-color)',
-            padding: '3px 10px',
-            borderRadius: '20px',
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.03)',
+            padding: '7px 13px',
+            backgroundColor: '#0f766e',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 2px 5px rgba(15, 118, 110, 0.25)',
           }}
         >
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontSize: '11px',
-              fontWeight: 800,
-              padding: '2px 8px',
-              borderRadius: '12px',
-              backgroundColor: '#eff6ff',
-              color: '#1d4ed8',
-            }}
-          >
-            1. بيانات المريض
-          </span>
-          <span style={{ color: '#cbd5e1', fontSize: '10px', fontWeight: 900 }}>◀</span>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontSize: '11px',
-              fontWeight: 800,
-              padding: '2px 8px',
-              borderRadius: '12px',
-              backgroundColor: '#f0fdfa',
-              color: '#0f766e',
-            }}
-          >
-            2. اختيار الفحوصات
-          </span>
-          <span style={{ color: '#cbd5e1', fontSize: '10px', fontWeight: 900 }}>◀</span>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontSize: '11px',
-              fontWeight: 800,
-              padding: '2px 8px',
-              borderRadius: '12px',
-              backgroundColor: '#ecfdf5',
-              color: '#047857',
-            }}
-          >
-            3. إدخال النتائج
-          </span>
-        </div>
+          <FileText size={15} />
+          <span>ارسال تقارير</span>
+        </button>
 
-        {/* Reception title and subtitle */}
-        <div style={{ textAlign: 'right' }}>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: '17px',
-              fontWeight: 800,
-              color: 'var(--text-main)',
-              lineHeight: 1.2,
-            }}
-          >
-            الاستقبال والتشخيص
-          </h1>
-          <span
-            style={{
-              fontSize: '11px',
-              fontWeight: 500,
-              color: 'var(--text-muted)',
-              display: 'block',
-              marginTop: '1px',
-            }}
-          >
-            تسجيل المريض، اختيار الفحوصات، وتوثيق النتائج
-          </span>
-        </div>
+        <button
+          type="button"
+          onClick={handleNewPatient}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '7px 13px',
+            backgroundColor: '#0284c7',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 2px 5px rgba(2, 132, 199, 0.25)',
+          }}
+        >
+          <UserPlus size={15} />
+          <span>اضافة مريض</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePrintReport}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '7px 13px',
+            backgroundColor: '#7c3aed',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 2px 5px rgba(124, 58, 237, 0.25)',
+          }}
+        >
+          <Printer size={15} />
+          <span>طباعه تقرير</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePatientLog}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '7px 13px',
+            backgroundColor: '#334155',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 2px 5px rgba(30, 41, 59, 0.25)',
+          }}
+        >
+          <Users size={15} />
+          <span>سجل المرضى</span>
+        </button>
       </div>
     </header>
   );

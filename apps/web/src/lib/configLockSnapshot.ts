@@ -168,7 +168,7 @@ export function getCurrentLabryoAppVersion(): string {
   } catch {
     // Fall back safely
   }
-  cachedPkgVersion = '2.5.2';
+  cachedPkgVersion = '2.5.3';
   return cachedPkgVersion;
 }
 

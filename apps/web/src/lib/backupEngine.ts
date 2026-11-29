@@ -1305,11 +1305,14 @@ export async function exportFullStoreJsonFromSqlite(): Promise<{
 
 // Foreign-key safe restore ordering for live ATTACH DATABASE swap
 const RESTORE_DELETE_ORDER = [
+  'TestReagentRecipe',
   'InventoryTransaction',
+  'InventoryLot',
   'InventoryItem',
   'FinancialTransaction',
   'DebtRecord',
   'Debtor',
+  'SampleTube',
   'SampleTest',
   'Sample',
   'Patient',
@@ -1359,6 +1362,7 @@ const RESTORE_INSERT_ORDER = [
   'Patient',
   'Sample',
   'SampleTest',
+  'SampleTube',
   'LabDevice',
   'DeviceTestMapping',
   'IncomingResult',
@@ -1367,7 +1371,9 @@ const RESTORE_INSERT_ORDER = [
   'DebtRecord',
   'FinancialTransaction',
   'InventoryItem',
+  'InventoryLot',
   'InventoryTransaction',
+  'TestReagentRecipe',
 ] as const;
 
 async function getColumnNamesForSchemaTable(
