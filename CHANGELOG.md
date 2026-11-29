@@ -6,6 +6,13 @@
 
 - **نظام باركود الأنابيب ومحطة سحب العينات، منظومة الكواشف والمخزون (FEFO)، نظام نسب الأطباء، إعادة هيكلة القائمة الجانبية والأقسام المستقلة، وتحصين الترقية والاستقرار الشامل (`v2.5.3`):**
 
+### CI Quality & Security Gates Fix (`Node.js 24` + `puppeteer`)
+
+- **إصلاح فشل الاختبارات الثمانية في بوابة `GitHub Actions CI` (`.github/workflows/ci.yml`, `package.json`, `package-lock.json`):**
+  - ترقية `node-version` في `.github/workflows/ci.yml` من `20` إلى `24` (مطابقةً للبيئة المحلية ودعم الوحدة المدمجة `node:sqlite` / `DatabaseSync`) لإصلاح الاختبارات الخمسة المرتبطة بها (`desktopRecoveryAndDiagnostics`، `firstRunTrialAndOnboarding`، `phase2DesktopPackagingAndPdf`، `phase3SmartInstaller`، `releaseGuard`).
+  - إعلان حزمة `puppeteer` (`^22.6.5` المثبّتة على `22.15.0`) في `dependencies` الجذرية في `package.json` ومزامنة `packages[""].dependencies` في `package-lock.json` دون تغيير أي إصدارات أخرى، مع ضبط `PUPPETEER_SKIP_DOWNLOAD: 'true'` في خطوة `npm ci` للاستفادة من `Chrome`/`Edge` المثبتين مسبقاً على `windows-latest` وإصلاح اختبارات التوليد الثلاثة (`doctorCommissionsSystem`، `letterheadBlankFormExport`، `reportDesignerFixes`).
+  - التحقق بنجاح عبر `npm ci --dry-run` (بقاء `puppeteer@22.15.0` بالكامل)، `npm run verify` (`typecheck` `0`، `lint:boundaries` `357/0`، `test:domain` `4/4`، `test:unit` `51/51`، `test:security` `7/7`، `test:acceptance` `1/1`، `test:upgrade` `5/5`، `test:golden` `6/6`، `build` `41/41`)، و`verify_build_version.js --strict --allow-same-version`.
+
 ### Electron Renderer Cache Hygiene & `/_next/static` Self-Healing Guard
 
 - **إضافة حارس نظافة الكاش والتشافي الذاتي للواجهة في تطبيق سطح المكتب (`apps/desktop/services/rendererCacheGuard.js`, `apps/desktop/main.js`, `tests/unit/desktopResilienceAndUpdater.test.ts`):**
