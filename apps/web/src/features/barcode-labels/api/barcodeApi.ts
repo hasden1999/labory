@@ -275,6 +275,7 @@ export async function printBarcodeTestLabel(params: {
   offsetYMm?: number;
   format?: BarcodeFormatMode;
   deviceName?: string;
+  silent?: boolean;
 }): Promise<DirectPrintResult> {
   const dims = resolveBarcodeLabelDimensions(params.labProfile);
   const widthMm = params.widthMm ?? dims.widthMm;
@@ -305,7 +306,7 @@ export async function printBarcodeTestLabel(params: {
 
   return printUrlDirectly(testUrl, {
     isBarcode: true,
-    silent: true,
+    silent: params.silent ?? true,
     deviceName,
     pageSizeMm: { width: widthMm, height: heightMm },
   });

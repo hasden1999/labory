@@ -378,6 +378,30 @@ async function runTests() {
       const refreshedTube = await client.sampleTube.findUnique({ where: { id: edtaTubeId } });
       assert.equal(refreshedTube?.status, 'IN_ANALYSIS');
     });
+
+    await check('Thermal barcode HTML print templates anchor root at LTR top-left (0,0) with RTL inner frame and reset min-height', () => {
+      const testLabelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../apps/web/src/app/api/barcode/test-label/route.ts'),
+        'utf8'
+      );
+      assert.ok(testLabelSrc.includes('<html lang="ar" dir="ltr">'), 'test-label root html must be dir="ltr" to prevent right-edge A4 shift');
+      assert.ok(testLabelSrc.includes('<div class="frame" dir="rtl">'), 'test-label inner frame must preserve RTL Arabic layout');
+      assert.ok(testLabelSrc.includes('direction: ltr !important;'), 'test-label @media print must enforce LTR origin');
+
+      const sampleBarcodeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../apps/web/src/app/api/samples/[id]/barcode/route.ts'),
+        'utf8'
+      );
+      assert.ok(sampleBarcodeSrc.includes('min-height: 0 !important;'), 'sample barcode @media print must reset body min-height: 100vh');
+      assert.ok(sampleBarcodeSrc.includes('direction: ltr !important;'), 'sample barcode @media print must anchor root at LTR top-left');
+      assert.ok(sampleBarcodeSrc.includes('<div class="label-inner" dir="rtl">'), 'sample barcode inner label must preserve RTL Arabic layout');
+
+      const panelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../apps/web/src/features/barcode-labels/ui/BarcodeSettingsPanel.tsx'),
+        'utf8'
+      );
+      assert.ok(panelSrc.includes('handleTestPrint(false)'), 'BarcodeSettingsPanel must expose interactive system print dialog fallback');
+    });
   } finally {
     process.env.DATABASE_URL = prevDbUrl;
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;

@@ -22,7 +22,7 @@ import { useToast } from './Toast';
 import MultiEntryCombobox, { MultiEntryItem, generateUniqueId } from './common/MultiEntryCombobox';
 import { DEFAULT_CLINICAL_TEMPLATES, ClinicalTemplates } from '../lib/clinicalTemplatesConfig';
 import { applyReplacements } from '../lib/clinicalIntelligence';
-import { evaluateGueParameter, type GueSection } from '../lib/gueEvaluation';
+import { evaluateGueParameter, formatGueMicroscopicHpf, type GueSection } from '../lib/gueEvaluation';
 
 /**
  * Item 1: Normalize graded chemical options 1+ -> +, 2+ -> ++, 3+ -> +++
@@ -83,7 +83,7 @@ export const DEFAULT_YEAST_SUGGESTIONS = [
   'Candida albicans'
 ];
 
-export const QUANTITY_OPTIONS = ['Few', '+', '++', '+++', 'Many'];
+export const QUANTITY_OPTIONS = ['Few', '+', '++', '+++', '++++', '+++++', 'Many'];
 
 export interface UrineAnalysisData {
   // Physical Examination
@@ -706,8 +706,8 @@ export default function UrineFormModal({
 
     // 4. Base microscopic findings
     const microParts: string[] = [
-      `Pus: ${normalizedData.pusCells} /HPF`,
-      `RBCs: ${normalizedData.rbcs} /HPF`,
+      `Pus: ${formatGueMicroscopicHpf(normalizedData.pusCells)}`,
+      `RBCs: ${formatGueMicroscopicHpf(normalizedData.rbcs)}`,
       `Epith: ${normalizedData.epithelialCells}`
     ];
 
@@ -1328,8 +1328,10 @@ export default function UrineFormModal({
                     refRange="Few /HPF"
                     value={data.epithelialCells}
                     onChange={(v) => setField('epithelialCells', v)}
-                    options={['Nil', 'Few', 'Moderate', 'Many']}
-                    abnormalValues={['Moderate', 'Many']}
+                    options={['Nil', 'Few', 'Moderate', 'Many', '+', '++', '+++', '++++', '+++++']}
+                    abnormalValues={['Moderate', 'Many', '+', '++', '+++', '++++', '+++++']}
+                    allowCustomInput={true}
+                    customInputPlaceholder="كتابة يدوية (مثال: Few أو + أو 2-4)..."
                     evalKey="epith"
                     evalSection="microscopic"
                   />
@@ -1599,14 +1601,14 @@ export default function UrineFormModal({
                     <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
                       <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Pus Cells (WBCs)</td>
                       <td style={{ padding: '4px 8px', textAlign: 'center' }}>
-                        {renderPreviewValue('pus', data.pusCells, 'microscopic', `${data.pusCells} /HPF`)}
+                        {renderPreviewValue('pus', data.pusCells, 'microscopic', formatGueMicroscopicHpf(data.pusCells))}
                       </td>
                       <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 5 /HPF</td>
                     </tr>
                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                       <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Red Blood Cells (RBCs)</td>
                       <td style={{ padding: '4px 8px', textAlign: 'center' }}>
-                        {renderPreviewValue('rbc', data.rbcs, 'microscopic', `${data.rbcs} /HPF`)}
+                        {renderPreviewValue('rbc', data.rbcs, 'microscopic', formatGueMicroscopicHpf(data.rbcs))}
                       </td>
                       <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 2 /HPF</td>
                     </tr>

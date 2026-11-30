@@ -10,9 +10,240 @@ export interface ReportHeaderOption {
   titleAr: string;
   titleEn: string;
   badge: string;
+  group?: 'architectural' | 'classic_legacy';
+  category?: 'editorial' | 'architect' | 'royal' | 'clinical' | 'minimal';
+  subtitleAr?: string;
+  recommendedPrimary?: string;
+  recommendedSecondary?: string;
+  recommendedEmblem?: string;
+  recommendedMotif?: 'dna' | 'hex' | 'ecg' | 'rings' | 'dots' | 'none';
+  recommendedPatientLayout?: 'editorial_ribbon' | 'cards' | 'grid' | 'classic_box';
+  recommendedTableHead?: 'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark';
+  recommendedFooterContactStyle?: 'editorial_sweep' | 'ribbon' | 'framed' | 'minimal';
+  recommendedOwnerCardStyle?: 'editorial_clean' | 'signature_card' | 'double_frame' | 'classic_clean';
 }
 
+export const ARCHITECTURAL_HEADER_OPTIONS: ReportHeaderOption[] = [
+  {
+    id: 'sana_editorial_sweep',
+    template: 'SANA_EDITORIAL_SWEEP',
+    titleAr: '1. المدار المطبعي (سنا البرق)',
+    titleEn: 'Sana Editorial Sweep',
+    badge: 'مطبعي فاخر',
+    group: 'architectural',
+    category: 'editorial',
+    subtitleAr: 'موجة زاوية + DNA + فاصل عمودي',
+    recommendedPrimary: '#1d4b8f',
+    recommendedSecondary: '#3b82f6',
+    recommendedEmblem: 'atomic_flask',
+    recommendedMotif: 'dna',
+    recommendedPatientLayout: 'editorial_ribbon',
+    recommendedTableHead: 'editorial_tint',
+    recommendedFooterContactStyle: 'editorial_sweep',
+    recommendedOwnerCardStyle: 'editorial_clean',
+  },
+  {
+    id: 'swiss_vertical_spine',
+    template: 'SWISS_VERTICAL_SPINE',
+    titleAr: '2. العمود السويسري المعماري',
+    titleEn: 'Swiss Vertical Spine',
+    badge: 'سويسري',
+    group: 'architectural',
+    category: 'architect',
+    subtitleAr: 'شريط طولي يسار الورقة + شبكة دقيقة',
+    recommendedPrimary: '#0f172a',
+    recommendedSecondary: '#0ea5e9',
+    recommendedEmblem: 'swiss_cross_lab',
+    recommendedMotif: 'dots',
+    recommendedPatientLayout: 'grid',
+    recommendedTableHead: 'solid_dark',
+    recommendedFooterContactStyle: 'minimal',
+    recommendedOwnerCardStyle: 'classic_clean',
+  },
+  {
+    id: 'royal_guilloche_crest',
+    template: 'ROYAL_GUILLOCHE_CREST',
+    titleAr: '3. الملكي البغدادي المنقوش',
+    titleEn: 'Royal Guilloche Crest',
+    badge: 'ملكي فاخر',
+    group: 'architectural',
+    category: 'royal',
+    subtitleAr: 'إطار شهادة مزدوج + زوايا ذهبية',
+    recommendedPrimary: '#1e293b',
+    recommendedSecondary: '#c28b2c',
+    recommendedEmblem: 'royal_laurel_shield',
+    recommendedMotif: 'rings',
+    recommendedPatientLayout: 'classic_box',
+    recommendedTableHead: 'solid_dark',
+    recommendedFooterContactStyle: 'framed',
+    recommendedOwnerCardStyle: 'double_frame',
+  },
+  {
+    id: 'bio_hex_molecular',
+    template: 'BIO_HEX_MOLECULAR',
+    titleAr: '4. الطية السداسية الجزيئية',
+    titleEn: 'Bio-Hex Molecular Fold',
+    badge: 'جينات وتقنية',
+    group: 'architectural',
+    category: 'clinical',
+    subtitleAr: 'خلايا سداسية + قصّة هندسية مائلة',
+    recommendedPrimary: '#0e7490',
+    recommendedSecondary: '#06b6d4',
+    recommendedEmblem: 'hex_molecule',
+    recommendedMotif: 'hex',
+    recommendedPatientLayout: 'cards',
+    recommendedTableHead: 'gradient',
+    recommendedFooterContactStyle: 'ribbon',
+    recommendedOwnerCardStyle: 'signature_card',
+  },
+  {
+    id: 'organic_liquid_wave',
+    template: 'ORGANIC_LIQUID_WAVE',
+    titleAr: '5. الموجة العضوية والشعار الطافي',
+    titleEn: 'Organic Liquid Wave',
+    badge: 'عصري ناعم',
+    group: 'architectural',
+    category: 'editorial',
+    subtitleAr: 'موجتان كاملتا العرض + ميدالية طافية',
+    recommendedPrimary: '#047857',
+    recommendedSecondary: '#10b981',
+    recommendedEmblem: 'leaf_bio_care',
+    recommendedMotif: 'dots',
+    recommendedPatientLayout: 'cards',
+    recommendedTableHead: 'gradient',
+    recommendedFooterContactStyle: 'ribbon',
+    recommendedOwnerCardStyle: 'signature_card',
+  },
+  {
+    id: 'diplomatic_bilingual',
+    template: 'DIPLOMATIC_BILINGUAL',
+    titleAr: '6. الأجنحة الدبلوماسية الثنائية',
+    titleEn: 'Diplomatic Bilingual Wings',
+    badge: 'عربي + EN',
+    group: 'architectural',
+    category: 'royal',
+    subtitleAr: 'عربي يمين • درع مركزي • إنجليزي يسار',
+    recommendedPrimary: '#1e3a8a',
+    recommendedSecondary: '#b45309',
+    recommendedEmblem: 'diplomatic_caduceus',
+    recommendedMotif: 'rings',
+    recommendedPatientLayout: 'grid',
+    recommendedTableHead: 'editorial_tint',
+    recommendedFooterContactStyle: 'framed',
+    recommendedOwnerCardStyle: 'double_frame',
+  },
+  {
+    id: 'cardio_ecg_horizon',
+    template: 'CARDIO_ECG_HORIZON',
+    titleAr: '7. أفق النبض السريري ECG',
+    titleEn: 'Cardio ECG Horizon',
+    badge: 'طبي تخصصي',
+    group: 'architectural',
+    category: 'clinical',
+    subtitleAr: 'خط تخطيط قلب متصل عبر الورقة',
+    recommendedPrimary: '#9f1239',
+    recommendedSecondary: '#e11d48',
+    recommendedEmblem: 'ecg_heart_pro',
+    recommendedMotif: 'ecg',
+    recommendedPatientLayout: 'editorial_ribbon',
+    recommendedTableHead: 'editorial_tint',
+    recommendedFooterContactStyle: 'minimal',
+    recommendedOwnerCardStyle: 'editorial_clean',
+  },
+  {
+    id: 'architect_diagonal_fold',
+    template: 'ARCHITECT_DIAGONAL_FOLD',
+    titleAr: '8. القصّة القطرية الهندسية',
+    titleEn: 'Architect Diagonal Fold',
+    badge: 'جريء وعالمي',
+    group: 'architectural',
+    category: 'architect',
+    subtitleAr: 'ترويسة مقصوصة 45° + شريط ذهبي مائل',
+    recommendedPrimary: '#0c4a6e',
+    recommendedSecondary: '#d97706',
+    recommendedEmblem: 'prism_diamond',
+    recommendedMotif: 'hex',
+    recommendedPatientLayout: 'cards',
+    recommendedTableHead: 'gradient',
+    recommendedFooterContactStyle: 'ribbon',
+    recommendedOwnerCardStyle: 'signature_card',
+  },
+  {
+    id: 'mayo_hospital_journal',
+    template: 'MAYO_HOSPITAL_JOURNAL',
+    titleAr: '9. المستشفى الأكاديمي (Mayo)',
+    titleEn: 'Mayo Hospital Journal',
+    badge: 'أكاديمي',
+    group: 'architectural',
+    category: 'minimal',
+    subtitleAr: 'فخامة هادئة وخطوط تحريرية عالمية',
+    recommendedPrimary: '#14532d',
+    recommendedSecondary: '#15803d',
+    recommendedEmblem: 'microscope_arch',
+    recommendedMotif: 'none',
+    recommendedPatientLayout: 'editorial_ribbon',
+    recommendedTableHead: 'journal_rules',
+    recommendedFooterContactStyle: 'minimal',
+    recommendedOwnerCardStyle: 'classic_clean',
+  },
+  {
+    id: 'floating_glass_canopy',
+    template: 'FLOATING_GLASS_CANOPY',
+    titleAr: '10. المظلة العلوية والبطاقة العائمة',
+    titleEn: 'Floating Glass Canopy',
+    badge: 'رقمي حديث',
+    group: 'architectural',
+    category: 'architect',
+    subtitleAr: 'سقف متدرج + بطاقة هوية بارزة عائمة',
+    recommendedPrimary: '#0369a1',
+    recommendedSecondary: '#0284c7',
+    recommendedEmblem: 'dna_orb_crest',
+    recommendedMotif: 'dots',
+    recommendedPatientLayout: 'cards',
+    recommendedTableHead: 'gradient',
+    recommendedFooterContactStyle: 'framed',
+    recommendedOwnerCardStyle: 'signature_card',
+  },
+  {
+    id: 'corner_arc_minimal',
+    template: 'CORNER_ARC_MINIMAL',
+    titleAr: '11. القوس المعماري الزاوي',
+    titleEn: 'Corner Arc Minimal',
+    badge: 'معماري هادئ',
+    group: 'architectural',
+    category: 'editorial',
+    subtitleAr: 'أقواس هندسية بالزاويتين المتقابلتين',
+    recommendedPrimary: '#1e40af',
+    recommendedSecondary: '#38bdf8',
+    recommendedEmblem: 'orbital_rings',
+    recommendedMotif: 'rings',
+    recommendedPatientLayout: 'editorial_ribbon',
+    recommendedTableHead: 'editorial_tint',
+    recommendedFooterContactStyle: 'editorial_sweep',
+    recommendedOwnerCardStyle: 'editorial_clean',
+  },
+  {
+    id: 'monochrome_print_master',
+    template: 'MONOCHROME_PRINT_MASTER',
+    titleAr: '12. أستاذ طباعة الليزر (B&W)',
+    titleEn: 'Monochrome Laser Master',
+    badge: 'ليزر اقتصادي',
+    group: 'architectural',
+    category: 'minimal',
+    subtitleAr: 'تباين أسود نقي حاد بنسبة 100%',
+    recommendedPrimary: '#0f172a',
+    recommendedSecondary: '#475569',
+    recommendedEmblem: 'iso_verified',
+    recommendedMotif: 'none',
+    recommendedPatientLayout: 'classic_box',
+    recommendedTableHead: 'journal_rules',
+    recommendedFooterContactStyle: 'minimal',
+    recommendedOwnerCardStyle: 'classic_clean',
+  },
+];
+
 export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
+  ...ARCHITECTURAL_HEADER_OPTIONS,
   {
     id: 'prism_wave',
     template: 'PRISM_WAVE',
@@ -205,7 +436,21 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
 ];
 
 export const HEADER_STYLE_TO_TEMPLATE_MAP: Record<string, string> = {
-  // Primary curated templates
+  // 12 New Architectural Print-House Templates
+  'sana_editorial_sweep': 'SANA_EDITORIAL_SWEEP',
+  'swiss_vertical_spine': 'SWISS_VERTICAL_SPINE',
+  'royal_guilloche_crest': 'ROYAL_GUILLOCHE_CREST',
+  'bio_hex_molecular': 'BIO_HEX_MOLECULAR',
+  'organic_liquid_wave': 'ORGANIC_LIQUID_WAVE',
+  'diplomatic_bilingual': 'DIPLOMATIC_BILINGUAL',
+  'cardio_ecg_horizon': 'CARDIO_ECG_HORIZON',
+  'architect_diagonal_fold': 'ARCHITECT_DIAGONAL_FOLD',
+  'mayo_hospital_journal': 'MAYO_HOSPITAL_JOURNAL',
+  'floating_glass_canopy': 'FLOATING_GLASS_CANOPY',
+  'corner_arc_minimal': 'CORNER_ARC_MINIMAL',
+  'monochrome_print_master': 'MONOCHROME_PRINT_MASTER',
+
+  // Primary curated templates (27 legacy preserved 100%)
   'default': 'CLASSIC',
   'minimal_pure': 'MINIMAL_PURE_LINE',
   'prism_wave': 'PRISM_WAVE',
@@ -250,6 +495,20 @@ export const HEADER_STYLE_TO_TEMPLATE_MAP: Record<string, string> = {
 };
 
 export const TEMPLATE_TO_HEADER_STYLE_MAP: Record<string, string> = {
+  // 12 New Architectural Print-House Templates
+  'SANA_EDITORIAL_SWEEP': 'sana_editorial_sweep',
+  'SWISS_VERTICAL_SPINE': 'swiss_vertical_spine',
+  'ROYAL_GUILLOCHE_CREST': 'royal_guilloche_crest',
+  'BIO_HEX_MOLECULAR': 'bio_hex_molecular',
+  'ORGANIC_LIQUID_WAVE': 'organic_liquid_wave',
+  'DIPLOMATIC_BILINGUAL': 'diplomatic_bilingual',
+  'CARDIO_ECG_HORIZON': 'cardio_ecg_horizon',
+  'ARCHITECT_DIAGONAL_FOLD': 'architect_diagonal_fold',
+  'MAYO_HOSPITAL_JOURNAL': 'mayo_hospital_journal',
+  'FLOATING_GLASS_CANOPY': 'floating_glass_canopy',
+  'CORNER_ARC_MINIMAL': 'corner_arc_minimal',
+  'MONOCHROME_PRINT_MASTER': 'monochrome_print_master',
+
   'CLASSIC': 'default',
   'ROYAL_CLASSIC': 'default',
   'MINIMAL_PURE_LINE': 'minimal_pure',
@@ -326,6 +585,30 @@ export const MODERN_CURATED_TEMPLATES = new Set<string>([
   'TEARDROP_FLOW_HEADER',
   'AURORA_FLOATING_DOCK_PRO',
 ]);
+
+export const ARCHITECTURAL_TEMPLATES = new Set<string>([
+  'SANA_EDITORIAL_SWEEP',
+  'SWISS_VERTICAL_SPINE',
+  'ROYAL_GUILLOCHE_CREST',
+  'BIO_HEX_MOLECULAR',
+  'ORGANIC_LIQUID_WAVE',
+  'DIPLOMATIC_BILINGUAL',
+  'CARDIO_ECG_HORIZON',
+  'ARCHITECT_DIAGONAL_FOLD',
+  'MAYO_HOSPITAL_JOURNAL',
+  'FLOATING_GLASS_CANOPY',
+  'CORNER_ARC_MINIMAL',
+  'MONOCHROME_PRINT_MASTER',
+]);
+
+export function isArchitecturalTemplate(templateOrStyle: string | undefined | null): boolean {
+  if (!templateOrStyle) return false;
+  const raw = String(templateOrStyle).trim();
+  const upper = raw.toUpperCase();
+  if (ARCHITECTURAL_TEMPLATES.has(upper)) return true;
+  const mapped = HEADER_STYLE_TO_TEMPLATE_MAP[raw.toLowerCase()];
+  return Boolean(mapped && ARCHITECTURAL_TEMPLATES.has(mapped));
+}
 
 export function isModernCuratedTemplate(template: string): boolean {
   return MODERN_CURATED_TEMPLATES.has(String(template || '').toUpperCase().trim());

@@ -26,6 +26,12 @@ import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
 import { renderPrintHeader, renderPatientMetaBox, getA5CompactHeaderCss, generateBarcodePatternSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, sanitizeCssColor, renderReportWatermarkLayer, getReportWatermarkCss } from './PrintHeader';
+import {
+  buildUnifiedFontSystemCss,
+  buildUnifiedTemplateThemeCss,
+  buildHeaderBrandFontRuleCss,
+} from './ReportShellCss';
+import { renderUnifiedReportFooter } from './ReportFooterBuilder';
 import { resolveLabSupervisors } from '../../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../../lib/barcodeQr';
 
@@ -862,20 +868,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
   // Watermark settings resolved via unified renderReportWatermarkLayer / getReportWatermarkCss helpers
 
-  // Typography Settings
-  const fontFamily = settings.fontFamily || 'Tajawal';
+  // Typography Settings (Unified 14 Offline Fonts + Independent Header Brand Font)
   const fontSize = settings.fontSize || 'MEDIUM';
-
-  let fontFamilyCss = `'Tajawal', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  if (fontFamily === 'Cairo') {
-    fontFamilyCss = `'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'IBM Plex Sans Arabic') {
-    fontFamilyCss = `'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'Almarai') {
-    fontFamilyCss = `'Almarai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'System') {
-    fontFamilyCss = `system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif`;
-  }
+  const { fontFacesCss, bodyFontCss: fontFamilyCss, headerFontCss } = buildUnifiedFontSystemCss(settings);
 
   let bodyFontSize = '12.5px';
   let tableFontSize = '12px';
@@ -952,52 +947,46 @@ export async function GET(request: Request, { params }: { params: { id: string }
   });
   const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
 
-  // Unified Watermark Layer Helper (shared with preview and blank print)
-  const renderWatermark = () => renderReportWatermarkLayer(settings, paperSize);
+  // Unified Watermark + Architectural Edge-Art Layer Helper (shared with preview and blank print)
+  const renderWatermark = () =>
+    renderReportWatermarkLayer(
+      { ...settings, reportTemplate: template, headerStyle: activeHeaderStyle || settings.headerStyle },
+      paperSize
+    );
 
-  // Shared Helper: Legal Accreditation Footer
-  const renderFooter = (safeFooter: string, safeLabName: string) => {
-    const showFooterQr = qrEnabled && qrPosition === 'FOOTER';
-    const showFooterBarcode = showBarcode && barcodePosition === 'FOOTER';
-    const footerBarcodeHtml = showFooterBarcode
-      ? generateBarcodePatternSvg(String(sample.sampleNumber || 'LAB-2026-001'), {
-          compact: isA5,
-          maxWidth: isA5 ? '115px' : '145px',
-          lightBg: true,
-        })
-      : '';
-    if (!showFooter) {
-      if (!showFooterQr && !showFooterBarcode) return '';
-      return `
-        <div style="margin-top: 8px; padding-top: 6px; display: flex; justify-content: flex-end; align-items: center; gap: 12px; position: relative; z-index: 1;" dir="ltr">
-          ${footerBarcodeHtml}
-          ${showFooterQr ? `<div style="text-align: center;">${qrSvg}</div>` : ''}
-        </div>
-      `;
-    }
-    return `
-      <div style="margin-top: 10px; border-top: 1px dashed ${borderColor}; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
-        <div>
-          <div>${safeFooter || 'This report has been electronically verified and clinically validated.'}</div>
-          ${isPreprinted || !showLabName ? '' : `<div style="margin-top: 2px; color: #94a3b8;">${safeLabName} • Accredited Clinical Diagnostics</div>`}
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0;">
-          ${footerBarcodeHtml}
-          ${showFooterQr ? `
-            <div style="text-align: center;">
-              ${qrSvg}
-              <div style="font-size: 9px; color: #64748b; margin-top: 2px;">Scan to Verify</div>
-            </div>
-          ` : ''}
-          ${showFooterSignature ? `
-            <div style="font-weight: 700; color: #0f172a; text-align: left;" dir="ltr">
-              <div>Approved by Clinical Pathologist</div>
-              <div style="font-size: 9px; color: #64748b;">Clinically Validated &amp; Approved</div>
-            </div>
-          ` : ''}
-        </div>
-      </div>`;
+  // Shared Helper: Unified Footer (100% legacy-preserving + Atelier Pro bottom Contact & Owner cards)
+  const renderFooter = (fText: string, lName: string) => {
+    const sups = resolveLabSupervisors(settings);
+    const escapedSups = sups.map((x) => ({
+      name: escapeHtml(x.name),
+      title: escapeHtml(x.title),
+    }));
+    return renderUnifiedReportFooter({
+      settings,
+      template,
+      paperSize,
+      isPreprinted,
+      showFooter,
+      showFooterSignature,
+      showLabName,
+      showContactInfo,
+      showDoctorInfo,
+      qrEnabled,
+      qrPosition,
+      showBarcode,
+      barcodePosition,
+      sampleNumber: String(sample.sampleNumber || 'LAB-2026-001'),
+      qrSvgHtml: qrSvg,
+      primaryCol,
+      borderColor,
+      safeFooter: fText || 'This report has been electronically verified and clinically validated.',
+      safeLabName: lName,
+      safeAddress: escapeHtml(settings.address),
+      safePhone: escapeHtml(settings.phone),
+      supervisors: escapedSups,
+      safeDocName: escapedSups.length > 0 ? escapedSups[0].name : escapeHtml(settings.doctorName || ''),
+      safeDocTitle: escapedSups.length > 0 ? escapedSups[0].title : escapeHtml(settings.doctorTitle || ''),
+    });
   };
 
   // ---------------------------------------------------------------
@@ -1176,32 +1165,28 @@ export async function GET(request: Request, { params }: { params: { id: string }
     `;
   }
 
-  // Apply User Form Design System Overrides
-  templateCss += `
-    :root, .report-card {
-      --print-header-bg: ${headerBgColor};
-      --print-header-text: ${headerTextColor};
-      --print-primary: ${primaryCol};
-      --print-border: ${borderColor};
-    }
-    .report-card {
-      background-color: ${formBgColor} !important;
-      color: ${textColor} !important;
-      ${showReportBorder ? `border: 1.5px solid ${borderColor} !important;` : 'border: none !important;'}
-    }
-    .table-header {
-      background: ${headerBgColor} !important;
-      color: ${headerTextColor} !important;
-    }
-    .header-border {
-      border-bottom: 2.5px solid ${borderColor} !important;
-    }
-    ${(settings as any).tableStyle === 'grid' ? `
-    table td, table th {
-      border: 1px solid ${borderColor} !important;
-    }
-    ` : ''}
-  `;
+  // Apply Unified Form Design System Overrides (byte-for-byte parity with Preview & Blank Print)
+  templateCss += buildUnifiedTemplateThemeCss({
+    settings,
+    template,
+    paperSize,
+    topMm,
+    rightMm,
+    bottomMm,
+    leftMm,
+    primaryCol,
+    formBgColor,
+    headerBgColor,
+    headerTextColor,
+    textColor,
+    borderColor,
+    showReportBorder,
+    hasLetterheadBg,
+    safeLetterheadUrl,
+    bodyFontSize,
+    tableFontSize,
+    tableCellPadding,
+  });
 
   const safePatientName = escapeHtml(patient.name);
   const safeDoctorName = escapeHtml(doctor.name);
@@ -1317,35 +1302,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
   <meta charset="UTF-8">
   <title>Medical Report #${sample.sampleNumber} - ${safePatientName}</title>
   <style>
-    /* Offline Local Fonts (Tajawal & Cairo) with local() and /fonts/ fallback */
-    @font-face {
-      font-family: 'Tajawal';
-      font-style: normal;
-      font-weight: 400;
-      font-display: swap;
-      src: local('Tajawal Regular'), local('Tajawal'), url('/fonts/Tajawal-Regular.ttf') format('truetype');
-    }
-    @font-face {
-      font-family: 'Tajawal';
-      font-style: normal;
-      font-weight: 700;
-      font-display: swap;
-      src: local('Tajawal Bold'), local('Tajawal-Bold'), url('/fonts/Tajawal-Bold.ttf') format('truetype');
-    }
-    @font-face {
-      font-family: 'Cairo';
-      font-style: normal;
-      font-weight: 400;
-      font-display: swap;
-      src: local('Cairo Regular'), local('Cairo'), url('/fonts/Cairo-Regular.ttf') format('truetype');
-    }
-    @font-face {
-      font-family: 'Cairo';
-      font-style: normal;
-      font-weight: 700;
-      font-display: swap;
-      src: local('Cairo Bold'), local('Cairo-Bold'), url('/fonts/Cairo-Bold.ttf') format('truetype');
-    }
+    /* Offline Bundled Local Fonts (14 families served from /fonts/*.woff2) */
+    ${fontFacesCss}
 
     @page { 
       size: ${paperSize} portrait; 
@@ -1378,6 +1336,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     .report-card, .report-card * {
       font-family: ${fontFamilyCss} !important;
     }
+    ${buildHeaderBrandFontRuleCss(headerFontCss)}
     .report-card {
       width: ${isA5 ? '148mm' : '210mm'};
       max-width: 100%;
@@ -1441,6 +1400,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
       border-radius: 8px;
       cursor: pointer;
       box-shadow: 0 2px 8px rgba(2,132,199,0.3);
+    }
+    :root, .report-card {
+      --print-header-bg: ${headerBgColor};
+      --print-header-text: ${headerTextColor};
     }
     ${templateCss}
     ${getA5CompactHeaderCss()}

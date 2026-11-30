@@ -441,7 +441,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
               Object.prototype.hasOwnProperty.call(rawPatch, 'installedVersion')));
 
         const protectImageField = (
-          field: 'logoUrl' | 'watermarkImage' | 'customLetterheadUrl',
+          field: 'logoUrl' | 'watermarkImage' | 'customLetterheadUrl' | 'customStampUrl',
           explicitClear: boolean
         ) => {
           if (explicitClear || sanitizedPatch[field] === null) {
@@ -460,6 +460,8 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         protectImageField('logoUrl', clearLogoUrl);
         protectImageField('watermarkImage', clearWatermarkImage);
         protectImageField('customLetterheadUrl', clearCustomLetterheadUrl);
+        protectImageField('customStampUrl', Boolean(rawPatch.clearCustomStampUrl));
+        delete sanitizedPatch.clearCustomStampUrl;
 
         if (sanitizedPatch.topMarginMm !== undefined) {
           sanitizedPatch.topMarginMm = clampMarginValue(sanitizedPatch.topMarginMm, 0, 100, 15);

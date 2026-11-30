@@ -277,8 +277,8 @@ async function run() {
   // =========================================================================
   // 4. REAL PUPPETEER CHROMIUM DOM GEOMETRY ACROSS ALL 27 TEMPLATES + WATERMARK PDF
   // =========================================================================
-  console.log('▶ 4. Running real Puppeteer Chromium DOM bounding-box verification across ALL 27 templates...');
-  assert.strictEqual(REPORT_HEADER_OPTIONS.length, 27, 'Expected 27 templates in REPORT_HEADER_OPTIONS');
+  console.log('▶ 4. Running real Puppeteer Chromium DOM bounding-box verification across ALL 39 templates (12 architectural + 27 legacy)...');
+  assert.strictEqual(REPORT_HEADER_OPTIONS.length, 39, 'Expected 39 templates in REPORT_HEADER_OPTIONS (12 architectural + 27 legacy)');
 
   const proofDir = process.env.SAVE_PROOF_DIR || '';
   const browser = await getSharedBrowser();

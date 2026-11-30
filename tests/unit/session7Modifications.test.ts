@@ -75,9 +75,9 @@ console.log('🧪 Starting Session 7-Point Verification Unit Tests...');
   console.log('✅ 1. IgG / IgM independent subfield parsing, serialization, evaluation & naming passed.');
 }
 
-// 2. Curated 27 Form Templates & Legacy Remap Compatibility (Point 4)
+// 2. Curated Form Templates (27 Classic + 12 Architectural = 39) & Legacy Remap Compatibility (Point 4)
 {
-  assert.strictEqual(REPORT_HEADER_OPTIONS.length, 27, 'Curated picker must contain exactly 27 distinct form designs');
+  assert.strictEqual(REPORT_HEADER_OPTIONS.length, 39, 'Curated picker must contain exactly 39 distinct form designs (27 classic + 12 architectural)');
   const ids = REPORT_HEADER_OPTIONS.map((o) => o.id);
   for (const requiredId of [
     'prism_wave',

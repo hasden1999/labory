@@ -4,6 +4,14 @@
  */
 
 import { generateRealCode128Svg, generateRealQrSvg } from '../../../../../lib/barcodeQr';
+import {
+  isArchitecturalTemplate,
+  renderAdaptiveEmblemSvg,
+} from '@lab-manager/domain';
+import {
+  renderArchitecturalEdgeArt,
+  renderArchitecturalHeader,
+} from './ArchitecturalTemplates';
 
 export function escapeHtml(str: string): string {
   if (!str) return '';
@@ -250,39 +258,67 @@ export function resolveEffectiveWatermarkConfig(settings: any, paperSize: 'A4' |
 
 export function renderReportWatermarkLayer(settings: any, paperSize: 'A4' | 'A5' = 'A4'): string {
   const s = settings || {};
+  const edgeArt = renderArchitecturalEdgeArt(s, s.reportTemplate, paperSize);
+  const edgeArtHtml = edgeArt
+    ? `<div class="report-edge-art-layer" aria-hidden="true">${edgeArt}</div>`
+    : '';
+
   const cfg = resolveEffectiveWatermarkConfig(s, paperSize);
-  if (cfg.enableWatermark && cfg.isImageMode) {
-    if (!cfg.effectiveImage) return '';
-    return `
-      <div class="watermark-layer watermark-layer-image" aria-hidden="true">
-        <img
-          class="watermark-image"
-          src="${escapeHtml(cfg.effectiveImage)}"
-          alt=""
-          style="width: ${cfg.imageWidthPx}px; max-width: 75%; max-height: 75%; object-fit: contain; display: block; transform: rotate(${cfg.angle}deg); opacity: ${cfg.opacity}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;"
-        />
+  const wmTypeUpper = String(s.watermarkType || '').toUpperCase();
+
+  let wmHtml = '';
+  if (cfg.enableWatermark && wmTypeUpper === 'EMBLEM') {
+    const pCol = sanitizeCssColor(s.primaryColor, '#1d4b8f');
+    const sCol = sanitizeCssColor(s.secondaryColor, '#3b82f6');
+    const emblemSvg = renderAdaptiveEmblemSvg({
+      emblemId: s.emblemId || 'atomic_flask',
+      primaryColor: pCol,
+      secondaryColor: sCol,
+      emblemColorMode: 'brand',
+      contextDark: false,
+      monogramText: s.monogramText || 'LB',
+    });
+    wmHtml = `
+      <div class="watermark-layer" aria-hidden="true">
+        <div style="width: ${cfg.imageWidthPx}px; height: ${cfg.imageWidthPx}px; max-width: 75%; max-height: 75%; transform: rotate(${cfg.angle}deg); opacity: ${cfg.opacity};">
+          ${emblemSvg}
+        </div>
       </div>
     `;
-  }
-  if (
+  } else if (cfg.enableWatermark && cfg.isImageMode) {
+    if (cfg.effectiveImage) {
+      wmHtml = `
+        <div class="watermark-layer watermark-layer-image" aria-hidden="true">
+          <img
+            class="watermark-image"
+            src="${escapeHtml(cfg.effectiveImage)}"
+            alt=""
+            style="width: ${cfg.imageWidthPx}px; max-width: 75%; max-height: 75%; object-fit: contain; display: block; transform: rotate(${cfg.angle}deg); opacity: ${cfg.opacity}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;"
+          />
+        </div>
+      `;
+    }
+  } else if (
     s.labEmblem &&
     s.labEmblem !== 'none' &&
     !s.watermarkText &&
     !cfg.enableWatermark &&
     (s.emblemPlacement === 'watermark' || s.emblemPlacement === 'both')
   ) {
-    return `
+    wmHtml = `
       <div class="watermark-layer" aria-hidden="true" style="opacity: 0.035; transform: translate(-50%, -50%) rotate(-25deg); position: absolute; top: 50%; left: 50%; pointer-events: none; z-index: 1;">
         ${renderEmblemSvg(s.labEmblem, '#0f172a', 360)}
       </div>
     `;
+  } else if (cfg.enableWatermark) {
+    wmHtml = `
+      <div class="watermark-layer" aria-hidden="true">
+        <div class="watermark-inner">${escapeHtml(cfg.rawText)}</div>
+      </div>
+    `;
   }
-  if (!cfg.enableWatermark) return '';
-  return `
-    <div class="watermark-layer" aria-hidden="true">
-      <div class="watermark-inner">${escapeHtml(cfg.rawText)}</div>
-    </div>
-  `;
+
+  return `${edgeArtHtml}${wmHtml}`;
 }
 
 export function getReportWatermarkCss(settings: any, paperSize: 'A4' | 'A5' = 'A4'): string {
@@ -440,6 +476,48 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
         ${preprintedQr ? `<div style="background: #ffffff; padding: 3px; border: 1px solid #cbd5e1; border-radius: 5px; display: inline-flex; flex-direction: column; align-items: center;">${generateQrSvg(verifyUrl, isA5 ? 34 : 40)}</div>` : ''}
       </div>
     `;
+  }
+
+  // Dispatch to the 12 new Architectural Print-House headers without modifying any of the 27 legacy headers
+  if (isArchitecturalTemplate(template) || isArchitecturalTemplate(resolvedStyle)) {
+    const archSupervisors: Array<{ name: string; title: string }> =
+      Array.isArray(params.supervisors) && params.supervisors.length > 0
+        ? params.supervisors.map((x) => ({
+            name: String(x?.name || '').trim(),
+            title: String(x?.title || '').trim(),
+          }))
+        : safeDocName || safeDocTitle
+          ? [{ name: safeDocName, title: safeDocTitle }]
+          : [];
+    return renderArchitecturalHeader({
+      settings,
+      safeLabName,
+      safeLabSubtitle,
+      safeAddress,
+      safePhone,
+      safeDocName,
+      safeDocTitle,
+      supervisors: archSupervisors,
+      safeLicense,
+      showLabName,
+      labNameFontSize: effLabFontSize,
+      labNameColor,
+      labNameAlignment,
+      labNameStyle,
+      showLabSubtitle,
+      showContactInfo,
+      showDoctorInfo,
+      qrEnabled,
+      qrPosition,
+      showBarcode: barcodeEnabled,
+      barcodePosition,
+      sampleNumber: resolvedSampleCode,
+      template,
+      primaryCol,
+      qrSvgHtml: qrEnabled ? generateQrSvg(verifyUrl, isA5 ? 34 : 42, primaryCol) : '',
+      barcodeSvgHtml: renderHeaderBarcodeBadge(isA5),
+      paperSize: isA5 ? 'A5' : 'A4',
+    });
   }
 
   const hasHeaderContent =
@@ -2769,6 +2847,22 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   const patientBarcodeHtml = showPatientBarcode
     ? generateBarcodePatternSvg(resolvedBarcodeCode, { compact: true, maxWidth: isA5 ? '88px' : '124px', lightBg: true })
     : '';
+
+  // Layout 0: Single-Line Editorial Ribbon (Sana Albarq Print-House Style)
+  if (layout === 'editorial_ribbon') {
+    return `
+      <div class="patient-meta-box" style="width: 100%; max-width: 100%; box-sizing: border-box; border-top: 1.5px solid ${safePrimaryCol}55; border-bottom: 1.5px solid ${safePrimaryCol}55; background: ${safePrimaryCol}07; padding: ${isA5 ? '5px 8px' : '7px 12px'}; margin-bottom: ${isA5 ? '8px' : '13px'}; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: ${infoSize}; color: #0f172a; position: relative; z-index: 1;" dir="ltr">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; flex: 1;">
+          <div><span style="font-size: 8.5px; color: #64748b; font-weight: 700; letter-spacing: 0.4px;">PATIENT NAME </span><strong style="font-size: ${nameSize}; color: #0f172a;">${safePatientName}</strong></div>
+          <div><span style="font-size: 8.5px; color: #64748b; font-weight: 700;">VISIT NO. </span><strong style="color: ${sampleIdColor}; font-family: monospace;">#${toEnglishDigits(sampleNumber)}</strong></div>
+          <div><span style="font-size: 8.5px; color: #64748b; font-weight: 700;">AGE / SEX </span><strong>${clinicalAge} / ${gender === 'FEMALE' ? 'Female' : 'Male'}</strong></div>
+          <div><span style="font-size: 8.5px; color: #64748b; font-weight: 700;">VISIT DATE </span><strong style="font-family: monospace;">${formatEnglishDate(createdAt)}</strong></div>
+          ${safeDoctorName ? `<div><span style="font-size: 8.5px; color: #64748b; font-weight: 700;">REF. BY </span><strong>${safeDoctorName}</strong></div>` : ''}
+        </div>
+        ${showPatientBarcode ? `<div style="flex-shrink: 0;">${patientBarcodeHtml}</div>` : ''}
+      </div>
+    `;
+  }
 
   // Layout 1: 3-Row Comprehensive Grid (Default & Indian Standard)
   if (layout === 'grid') {

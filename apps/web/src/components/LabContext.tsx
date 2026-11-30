@@ -68,14 +68,15 @@ export interface LabProfile {
   showFooter?: boolean;
   showFooterSignature?: boolean;
   enableWatermark?: boolean;
-  watermarkType?: 'TEXT' | 'IMAGE';
+  watermarkType?: 'TEXT' | 'IMAGE' | 'EMBLEM';
   watermarkText?: string;
   watermarkImage?: string;
   watermarkOpacity?: number;
   watermarkAngle?: number;
   watermarkSize?: number;
   watermarkColor?: string;
-  fontFamily?: 'Tajawal' | 'Cairo' | 'IBM Plex Sans Arabic' | 'Almarai' | 'System';
+  fontFamily?: string;
+  headerFontFamily?: string;
   fontSize?: 'SMALL' | 'MEDIUM' | 'LARGE';
   installedVersion?: string;
 
@@ -118,9 +119,39 @@ export interface LabProfile {
   emblemPlacement?: 'header_corner' | 'with_logo' | 'watermark' | 'both';
   secondaryColor?: string;
   showRangeBar?: boolean;
-  patientLayout?: 'grid' | 'cards' | 'compact' | 'classic_box';
+  patientLayout?: 'grid' | 'cards' | 'compact' | 'classic_box' | 'editorial_ribbon';
   headerStyle?: 'dual_wing' | 'gradient_banner' | 'minimal_pure' | 'regal_box' | 'compact_strip' | 'gold_frame' | 'smart_digital' | 'accredited_badge' | 'bauhaus_grid' | 'aurora_wave' | 'executive_dark' | 'vertical_accent' | 'glass_capsule' | 'default' | string;
   tableStyle?: 'zebra' | 'grid' | 'clean_lines' | 'compact';
+  // Atelier Pro Architectural Designer (optional extendedJson fields)
+  labNameEn?: string;
+  labTagline?: string;
+  workingHours?: string;
+  showLabNameEn?: boolean;
+  showTagline?: boolean;
+  showLabLicense?: boolean;
+  showEdgeArt?: boolean;
+  logoSource?: 'library' | 'upload' | 'none';
+  emblemId?: string;
+  emblemColorMode?: 'auto' | 'brand' | 'gold' | 'white' | 'mono';
+  monogramText?: string;
+  logoFrame?: 'auto' | 'none' | 'white_badge' | 'frosted' | 'circle' | 'shield';
+  headerMotif?: 'dna' | 'hex' | 'ecg' | 'rings' | 'dots' | 'none';
+  motifOpacity?: number;
+  contactPlacement?: 'header' | 'footer' | 'both' | 'none';
+  footerContactStyle?: 'editorial_sweep' | 'ribbon' | 'framed' | 'minimal';
+  contactFontSize?: number;
+  showAddress?: boolean;
+  showPhone?: boolean;
+  showWhatsapp?: boolean;
+  showWorkingHours?: boolean;
+  ownerPlacement?: 'header' | 'footer' | 'both' | 'none';
+  ownerAlign?: 'right' | 'center' | 'left';
+  ownerCardStyle?: 'editorial_clean' | 'signature_card' | 'double_frame' | 'classic_clean';
+  showSignLine?: boolean;
+  showStamp?: boolean;
+  customStampUrl?: string;
+  tableHeadStyle?: 'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark';
+  tableFullGrid?: boolean;
   favoriteTestIds?: string[];
   settingsRevision?: number;
   cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
@@ -294,6 +325,9 @@ function stripLargeImagesForLocalStorage(profile: LabProfile): Record<string, an
   }
   if (typeof copy.customLetterheadUrl === 'string' && copy.customLetterheadUrl.length > MAX_LOCALSTORAGE_IMAGE_LENGTH) {
     copy.customLetterheadUrl = '';
+  }
+  if (typeof copy.customStampUrl === 'string' && copy.customStampUrl.length > MAX_LOCALSTORAGE_IMAGE_LENGTH) {
+    copy.customStampUrl = '';
   }
   return copy;
 }

@@ -575,20 +575,47 @@ class ElectronPdfRenderer {
 
   async printUrl(url, electronPrintOpts, options = {}) {
     return await this.enqueue(async (win) => {
-      await this._loadTargetIntoWindow(win, {
-        url,
-        allowOrigin: options.allowOrigin,
-      });
+      const vp = options.viewportSize;
+      const hasCustomViewport = Boolean(
+        vp &&
+        Number.isFinite(Number(vp.width)) &&
+        Number.isFinite(Number(vp.height)) &&
+        Number(vp.width) >= 100 &&
+        Number(vp.height) >= 60 &&
+        typeof win.setContentSize === 'function'
+      );
 
-      if (this._isWindowDestroyed(win)) {
-        return { success: false, error: 'Print window destroyed unexpectedly' };
+      if (hasCustomViewport) {
+        try {
+          win.setContentSize(
+            Math.max(120, Math.min(Math.round(Number(vp.width)), 1600)),
+            Math.max(80, Math.min(Math.round(Number(vp.height)), 1600))
+          );
+        } catch {}
       }
 
-      return await new Promise((resolve) => {
-        win.webContents.print(electronPrintOpts, (success, failureReason) => {
-          resolve({ success: Boolean(success), failureReason: failureReason || '' });
+      try {
+        await this._loadTargetIntoWindow(win, {
+          url,
+          allowOrigin: options.allowOrigin,
         });
-      });
+
+        if (this._isWindowDestroyed(win)) {
+          return { success: false, error: 'Print window destroyed unexpectedly' };
+        }
+
+        return await new Promise((resolve) => {
+          win.webContents.print(electronPrintOpts, (success, failureReason) => {
+            resolve({ success: Boolean(success), failureReason: failureReason || '' });
+          });
+        });
+      } finally {
+        if (hasCustomViewport && !this._isWindowDestroyed(win)) {
+          try {
+            win.setContentSize(840, 1122);
+          } catch {}
+        }
+      }
     }, { timeoutMs: options.timeoutMs || 30000 });
   }
 

@@ -15,6 +15,8 @@ export {
   type DetailedEnglishSection,
 } from './grouping';
 export * from './reportTemplates';
+export * from './reportFonts';
+export * from './vectorEmblems';
 export * from './cbcDemographicRanges';
 export * from './cbcDiagnostics';
 export * from './semenDiagnostics';

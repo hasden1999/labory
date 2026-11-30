@@ -210,8 +210,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
         </button>
       </div>
 
-      <div class="label-page" id="label-page-${renderIdx}">
-        <div class="label-inner">
+      <div class="label-page" id="label-page-${renderIdx}" dir="rtl">
+        <div class="label-inner" dir="rtl">
           <div class="header-row">
             ${showLabName ? `<div class="lab-title">${safeLabName}</div>` : '<div class="lab-title"></div>'}
             <div class="sample-meta-group">
@@ -686,6 +686,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
         padding: 0 !important;
         width: ${widthMm}mm !important;
         height: auto !important;
+        min-height: 0 !important;
+        direction: ltr !important;
         display: block !important;
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
@@ -695,12 +697,14 @@ export async function GET(request: Request, { params }: { params: { id: string }
       }
       .preview-stage {
         display: block !important;
+        direction: ltr !important;
         max-width: ${widthMm}mm !important;
         margin: 0 !important;
         padding: 0 !important;
       }
       .label-wrapper {
         display: block !important;
+        direction: ltr !important;
         margin: 0 !important;
         padding: 0 !important;
         break-after: page !important;
@@ -717,6 +721,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
         height: ${safeHeightInner}mm !important;
         max-width: ${widthMm}mm !important;
         max-height: ${safeHeightInner}mm !important;
+        direction: rtl !important;
         transform: none !important;
         margin: 0 !important;
         border-radius: 0 !important;

@@ -28,6 +28,7 @@ import {
 import { renderSfaReportPages } from './sfa/SfaPrintTemplate';
 import {
   evaluateGueEntry,
+  formatGueMicroscopicHpf,
   parseGueDisplayMeta,
   type GueSection,
 } from '../../../../../lib/gueEvaluation';
@@ -1482,7 +1483,12 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const colonIdx = entry.indexOf(':');
       const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
       const rawVal = colonIdx > 0 ? entry.substring(colonIdx + 1).trim() : '-';
-      const cleanVal = toEnglishDigits(translateQualitativeResult(rawVal || '-'));
+      const rawDisplayVal = toEnglishDigits(translateQualitativeResult(rawVal || '-'));
+      const kLower = rawKey.toLowerCase();
+      const cleanVal =
+        section === 'microscopic' && (kLower.includes('pus') || kLower.includes('wbc') || kLower.includes('rbc'))
+          ? formatGueMicroscopicHpf(rawDisplayVal)
+          : rawDisplayVal;
       const meta = parseGueDisplayMeta(rawKey, section);
       const evalRes = evaluateGueEntry(`${rawKey}: ${cleanVal}`, section);
       const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';

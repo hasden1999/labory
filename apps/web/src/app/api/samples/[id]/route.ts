@@ -35,20 +35,24 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     }
 
     const oldPaid = Number(sample.paidAmount || 0);
-    const newPaid = body.paidAmount !== undefined ? Number(body.paidAmount) : oldPaid;
-    const paymentDelta = Math.round(newPaid - oldPaid);
+    const oldRemaining = Number(sample.remainingAmount || 0);
 
     const updated = await withAuditActor(request, () => updateSampleSql(sample.id, body));
     if (!updated) {
       return NextResponse.json({ message: 'تعذر تحديث العينة' }, { status: 400 });
     }
 
+    const paymentDelta = Math.round(Number(updated.paidAmount || 0) - oldPaid);
+    const remainingDelta = Math.round(Number(updated.remainingAmount || 0) - oldRemaining);
+
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SAMPLE', 'UPDATE', updated.id, {
         sampleNumber: updated.sampleNumber,
         status: updated.status,
+        paymentStatus: updated.paymentStatus,
+        remainingAmount: updated.remainingAmount,
       });
-      if (paymentDelta > 0) {
+      if (paymentDelta !== 0 || remainingDelta !== 0) {
         broadcastEvent('FINANCIAL', 'UPDATE', updated.id, {
           sampleNumber: updated.sampleNumber,
         });

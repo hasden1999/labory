@@ -84,6 +84,7 @@ export interface UnifiedInvoiceState {
   netTotal: number;
   doctorCommission: number;
   paidAmount: number;
+  paidMode?: 'FULL' | 'CUSTOM';
   remainingBalance: number;
   paymentMethod: 'CASH' | 'DEBT' | 'CARD';
   canSeePrices: boolean;

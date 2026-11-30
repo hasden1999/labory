@@ -8,7 +8,7 @@
  * and `tools/build-standalone-installer.js`.
  */
 
-export const APP_RUNTIME_VERSION = '2.5.3';
+export const APP_RUNTIME_VERSION = '2.5.4';
 export const APP_SCHEMA_VERSION = '150';
 export const MIN_COMPATIBLE_WEB_VERSION = '2.5.0';
 export const MIN_COMPATIBLE_DESKTOP_SHELL_VERSION = '2.4.0';

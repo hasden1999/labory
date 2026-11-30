@@ -202,6 +202,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
   // Payment Modal State
   const [showPayModal, setShowPayModal] = useState(false);
+  const [payModalMode, setPayModalMode] = useState<'ADD_PAYMENT' | 'SET_PAID'>('ADD_PAYMENT');
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('نقداً');
   const [paying, setPaying] = useState(false);
@@ -1155,47 +1156,96 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     }
   };
 
+  const parsePaymentInput = (raw: string): number | null => {
+    const cleaned = toEnglishDigits(String(raw ?? '')).replace(/[,\s،_]/g, '').trim();
+    if (!cleaned) return null;
+    if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
+  };
+
   const handleOpenPayModal = () => {
     if (!activeVisit) return;
-    setPayAmount(String(activeVisit.remainingAmount || activeVisit.finalAmount || 0));
+    if (activeVisit.remainingAmount > 0) {
+      setPayModalMode('ADD_PAYMENT');
+      setPayAmount(String(activeVisit.remainingAmount));
+    } else {
+      setPayModalMode('SET_PAID');
+      setPayAmount(String(activeVisit.paidAmount));
+    }
     setShowPayModal(true);
   };
 
   const handleConfirmPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeVisit) return;
-    const amt = Number(toEnglishDigits(payAmount));
-    if (!amt || amt <= 0) {
-      toast.warning('يرجى إدخال مبلغ صحيح');
-      return;
+    const amt = parsePaymentInput(payAmount);
+
+    if (payModalMode === 'ADD_PAYMENT') {
+      if (activeVisit.remainingAmount <= 0) {
+        toast.warning('العينة مسددة بالكامل — استخدم خيار «تعديل المبلغ المستلم» لتعديل الرصيد أو تسجيل دين');
+        return;
+      }
+      if (amt === null || amt <= 0) {
+        toast.warning('يرجى إدخال مبلغ دفعة صحيح أكبر من صفر');
+        return;
+      }
+      if (amt > activeVisit.remainingAmount) {
+        toast.warning(
+          `المبلغ المدخل يتجاوز المتبقي (${activeVisit.remainingAmount.toLocaleString('en-US')} ${currency})`
+        );
+        return;
+      }
+    } else {
+      if (amt === null || amt < 0) {
+        toast.warning('يرجى إدخال المبلغ المستلم بشكل صحيح (أو 0 للآجل الكامل)');
+        return;
+      }
+      if (amt > activeVisit.finalAmount) {
+        toast.warning(
+          `المبلغ المستلم لا يمكن أن يتجاوز صافي الفاتورة (${activeVisit.finalAmount.toLocaleString('en-US')} ${currency})`
+        );
+        return;
+      }
     }
+
     setPaying(true);
     try {
-      const newPaid = Number(activeVisit.paidAmount || 0) + amt;
-      const newRem = Math.max(0, Number(activeVisit.remainingAmount || 0) - amt);
-
-      // 1. Try dedicated payment route first (/pay)
-      try {
+      if (payModalMode === 'ADD_PAYMENT') {
         await apiRequest(`/samples/${activeVisit.sampleId}/pay`, 'POST', {
           paidAmount: amt,
           payAmount: amt,
           paymentMethod: 'CASH',
           notes: 'تسديد حساب من شاشة المرضى',
         });
-      } catch (payErr) {
-        // 2. Fallback to sample PATCH if /pay is unavailable
+        toast.success('تم تسديد الدفعة وتحديث الرصيد بنجاح');
+      } else {
+        const nextRem = Math.max(0, activeVisit.finalAmount - amt);
+        const existingMethod = String(activeVisit.rawSample?.paymentMethod || 'CASH');
+        const nextMethod =
+          amt === 0 && activeVisit.finalAmount > 0
+            ? 'DEBT'
+            : existingMethod === 'DEBT'
+              ? 'CASH'
+              : existingMethod;
+
         await apiRequest(`/samples/${activeVisit.sampleId}`, 'PATCH', {
-          paidAmount: newPaid,
-          remainingAmount: newRem,
-          paymentStatus: newRem <= 0 ? 'PAID' : 'PARTIAL',
+          paidAmount: amt,
+          paymentMethod: nextMethod,
         });
+        if (nextRem > 0) {
+          toast.success(
+            `تم تحديث المبلغ المستلم وتسجيل المتبقي (${nextRem.toLocaleString('en-US')} ${currency}) في سجل الديون`
+          );
+        } else {
+          toast.success('تم تحديث المبلغ المستلم وتسديد الحساب بالكامل');
+        }
       }
 
-      toast.success('تم تسديد الحساب وتحديث الرصيد بنجاح');
       setShowPayModal(false);
       await loadData();
     } catch (err: any) {
-      toast.error(err.message || 'تعذر تسجيل الدفعة');
+      toast.error(err.message || 'تعذر حفظ تعديل التسديد');
     } finally {
       setPaying(false);
     }
@@ -2160,13 +2210,14 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                 {/* Left: Financial Status Badge */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <div
-                    onClick={activeVisit.remainingAmount > 0 ? handleOpenPayModal : undefined}
+                    onClick={handleOpenPayModal}
+                    title="انقر لتسديد المتبقي أو تعديل المبلغ المستلم"
                     style={{
                       padding: '8px 14px',
                       borderRadius: '10px',
                       backgroundColor: activeVisit.remainingAmount > 0 ? '#fef2f2' : '#f0fdf4',
                       border: activeVisit.remainingAmount > 0 ? '1px solid #fecaca' : '1px solid #bbf7d0',
-                      cursor: activeVisit.remainingAmount > 0 ? 'pointer' : 'default',
+                      cursor: 'pointer',
                       textAlign: 'left',
                     }}
                   >
@@ -3079,97 +3130,229 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         </section>
       </div>
 
-      {/* Quick Payment Modal */}
-      {showPayModal && activeVisit && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
-          <form
-            onSubmit={handleConfirmPayment}
+      {/* Quick Payment / Received Amount Adjustment Modal */}
+      {showPayModal && activeVisit && (() => {
+        const parsedPreview = parsePaymentInput(payAmount);
+        const previewRemaining =
+          parsedPreview === null
+            ? activeVisit.remainingAmount
+            : payModalMode === 'ADD_PAYMENT'
+              ? Math.max(0, activeVisit.remainingAmount - parsedPreview)
+              : Math.max(0, activeVisit.finalAmount - Math.min(activeVisit.finalAmount, parsedPreview));
+        const hasDebtNow = activeVisit.remainingAmount > 0;
+        return (
+          <div
             style={{
-              width: '400px',
-              backgroundColor: 'var(--bg-card)',
-              borderRadius: '14px',
-              border: '1px solid var(--border-color)',
-              padding: '20px',
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.55)',
               display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 100,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 900 }}>تسديد حساب العينة #{activeVisit.sampleNumber}</h3>
-              <button type="button" onClick={() => setShowPayModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
-                <X size={18} />
-              </button>
-            </div>
-            <div style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600 }}>
-              المريض: <strong style={{ color: 'var(--text-main)' }}>{activeVisit.patient?.name}</strong> | المتبقي:{' '}
-              <strong style={{ color: '#dc2626' }}>
-                {activeVisit.remainingAmount.toLocaleString('en-US')} {currency}
-              </strong>
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>المبلغ المدفوع الآن ({currency})</label>
-              <input
-                type="text"
-                value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
+            <form
+              onSubmit={handleConfirmPayment}
+              style={{
+                width: '430px',
+                maxWidth: '94vw',
+                backgroundColor: 'var(--bg-card)',
+                borderRadius: '14px',
+                border: '1px solid var(--border-color)',
+                padding: '20px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 900 }}>
+                  {payModalMode === 'ADD_PAYMENT'
+                    ? `تسديد حساب العينة #${activeVisit.sampleNumber}`
+                    : `تعديل المبلغ المستلم للعينة #${activeVisit.sampleNumber}`}
+                </h3>
+                <button type="button" onClick={() => setShowPayModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600 }}>
+                المريض: <strong style={{ color: 'var(--text-main)' }}>{activeVisit.patient?.name}</strong>
+              </div>
+
+              {/* Financial Summary Strip */}
+              <div
                 style={{
-                  width: '100%',
-                  height: '38px',
-                  padding: '0 12px',
-                  borderRadius: '8px',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, 1fr)',
+                  gap: '8px',
+                  backgroundColor: 'var(--bg-card-subtle)',
                   border: '1px solid var(--border-color)',
-                  backgroundColor: 'var(--bg-input)',
-                  fontSize: '14px',
-                  fontWeight: 800,
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setShowPayModal(false)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-color)',
-                  background: 'var(--bg-input)',
-                  fontWeight: 700,
-                  cursor: 'pointer',
+                  borderRadius: '10px',
+                  padding: '10px',
                 }}
               >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                disabled={paying}
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 700 }}>الصافي</div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 900, color: 'var(--text-main)', direction: 'ltr', unicodeBidi: 'isolate' }}>
+                    {activeVisit.finalAmount.toLocaleString('en-US')}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'center', borderRight: '1px solid var(--border-color)', borderLeft: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 700 }}>المستلم حالياً</div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#0f766e', direction: 'ltr', unicodeBidi: 'isolate' }}>
+                    {activeVisit.paidAmount.toLocaleString('en-US')}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 700 }}>المتبقي (الدين)</div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 900, color: hasDebtNow ? '#dc2626' : '#15803d', direction: 'ltr', unicodeBidi: 'isolate' }}>
+                    {activeVisit.remainingAmount.toLocaleString('en-US')}
+                  </div>
+                </div>
+              </div>
+
+              {/* Mode Switcher */}
+              <div
                 style={{
-                  padding: '8px 20px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: '#0f766e',
-                  color: '#ffffff',
-                  fontWeight: 800,
-                  cursor: 'pointer',
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '6px',
+                  backgroundColor: 'var(--bg-card-subtle)',
+                  padding: '4px',
+                  borderRadius: '9px',
+                  border: '1px solid var(--border-color)',
                 }}
               >
-                {paying ? 'جاري التسديد...' : 'تأكيد التسديد'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+                <button
+                  type="button"
+                  disabled={!hasDebtNow}
+                  title={!hasDebtNow ? 'العينة مسددة بالكامل — استخدم «تعديل المبلغ المستلم» لتسجيل دين أو تعديل المبلغ' : 'قبض دفعة إضافية لتقليص الدين المتبقي'}
+                  onClick={() => {
+                    setPayModalMode('ADD_PAYMENT');
+                    setPayAmount(String(activeVisit.remainingAmount));
+                  }}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: hasDebtNow ? 'pointer' : 'not-allowed',
+                    opacity: hasDebtNow ? 1 : 0.45,
+                    backgroundColor: payModalMode === 'ADD_PAYMENT' ? '#0f766e' : 'transparent',
+                    color: payModalMode === 'ADD_PAYMENT' ? '#ffffff' : 'var(--text-muted)',
+                  }}
+                >
+                  قبض دفعة على الدين
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayModalMode('SET_PAID');
+                    setPayAmount(String(activeVisit.paidAmount));
+                  }}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    backgroundColor: payModalMode === 'SET_PAID' ? '#0f766e' : 'transparent',
+                    color: payModalMode === 'SET_PAID' ? '#ffffff' : 'var(--text-muted)',
+                  }}
+                >
+                  تعديل المبلغ المستلم
+                </button>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
+                  {payModalMode === 'ADD_PAYMENT'
+                    ? `مبلغ الدفعة المستلمة الآن (${currency})`
+                    : `إجمالي المبلغ المستلم من الزبون (${currency}) — اكتب 0 للآجل الكامل`}
+                </label>
+                <input
+                  type="text"
+                  lang="en"
+                  inputMode="numeric"
+                  value={payAmount}
+                  onFocus={(e) => requestAnimationFrame(() => e.target.select())}
+                  onChange={(e) => setPayAmount(toEnglishDigits(e.target.value))}
+                  style={{
+                    width: '100%',
+                    height: '38px',
+                    padding: '0 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    fontSize: '14px',
+                    fontWeight: 800,
+                    direction: 'ltr',
+                    textAlign: 'center',
+                    boxSizing: 'border-box',
+                  }}
+                />
+                <div
+                  style={{
+                    marginTop: '7px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    color: previewRemaining > 0 ? '#dc2626' : '#15803d',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span>المتبقي (الدين) بعد الحفظ:</span>
+                  <strong style={{ direction: 'ltr', unicodeBidi: 'isolate' }}>
+                    {previewRemaining.toLocaleString('en-US')} {currency}
+                  </strong>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowPayModal(false)}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-input)',
+                    color: 'var(--text-main)',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={paying}
+                  style={{
+                    padding: '8px 20px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    background: '#0f766e',
+                    color: '#ffffff',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {paying
+                    ? 'جاري الحفظ...'
+                    : payModalMode === 'ADD_PAYMENT'
+                      ? 'تأكيد التسديد'
+                      : 'حفظ المبلغ المستلم'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Quick Edit Patient Modal */}
       {showEditPatientModal && activeVisit && (

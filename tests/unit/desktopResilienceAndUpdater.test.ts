@@ -238,6 +238,99 @@ async function testMainJsBehavioralAndSecurity() {
     assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-whatsapp-paste.log')), false);
     assert.strictEqual(fs.existsSync(path.join(fakeTemp, 'labryo-preload.log')), false);
     assert.strictEqual(fs.existsSync(unrelatedFile), true, 'Unrelated temp files must NOT be touched');
+
+    // 1e-2. Thermal barcode print pageSize (microns), landscape=false, scaleFactor=100, and viewportSize
+    assert.deepStrictEqual(
+      mainExports.resolvePrintPageSize('http://127.0.0.1:8080/api/barcode/test-label?widthMm=50&heightMm=25'),
+      { width: 50000, height: 25000 },
+      'resolvePrintPageSize must return exact micron dimensions for /api/barcode/test-label (not undefined)'
+    );
+    assert.deepStrictEqual(
+      mainExports.resolvePrintPageSize(
+        'http://127.0.0.1:8080/api/samples/s1/barcode?widthMm=40&heightMm=30',
+        { width: 50, height: 25 }
+      ),
+      { width: 50000, height: 25000 },
+      'Explicit pageSizeMm object must take precedence and convert to microns'
+    );
+    assert.deepStrictEqual(
+      mainExports.resolvePrintPageSize('http://127.0.0.1:8080/api/samples/s1/barcode'),
+      { width: 50000, height: 25000 },
+      'Barcode route without explicit size must default to 50x25mm in microns'
+    );
+    assert.strictEqual(
+      mainExports.resolvePrintPageSize('http://127.0.0.1:8080/api/samples/s1/print?paperSize=A5'),
+      'A5'
+    );
+    assert.strictEqual(
+      mainExports.resolvePrintPageSize('http://127.0.0.1:8080/api/samples/s1/receipt'),
+      'A5'
+    );
+
+    const barcodePrintBuilt = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/barcode/test-label?widthMm=50&heightMm=25&autoprint=1',
+      { silent: true, deviceName: 'MFLABEL DT426B', pageSizeMm: { width: 50, height: 25 } }
+    );
+    assert.strictEqual(barcodePrintBuilt.isBarcodePrint, true);
+    assert.strictEqual(barcodePrintBuilt.cleanUrl.includes('autoprint'), false);
+    assert.deepStrictEqual(barcodePrintBuilt.electronPrintOpts.pageSize, { width: 50000, height: 25000 });
+    assert.strictEqual(barcodePrintBuilt.electronPrintOpts.scaleFactor, 100);
+    assert.strictEqual(barcodePrintBuilt.electronPrintOpts.landscape, false);
+    assert.deepStrictEqual(barcodePrintBuilt.electronPrintOpts.margins, { marginType: 'none' });
+    assert.ok(
+      barcodePrintBuilt.viewportSize &&
+        barcodePrintBuilt.viewportSize.width >= 180 &&
+        barcodePrintBuilt.viewportSize.width <= 200 &&
+        barcodePrintBuilt.viewportSize.height >= 90 &&
+        barcodePrintBuilt.viewportSize.height <= 105,
+      `Expected ~189x95 px viewport for 50x25mm label, got ${JSON.stringify(barcodePrintBuilt.viewportSize)}`
+    );
+
+    const reportPrintBuilt = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/samples/s1/print?paperSize=A4',
+      { silent: true, paperSize: 'A4', deviceName: 'Canon LBP6030' }
+    );
+    assert.strictEqual(reportPrintBuilt.isBarcodePrint, false);
+    assert.strictEqual(reportPrintBuilt.electronPrintOpts.pageSize, 'A4');
+    assert.strictEqual(reportPrintBuilt.viewportSize, null);
+
+    // 1e-3. ElectronPdfRenderer.printUrl resizes hidden window for barcode viewport and restores 840x1122 afterwards
+    const { ElectronPdfRenderer } = require(path.join(DESKTOP_DIR, 'services', 'electronPdfRenderer.js'));
+    const resizeCalls: Array<[number, number]> = [];
+    let printedOptsSeen: any = null;
+    class FakePrintWindow {
+      webContents = {
+        setWindowOpenHandler: () => {},
+        on: () => {},
+        executeJavaScript: async () => true,
+        print: (opts: any, cb: (ok: boolean, reason?: string) => void) => {
+          printedOptsSeen = opts;
+          cb(true, '');
+        },
+      };
+      on() {}
+      isDestroyed() { return false; }
+      setContentSize(w: number, h: number) { resizeCalls.push([w, h]); }
+      async loadURL() {}
+      destroy() {}
+    }
+    const pdfRenderer = new ElectronPdfRenderer({ BrowserWindow: FakePrintWindow, logger: { warn() {} } });
+    const printRes = await pdfRenderer.printUrl(
+      barcodePrintBuilt.cleanUrl,
+      barcodePrintBuilt.electronPrintOpts,
+      { viewportSize: barcodePrintBuilt.viewportSize }
+    );
+    assert.strictEqual(printRes.success, true);
+    assert.deepStrictEqual(printedOptsSeen.pageSize, { width: 50000, height: 25000 });
+    assert.deepStrictEqual(
+      resizeCalls,
+      [
+        [barcodePrintBuilt.viewportSize.width, barcodePrintBuilt.viewportSize.height],
+        [840, 1122],
+      ],
+      'ElectronPdfRenderer.printUrl must resize hidden window to label viewport and restore 840x1122 in finally'
+    );
+    await pdfRenderer.destroy();
   } finally {
     (Module as any)._load = origLoad;
     if (origEnvSecret === undefined) delete process.env.LABRYO_DEVICE_SECRET;

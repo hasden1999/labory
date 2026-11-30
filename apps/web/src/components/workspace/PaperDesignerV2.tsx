@@ -56,10 +56,16 @@ import { catalogCache } from '../../lib/catalogCache';
 import { toEnglishDigits, formatEnglishDate } from '../../lib/formatters';
 import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../../lib/supervisors';
 import LogoSettingsControl from '../logo/LogoSettingsControl';
+import FontFamilyPicker from './designer/FontFamilyPicker';
+import AdaptiveEmblemPicker from './designer/AdaptiveEmblemPicker';
+import FooterContactOwnerPanel from './designer/FooterContactOwnerPanel';
+import ArchitecturalPresetsGallery from './designer/ArchitecturalPresetsGallery';
 import {
   HEADER_STYLE_TO_TEMPLATE_MAP,
   REPORT_HEADER_OPTIONS,
   TEMPLATE_TO_HEADER_STYLE_MAP,
+  resolveReportFontCss,
+  type ReportHeaderOption,
 } from '@lab/domain';
 export { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP };
 
@@ -187,8 +193,8 @@ export default function PaperDesignerV2() {
 
   // Security Watermark Customization
   const [enableWatermark, setEnableWatermark] = useState<boolean>(labProfile.enableWatermark ?? true);
-  const [watermarkType, setWatermarkType] = useState<'TEXT' | 'IMAGE'>(
-    labProfile.watermarkType || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT')
+  const [watermarkType, setWatermarkType] = useState<'TEXT' | 'IMAGE' | 'EMBLEM'>(
+    (labProfile.watermarkType as any) || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT')
   );
   const [watermarkImage, setWatermarkImage] = useState<string>(labProfile.watermarkImage || '');
   const [watermarkText, setWatermarkText] = useState<string>(labProfile.watermarkText || '');
@@ -213,9 +219,62 @@ export default function PaperDesignerV2() {
   );
   const [secondaryColor, setSecondaryColor] = useState<string>(labProfile.secondaryColor || '#b45309');
   const [showRangeBar, setShowRangeBar] = useState<boolean>(labProfile.showRangeBar ?? false);
-  const [patientLayout, setPatientLayout] = useState<'grid' | 'cards' | 'compact' | 'classic_box'>(
+  const [patientLayout, setPatientLayout] = useState<'grid' | 'cards' | 'compact' | 'classic_box' | 'editorial_ribbon'>(
     (labProfile.patientLayout as any) || 'cards'
   );
+
+  // Atelier Pro Optional Extensions (stored cleanly in extendedJson — undefined preserves legacy behavior!)
+  const [labNameEn, setLabNameEn] = useState<string>(labProfile.labNameEn || '');
+  const [labTagline, setLabTagline] = useState<string>(labProfile.labTagline || '');
+  const [workingHours, setWorkingHours] = useState<string>(labProfile.workingHours || '');
+  const [showLabNameEn, setShowLabNameEn] = useState<boolean>(labProfile.showLabNameEn ?? true);
+  const [showTagline, setShowTagline] = useState<boolean>(labProfile.showTagline ?? true);
+  const [showLabLicense, setShowLabLicense] = useState<boolean>(labProfile.showLabLicense ?? true);
+  const [showEdgeArt, setShowEdgeArt] = useState<boolean>(labProfile.showEdgeArt ?? true);
+  const [logoSource, setLogoSource] = useState<'library' | 'upload' | 'none'>(
+    labProfile.logoSource || (labProfile.logoUrl ? 'upload' : 'library')
+  );
+  const [emblemId, setEmblemId] = useState<string>(labProfile.emblemId || 'atomic_flask');
+  const [emblemColorMode, setEmblemColorMode] = useState<'auto' | 'brand' | 'gold' | 'white' | 'mono'>(
+    labProfile.emblemColorMode || 'auto'
+  );
+  const [monogramText, setMonogramText] = useState<string>(labProfile.monogramText || 'LB');
+  const [logoFrame, setLogoFrame] = useState<'auto' | 'none' | 'white_badge' | 'frosted' | 'circle' | 'shield'>(
+    labProfile.logoFrame || 'auto'
+  );
+  const [headerMotif, setHeaderMotif] = useState<'dna' | 'hex' | 'ecg' | 'rings' | 'dots' | 'none'>(
+    labProfile.headerMotif || 'dna'
+  );
+  const [motifOpacity, setMotifOpacity] = useState<number>(labProfile.motifOpacity ?? 22);
+  const [contactPlacement, setContactPlacement] = useState<'header' | 'footer' | 'both' | 'none' | undefined>(
+    labProfile.contactPlacement
+  );
+  const [footerContactStyle, setFooterContactStyle] = useState<'editorial_sweep' | 'ribbon' | 'framed' | 'minimal'>(
+    labProfile.footerContactStyle || 'editorial_sweep'
+  );
+  const [contactFontSize, setContactFontSize] = useState<number>(labProfile.contactFontSize ?? 9.6);
+  const [showAddress, setShowAddress] = useState<boolean>(labProfile.showAddress ?? true);
+  const [showPhone, setShowPhone] = useState<boolean>(labProfile.showPhone ?? true);
+  const [showWhatsapp, setShowWhatsapp] = useState<boolean>(labProfile.showWhatsapp ?? true);
+  const [showWorkingHours, setShowWorkingHours] = useState<boolean>(labProfile.showWorkingHours ?? true);
+  const [ownerPlacement, setOwnerPlacement] = useState<'header' | 'footer' | 'both' | 'none' | undefined>(
+    labProfile.ownerPlacement
+  );
+  const [ownerAlign, setOwnerAlign] = useState<'right' | 'center' | 'left'>(labProfile.ownerAlign || 'right');
+  const [ownerCardStyle, setOwnerCardStyle] = useState<'editorial_clean' | 'signature_card' | 'double_frame' | 'classic_clean'>(
+    labProfile.ownerCardStyle || 'editorial_clean'
+  );
+  const [showSignLine, setShowSignLine] = useState<boolean>(labProfile.showSignLine ?? true);
+  const [showStamp, setShowStamp] = useState<boolean>(labProfile.showStamp ?? true);
+  const [customStampUrl, setCustomStampUrl] = useState<string>(labProfile.customStampUrl || '');
+  const [tableHeadStyle, setTableHeadStyle] = useState<'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark'>(
+    labProfile.tableHeadStyle || 'editorial_tint'
+  );
+  const [tableFullGrid, setTableFullGrid] = useState<boolean>(labProfile.tableFullGrid ?? false);
+  const [headerFontFamily, setHeaderFontFamily] = useState<string>(labProfile.headerFontFamily || 'SAME');
+  const [showMarginGuides, setShowMarginGuides] = useState<boolean>(false);
+  const [laserBwPreview, setLaserBwPreview] = useState<boolean>(false);
+  const [linkSideMargins, setLinkSideMargins] = useState<boolean>(false);
   const [tableStyle, setTableStyle] = useState<'zebra' | 'grid' | 'clean_lines' | 'compact'>(
     (labProfile as any).tableStyle || 'clean_lines'
   );
@@ -251,9 +310,7 @@ export default function PaperDesignerV2() {
   const [textColor, setTextColor] = useState<string>(labProfile.textColor || '#0f172a');
   const [borderColor, setBorderColor] = useState<string>(labProfile.borderColor || '#e2e8f0');
 
-  const [fontFamily, setFontFamily] = useState<'Tajawal' | 'Cairo' | 'IBM Plex Sans Arabic' | 'Almarai' | 'System'>(
-    (labProfile.fontFamily as any) || 'Almarai'
-  );
+  const [fontFamily, setFontFamily] = useState<string>(labProfile.fontFamily || 'Almarai');
   const [fontSize, setFontSize] = useState<'SMALL' | 'MEDIUM' | 'LARGE'>((labProfile.fontSize as any) || 'LARGE');
 
   // Per-element Font Sizes
@@ -297,13 +354,8 @@ export default function PaperDesignerV2() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Active Font Family CSS Stack
-  const activeFontFamilyCss =
-    fontFamily === 'Tajawal' ? "'Tajawal', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" :
-    fontFamily === 'Cairo' ? "'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" :
-    fontFamily === 'IBM Plex Sans Arabic' ? "'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" :
-    fontFamily === 'Almarai' ? "'Almarai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" :
-    "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+  // Active Font Family CSS Stack (14 offline local fonts)
+  const activeFontFamilyCss = resolveReportFontCss(fontFamily);
 
   // Quick Font Size Preset
   const applyFontSizePreset = (size: 'SMALL' | 'MEDIUM' | 'LARGE') => {
@@ -412,7 +464,7 @@ export default function PaperDesignerV2() {
         ? Boolean(labProfile.enableWatermark)
         : Boolean((labProfile as any).watermarkEnabled);
     setEnableWatermark(hydratedWatermarkEnabled);
-    setWatermarkType(labProfile.watermarkType || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'));
+    setWatermarkType((labProfile.watermarkType as any) || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'));
     setWatermarkImage(labProfile.watermarkImage || '');
     setWatermarkText(labProfile.watermarkText || '');
     setWatermarkOpacity(labProfile.watermarkOpacity ?? 0.08);
@@ -431,7 +483,37 @@ export default function PaperDesignerV2() {
     setTextColor(labProfile.textColor || '#0f172a');
     setBorderColor(labProfile.borderColor || '#e2e8f0');
 
-    if (labProfile.fontFamily) setFontFamily(labProfile.fontFamily as any);
+    if (labProfile.fontFamily) setFontFamily(labProfile.fontFamily);
+    setHeaderFontFamily(labProfile.headerFontFamily || 'SAME');
+    setLabNameEn(labProfile.labNameEn || '');
+    setLabTagline(labProfile.labTagline || '');
+    setWorkingHours(labProfile.workingHours || '');
+    setShowLabNameEn(labProfile.showLabNameEn ?? true);
+    setShowTagline(labProfile.showTagline ?? true);
+    setShowLabLicense(labProfile.showLabLicense ?? true);
+    setShowEdgeArt(labProfile.showEdgeArt ?? true);
+    setLogoSource(labProfile.logoSource || (labProfile.logoUrl ? 'upload' : 'library'));
+    setEmblemId(labProfile.emblemId || 'atomic_flask');
+    setEmblemColorMode(labProfile.emblemColorMode || 'auto');
+    setMonogramText(labProfile.monogramText || 'LB');
+    setLogoFrame(labProfile.logoFrame || 'auto');
+    setHeaderMotif(labProfile.headerMotif || 'dna');
+    setMotifOpacity(labProfile.motifOpacity ?? 22);
+    setContactPlacement(labProfile.contactPlacement);
+    setFooterContactStyle(labProfile.footerContactStyle || 'editorial_sweep');
+    setContactFontSize(labProfile.contactFontSize ?? 9.6);
+    setShowAddress(labProfile.showAddress ?? true);
+    setShowPhone(labProfile.showPhone ?? true);
+    setShowWhatsapp(labProfile.showWhatsapp ?? true);
+    setShowWorkingHours(labProfile.showWorkingHours ?? true);
+    setOwnerPlacement(labProfile.ownerPlacement);
+    setOwnerAlign(labProfile.ownerAlign || 'right');
+    setOwnerCardStyle(labProfile.ownerCardStyle || 'editorial_clean');
+    setShowSignLine(labProfile.showSignLine ?? true);
+    setShowStamp(labProfile.showStamp ?? true);
+    setCustomStampUrl(labProfile.customStampUrl || '');
+    setTableHeadStyle(labProfile.tableHeadStyle || 'editorial_tint');
+    setTableFullGrid(labProfile.tableFullGrid ?? false);
     if (labProfile.fontSize) setFontSize(labProfile.fontSize as any);
 
     setReportTitleFontSize(labProfile.reportTitleFontSize ?? 20);
@@ -868,6 +950,7 @@ export default function PaperDesignerV2() {
       textColor,
       borderColor,
       fontFamily,
+      headerFontFamily: headerFontFamily && headerFontFamily !== 'SAME' ? headerFontFamily : '',
       fontSize,
       reportTitleFontSize: Number(reportTitleFontSize),
       testNameFontSize: Number(testNameFontSize),
@@ -903,7 +986,137 @@ export default function PaperDesignerV2() {
       useLetterheadBackground,
       letterheadMode,
       headerPaddingY: Number(headerPaddingY),
+
+      // Atelier Pro Optional Extensions (stored in extendedJson)
+      labNameEn,
+      labTagline,
+      workingHours,
+      showLabNameEn,
+      showTagline,
+      showLabLicense,
+      showEdgeArt,
+      logoSource,
+      emblemId,
+      emblemColorMode,
+      monogramText,
+      logoFrame,
+      headerMotif,
+      motifOpacity: Number(motifOpacity),
+      ...(contactPlacement !== undefined ? { contactPlacement } : {}),
+      footerContactStyle,
+      contactFontSize: Number(contactFontSize),
+      showAddress,
+      showPhone,
+      showWhatsapp,
+      showWorkingHours,
+      ...(ownerPlacement !== undefined ? { ownerPlacement } : {}),
+      ownerAlign,
+      ownerCardStyle,
+      showSignLine,
+      showStamp,
+      customStampUrl,
+      tableHeadStyle,
+      tableFullGrid,
     };
+  };
+
+  const applyAtelierPatch = (patch: Record<string, any>) => {
+    if ('labNameEn' in patch) setLabNameEn(String(patch.labNameEn ?? ''));
+    if ('labTagline' in patch) setLabTagline(String(patch.labTagline ?? ''));
+    if ('workingHours' in patch) setWorkingHours(String(patch.workingHours ?? ''));
+    if ('showLabNameEn' in patch) setShowLabNameEn(Boolean(patch.showLabNameEn));
+    if ('showTagline' in patch) setShowTagline(Boolean(patch.showTagline));
+    if ('showLabLicense' in patch) setShowLabLicense(Boolean(patch.showLabLicense));
+    if ('showEdgeArt' in patch) setShowEdgeArt(Boolean(patch.showEdgeArt));
+    if ('logoSource' in patch) setLogoSource(patch.logoSource);
+    if ('emblemId' in patch) setEmblemId(String(patch.emblemId));
+    if ('emblemColorMode' in patch) setEmblemColorMode(patch.emblemColorMode);
+    if ('monogramText' in patch) setMonogramText(String(patch.monogramText));
+    if ('logoFrame' in patch) setLogoFrame(patch.logoFrame);
+    if ('logoWidthMm' in patch) setLogoWidthMm(patch.logoWidthMm);
+    if ('logoAlign' in patch) setLogoAlign(patch.logoAlign);
+    if ('logoOffsetXMm' in patch) setLogoOffsetXMm(patch.logoOffsetXMm);
+    if ('logoOffsetYMm' in patch) setLogoOffsetYMm(patch.logoOffsetYMm);
+    if ('headerMotif' in patch) setHeaderMotif(patch.headerMotif);
+    if ('motifOpacity' in patch) setMotifOpacity(Number(patch.motifOpacity));
+    if ('contactPlacement' in patch) setContactPlacement(patch.contactPlacement);
+    if ('showContactInfo' in patch) setShowContactInfo(Boolean(patch.showContactInfo));
+    if ('footerContactStyle' in patch) setFooterContactStyle(patch.footerContactStyle);
+    if ('contactFontSize' in patch) setContactFontSize(Number(patch.contactFontSize));
+    if ('showAddress' in patch) setShowAddress(Boolean(patch.showAddress));
+    if ('showPhone' in patch) setShowPhone(Boolean(patch.showPhone));
+    if ('showWhatsapp' in patch) setShowWhatsapp(Boolean(patch.showWhatsapp));
+    if ('showWorkingHours' in patch) setShowWorkingHours(Boolean(patch.showWorkingHours));
+    if ('ownerPlacement' in patch) setOwnerPlacement(patch.ownerPlacement);
+    if ('showDoctorInfo' in patch) setShowDoctorInfo(Boolean(patch.showDoctorInfo));
+    if ('ownerAlign' in patch) setOwnerAlign(patch.ownerAlign);
+    if ('ownerCardStyle' in patch) setOwnerCardStyle(patch.ownerCardStyle);
+    if ('showSignLine' in patch) setShowSignLine(Boolean(patch.showSignLine));
+    if ('showStamp' in patch) setShowStamp(Boolean(patch.showStamp));
+    if ('customStampUrl' in patch) setCustomStampUrl(String(patch.customStampUrl ?? ''));
+    if ('tableHeadStyle' in patch) setTableHeadStyle(patch.tableHeadStyle);
+    if ('tableFullGrid' in patch) setTableFullGrid(Boolean(patch.tableFullGrid));
+  };
+
+  const handleSelectArchitecturalPreset = (opt: ReportHeaderOption) => {
+    setHeaderStyle(opt.id);
+    if (HEADER_STYLE_TO_TEMPLATE_MAP[opt.id]) {
+      setReportTemplate(HEADER_STYLE_TO_TEMPLATE_MAP[opt.id]);
+    }
+    if (headerMode === 'PREPRINTED') setHeaderMode('DIGITAL');
+    if (letterheadMode === 'PREPRINTED') setLetterheadMode('DIGITAL_BACKGROUND');
+    if (opt.recommendedPrimary) {
+      setPrimaryColor(opt.recommendedPrimary);
+      setHeaderBgColor(opt.recommendedPrimary);
+      setLabNameColor(opt.id === 'architect_diagonal_fold' ? '#ffffff' : opt.recommendedPrimary);
+    }
+    if (opt.recommendedSecondary) setSecondaryColor(opt.recommendedSecondary);
+    if (opt.recommendedEmblem) setEmblemId(opt.recommendedEmblem);
+    if (opt.recommendedMotif) setHeaderMotif(opt.recommendedMotif);
+    if (opt.recommendedPatientLayout) setPatientLayout(opt.recommendedPatientLayout);
+    if (opt.recommendedTableHead) setTableHeadStyle(opt.recommendedTableHead);
+    if (opt.recommendedFooterContactStyle) setFooterContactStyle(opt.recommendedFooterContactStyle);
+    if (opt.recommendedOwnerCardStyle) setOwnerCardStyle(opt.recommendedOwnerCardStyle);
+    setShowEdgeArt(true);
+    setContactPlacement('footer');
+    setOwnerPlacement('footer');
+    setShowContactInfo(true);
+    setShowDoctorInfo(true);
+    setLogoSource(logoUrl ? 'upload' : 'library');
+    setTopMarginMm(10);
+    setBottomMarginMm(12);
+    setRightMarginMm(10);
+    setLeftMarginMm(opt.id === 'swiss_vertical_spine' ? 14 : 10);
+    toast.success(`تم تطبيق التصميم المعماري: ${opt.titleAr}`, 'تصميم متكامل');
+  };
+
+  const handleRemoveLogoWhiteBg = () => {
+    if (!logoUrl) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235) {
+            d[i + 3] = 0;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        setLogoUrl(canvas.toDataURL('image/png'));
+        toast.success('تمت إزالة الخلفية البيضاء من الشعار محلياً بنجاح!', 'شعار شفاف');
+      } catch {
+        toast.warning('تعذر معالجة الشعار — يرجى رفع ملف PNG مباشر', 'تنبيه');
+      }
+    };
+    img.src = logoUrl;
   };
 
   // Master Save Handler — SQLite is the sole source of truth; commit authoritative server snapshot on success.
@@ -1038,13 +1251,18 @@ export default function PaperDesignerV2() {
     enableWatermark, watermarkType, watermarkImage, watermarkText, watermarkOpacity, watermarkAngle, watermarkSize, watermarkColor,
     labNameFontSize, labNameColor, labNameAlignment, labNameStyle,
     formBgColor, headerBgColor, headerTextColor, textColor, borderColor,
-    fontFamily, fontSize, reportTitleFontSize, testNameFontSize, resultValueFontSize,
+    fontFamily, headerFontFamily, fontSize, reportTitleFontSize, testNameFontSize, resultValueFontSize,
     unitFontSize, refRangeFontSize, specialFormFontSize, patientNameFontSize, patientInfoFontSize,
     testNameFontWeight, resultValueFontWeight,
     tableColumns, groupByCategory, groupingStyle, tableRowBorders, tableZebraStriping,
     tableRowSpacing, printRangeScope,
     labEmblem, emblemPlacement, secondaryColor, showRangeBar, patientLayout,
     tableStyle, cbcLayoutTemplate, customLetterheadUrl, useLetterheadBackground, letterheadMode, headerPaddingY,
+    labNameEn, labTagline, workingHours, showLabNameEn, showTagline, showLabLicense, showEdgeArt,
+    logoSource, emblemId, emblemColorMode, monogramText, logoFrame, headerMotif, motifOpacity,
+    contactPlacement, footerContactStyle, contactFontSize, showAddress, showPhone, showWhatsapp, showWorkingHours,
+    ownerPlacement, ownerAlign, ownerCardStyle, showSignLine, showStamp, customStampUrl,
+    tableHeadStyle, tableFullGrid,
     isServerSynced, hydratedVersion
   ]);
 
@@ -1148,13 +1366,18 @@ export default function PaperDesignerV2() {
     enableWatermark, watermarkType, watermarkImage, watermarkText, watermarkOpacity, watermarkAngle, watermarkSize, watermarkColor,
     labNameFontSize, labNameColor, labNameAlignment, labNameStyle,
     formBgColor, headerBgColor, headerTextColor, textColor, borderColor,
-    fontFamily, fontSize, reportTitleFontSize, testNameFontSize, resultValueFontSize,
+    fontFamily, headerFontFamily, fontSize, reportTitleFontSize, testNameFontSize, resultValueFontSize,
     unitFontSize, refRangeFontSize, specialFormFontSize, patientNameFontSize, patientInfoFontSize,
     testNameFontWeight, resultValueFontWeight,
     tableColumns, groupByCategory, groupingStyle, tableRowBorders, tableZebraStriping,
     tableRowSpacing, printRangeScope,
     labEmblem, emblemPlacement, secondaryColor, showRangeBar, patientLayout,
     tableStyle, cbcLayoutTemplate, customLetterheadUrl, useLetterheadBackground, letterheadMode, headerPaddingY,
+    labNameEn, labTagline, workingHours, showLabNameEn, showTagline, showLabLicense, showEdgeArt,
+    logoSource, emblemId, emblemColorMode, monogramText, logoFrame, headerMotif, motifOpacity,
+    contactPlacement, footerContactStyle, contactFontSize, showAddress, showPhone, showWhatsapp, showWorkingHours,
+    ownerPlacement, ownerAlign, ownerCardStyle, showSignLine, showStamp, customStampUrl,
+    tableHeadStyle, tableFullGrid,
     previewRetryTick
   ]);
 
@@ -1486,45 +1709,23 @@ export default function PaperDesignerV2() {
                   </select>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '6px' }}>
-                  {REPORT_HEADER_OPTIONS.map((hs) => (
-                    <button
-                      key={hs.id}
-                      type="button"
-                      onClick={() => {
-                        setHeaderStyle(hs.id);
-                        if (HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]) {
-                          setReportTemplate(HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]);
-                        }
-                        if (headerMode === 'PREPRINTED') {
-                          setHeaderMode('DIGITAL');
-                        }
-                        if (letterheadMode === 'PREPRINTED') {
-                          setLetterheadMode('DIGITAL_BACKGROUND');
-                        }
-                        toast.success(`تم اختيار نمط الترويسة: ${hs.titleAr}`, 'تحديث الترويسة');
-                      }}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '7px',
-                        border: headerStyle === hs.id ? '2px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                        background: headerStyle === hs.id ? 'rgba(6, 182, 212, 0.18)' : 'var(--bg-card)',
-                        color: headerStyle === hs.id ? 'var(--accent-cyan)' : 'var(--text-main)',
-                        fontSize: '10.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'right',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hs.titleAr}</span>
-                      <span style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(15,23,42,0.08)', color: 'var(--text-muted)', flexShrink: 0 }}>{hs.badge}</span>
-                    </button>
-                  ))}
-                </div>
+                <ArchitecturalPresetsGallery
+                  activeHeaderStyle={headerStyle}
+                  onSelectArchitectural={handleSelectArchitecturalPreset}
+                  onSelectLegacy={(hs) => {
+                    setHeaderStyle(hs.id);
+                    if (HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]) {
+                      setReportTemplate(HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]);
+                    }
+                    if (headerMode === 'PREPRINTED') {
+                      setHeaderMode('DIGITAL');
+                    }
+                    if (letterheadMode === 'PREPRINTED') {
+                      setLetterheadMode('DIGITAL_BACKGROUND');
+                    }
+                    toast.success(`تم اختيار نمط الترويسة: ${hs.titleAr}`, 'تحديث الترويسة');
+                  }}
+                />
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '10px', borderTop: '1px dashed var(--border-color)', paddingTop: '8px' }}>
                   <span style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--text-secondary)' }}>
@@ -1575,6 +1776,7 @@ export default function PaperDesignerV2() {
                   </span>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
                     {[
+                      { id: 'editorial_ribbon', title: 'شريط مطبعي سطر واحد' },
                       { id: 'grid', title: 'شبكي ثلاثي' },
                       { id: 'cards', title: 'بطاقات عصرية' },
                       { id: 'compact', title: 'مضغوط سطرين' },
@@ -1585,6 +1787,8 @@ export default function PaperDesignerV2() {
                         type="button"
                         onClick={() => {
                           setPatientLayout(pl.id as any);
+                          setShowPatientBox(true);
+                          if (previewSimulationMode === 'letterhead') setPreviewSimulationMode('normal');
                           toast.success(`تم اختيار تخطيط المريض: ${pl.title}`, 'تحديث الجزء');
                         }}
                         style={{
@@ -1622,6 +1826,8 @@ export default function PaperDesignerV2() {
                         onClick={() => {
                           setTableStyle(ts.id as any);
                           setTableZebraStriping(ts.id === 'zebra');
+                          setTableFullGrid(ts.id === 'grid');
+                          if (previewSimulationMode === 'letterhead') setPreviewSimulationMode('normal');
                           toast.success(`تم اختيار نمط الجدول: ${ts.title}`, 'تحديث الجزء');
                         }}
                         style={{
@@ -1636,6 +1842,40 @@ export default function PaperDesignerV2() {
                         }}
                       >
                         {ts.title}
+                      </button>
+                    ))}
+                  </div>
+                  <span style={{ fontSize: '10px', fontWeight: 800, color: 'var(--text-muted)', display: 'block', marginTop: '8px', marginBottom: '5px' }}>
+                    ترويسة الجدول (للتصاميم المعمارية):
+                  </span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                    {(
+                      [
+                        ['editorial_tint', 'خطوط وخلفية ناعمة'],
+                        ['gradient', 'شريط متدرج ملون'],
+                        ['journal_rules', 'تحريري (خط فقط)'],
+                        ['solid_dark', 'شريط داكن فخم'],
+                      ] as const
+                    ).map(([id, title]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setTableHeadStyle(id);
+                          if (previewSimulationMode === 'letterhead') setPreviewSimulationMode('normal');
+                        }}
+                        style={{
+                          padding: '5px 4px',
+                          borderRadius: '6px',
+                          border: tableHeadStyle === id ? '1.5px solid var(--accent-cyan)' : '1px solid var(--border-color)',
+                          background: tableHeadStyle === id ? 'rgba(6, 182, 212, 0.16)' : 'var(--bg-card)',
+                          color: tableHeadStyle === id ? 'var(--accent-cyan)' : 'var(--text-main)',
+                          fontSize: '9.8px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {title}
                       </button>
                     ))}
                   </div>
@@ -1924,42 +2164,13 @@ export default function PaperDesignerV2() {
                 <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>نوع خط التقرير الطبي (Arabic RTL Font Family):</strong>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', marginBottom: '16px' }}>
-                {fontOptions.map((f) => {
-                  const isSelected = fontFamily === f.id;
-                  const itemFontCss =
-                    f.id === 'Tajawal' ? "'Tajawal', sans-serif" :
-                    f.id === 'Cairo' ? "'Cairo', sans-serif" :
-                    f.id === 'IBM Plex Sans Arabic' ? "'IBM Plex Sans Arabic', sans-serif" :
-                    f.id === 'Almarai' ? "'Almarai', sans-serif" :
-                    "system-ui, sans-serif";
-
-                  return (
-                    <div
-                      key={f.id}
-                      onClick={() => setFontFamily(f.id as any)}
-                      style={{
-                        border: isSelected ? '2px solid var(--accent-cyan)' : '1px solid var(--border-color)',
-                        background: isSelected ? 'rgba(6, 182, 212, 0.12)' : 'var(--bg-input-deep)',
-                        padding: '10px 12px',
-                        borderRadius: '8px',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                        <strong style={{ fontSize: '13px', color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)', fontFamily: itemFontCss }}>
-                          {f.name}
-                        </strong>
-                        {isSelected && <CheckCircle2 size={15} color="var(--accent-cyan)" />}
-                      </div>
-                      <p style={{ fontSize: '10px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.3 }}>{f.desc}</p>
-                      <div style={{ fontSize: '12px', fontWeight: 700, color: isSelected ? 'var(--accent-cyan)' : 'var(--text-main)', marginTop: '5px', borderTop: '1px dashed var(--border-color)', paddingTop: '4px', fontFamily: itemFontCss }} dir="rtl">
-                        نموذج خط طبي: 124.5 mg/dL
-                      </div>
-                    </div>
-                  );
-                })}
+              <div style={{ marginBottom: '16px' }}>
+                <FontFamilyPicker
+                  fontFamily={fontFamily}
+                  headerFontFamily={headerFontFamily}
+                  onChangeFontFamily={(id) => setFontFamily(id)}
+                  onChangeHeaderFontFamily={(id) => setHeaderFontFamily(id)}
+                />
               </div>
 
               {/* Per-Element Font Sizes & Weights */}
@@ -2922,16 +3133,42 @@ export default function PaperDesignerV2() {
                 </div>
 
                 <div style={{ background: 'var(--bg-input-deep)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                     <span style={{ fontSize: '11px', color: 'var(--text-main)', fontWeight: 700 }}>الهامش الأيمن (Right Margin):</span>
-                    <strong style={{ fontSize: '11.5px', color: 'var(--accent-cyan)' }}>{rightMarginMm} mm</strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !linkSideMargins;
+                          setLinkSideMargins(next);
+                          if (next) setLeftMarginMm(rightMarginMm);
+                        }}
+                        style={{
+                          padding: '1.5px 6px',
+                          borderRadius: '5px',
+                          border: linkSideMargins ? '1px solid #10b981' : '1px solid var(--border-color)',
+                          background: linkSideMargins ? 'rgba(16,185,129,0.16)' : 'var(--bg-card)',
+                          color: linkSideMargins ? '#10b981' : 'var(--text-muted)',
+                          fontSize: '9.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {linkSideMargins ? '🔗 مربوطان' : '🔓 منفصلان'}
+                      </button>
+                      <strong style={{ fontSize: '11.5px', color: 'var(--accent-cyan)' }}>{rightMarginMm} mm</strong>
+                    </div>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={50}
                     value={rightMarginMm}
-                    onChange={(e) => setRightMarginMm(Number(e.target.value))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setRightMarginMm(v);
+                      if (linkSideMargins) setLeftMarginMm(v);
+                    }}
                     style={{ width: '100%' }}
                   />
                 </div>
@@ -2946,7 +3183,11 @@ export default function PaperDesignerV2() {
                     min={0}
                     max={50}
                     value={leftMarginMm}
-                    onChange={(e) => setLeftMarginMm(Number(e.target.value))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setLeftMarginMm(v);
+                      if (linkSideMargins) setRightMarginMm(v);
+                    }}
                     style={{ width: '100%' }}
                   />
                 </div>
@@ -3254,6 +3495,26 @@ export default function PaperDesignerV2() {
                     <button
                       type="button"
                       onClick={() => {
+                        setWatermarkType('EMBLEM');
+                        setEnableWatermark(true);
+                        if (watermarkOpacity <= 0.05) setWatermarkOpacity(0.1);
+                      }}
+                      style={{
+                        padding: '3px 8px',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        borderRadius: '4px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: watermarkType === 'EMBLEM' ? 'var(--accent-cyan)' : 'transparent',
+                        color: watermarkType === 'EMBLEM' ? '#000' : 'var(--text-muted)',
+                      }}
+                    >
+                      شعار متجهي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setWatermarkType('IMAGE');
                         setEnableWatermark(true);
                         if (!watermarkImage && logoUrl) {
@@ -3482,6 +3743,31 @@ export default function PaperDesignerV2() {
                     className="input-control"
                     value={labSubtitle}
                     onChange={(e) => setLabSubtitle(e.target.value)}
+                    style={{ height: '32px', fontSize: '11px' }}
+                  />
+                </div>
+
+                <div>
+                  <label className="input-label" style={{ fontSize: '11px' }}>الاسم الإنجليزي للمختبر (English Name)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    className="input-control"
+                    placeholder="e.g. SANA ALBARQ LAB"
+                    value={labNameEn}
+                    onChange={(e) => setLabNameEn(e.target.value)}
+                    style={{ height: '32px', fontSize: '11px', textAlign: 'left' }}
+                  />
+                </div>
+
+                <div>
+                  <label className="input-label" style={{ fontSize: '11px' }}>عبارة القيم في الترويسة (Tagline)</label>
+                  <input
+                    type="text"
+                    className="input-control"
+                    placeholder="مثال: دقة .. ثقة .. سرعة"
+                    value={labTagline}
+                    onChange={(e) => setLabTagline(e.target.value)}
                     style={{ height: '32px', fontSize: '11px' }}
                   />
                 </div>
@@ -3737,6 +4023,57 @@ export default function PaperDesignerV2() {
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Bottom Contact Bar & Lab Owner/Director Specialty Block */}
+            <FooterContactOwnerPanel
+              contactPlacement={contactPlacement || 'header'}
+              footerContactStyle={footerContactStyle}
+              contactFontSize={contactFontSize}
+              workingHours={workingHours}
+              showAddress={showAddress}
+              showPhone={showPhone}
+              showWhatsapp={showWhatsapp}
+              showWorkingHours={showWorkingHours}
+              ownerPlacement={ownerPlacement || 'header'}
+              ownerAlign={ownerAlign}
+              ownerCardStyle={ownerCardStyle}
+              showSignLine={showSignLine}
+              showStamp={showStamp}
+              customStampUrl={customStampUrl}
+              onChange={applyAtelierPatch}
+            />
+
+            {/* Adaptive Vector Emblems & Header Motif Studio */}
+            <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Sparkles size={16} color="var(--accent-cyan)" />
+                  <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>استوديو الشعار المتكيف (20 شعاراً متجهياً + موضع بالمليمتر + زخرفة الهيدر):</strong>
+                </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', fontWeight: 700, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={showEdgeArt} onChange={(e) => setShowEdgeArt(e.target.checked)} />
+                  <span>إظهار رسوم حواف الورقة</span>
+                </label>
+              </div>
+              <AdaptiveEmblemPicker
+                primaryColor={primaryColor}
+                secondaryColor={secondaryColor}
+                logoSource={logoSource}
+                emblemId={emblemId}
+                emblemColorMode={emblemColorMode}
+                monogramText={monogramText}
+                logoFrame={logoFrame}
+                logoUrl={logoUrl}
+                logoWidthMm={logoWidthMm}
+                logoAlign={logoAlign}
+                logoOffsetXMm={logoOffsetXMm}
+                logoOffsetYMm={logoOffsetYMm}
+                headerMotif={headerMotif}
+                motifOpacity={motifOpacity}
+                onChange={applyAtelierPatch}
+                onRemoveWhiteBg={handleRemoveLogoWhiteBg}
+              />
             </div>
 
             {/* Logo Manager (Header Logo beside Lab Name + Watermark Logo beside it) */}
@@ -4188,6 +4525,41 @@ export default function PaperDesignerV2() {
               </span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowMarginGuides((v) => !v)}
+              style={{
+                padding: '4px 8px',
+                fontSize: '10.5px',
+                fontWeight: 700,
+                borderRadius: '6px',
+                border: showMarginGuides ? '1.5px solid #f59e0b' : '1px solid var(--border-color)',
+                background: showMarginGuides ? 'rgba(245, 158, 11, 0.18)' : 'var(--bg-card)',
+                color: showMarginGuides ? '#f59e0b' : 'var(--text-main)',
+                cursor: 'pointer',
+              }}
+              title="عرض خطوط معايرة الهوامش الأربعة بالمليمتر على الورقة"
+            >
+              📐 الهوامش
+            </button>
+            <button
+              type="button"
+              onClick={() => setLaserBwPreview((v) => !v)}
+              style={{
+                padding: '4px 8px',
+                fontSize: '10.5px',
+                fontWeight: 700,
+                borderRadius: '6px',
+                border: laserBwPreview ? '1.5px solid #f59e0b' : '1px solid var(--border-color)',
+                background: laserBwPreview ? 'rgba(245, 158, 11, 0.18)' : 'var(--bg-card)',
+                color: laserBwPreview ? '#f59e0b' : 'var(--text-main)',
+                cursor: 'pointer',
+              }}
+              title="محاكاة طباعة الليزر أبيض وأسود"
+            >
+              🖨️ ليزر B&amp;W
+            </button>
+
             {(previewSimulationMode === 'letterhead' || previewSimulationMode === 'unlined' || previewSimulationMode === 'blank') && (
               <button
                 type="button"
@@ -4272,8 +4644,28 @@ export default function PaperDesignerV2() {
                       transformOrigin: 'top left',
                       display: 'block',
                       pointerEvents: 'none',
+                      filter: laserBwPreview ? 'grayscale(100%) contrast(1.12)' : 'none',
                     }}
                   />
+                  {showMarginGuides && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        top: `${Math.round(((topMarginMm * 3.7795) + 6) * scale)}px`,
+                        right: `${Math.round((rightMarginMm * 3.7795) * scale)}px`,
+                        left: `${Math.round((leftMarginMm * 3.7795) * scale)}px`,
+                        height: `${Math.round((pageHeightPx - (topMarginMm + bottomMarginMm) * 3.7795) * scale)}px`,
+                        border: '1.5px dashed rgba(245, 158, 11, 0.92)',
+                        pointerEvents: 'none',
+                        zIndex: 15,
+                      }}
+                    >
+                      <span style={{ position: 'absolute', top: '-14px', left: '50%', transform: 'translateX(-50%)', background: '#f59e0b', color: '#000', fontSize: '9px', fontWeight: 900, padding: '0 5px', borderRadius: '3px', whiteSpace: 'nowrap' }}>
+                        T:{topMarginMm}mm • R:{rightMarginMm}mm • B:{bottomMarginMm}mm • L:{leftMarginMm}mm
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : livePreviewError && !livePreviewLoading ? (
                 <div

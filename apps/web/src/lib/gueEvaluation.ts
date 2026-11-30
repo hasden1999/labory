@@ -81,6 +81,78 @@ function evaluateNumericBounds(rawVal: string, low: number, high: number): GueEv
   return NORMAL_RESULT;
 }
 
+function stripHpfSuffix(v: string): string {
+  return v.replace(/\s*(?:\/\s*hpf|per\s+hpf|hpf)\b/gi, '').trim();
+}
+
+/**
+ * Formats Pus/RBC microscopic values with `/HPF` unit only when meaningful (not for Nil/Negative/Not seen).
+ */
+export function formatGueMicroscopicHpf(rawValue: string | null | undefined): string {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return '';
+  const v = normalizeDigits(trimmed).toLowerCase();
+  const withoutHpf = stripHpfSuffix(v);
+  if (isNegativeOrEmpty(withoutHpf)) {
+    return trimmed.replace(/\s*(?:\/\s*hpf|per\s+hpf)\b/gi, '').trim() || trimmed;
+  }
+  if (/\/\s*hpf|per\s+hpf/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed} /HPF`;
+}
+
+const PATHOLOGICAL_CRYSTAL_PATTERN =
+  /cystine|leucine|tyrosine|cholesterol|bilirubin|sulfa|sulfonamide|ammonium\s*biurate|indinavir|acyclovir|ampicillin/i;
+
+const PHYSIOLOGICAL_CRYSTAL_PATTERN =
+  /(?:calcium|ca\.?)\s*oxalate|uric\s*acid|triple\s*phos(?:phate)?|amorphous(?:\s+(?:urates?|phosphates?))?|calcium\s*(?:carbonate|phosphate)|sodium\s*urate|hippuric\s*acid/i;
+
+const BENIGN_CRYSTAL_QTY_PATTERN = /^(?:few|rare|occasional|nil|none|not\s*seen|negative|neg)$/i;
+
+function evaluateSingleCrystalItem(item: string): GueEvaluationResult {
+  const trimmed = item.trim();
+  if (!trimmed) return NORMAL_RESULT;
+  const lower = trimmed.toLowerCase();
+  if (isNegativeOrEmpty(lower)) return NORMAL_RESULT;
+
+  let namePart = trimmed;
+  let qtyPart = '';
+  const parenMatch = trimmed.match(/^(.*)\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    namePart = parenMatch[1].trim();
+    qtyPart = parenMatch[2].trim();
+  } else if (trimmed.includes(':')) {
+    const colonIdx = trimmed.lastIndexOf(':');
+    namePart = trimmed.slice(0, colonIdx).trim();
+    qtyPart = trimmed.slice(colonIdx + 1).trim();
+  }
+
+  // Pathological crystals are ALWAYS abnormal regardless of quantity (even Few)
+  if (PATHOLOGICAL_CRYSTAL_PATTERN.test(namePart) || PATHOLOGICAL_CRYSTAL_PATTERN.test(trimmed)) {
+    return HIGH_RESULT;
+  }
+
+  if (qtyPart && isNegativeOrEmpty(qtyPart.toLowerCase())) {
+    return NORMAL_RESULT;
+  }
+
+  // Common/physiological crystals in Few/Rare/Occasional amounts are clinically normal
+  if (
+    qtyPart &&
+    BENIGN_CRYSTAL_QTY_PATTERN.test(qtyPart) &&
+    PHYSIOLOGICAL_CRYSTAL_PATTERN.test(namePart)
+  ) {
+    return NORMAL_RESULT;
+  }
+
+  if (!qtyPart && /^(?:few|rare|occasional)$/i.test(lower)) {
+    return NORMAL_RESULT;
+  }
+
+  return HIGH_RESULT;
+}
+
 function isNegativeOrEmpty(v: string): boolean {
   return (
     !v ||
@@ -214,35 +286,44 @@ export function evaluateGueParameter(
 
   // --- Microscopic Examination ---
   if (k.includes('pus') || k.includes('wbc')) {
-    if (isNegativeOrEmpty(v)) return NORMAL_RESULT;
+    const base = stripHpfSuffix(v);
+    if (isNegativeOrEmpty(base)) return NORMAL_RESULT;
     const nums = normalizedVal.match(/\d+(?:\.\d+)?/g);
     if (nums && nums.length > 0) {
       const maxVal = Math.max(...nums.map(Number));
       return maxVal > 5 ? HIGH_RESULT : NORMAL_RESULT;
     }
-    return /rare|occasional/i.test(v) ? NORMAL_RESULT : HIGH_RESULT;
+    if (!/\+|many|numerous|full|packed|moderate/i.test(base) && /rare|occasional/i.test(base)) {
+      return NORMAL_RESULT;
+    }
+    return HIGH_RESULT;
   }
 
   if (k.includes('rbc')) {
-    if (isNegativeOrEmpty(v)) return NORMAL_RESULT;
+    const base = stripHpfSuffix(v);
+    if (isNegativeOrEmpty(base)) return NORMAL_RESULT;
     const nums = normalizedVal.match(/\d+(?:\.\d+)?/g);
     if (nums && nums.length > 0) {
       const maxVal = Math.max(...nums.map(Number));
       return maxVal > 2 ? HIGH_RESULT : NORMAL_RESULT;
     }
-    return /rare|occasional/i.test(v) ? NORMAL_RESULT : HIGH_RESULT;
+    if (!/\+|many|numerous|full|packed|moderate/i.test(base) && /rare|occasional/i.test(base)) {
+      return NORMAL_RESULT;
+    }
+    return HIGH_RESULT;
   }
 
   if (k.includes('epith')) {
-    if (isNegativeOrEmpty(v) || ['few', 'rare', 'occasional', 'few /hpf'].includes(v)) {
+    const base = stripHpfSuffix(v);
+    if (isNegativeOrEmpty(base) || ['few', 'rare', 'occasional'].includes(base)) {
       return NORMAL_RESULT;
     }
     const nums = normalizedVal.match(/\d+(?:\.\d+)?/g);
-    if (nums && nums.length > 0 && !/moderate|many|numerous|plenty|full|\+/i.test(v)) {
+    if (nums && nums.length > 0 && !/moderate|many|numerous|plenty|full|\+/i.test(base)) {
       const maxVal = Math.max(...nums.map(Number));
       return maxVal > 5 ? HIGH_RESULT : NORMAL_RESULT;
     }
-    if (/moderate|many|numerous|plenty|full|\+/i.test(v)) {
+    if (/moderate|many|numerous|plenty|full|\+/i.test(base)) {
       return HIGH_RESULT;
     }
     return NORMAL_RESULT;
@@ -253,7 +334,16 @@ export function evaluateGueParameter(
     return HIGH_RESULT;
   }
 
-  if (k.includes('crystal') || k.includes('cast') || k.includes('yeast') || k.includes('trichomonas')) {
+  if (k.includes('crystal')) {
+    if (isNegativeOrEmpty(v)) return NORMAL_RESULT;
+    const items = normalizedVal.split(',').map((s) => s.trim()).filter(Boolean);
+    if (items.length === 0) return NORMAL_RESULT;
+    return items.some((item) => evaluateSingleCrystalItem(item).isAbnormal)
+      ? HIGH_RESULT
+      : NORMAL_RESULT;
+  }
+
+  if (k.includes('cast') || k.includes('yeast') || k.includes('trichomonas')) {
     if (isNegativeOrEmpty(v)) return NORMAL_RESULT;
     return HIGH_RESULT;
   }

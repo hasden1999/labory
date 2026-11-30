@@ -11,7 +11,7 @@ import {
   UserPlus,
   Loader2,
   CheckCircle2,
-  Percent,
+  Banknote,
   X,
   Barcode,
   SlidersHorizontal,
@@ -93,6 +93,9 @@ export default function UnifiedActionBar({
     percent: number;
     netTotal: number;
   } | null>(null);
+  const [paidAmountDraft, setPaidAmountDraft] = useState<string>('');
+  const [isEditingPaidAmount, setIsEditingPaidAmount] = useState<boolean>(false);
+  const paidAmountBeforeEditRef = React.useRef<number | null>(null);
 
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightSaveRef = useRef<Promise<any> | null>(null);
@@ -123,6 +126,34 @@ export default function UnifiedActionBar({
       workspace.setNetTotal(parsed);
     },
     [invoice.grossTotal, workspace, toast]
+  );
+
+  const commitPaidAmountInput = useCallback(
+    (rawValue: string) => {
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        if (paidAmountBeforeEditRef.current !== null) {
+          workspace.setPaidAmount(paidAmountBeforeEditRef.current);
+        }
+        return;
+      }
+      const parsed = parseIraqiPriceInput(trimmed);
+      if (parsed === null) {
+        if (paidAmountBeforeEditRef.current !== null) {
+          workspace.setPaidAmount(paidAmountBeforeEditRef.current);
+        }
+        return;
+      }
+      if (parsed > invoice.netTotal) {
+        workspace.setPaidAmount(invoice.netTotal);
+        toast.warning(
+          `المبلغ المستلم لا يمكن أن يتجاوز الصافي (${invoice.netTotal.toLocaleString('en-US')} د.ع)`
+        );
+        return;
+      }
+      workspace.setPaidAmount(parsed);
+    },
+    [invoice.netTotal, workspace, toast]
   );
 
   // --------------------------------------------------------------------------
@@ -1167,11 +1198,17 @@ export default function UnifiedActionBar({
       }
       target = await executeCreateNewSample();
       if (!target?.id) return;
+    } else {
+      try {
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+      } catch (err) {
+        console.warn('[Receipt] Failed pre-print sample sync:', err);
+      }
     }
     const currentSize = labProfile?.paperSize || 'A5';
     const receiptUrl = `/api/samples/${target.id}/receipt?force=true&paperSize=${currentSize}&_t=${Date.now()}`;
     setPreviewUrl(receiptUrl);
-  }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, labProfile?.paperSize, toast]);
+  }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, syncIntoExistingSample, labProfile?.paperSize, toast]);
 
   // Print Tube Barcodes (F6 = instant thermal silent print, Shift+F6 = open tube manager modal)
   const handleBarcode = useCallback(
@@ -1330,6 +1367,9 @@ export default function UnifiedActionBar({
       setIsEditingNetPrice(false);
       setNetPriceDraft('');
       netPriceBeforeEditRef.current = null;
+      setIsEditingPaidAmount(false);
+      setPaidAmountDraft('');
+      paidAmountBeforeEditRef.current = null;
       setIsProcessing(false);
       workspace.setIsSaving(false);
 
@@ -1452,6 +1492,8 @@ export default function UnifiedActionBar({
       setAutoSavedPatientId(pId ? String(pId) : null);
       latestRef.current.savedSample = sample;
       setSavedSample(sample);
+      setIsEditingNetPrice(false);
+      setIsEditingPaidAmount(false);
       workspace.setActiveSampleId?.(String(sample.id));
 
       // Defer fingerprint sync slightly so React commits workspace state before marking clean
@@ -1879,59 +1921,130 @@ export default function UnifiedActionBar({
           minWidth: 0,
         }}
       >
-        {/* Interactive Discount Controls: Quick Percent Presets + Direct Post-Discount Price Input */}
+        {/* Interactive Payment & Discount Controls: Received Amount Input + Direct Post-Discount Net Price Input */}
         {invoice.canSeePrices && invoice.grossTotal > 0 && (
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '5px',
+              gap: '7px',
               backgroundColor: 'var(--bg-card-subtle)',
-              border: '1px solid var(--border-color)',
+              border:
+                invoice.remainingBalance > 0
+                  ? '1px solid rgba(220, 38, 38, 0.45)'
+                  : '1px solid var(--border-color)',
               borderRadius: '8px',
-              padding: '2px 7px',
+              padding: '2px 8px',
               height: '36px',
               flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-              <Percent size={12} color="var(--accent-teal)" />
-              <span>خصم:</span>
-            </div>
-
-            {/* Quick Preset Buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1px' }}>
-              {[0, 10, 20, 25, 50, 100].map((pct) => {
-                const isActive =
-                  pct === 0
-                    ? invoice.discountAmount === 0
-                    : pct === 100
-                      ? invoice.discountAmount >= invoice.grossTotal && invoice.grossTotal > 0
-                      : invoice.discountMode === 'PERCENT' && invoice.discountPercent === pct;
-                return (
-                  <button
-                    key={pct}
-                    type="button"
-                    onClick={() => {
-                      setIsEditingNetPrice(false);
-                      workspace.setDiscountPercent(pct);
-                    }}
-                    style={{
-                      padding: '2px 5px',
-                      fontSize: '11px',
-                      fontWeight: isActive ? 800 : 600,
-                      borderRadius: '4px',
-                      border: isActive ? '1px solid var(--accent-teal)' : '1px solid transparent',
-                      backgroundColor: isActive ? 'rgba(20, 184, 166, 0.2)' : 'transparent',
-                      color: isActive ? 'var(--accent-teal)' : 'var(--text-muted)',
-                      cursor: 'pointer',
-                      transition: 'all 0.12s ease',
-                    }}
-                  >
-                    {pct === 100 ? 'إعفاء' : `${pct}%`}
-                  </button>
-                );
-              })}
+            {/* Received Amount Input (defaults to full netTotal; editing below netTotal records debt) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <label
+                htmlFor="labryo-paid-amount-input"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  color: invoice.remainingBalance > 0 ? '#dc2626' : 'var(--text-muted)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Banknote size={13} color={invoice.remainingBalance > 0 ? '#dc2626' : 'var(--accent-teal)'} />
+                <span>المستلم:</span>
+              </label>
+              <input
+                id="labryo-paid-amount-input"
+                type="text"
+                lang="en"
+                inputMode="numeric"
+                aria-label="المبلغ المستلم من الزبون"
+                title="المبلغ المستلم من الزبون بالدينار العراقي (الافتراضي كامل المبلغ؛ عند كتابة مبلغ أقل يُسجّل المتبقي كدين)"
+                value={isEditingPaidAmount ? paidAmountDraft : invoice.paidAmount.toLocaleString('en-US')}
+                onFocus={(e) => {
+                  paidAmountBeforeEditRef.current = invoice.paidAmount;
+                  setIsEditingPaidAmount(true);
+                  setPaidAmountDraft(String(invoice.paidAmount));
+                  requestAnimationFrame(() => e.target.select());
+                }}
+                onChange={(e) => {
+                  const raw = toEnglishDigits(e.target.value);
+                  setPaidAmountDraft(raw);
+                  if (!raw.trim()) return;
+                  const parsed = parseIraqiPriceInput(raw);
+                  if (parsed !== null && parsed <= invoice.netTotal) {
+                    workspace.setPaidAmount(parsed);
+                  }
+                }}
+                onBlur={() => {
+                  if (isEditingPaidAmount) {
+                    commitPaidAmountInput(paidAmountDraft);
+                    setIsEditingPaidAmount(false);
+                    paidAmountBeforeEditRef.current = null;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitPaidAmountInput(paidAmountDraft);
+                    setIsEditingPaidAmount(false);
+                    paidAmountBeforeEditRef.current = null;
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    const prevPaid = paidAmountBeforeEditRef.current;
+                    paidAmountBeforeEditRef.current = null;
+                    setIsEditingPaidAmount(false);
+                    if (prevPaid !== null) {
+                      workspace.setPaidAmount(prevPaid);
+                      setPaidAmountDraft(String(prevPaid));
+                    }
+                    e.currentTarget.blur();
+                  }
+                }}
+                style={{
+                  width: '78px',
+                  height: '26px',
+                  padding: '0 6px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  color: invoice.remainingBalance > 0 ? '#dc2626' : 'var(--text-main)',
+                  backgroundColor: 'var(--bg-input)',
+                  border:
+                    invoice.remainingBalance > 0
+                      ? '1.5px solid #dc2626'
+                      : '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  outline: 'none',
+                  textAlign: 'center',
+                  direction: 'ltr',
+                  unicodeBidi: 'isolate',
+                  boxSizing: 'border-box',
+                }}
+              />
+              {invoice.remainingBalance > 0 && (
+                <span
+                  title={`المتبقي غير المسدد (دين على المريض): ${invoice.remainingBalance.toLocaleString('en-US')} د.ع`}
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    color: '#dc2626',
+                    backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                    border: '1px solid rgba(220, 38, 38, 0.3)',
+                    borderRadius: '5px',
+                    padding: '1px 6px',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  دين:{' '}
+                  <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>
+                    {invoice.remainingBalance.toLocaleString('en-US')}
+                  </span>
+                </span>
+              )}
             </div>
 
             {/* Divider */}

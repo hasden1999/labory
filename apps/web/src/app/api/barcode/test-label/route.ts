@@ -47,7 +47,7 @@ export async function GET(request: Request) {
   const safeLabName = escapeHtml(settings.labName || 'Labryo LIMS');
 
   const html = `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="ltr">
 <head>
   <meta charset="UTF-8">
   <title>ملصق معايرة الطابعة الحرارية (${widthMm}×${heightMm}mm)</title>
@@ -57,6 +57,10 @@ export async function GET(request: Request) {
     html, body {
       width: ${widthMm}mm;
       height: ${safeHeight}mm;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+      direction: ltr;
       background: #ffffff;
       color: #000000;
       font-family: "Segoe UI", Tahoma, Arial, sans-serif;
@@ -67,12 +71,29 @@ export async function GET(request: Request) {
     .frame {
       width: ${widthMm}mm;
       height: ${safeHeight}mm;
+      direction: rtl;
       border: 0.35mm dashed #000000;
       padding: 0.8mm 1.3mm;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       transform: translate(${offsetXMm}mm, ${offsetYMm}mm);
+      page-break-inside: avoid;
+      break-inside: avoid;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    @media print {
+      @page { size: ${widthMm}mm ${heightMm}mm; margin: 0; }
+      html, body {
+        width: ${widthMm}mm !important;
+        height: ${safeHeight}mm !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        direction: ltr !important;
+        overflow: hidden !important;
+      }
     }
     .top {
       display: flex;
@@ -117,7 +138,7 @@ export async function GET(request: Request) {
   </style>
 </head>
 <body>
-  <div class="frame">
+  <div class="frame" dir="rtl">
     <div class="top">
       <span>${safeLabName}</span>
       <span dir="ltr">#1001 [1/2]</span>

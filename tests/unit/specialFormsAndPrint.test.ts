@@ -16,7 +16,8 @@ import {
   serializeMicrobiology,
 } from '../../apps/web/src/components/workstations/MicrobiologyModal';
 import { renderPrintBodyPages, PrintBodyParams, isCultureTest, isGeneralTest } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
-import { evaluateGueParameter } from '../../apps/web/src/lib/gueEvaluation';
+import { evaluateGueParameter, formatGueMicroscopicHpf } from '../../apps/web/src/lib/gueEvaluation';
+import { QUANTITY_OPTIONS } from '../../apps/web/src/components/UrineFormModal';
 
 console.log('🧪 Starting Specialized Forms & Print Layout Unit Tests...');
 
@@ -281,10 +282,65 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.strictEqual(evaluateGueParameter('protein', 'Nil', 'chemical').flag, 'NORMAL');
   assert.strictEqual(evaluateGueParameter('protein', '++', 'chemical').flag, 'HIGH');
   assert.strictEqual(evaluateGueParameter('rbc', '0-2 /HPF', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('rbc', 'Nil', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('rbc', 'Nil /HPF', 'microscopic').flag, 'NORMAL');
   assert.strictEqual(evaluateGueParameter('rbc', '3-4 /HPF', 'microscopic').flag, 'HIGH');
   assert.strictEqual(evaluateGueParameter('pus', '0-5 /HPF', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('pus', 'Nil /HPF', 'microscopic').flag, 'NORMAL');
   assert.strictEqual(evaluateGueParameter('pus', '6-8 /HPF', 'microscopic').flag, 'HIGH');
+
+  // formatGueMicroscopicHpf: Nil must never print with /HPF
+  assert.strictEqual(formatGueMicroscopicHpf('Nil'), 'Nil');
+  assert.strictEqual(formatGueMicroscopicHpf('Nil /HPF'), 'Nil');
+  assert.strictEqual(formatGueMicroscopicHpf('Negative'), 'Negative');
+  assert.strictEqual(formatGueMicroscopicHpf('0-2'), '0-2 /HPF');
+  assert.strictEqual(formatGueMicroscopicHpf('0-2 /HPF'), '0-2 /HPF');
+
+  // Epithelial Cells: Nil/Few normal; Moderate/Many and +..+++++ abnormal (red ↑)
+  assert.strictEqual(evaluateGueParameter('epith', 'Nil', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('epith', 'Few', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('epith', 'Moderate', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('epith', 'Many', 'microscopic').flag, 'HIGH');
+  for (const plus of ['+', '++', '+++', '++++', '+++++']) {
+    const res = evaluateGueParameter('epith', plus, 'microscopic');
+    assert.strictEqual(res.flag, 'HIGH', `Epithelial ${plus} must be HIGH`);
+    assert.strictEqual(res.color, '#dc2626', `Epithelial ${plus} must be red`);
+    assert.strictEqual(res.arrow, '↑', `Epithelial ${plus} must have ↑ arrow`);
+  }
+
+  // Crystals: physiological crystals in Few are NORMAL; +..+++++ or pathological crystals (even Few) are HIGH
+  assert.strictEqual(evaluateGueParameter('crystals', 'Uric acid (Few)', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Calcium oxalate (monohydrate) (Few)', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Uric acid (Few), Calcium oxalate (Few)', 'microscopic').flag, 'NORMAL');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Uric acid (Few), Calcium oxalate (+)', 'microscopic').flag, 'HIGH');
   assert.strictEqual(evaluateGueParameter('crystals', 'Calcium oxalate (++)', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Uric acid (+++++)', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Cystine (Few)', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Leucine (Few)', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('crystals', 'Tyrosine (Few)', 'microscopic').flag, 'HIGH');
+
+  // Bacteria: Few remains HIGH (red ↑)
+  assert.strictEqual(evaluateGueParameter('bacteria', 'Few', 'microscopic').flag, 'HIGH');
+  assert.strictEqual(evaluateGueParameter('bacteria', 'Few', 'microscopic').color, '#dc2626');
+
+  // Crystals quantity options include 1 to 5 crosses
+  for (const qty of ['Few', '+', '++', '+++', '++++', '+++++', 'Many']) {
+    assert.ok(QUANTITY_OPTIONS.includes(qty), `QUANTITY_OPTIONS must include ${qty}`);
+  }
+
+  // PrintBody regression check: legacy "RBCs: Nil /HPF" + "Crystals: Uric acid (Few)" must print black without /HPF or ↑
+  const gueNormalEdgeText = `[GENERAL URINE EXAMINATION (G.U.E)]\nPHYSICAL: Color: Yellow | Appearance: Clear | Reaction (pH): 6.0 | Specific Gravity: 1.020\nCHEMICAL: Protein: Nil | Glucose: Nil | Ketone: Nil | Bilirubin: Negative | Urob: Normal | Blood: Negative | Nitrite: Negative | Leukocytes: Negative\nMICROSCOPIC: Pus Cells: 0-2 /HPF | RBCs: Nil /HPF | Epithelial Cells: Few | Crystals: Uric acid (Few)`;
+  const gueNormalEdgePages = renderPrintBodyPages(
+    createBasePrintParams(
+      [{ id: 'st-gue-normal', testId: 't-gue', test: { code: 'GUE', name: 'General Urine Examination' }, resultValue: gueNormalEdgeText }],
+      'A4'
+    )
+  );
+  const gueNormalSection = gueNormalEdgePages[0].slice(gueNormalEdgePages[0].indexOf('GENERAL URINE EXAMINATION (G.U.E)'));
+  assert.ok(!gueNormalSection.includes('Nil /HPF'), 'Printed GUE must normalize legacy "Nil /HPF" to "Nil" without /HPF');
+  assert.ok(gueNormalSection.includes('Uric acid (Few)'), 'Printed GUE must display Uric acid (Few)');
+  assert.ok(!gueNormalSection.includes('#dc2626'), 'Normal GUE with RBCs Nil and Uric acid (Few) must NOT highlight in red');
+  assert.ok(!gueNormalSection.includes('↑'), 'Normal GUE with RBCs Nil and Uric acid (Few) must NOT show ↑ arrow');
 
   const guePagesA4 = renderPrintBodyPages(
     createBasePrintParams(

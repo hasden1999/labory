@@ -13,12 +13,18 @@ import {
   getReportWatermarkCss,
 } from '../../samples/[id]/print/PrintHeader';
 import { renderPrintBodyPages } from '../../samples/[id]/print/PrintBody';
+import {
+  buildUnifiedFontSystemCss,
+  buildUnifiedTemplateThemeCss,
+  buildHeaderBrandFontRuleCss,
+} from '../../samples/[id]/print/ReportShellCss';
+import { renderUnifiedReportFooter } from '../../samples/[id]/print/ReportFooterBuilder';
 import { resolveLabSupervisors } from '../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../lib/barcodeQr';
 
 export const dynamic = 'force-dynamic';
 
-type PreviewSimulationMode = 'normal' | 'dense' | 'blank' | 'unlined' | 'letterhead' | 'cbc';
+type PreviewSimulationMode = 'normal' | 'dense' | 'blank' | 'unlined' | 'letterhead' | 'cbc' | 'urinalysis';
 
 function clampMargin(val: any, min = 0, max = 100, defaultVal = 15): number {
   if (val === null || val === undefined) return defaultVal;
@@ -168,18 +174,8 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
 
   // Watermark settings resolved via unified renderReportWatermarkLayer / getReportWatermarkCss helpers
 
-  const fontFamily = settings.fontFamily || 'Tajawal';
   const fontSize = settings.fontSize || 'MEDIUM';
-  let fontFamilyCss = `'Tajawal', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  if (fontFamily === 'Cairo') {
-    fontFamilyCss = `'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'IBM Plex Sans Arabic') {
-    fontFamilyCss = `'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'Almarai') {
-    fontFamilyCss = `'Almarai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
-  } else if (fontFamily === 'System') {
-    fontFamilyCss = `system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif`;
-  }
+  const { fontFacesCss, bodyFontCss: fontFamilyCss, headerFontCss } = buildUnifiedFontSystemCss(settings);
 
   let bodyFontSize = '12.5px';
   let tableFontSize = '12px';
@@ -258,82 +254,57 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
   const safeFooter = escapeHtml(settings.reportFooter || 'This report has been electronically verified and clinically validated.');
 
-  const renderWatermark = () => renderReportWatermarkLayer(settings, paperSize);
+  const renderWatermark = () => renderReportWatermarkLayer({ ...settings, reportTemplate: template, headerStyle: activeHeaderStyle || settings.headerStyle }, paperSize);
 
-  const renderFooter = (fText: string, lName: string) => {
-    const showFooterQr = qrEnabled && qrPosition === 'FOOTER';
-    const showFooterBarcode = showBarcode && barcodePosition === 'FOOTER';
-    const footerBarcodeHtml = showFooterBarcode
-      ? generateBarcodePatternSvg(String(sample.sampleNumber || '2026-1001'), {
-          compact: isA5,
-          maxWidth: isA5 ? '115px' : '145px',
-          lightBg: true,
-        })
-      : '';
-    if (!showFooter) {
-      if (!showFooterQr && !showFooterBarcode) return '';
-      return `
-        <div style="margin-top: 8px; padding-top: 6px; display: flex; justify-content: flex-end; align-items: center; gap: 12px; position: relative; z-index: 1;" dir="ltr">
-          ${footerBarcodeHtml}
-          ${showFooterQr ? `<div style="text-align: center;">${qrSvg}</div>` : ''}
-        </div>
-      `;
-    }
-    return `
-      <div style="margin-top: 10px; border-top: 1px dashed ${borderColor}; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
-        <div>
-          <div>${fText}</div>
-          ${isPreprinted || !showLabName ? '' : `<div style="margin-top: 2px; color: #94a3b8;">${lName} • Accredited Clinical Diagnostics</div>`}
-        </div>
-        <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0;">
-          ${footerBarcodeHtml}
-          ${showFooterQr ? `<div style="text-align: center;">${qrSvg}<div style="font-size: 9px; color: #64748b; margin-top: 2px;">Scan to Verify</div></div>` : ''}
-          ${showFooterSignature ? `
-            <div style="font-weight: 700; color: #0f172a; text-align: left;" dir="ltr">
-              <div>Approved by Clinical Pathologist</div>
-              <div style="font-size: 9px; color: #64748b;">Clinically Validated &amp; Approved</div>
-            </div>
-          ` : ''}
-        </div>
-      </div>
-    `;
-  };
+  const renderFooter = (fText: string, lName: string) =>
+    renderUnifiedReportFooter({
+      settings,
+      template,
+      paperSize,
+      isPreprinted,
+      showFooter,
+      showFooterSignature,
+      showLabName,
+      showContactInfo,
+      showDoctorInfo,
+      qrEnabled,
+      qrPosition,
+      showBarcode,
+      barcodePosition,
+      sampleNumber: String(sample.sampleNumber || '2026-1001'),
+      qrSvgHtml: qrSvg,
+      primaryCol,
+      borderColor,
+      safeFooter: fText,
+      safeLabName: lName,
+      safeAddress,
+      safePhone,
+      supervisors: safeSupervisors,
+      safeDocName,
+      safeDocTitle,
+    });
 
-  let templateCss = '';
-  const secCol = settings.secondaryColor || '#06b6d4';
-  if (template === 'NAVY_GOLD_PRESTIGE') {
-    templateCss = `.report-card { border: 1.5px solid #0b132b; border-top: 4px solid #d97706; border-radius: 8px; } .header-border { border-bottom: 2px solid #d97706 !important; } .table-header { background: #0b132b !important; color: #fde68a !important; }`;
-  } else if (template === 'COMPACT_COLORFUL_A5') {
-    templateCss = `.report-card { border: 1px solid ${primaryCol}50; border-radius: 8px; } .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; } table td, table th { padding: 5px 7px !important; }`;
-  } else if (template === 'MINIMAL_PURE_LINE' || template === 'BLACK_WHITE' || template === 'MONOCHROME_LASER') {
-    templateCss = `.report-card { border: 1.5px solid #000000; border-radius: 0px; box-shadow: none !important; } .header-border { border-bottom: 1.5px solid #000000 !important; } .table-header { background: #000000 !important; color: #ffffff !important; }`;
-  } else if (isModernCuratedTemplate(template)) {
-    templateCss = `.report-card { border: 1.5px solid ${primaryCol}40; border-radius: 12px; } .header-border { border-bottom: 2px solid ${primaryCol} !important; } .table-header { background: linear-gradient(90deg, ${primaryCol}, ${secCol}) !important; color: #ffffff !important; }`;
-  } else {
-    templateCss = `.report-card { border: 2px solid #1e3a8a; border-radius: 8px; } .header-border { border-bottom: 3px solid #1e3a8a !important; } .table-header { background: #1e3a8a !important; }`;
-  }
-
-  templateCss += `
-    :root, .report-card {
-      --print-header-bg: ${headerBgColor};
-      --print-header-text: ${headerTextColor};
-      --print-primary: ${primaryCol};
-      --print-border: ${borderColor};
-    }
-    .report-card {
-      background-color: ${formBgColor} !important;
-      color: ${textColor} !important;
-      ${showReportBorder ? `border: 1.5px solid ${borderColor} !important;` : 'border: none !important;'}
-    }
-    .table-header {
-      background: ${headerBgColor} !important;
-      color: ${headerTextColor} !important;
-    }
-    .header-border {
-      border-bottom: 2.5px solid ${borderColor} !important;
-    }
-    ${settings.tableStyle === 'grid' ? `table td, table th { border: 1px solid ${borderColor} !important; }` : ''}
-  `;
+  const templateCss = buildUnifiedTemplateThemeCss({
+    settings,
+    template,
+    paperSize,
+    topMm,
+    rightMm,
+    bottomMm,
+    leftMm,
+    primaryCol,
+    formBgColor,
+    headerBgColor,
+    headerTextColor,
+    textColor,
+    borderColor,
+    showReportBorder,
+    hasLetterheadBg,
+    safeLetterheadUrl: String(settings.customLetterheadUrl || ''),
+    bodyFontSize,
+    tableFontSize,
+    tableCellPadding,
+  });
 
   const headerParams = {
     settings: { ...settings, sampleNumber: sample.sampleNumber, topMarginMm: topMm, bottomMarginMm: bottomMm },
@@ -483,11 +454,9 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
 <html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8" />
+  <base href="/" />
   <style>
-    @font-face { font-family: 'Tajawal'; font-style: normal; font-weight: 400; font-display: swap; src: local('Tajawal Regular'), local('Tajawal'), url('/fonts/Tajawal-Regular.ttf') format('truetype'); }
-    @font-face { font-family: 'Tajawal'; font-style: normal; font-weight: 700; font-display: swap; src: local('Tajawal Bold'), local('Tajawal-Bold'), url('/fonts/Tajawal-Bold.ttf') format('truetype'); }
-    @font-face { font-family: 'Cairo'; font-style: normal; font-weight: 400; font-display: swap; src: local('Cairo Regular'), local('Cairo'), url('/fonts/Cairo-Regular.ttf') format('truetype'); }
-    @font-face { font-family: 'Cairo'; font-style: normal; font-weight: 700; font-display: swap; src: local('Cairo Bold'), local('Cairo-Bold'), url('/fonts/Cairo-Bold.ttf') format('truetype'); }
+    ${fontFacesCss}
     @page { size: ${paperSize} portrait; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     html, body {
@@ -510,6 +479,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     }
     table td, table th { font-size: ${tableFontSize}; padding: ${tableCellPadding}; }
     .report-card, .report-card * { font-family: ${fontFamilyCss} !important; }
+    ${buildHeaderBrandFontRuleCss(headerFontCss)}
     .report-card {
       width: ${isA5 ? '148mm' : '210mm'};
       min-height: ${isA5 ? '208mm' : '296mm'};

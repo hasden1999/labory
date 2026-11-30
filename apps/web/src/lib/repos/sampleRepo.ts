@@ -278,7 +278,7 @@ function computeSampleFinancials(params: {
   }
   discount = Math.max(0, Math.min(priceTotal, discount));
   const netTotal = Math.max(0, priceTotal - discount);
-  const paidAmount = Math.max(0, Number(params.paidAmount ?? netTotal));
+  const paidAmount = Math.min(netTotal, Math.max(0, Number(params.paidAmount ?? netTotal)));
   const remainingAmount = Math.max(0, netTotal - paidAmount);
   const paymentStatus = remainingAmount <= 0 ? 'PAID' : paidAmount > 0 ? 'PARTIAL' : 'PENDING';
   const commissionPct = Math.max(0, Number(params.commissionPercent || 0));
@@ -1299,6 +1299,9 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
   const client = await ensureDbReady();
   const touchedDays = new Set<string>();
   let paymentDeltaLog = 0;
+  let oldPaidLog = 0;
+  let newPaidLog = 0;
+  let newRemainingLog = 0;
 
   const updated = await withSqliteRetry(
     () =>
@@ -1343,8 +1346,14 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
           commissionPercent: doctorCommissionPct,
         });
 
-        const paymentDelta = fin.paidAmount - existing.paidAmount;
+        const oldPaid = Number(existing.paidAmount || 0);
+        const oldRemaining = Number(existing.remainingAmount || 0);
+        const paymentDelta = fin.paidAmount - oldPaid;
+        const remainingDelta = fin.remainingAmount - oldRemaining;
         paymentDeltaLog = paymentDelta;
+        oldPaidLog = oldPaid;
+        newPaidLog = fin.paidAmount;
+        newRemainingLog = fin.remainingAmount;
         const now = new Date();
         const paymentMethod = String(patch.paymentMethod ?? existing.paymentMethod ?? 'نقداً');
         const nextStatus = patch.status !== undefined ? String(patch.status) : existing.status;
@@ -1389,8 +1398,8 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
           await tx.financialTransaction.create({
             data: {
               voucherNumber,
-              type: existing.paidAmount > 0 ? 'DEBT_PAYMENT' : 'INCOME_SAMPLE',
-              category: existing.paidAmount > 0 ? 'سداد دين' : 'فحوصات مخبرية',
+              type: oldPaid > 0 ? 'DEBT_PAYMENT' : 'INCOME_SAMPLE',
+              category: oldPaid > 0 ? 'سداد دين' : 'فحوصات مخبرية',
               amount: paymentDelta,
               paymentMethod,
               patientId: existing.patientId,
@@ -1417,6 +1426,60 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
               },
             });
           }
+        } else if (paymentDelta < 0) {
+          touchedDays.add(toLocalDayString(now));
+          const revenueTxs = await tx.financialTransaction.findMany({
+            where: {
+              sampleId: existing.id,
+              type: { in: ['INCOME_SAMPLE', 'DEBT_PAYMENT', 'INCOME', 'PAYMENT'] },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          });
+
+          let toReduce = Math.abs(paymentDelta);
+          for (const ft of revenueTxs) {
+            if (toReduce <= 0) break;
+            touchedDays.add(toLocalDayString(ft.createdAt));
+            const ftAmount = Math.max(0, Number(ft.amount || 0));
+            if (ftAmount <= toReduce) {
+              await tx.financialTransaction.delete({ where: { id: ft.id } });
+              toReduce -= ftAmount;
+            } else {
+              await tx.financialTransaction.update({
+                where: { id: ft.id },
+                data: { amount: ftAmount - toReduce },
+              });
+              toReduce = 0;
+            }
+          }
+        }
+
+        if (remainingDelta > 0) {
+          let debtor = await tx.debtor.findUnique({ where: { patientId: existing.patientId } });
+          if (!debtor && existing.patient) {
+            debtor = await tx.debtor.create({
+              data: {
+                id: `debtor-pat-${existing.patientId}`,
+                name: existing.patient.name,
+                phone: existing.patient.phone ?? null,
+                type: 'PATIENT',
+                patientId: existing.patientId,
+              },
+            });
+          }
+          if (debtor) {
+            await tx.debtRecord.create({
+              data: {
+                debtorId: debtor.id,
+                sampleId: existing.id,
+                type: 'DEBT',
+                amount: remainingDelta,
+                paymentMethod,
+                notes: `رصيد متبقي بعد تعديل الدفع للعينة #${existing.sampleNumber}`,
+                createdAt: now,
+              },
+            });
+          }
         }
 
         return saved;
@@ -1429,12 +1492,14 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
   invalidateSampleQueueStatsCache();
   await recomputeDailyFinancialSummaries(client, Array.from(touchedDays));
   await recordAuditLogSql({
-    action: paymentDeltaLog > 0 ? 'PAYMENT' : patch.status !== undefined ? 'STATUS_CHANGE' : 'UPDATE',
+    action: paymentDeltaLog !== 0 ? 'PAYMENT' : patch.status !== undefined ? 'STATUS_CHANGE' : 'UPDATE',
     entity: 'SAMPLE',
     entityId: updated.id,
     details:
       paymentDeltaLog > 0
         ? `استلام دفعة ${paymentDeltaLog} للعينة #${updated.sampleNumber}`
+        : paymentDeltaLog < 0
+        ? `تعديل المبلغ المستلم للعينة #${updated.sampleNumber} من ${oldPaidLog} إلى ${newPaidLog} (المتبقي: ${newRemainingLog})`
         : `تحديث بيانات/حالة العينة #${updated.sampleNumber}`,
   });
 

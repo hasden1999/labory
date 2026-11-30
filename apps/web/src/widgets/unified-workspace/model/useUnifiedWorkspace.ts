@@ -300,7 +300,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
-    setPaidAmount(0);
+    setCustomPaidAmount(null);
+    setPaymentMethodState('CASH');
     setDiscountPercentState(0);
     setCustomDiscountAmount(null);
     setSearchQuery('');
@@ -984,6 +985,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
+    setCustomPaidAmount(null);
+    setPaymentMethodState('CASH');
     const serverFreqs = catalogCache.getFrequencies();
     setFrequencyMap((prev) => mergeFrequenciesStable(prev, serverFreqs, sessionFreqDeltaRef.current));
   }, []);
@@ -1566,10 +1569,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   }, [results, directLdlOverride, patient.ageYears, patient.gender, catalogById, selectedById, resolveCalculatedStatusAndArrow]);
 
   // -------------------------------------------------------------
-  // 5. Invoice & Pricing State (Discount Removed)
+  // 5. Invoice, Pricing & Received Amount State
   // -------------------------------------------------------------
-  const [paidAmount, setPaidAmount] = useState<number>(0);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'DEBT' | 'CARD'>('CASH');
+  const [customPaidAmount, setCustomPaidAmount] = useState<number | null>(null);
+  const [paymentMethod, setPaymentMethodState] = useState<'CASH' | 'DEBT' | 'CARD'>('CASH');
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
   const canSeePrices = useMemo(() => {
@@ -1643,14 +1646,47 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     return Math.round((netTotal * Number(doc.commissionPercent)) / 100);
   }, [patient.doctorId, doctors, netTotal]);
 
-  // Synchronize paid amount when net total or payment method changes
-  useEffect(() => {
-    if (paymentMethod === 'CASH' || paymentMethod === 'CARD') {
-      setPaidAmount(netTotal);
-    } else if (paymentMethod === 'DEBT') {
-      setPaidAmount(0);
+  // Received amount defaults to full netTotal unless explicitly edited by the operator
+  const paidAmount = useMemo(() => {
+    if (netTotal <= 0) return 0;
+    if (customPaidAmount !== null) {
+      return Math.min(netTotal, Math.max(0, Math.round(customPaidAmount)));
     }
-  }, [netTotal, paymentMethod]);
+    if (paymentMethod === 'DEBT') {
+      return 0;
+    }
+    return netTotal;
+  }, [netTotal, customPaidAmount, paymentMethod]);
+
+  const paidMode: 'FULL' | 'CUSTOM' =
+    netTotal > 0 && customPaidAmount !== null && paidAmount < netTotal ? 'CUSTOM' : 'FULL';
+
+  const setPaidAmount = useCallback(
+    (amt: number) => {
+      const safe = Number.isFinite(amt) ? Math.max(0, Math.round(amt)) : 0;
+      if (netTotal > 0 && safe >= netTotal) {
+        setCustomPaidAmount(null);
+        setPaymentMethodState((prev) => (prev === 'DEBT' ? 'CASH' : prev));
+        return;
+      }
+      setCustomPaidAmount(safe);
+      if (safe === 0 && netTotal > 0) {
+        setPaymentMethodState('DEBT');
+      } else {
+        setPaymentMethodState((prev) => (prev === 'DEBT' ? 'CASH' : prev));
+      }
+    },
+    [netTotal]
+  );
+
+  const setPaymentMethod = useCallback((method: 'CASH' | 'DEBT' | 'CARD') => {
+    setPaymentMethodState(method);
+    if (method === 'DEBT') {
+      setCustomPaidAmount(0);
+    } else {
+      setCustomPaidAmount(null);
+    }
+  }, []);
 
   const remainingBalance = useMemo(() => {
     return Math.max(0, netTotal - paidAmount);
@@ -1665,6 +1701,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       netTotal,
       doctorCommission,
       paidAmount,
+      paidMode,
       remainingBalance,
       paymentMethod,
       canSeePrices,
@@ -1677,6 +1714,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     netTotal,
     doctorCommission,
     paidAmount,
+    paidMode,
     remainingBalance,
     paymentMethod,
     canSeePrices,
@@ -1817,13 +1855,26 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         setDiscountPercentState(0);
       }
 
+      const loadedGross =
+        sample.priceTotal !== undefined && sample.priceTotal !== null
+          ? Math.max(0, Math.round(Number(sample.priceTotal) || 0))
+          : nextCart.reduce((acc, item) => (item.isCalculated && !isHomaIrTest(item) ? acc : acc + (item.price || 0)), 0);
+      const loadedNet = Math.max(0, loadedGross - Math.round(sampleDiscount));
+
       const method =
         sample.paymentMethod === 'DEBT' || sample.paymentMethod === 'CARD'
           ? sample.paymentMethod
           : 'CASH';
-      setPaymentMethod(method);
+      setPaymentMethodState(method);
       if (sample.paidAmount !== undefined && sample.paidAmount !== null) {
-        setPaidAmount(Number(sample.paidAmount) || 0);
+        const loadedPaid = Math.max(0, Math.round(Number(sample.paidAmount) || 0));
+        if (loadedNet > 0 && loadedPaid < loadedNet) {
+          setCustomPaidAmount(loadedPaid);
+        } else {
+          setCustomPaidAmount(null);
+        }
+      } else {
+        setCustomPaidAmount(method === 'DEBT' ? 0 : null);
       }
     },
     [catalogById, catalogByCode]

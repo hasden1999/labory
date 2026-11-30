@@ -3391,27 +3391,6 @@ function createSplashWindow() {
 }
 
 function resolvePrintPageSize(rawUrl, explicitPaperSize) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.pathname.includes('/barcode')) {
-      return undefined;
-    }
-    const candidate = String(explicitPaperSize || parsed.searchParams.get('paperSize') || '').toUpperCase().trim();
-    if (candidate === 'A5' || candidate === 'A4') {
-      return candidate;
-    }
-    if (parsed.pathname.includes('/receipt')) {
-      return 'A5';
-    }
-    if (parsed.pathname.includes('/barcode')) {
-      const w = Number(parsed.searchParams.get('widthMm'));
-      const h = Number(parsed.searchParams.get('heightMm'));
-      if (Number.isFinite(w) && w >= 20 && w <= 120 && Number.isFinite(h) && h >= 12 && h <= 100) {
-        return { width: Math.round(w * 1000), height: Math.round(h * 1000) };
-      }
-      return { width: 50000, height: 25000 };
-    }
-  } catch {}
   if (
     explicitPaperSize &&
     typeof explicitPaperSize === 'object' &&
@@ -3424,9 +3403,79 @@ function resolvePrintPageSize(rawUrl, explicitPaperSize) {
       return { width: Math.round(wMm * 1000), height: Math.round(hMm * 1000) };
     }
   }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.pathname.includes('/barcode')) {
+      const w = Number(parsed.searchParams.get('widthMm'));
+      const h = Number(parsed.searchParams.get('heightMm'));
+      if (Number.isFinite(w) && w >= 20 && w <= 120 && Number.isFinite(h) && h >= 12 && h <= 100) {
+        return { width: Math.round(w * 1000), height: Math.round(h * 1000) };
+      }
+      return { width: 50000, height: 25000 };
+    }
+    const candidate = String(explicitPaperSize || parsed.searchParams.get('paperSize') || '').toUpperCase().trim();
+    if (candidate === 'A5' || candidate === 'A4') {
+      return candidate;
+    }
+    if (parsed.pathname.includes('/receipt')) {
+      return 'A5';
+    }
+  } catch {}
   const fallback = String(explicitPaperSize || '').toUpperCase().trim();
   if (fallback === 'A5' || fallback === 'A4') return fallback;
   return undefined;
+}
+
+function buildElectronPrintOptions(rawUrl, printOptions) {
+  const opts = printOptions || {};
+  const cleanUrl = new URL(rawUrl);
+  cleanUrl.searchParams.delete('autoprint');
+  const resolvedPageSize = resolvePrintPageSize(
+    cleanUrl.toString(),
+    opts.pageSizeMm || opts.paperSize
+  );
+  const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
+  const isBarcodePrint = Boolean(
+    cleanUrl.pathname.includes('/barcode') ||
+    (opts.pageSizeMm && typeof opts.pageSizeMm === 'object')
+  );
+
+  const electronPrintOpts = {
+    silent,
+    printBackground: true,
+    deviceName: opts.deviceName || '',
+    margins: { marginType: 'none' },
+  };
+  if (isBarcodePrint) {
+    electronPrintOpts.scaleFactor = 100;
+    electronPrintOpts.landscape = false;
+  }
+  if (resolvedPageSize) {
+    electronPrintOpts.pageSize = resolvedPageSize;
+  }
+
+  let viewportSize = null;
+  if (
+    isBarcodePrint &&
+    resolvedPageSize &&
+    typeof resolvedPageSize === 'object' &&
+    Number.isFinite(resolvedPageSize.width) &&
+    Number.isFinite(resolvedPageSize.height)
+  ) {
+    const pxPerMm = 96 / 25.4;
+    viewportSize = {
+      width: Math.max(120, Math.min(Math.ceil((resolvedPageSize.width / 1000) * pxPerMm), 1600)),
+      height: Math.max(80, Math.min(Math.ceil((resolvedPageSize.height / 1000) * pxPerMm), 1600)),
+    };
+  }
+
+  return {
+    cleanUrl: cleanUrl.toString(),
+    silent,
+    isBarcodePrint,
+    electronPrintOpts,
+    viewportSize,
+  };
 }
 
 async function waitForPrintContentReady(win) {
@@ -3473,34 +3522,20 @@ function restoreMainWindowFocus() {
 }
 
 async function executeSilentPrint(rawUrl, printOptions) {
-  const opts = printOptions || {};
-  const cleanUrl = new URL(rawUrl);
-  cleanUrl.searchParams.delete('autoprint');
-  const resolvedPageSize = resolvePrintPageSize(
-    cleanUrl.toString(),
-    opts.pageSizeMm || opts.paperSize
-  );
-  const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
-
-  const electronPrintOpts = {
+  const {
+    cleanUrl,
     silent,
-    printBackground: true,
-    deviceName: opts.deviceName || '',
-    margins: { marginType: 'none' },
-  };
-  if (opts.pageSizeMm || cleanUrl.pathname.includes('/barcode')) {
-    electronPrintOpts.scaleFactor = 100;
-  }
-  if (resolvedPageSize) {
-    electronPrintOpts.pageSize = resolvedPageSize;
-  }
+    electronPrintOpts,
+    viewportSize,
+  } = buildElectronPrintOptions(rawUrl, printOptions);
 
   // Reuse pooled hidden BrowserWindow for fast silent printing (avoids spawning/destroying a Chromium renderer per print)
   if (silent) {
     try {
       const renderer = getElectronPdfRenderer();
-      return await renderer.printUrl(cleanUrl.toString(), electronPrintOpts, {
+      return await renderer.printUrl(cleanUrl, electronPrintOpts, {
         allowOrigin: isLanClientMode ? lanServerOrigin : null,
+        viewportSize,
       });
     } catch (err) {
       return { success: false, error: err?.message || 'Print failed' };
@@ -3512,6 +3547,7 @@ async function executeSilentPrint(rawUrl, printOptions) {
   // Interactive print dialog (silent === false) uses an ephemeral window so user dialog wait never blocks background renders
   const printWin = new BrowserWindow({
     show: false,
+    ...(viewportSize ? { width: viewportSize.width, height: viewportSize.height, useContentSize: true } : {}),
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
 
@@ -3526,7 +3562,7 @@ async function executeSilentPrint(rawUrl, printOptions) {
   };
 
   try {
-    await printWin.loadURL(cleanUrl.toString());
+    await printWin.loadURL(cleanUrl);
     await waitForPrintContentReady(printWin);
 
     if (printWin.isDestroyed()) {
@@ -4840,5 +4876,7 @@ if (typeof module !== 'undefined' && module.exports) {
     waitForNextReadinessSignal,
     notifyBackendStdoutReady,
     resetBackendStdoutReadiness,
+    resolvePrintPageSize,
+    buildElectronPrintOptions,
   };
 }

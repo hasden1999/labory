@@ -160,7 +160,7 @@ export default function BarcodeSettingsPanel({
     }
   };
 
-  const handleTestPrint = async () => {
+  const handleTestPrint = async (silentMode = true) => {
     setTestingPrint(true);
     try {
       const res = await printBarcodeTestLabel({
@@ -171,6 +171,7 @@ export default function BarcodeSettingsPanel({
         offsetYMm,
         format: barcodeFormat,
         deviceName: selectedPrinter,
+        silent: silentMode,
       });
       if (res.success) {
         onNotify?.(
@@ -758,7 +759,7 @@ export default function BarcodeSettingsPanel({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
               <button
                 type="button"
-                onClick={handleTestPrint}
+                onClick={() => handleTestPrint(true)}
                 disabled={testingPrint}
                 style={{
                   height: '36px',
@@ -801,6 +802,29 @@ export default function BarcodeSettingsPanel({
                 <span>معاينة المعايرة</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => handleTestPrint(false)}
+              disabled={testingPrint}
+              style={{
+                height: '32px',
+                borderRadius: '8px',
+                border: '1px dashed var(--border-color)',
+                backgroundColor: 'transparent',
+                color: 'var(--text-muted)',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: testingPrint ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+              }}
+            >
+              <Printer size={13} />
+              <span>طباعة المعايرة عبر حوار النظام (عند الحاجة)</span>
+            </button>
           </div>
         </div>
 
