@@ -91,8 +91,10 @@ async function ensureNode18Binary(rootDir, arch = 'ia32') {
 
   const cacheDir = path.join(rootDir, 'tools', 'bin', 'node18', subDir);
   const targetNode = path.join(cacheDir, 'node.exe');
+  const partNode = `${targetNode}.part`;
+  const minExpectedBytes = isX86 ? 50 * 1024 * 1024 : 60 * 1024 * 1024;
 
-  if (fs.existsSync(targetNode) && fs.statSync(targetNode).size > 25000000) {
+  if (fs.existsSync(targetNode) && fs.statSync(targetNode).size >= minExpectedBytes) {
     console.log(`  ✅ تم العثور على محرك Node.js v18.20.7 (${subDir}) محلياً: ${targetNode}`);
     patchNodeBinaryForLegacyWindows(targetNode);
     return targetNode;
@@ -106,43 +108,77 @@ async function ensureNode18Binary(rootDir, arch = 'ia32') {
 
   try {
     execFileSync(
-      'powershell.exe',
+      'curl.exe',
       [
-        '-NoProfile',
-        '-Command',
-        `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; (New-Object System.Net.WebClient).DownloadFile('${remoteUrl}', '${targetNode}')`,
+        '--fail',
+        '--location',
+        '--retry',
+        '8',
+        '--retry-delay',
+        '3',
+        '--speed-time',
+        '30',
+        '--speed-limit',
+        '1024',
+        '-C',
+        '-',
+        '-o',
+        partNode,
+        remoteUrl,
       ],
       { stdio: 'inherit' }
     );
-  } catch (err) {
-    console.warn('  ⚠️ تعذر التحميل عبر WebClient، محاولة التحميل الاحتياطي عبر node https...');
-    await new Promise((resolve, reject) => {
-      const file = fs.createWriteStream(targetNode);
-      https
-        .get(remoteUrl, (response) => {
-          if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-            https
-              .get(response.headers.location, (res) => {
-                res.pipe(file);
-                file.on('finish', () => {
-                  file.close(resolve);
-                });
-              })
-              .on('error', reject);
-          } else if (response.statusCode === 200) {
-            response.pipe(file);
-            file.on('finish', () => {
-              file.close(resolve);
-            });
-          } else {
-            reject(new Error(`HTTP status ${response.statusCode}`));
-          }
-        })
-        .on('error', reject);
-    });
+    if (fs.existsSync(partNode) && fs.statSync(partNode).size >= minExpectedBytes) {
+      fs.renameSync(partNode, targetNode);
+    }
+  } catch (curlErr) {
+    console.warn('  ⚠️ تعذر التحميل عبر curl.exe، محاولة التحميل الاحتياطي عبر WebClient...', curlErr.message);
+    try {
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; (New-Object System.Net.WebClient).DownloadFile('${remoteUrl}', '${partNode}')`,
+        ],
+        { stdio: 'inherit' }
+      );
+      if (fs.existsSync(partNode) && fs.statSync(partNode).size >= minExpectedBytes) {
+        fs.renameSync(partNode, targetNode);
+      }
+    } catch (err) {
+      console.warn('  ⚠️ تعذر التحميل عبر WebClient، محاولة التحميل الاحتياطي عبر node https...');
+      await new Promise((resolve, reject) => {
+        const file = fs.createWriteStream(partNode);
+        https
+          .get(remoteUrl, (response) => {
+            if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+              https
+                .get(response.headers.location, (res) => {
+                  res.pipe(file);
+                  file.on('finish', () => {
+                    file.close(resolve);
+                  });
+                })
+                .on('error', reject);
+            } else if (response.statusCode === 200) {
+              response.pipe(file);
+              file.on('finish', () => {
+                file.close(resolve);
+              });
+            } else {
+              reject(new Error(`HTTP status ${response.statusCode}`));
+            }
+          })
+          .on('error', reject);
+      });
+      if (fs.existsSync(partNode) && fs.statSync(partNode).size >= minExpectedBytes) {
+        fs.renameSync(partNode, targetNode);
+      }
+    }
   }
 
-  if (!fs.existsSync(targetNode) || fs.statSync(targetNode).size < 25000000) {
+  if (!fs.existsSync(targetNode) || fs.statSync(targetNode).size < minExpectedBytes) {
     throw new Error(`❌ فشل تنزيل node.exe لنواة ${subDir}. يرجى التحقق من الاتصال بالإنترنت.`);
   }
 
@@ -177,11 +213,14 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'Patient',
     'Sample',
     'SampleTest',
+    'SampleTube',
     'FinancialTransaction',
     'DebtRecord',
     'Debtor',
     'Expense',
     'CashDrawerShift',
+    'InventoryLot',
+    'TestReagentRecipe',
     'InventoryTransaction',
     'IncomingResult',
     'DeviceRawLog',
@@ -392,10 +431,18 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
 }
 
 function prepareSanitizedSeedDatabase(rootDir, targetStandalone, engineDir) {
-  const sqliteDbSrc = path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db');
-  if (!fs.existsSync(sqliteDbSrc)) {
-    throw new Error(`❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة في: ${sqliteDbSrc}`);
+  const candidates = [
+    path.join(rootDir, 'apps', 'web', 'prisma', 'lab.db'),
+    path.join(rootDir, 'apps', 'web', 'data', 'lab.db'),
+    path.join(rootDir, 'apps', 'server', 'prisma', 'lab.db'),
+  ];
+  const sqliteDbSrc = candidates.find((p) => fs.existsSync(p) && fs.statSync(p).size > 10000);
+  if (!sqliteDbSrc) {
+    throw new Error(
+      `❌ خطأ: قاعدة بيانات SQLite المصدر غير موجودة أو فارغة في المسارات المتوقعة (${candidates.join(' | ')})`
+    );
   }
+  console.log(`  📦 استخدام قاعدة بيانات SQLite المصدر المعتمدة: ${sqliteDbSrc}`);
 
   const stagingDb = path.join(os.tmpdir(), `staging_legacy_sanitized_lab_${Date.now()}.db`);
   if (fs.existsSync(stagingDb)) fs.unlinkSync(stagingDb);
@@ -547,7 +594,7 @@ function pruneEngineContents(rootDir, targetStandalone, targetArch = 'ia32') {
 // -------------------------------------------------------------
 // Automated Smoke Test Gate for Legacy / Universal Engine
 // -------------------------------------------------------------
-async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000 }) {
+async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia32', timeoutMs = 60000 }) {
   const nodeExe = path.join(engineDir, 'node.exe');
   const serverJs = path.join(targetStandalone, 'apps', 'web', 'server.js');
   const sanitizedDbSrc = path.join(targetStandalone, 'apps', 'web', 'data', 'lab.db');
@@ -558,6 +605,21 @@ async function runSmokeTestGate({ engineDir, targetStandalone, timeoutMs = 60000
   }
   if (!fs.existsSync(serverJs)) {
     throw new Error(`فشل بوابة فحص الدخان: server.js غير موجود في ${serverJs}`);
+  }
+
+  // Binary verification: ensure Windows 7 PE patch eliminated EventSetInformation
+  const nodeBytes = fs.readFileSync(nodeExe);
+  if (nodeBytes.includes(Buffer.from('EventSetInformation\0'))) {
+    throw new Error(`فشل التحقق الثنائي: ${nodeExe} ما زال يحتوي على EventSetInformation (غير متوافق مع Windows 7 SP1)!`);
+  }
+
+  // Binary verification for Win7 x64: Prisma 5.12 query_engine-windows.dll.node MUST be present
+  if (targetArch === 'x64') {
+    const prismaDll = path.join(targetStandalone, 'node_modules', '.prisma', 'client', 'query_engine-windows.dll.node');
+    if (!fs.existsSync(prismaDll)) {
+      throw new Error(`فشل التحقق الثنائي لـ Win7 x64: محرك Prisma غير موجود في ${prismaDll}`);
+    }
+    console.log(`  ✅ [Win7 x64 Check] تم التحقق من وجود محرك Prisma SQLite x64 وخلو node.exe من EventSetInformation.`);
   }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo_smoke_gate_legacy_'));
@@ -777,11 +839,15 @@ async function run() {
   const rootDir = path.resolve(__dirname, '..');
   const webDir = path.join(rootDir, 'apps', 'web');
   const desktopDir = path.join(rootDir, 'apps', 'desktop');
-  const engineDir = path.join(desktopDir, 'engine-legacy');
 
-  // Default to ia32 for universal compatibility across BOTH 32-bit and 64-bit Windows (7/8/8.1/10/11)
+  // Default to ia32 for legacy Universal 32-bit; pass --x64 / --win7-x64 for Windows 7/8/8.1 64-bit latest build
   let targetArch = 'ia32';
-  if (process.argv.includes('--x64') || process.argv.includes('--arch=x64')) {
+  if (
+    process.argv.includes('--x64') ||
+    process.argv.includes('--arch=x64') ||
+    process.argv.includes('--win7-x64') ||
+    process.argv.includes('--win7x64')
+  ) {
     targetArch = 'x64';
   } else if (
     process.argv.includes('--ia32') ||
@@ -791,12 +857,21 @@ async function run() {
     targetArch = 'ia32';
   }
 
+  const isWin7X64 = targetArch === 'x64';
+  const engineDir = path.join(desktopDir, isWin7X64 ? 'engine-win7-x64' : 'engine-legacy');
+  const builderConfigFile = isWin7X64 ? 'electron-builder-win7-x64.json' : 'electron-builder-legacy.json';
+  const distDirName = isWin7X64 ? 'dist-win7-x64' : 'dist-legacy';
+  const desktopPkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
+  const appVersion = desktopPkg.version || '2.5.4';
+
   logStep(
     '0/5',
-    `التحقق من الإصدار وتحديد النواة المستهدفة: [${targetArch.toUpperCase()}] للتوافق الشامل (32-bit & 64-bit / Win 7-11)...`
+    isWin7X64
+      ? `التحقق من الإصدار v${appVersion} وتجهيز بناء Windows 7/8/8.1 (64-bit) عبر Electron 22 + Node 18 x64...`
+      : `التحقق من الإصدار وتحديد النواة المستهدفة: [${targetArch.toUpperCase()}] للتوافق الشامل (32-bit & 64-bit / Win 7-11)...`
   );
   const allowSame = process.argv.includes('--allow-same-version') ? ' --allow-same-version' : '';
-  execSync(`node tools/verify_build_version.js${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
+  execSync(`node tools/verify_build_version.js --strict${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
 
   logStep('1/5', `تأمين محرك Node.js v18.20.7 المحمول (${targetArch})...`);
   const nodeBinary = await ensureNode18Binary(rootDir, targetArch);
@@ -992,20 +1067,20 @@ async function run() {
     safeWriteFileSync(altStoreDest, cleanStoreJson, 'utf-8');
   }
 
-  logStep('4/5', 'التحقق من سلامة المحرك وبوابة فحص الدخان (Universal/Legacy Smoke Test)...');
-  await runSmokeTestGate({ engineDir, targetStandalone });
+  logStep('4/5', `التحقق من سلامة المحرك وبوابة فحص الدخان (${isWin7X64 ? 'Win7/8 x64 Smoke Test' : 'Universal/Legacy Smoke Test'})...`);
+  await runSmokeTestGate({ engineDir, targetStandalone, targetArch });
 
   if (process.argv.includes('--skip-builder') || process.argv.includes('--smoke-only')) {
     console.log('\n⚡ تم تخطي electron-builder بناءً على المعامل (--skip-builder / --smoke-only).');
     return;
   }
 
-  logStep('5/5', 'حزم وتوليد ملف التثبيت الشامل عبر electron-builder...');
-  const distDir = path.join(desktopDir, 'dist-legacy');
+  logStep('5/5', `حزم وتوليد ملف التثبيت (${isWin7X64 ? 'Win7/8/8.1 64-bit' : 'Universal ia32'}) عبر electron-builder...`);
+  const distDir = path.join(desktopDir, distDirName);
   if (fs.existsSync(distDir)) {
     const oldDistFiles = fs.readdirSync(distDir);
     for (const f of oldDistFiles) {
-      if (f.endsWith('.exe') || f.endsWith('.blockmap') || f.endsWith('.sha256')) {
+      if (f.endsWith('.exe') || f.endsWith('.blockmap') || f.endsWith('.sha256') || f.endsWith('.yml')) {
         try {
           fs.unlinkSync(path.join(distDir, f));
         } catch (e) {}
@@ -1018,24 +1093,26 @@ async function run() {
   const archFlag = targetArch === 'ia32' ? '--ia32' : '--x64';
 
   console.log(
-    `جاري حزم النسخة الشاملة (Electron 22.3.27, ${targetArch.toUpperCase()}) باستخدام electron-builder-legacy.json...`
+    `جاري حزم النسخة (Electron 22.3.27, ${targetArch.toUpperCase()}) باستخدام ${builderConfigFile}...`
   );
-  execSync(`npx electron-builder --config electron-builder-legacy.json --win nsis ${archFlag} ${publishFlag}`, {
+  execSync(`npx electron-builder --config ${builderConfigFile} --win nsis ${archFlag} ${publishFlag}`, {
     cwd: desktopDir,
     stdio: 'inherit',
     env: {
       ...process.env,
-      LABRYO_LEGACY_EDITION: '1',
+      ...(isWin7X64 ? { LABRYO_WIN7_X64_EDITION: '1' } : { LABRYO_LEGACY_EDITION: '1' }),
     },
   });
 
   console.log('\n======================================================');
-  console.log(`  🎉 تم بناء مثبت النسخة الشاملة (${targetArch.toUpperCase()}) بنجاح!`);
+  console.log(
+    `  🎉 تم بناء مثبت ${isWin7X64 ? `Win7/8/8.1 (64-bit) v${appVersion}` : `النسخة الشاملة (${targetArch.toUpperCase()})`} بنجاح!`
+  );
   console.log('======================================================');
 
   if (fs.existsSync(distDir)) {
     const files = fs.readdirSync(distDir);
-    console.log('  📁 ملفات التوزيع في مجلد dist-legacy:');
+    console.log(`  📁 ملفات التوزيع في مجلد ${distDirName}:`);
     for (const f of files) {
       const fullPath = path.join(distDir, f);
       const stat = fs.statSync(fullPath);
@@ -1043,10 +1120,6 @@ async function run() {
         console.log(`     - ${f} (${formatBytes(stat.size)})`);
       }
     }
-
-    const desktopFolder = path.join(os.homedir(), 'Desktop');
-    const targetInstallerName = 'Labryo_LIMS_v2_Universal_All_Windows_32-64bit_Setup.exe';
-    const destExe = path.join(desktopFolder, targetInstallerName);
 
     const exeFiles = files
       .filter((f) => f.endsWith('.exe') && !f.includes('elevate') && !f.includes('unins'))
@@ -1058,39 +1131,49 @@ async function run() {
       .sort((a, b) => b.mtime - a.mtime);
 
     if (exeFiles.length > 0) {
-      // Archive old outdated Labryo setup files on Desktop to prevent confusion when sending via WhatsApp/Telegram
-      const archiveDir = path.join(desktopFolder, 'الاصدارات_القديمة_السابقة');
-      try {
-        const desktopEntries = fs.readdirSync(desktopFolder);
-        for (const entry of desktopEntries) {
-          if (
-            entry !== targetInstallerName &&
-            entry !== `${targetInstallerName}.sha256` &&
-            entry.startsWith('Labryo') &&
-            (entry.endsWith('.exe') || entry.endsWith('.sha256'))
-          ) {
-            if (!fs.existsSync(archiveDir)) {
-              fs.mkdirSync(archiveDir, { recursive: true });
-            }
-            const oldPath = path.join(desktopFolder, entry);
-            const newArchivePath = path.join(archiveDir, entry);
-            try {
-              fs.renameSync(oldPath, newArchivePath);
-              console.log(`  📦 تم نقل الإصدار القديم (${entry}) إلى أرشيف الإصدارات السابقة على سطح المكتب.`);
-            } catch (e) {}
-          }
-        }
-      } catch (e) {}
-
       const srcExe = exeFiles[0].path;
-      console.log(`\n📋 نسخ مثبت النسخة الشاملة الجديد إلى سطح المكتب:\n   ${destExe} ...`);
-      fs.copyFileSync(srcExe, destExe);
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(srcExe)).digest('hex');
+      const distShaPath = `${srcExe}.sha256`;
+      fs.writeFileSync(distShaPath, `${hash} *${path.basename(srcExe)}\n`, 'utf-8');
+      console.log(`  🔒 بصمة SHA-256 (في ${distDirName}): ${hash}`);
 
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(destExe)).digest('hex');
-      const sha256Dest = destExe + '.sha256';
-      fs.writeFileSync(sha256Dest, `${hash} *${targetInstallerName}\n`, 'utf-8');
-      console.log(`  ✅ تم تحديث النسخة على سطح المكتب بنجاح! (${formatBytes(fs.statSync(destExe).size)})`);
-      console.log(`  🔒 بصمة SHA-256: ${hash}`);
+      if (!process.argv.includes('--no-desktop-copy')) {
+        const desktopFolder = path.join(os.homedir(), 'Desktop');
+        const targetInstallerName = isWin7X64
+          ? `Labryo.LIMS.Win7x64.Setup.${appVersion}.exe`
+          : 'Labryo_LIMS_v2_Universal_All_Windows_32-64bit_Setup.exe';
+        const destExe = path.join(desktopFolder, targetInstallerName);
+
+        // Archive only older installers of the same family on Desktop to avoid touching modern/other editions
+        const archiveDir = path.join(desktopFolder, 'الاصدارات_القديمة_السابقة');
+        try {
+          const desktopEntries = fs.readdirSync(desktopFolder);
+          for (const entry of desktopEntries) {
+            const isSameFamily = isWin7X64
+              ? entry.startsWith('Labryo.LIMS.Win7x64.Setup.')
+              : entry.startsWith('Labryo') && (entry.includes('Universal') || entry.includes('Legacy'));
+            if (
+              isSameFamily &&
+              entry !== targetInstallerName &&
+              entry !== `${targetInstallerName}.sha256` &&
+              (entry.endsWith('.exe') || entry.endsWith('.sha256'))
+            ) {
+              if (!fs.existsSync(archiveDir)) {
+                fs.mkdirSync(archiveDir, { recursive: true });
+              }
+              try {
+                fs.renameSync(path.join(desktopFolder, entry), path.join(archiveDir, entry));
+                console.log(`  📦 تم نقل الإصدار القديم (${entry}) إلى أرشيف الإصدارات السابقة على سطح المكتب.`);
+              } catch (e) {}
+            }
+          }
+        } catch (e) {}
+
+        console.log(`\n📋 نسخ المثبّت الجديد إلى سطح المكتب:\n   ${destExe} ...`);
+        fs.copyFileSync(srcExe, destExe);
+        fs.writeFileSync(`${destExe}.sha256`, `${hash} *${targetInstallerName}\n`, 'utf-8');
+        console.log(`  ✅ تم تحديث النسخة على سطح المكتب بنجاح! (${formatBytes(fs.statSync(destExe).size)})`);
+      }
     }
   }
 }

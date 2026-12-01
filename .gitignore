@@ -98,6 +98,8 @@ PROJECT_CONTEXT.md
 # Legacy Windows 7 Engine & Dist (Backed up safely to D:\lab_snapshots)
 apps/desktop/engine-legacy/
 apps/desktop/dist-legacy/
+apps/desktop/engine-win7-x64/
+apps/desktop/dist-win7-x64/
 
 # Security, Secrets, Encrypted Backups & Runtime State (Phase 0 Hardening + Wave 1 Parity)
 .env.*

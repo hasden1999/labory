@@ -130,8 +130,16 @@ function computePanelsSignature(panels: PanelItem[]): string {
   for (let i = 0; i < panels.length; i++) {
     const p: any = panels[i];
     if (!p) continue;
-    const itemCount = Array.isArray(p.items) ? p.items.length : Array.isArray(p.testIds) ? p.testIds.length : 0;
-    h = fnv1aUpdate(h, `${p.id ?? ''}|${p.name ?? ''}|${p.price ?? ''}|${itemCount}|${p.updatedAt ?? ''}\n`);
+    const rawIds: string[] = Array.isArray(p.testIds) && p.testIds.length > 0
+      ? p.testIds.map((id: any) => String(id ?? ''))
+      : Array.isArray(p.items)
+        ? p.items.map((it: any) => String(it?.testId ?? it?.test?.id ?? ''))
+        : [];
+    const sortedIds = rawIds.filter(Boolean).sort().join(',');
+    h = fnv1aUpdate(
+      h,
+      `${p.id ?? ''}|${p.name ?? ''}|${p.description ?? ''}|${p.price ?? ''}|${sortedIds}|${p.updatedAt ?? ''}\n`
+    );
   }
   return `${panels.length}:${h.toString(16)}`;
 }

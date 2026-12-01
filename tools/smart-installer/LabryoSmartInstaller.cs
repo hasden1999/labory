@@ -29,8 +29,10 @@ namespace Labryo.SmartInstaller
         public const string DefaultManifestUrl = "https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json";
         public const string UserAgent = "Labryo-LIMS-Smart-Installer/1.0";
         public const string ChannelModern = "modern";
+        public const string ChannelWin7X64 = "win7x64";
         public const string ChannelLegacy = "legacy";
         public const string EditionModernAr = "النسخة الحديثة السريعة";
+        public const string EditionWin7X64Ar = "النسخة الحديثة لويندوز 7/8 (64-bit)";
         public const string EditionLegacyAr = "النسخة المتوافقة للأجهزة القديمة";
         public const string ModeOfflineAr = "أوفلاين USB";
         public const string ModeOnlineAr = "أونلاين";
@@ -284,7 +286,9 @@ namespace Labryo.SmartInstaller
             profile.Channel = channel;
             profile.EditionLabel = (channel == Constants.ChannelModern)
                 ? Constants.EditionModernAr
-                : Constants.EditionLegacyAr;
+                : (channel == Constants.ChannelWin7X64)
+                    ? Constants.EditionWin7X64Ar
+                    : Constants.EditionLegacyAr;
 
             profile.UsbDir = usbDir;
             profile.OfflineCandidateCount = offline.CandidateCount;
@@ -312,12 +316,17 @@ namespace Labryo.SmartInstaller
 
         public static string SelectChannel(int osMajor, bool is64BitOS)
         {
-            // Exact Selection Rule:
-            // Major >= 10 && Is64BitOS (Windows 10 / 11 64-bit) -> modern
-            // Major < 10 || !Is64BitOS (Windows 7 / 8 / 8.1 OR any 32-bit Windows) -> legacy
+            // Exact 3-Channel Selection Rule:
+            // Major >= 10 && Is64BitOS (Windows 10 / 11 64-bit)         -> modern
+            // Major < 10  && Is64BitOS (Windows 7 / 8 / 8.1 64-bit)     -> win7x64
+            // !Is64BitOS               (Any 32-bit Windows)             -> legacy (v2.4.6 LTS)
             if (osMajor >= 10 && is64BitOS)
             {
                 return Constants.ChannelModern;
+            }
+            if (is64BitOS)
+            {
+                return Constants.ChannelWin7X64;
             }
             return Constants.ChannelLegacy;
         }
@@ -579,8 +588,11 @@ namespace Labryo.SmartInstaller
         {
             if (channel == Constants.ChannelModern)
             {
-                // Must NOT match Universal/Legacy/Portable installers
-                if (ContainsIgnoreCase(fileName, "Universal") ||
+                // Must NOT match Win7x64/Universal/Legacy/Portable installers
+                if (ContainsIgnoreCase(fileName, "Win7x64") ||
+                    ContainsIgnoreCase(fileName, "Win7-x64") ||
+                    ContainsIgnoreCase(fileName, "Win7_x64") ||
+                    ContainsIgnoreCase(fileName, "Universal") ||
                     ContainsIgnoreCase(fileName, "Legacy") ||
                     ContainsIgnoreCase(fileName, "32-64bit") ||
                     ContainsIgnoreCase(fileName, "Portable"))
@@ -605,9 +617,29 @@ namespace Labryo.SmartInstaller
 
                 return 0;
             }
+            else if (channel == Constants.ChannelWin7X64)
+            {
+                // Canonical Win7/8 64-bit asset: Labryo.LIMS.Win7x64.Setup.<ver>.exe
+                if (fileName.StartsWith("Labryo.LIMS.Win7x64.Setup.", StringComparison.OrdinalIgnoreCase) &&
+                    fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 2;
+                }
+
+                if (fileName.StartsWith("Labryo", StringComparison.OrdinalIgnoreCase) &&
+                    ContainsIgnoreCase(fileName, "Win7") &&
+                    ContainsIgnoreCase(fileName, "x64") &&
+                    ContainsIgnoreCase(fileName, "Setup") &&
+                    fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 1;
+                }
+
+                return 0;
+            }
             else
             {
-                // Legacy channel: Labryo.LIMS.Universal.Setup.<ver>.exe or Labryo*Universal*Setup*.exe
+                // Legacy 32-bit channel: Labryo.LIMS.Universal.Setup.<ver>.exe or Labryo*Universal*Setup*.exe
                 if (fileName.StartsWith("Labryo.LIMS.Universal.Setup.", StringComparison.OrdinalIgnoreCase) &&
                     fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
@@ -935,10 +967,20 @@ namespace Labryo.SmartInstaller
             }
 
             Dictionary<string, object> channelObj = GetDict(root, channel);
+            string effectiveChannel = channel;
             if (channelObj == null && channel == Constants.ChannelModern)
             {
                 // Backward compatibility with legacy single-channel latest.json (v2.4.5 and earlier)
                 channelObj = root;
+            }
+            else if (channelObj == null && channel == Constants.ChannelWin7X64)
+            {
+                // Backward compatibility: if an older latest.json lacks `win7x64`, fall back cleanly to `legacy` LTS
+                channelObj = GetDict(root, Constants.ChannelLegacy);
+                if (channelObj != null)
+                {
+                    effectiveChannel = Constants.ChannelLegacy;
+                }
             }
 
             if (channelObj == null)
@@ -988,7 +1030,7 @@ namespace Labryo.SmartInstaller
             }
 
             ChannelReleaseInfo info = new ChannelReleaseInfo();
-            info.Channel = channel;
+            info.Channel = effectiveChannel;
             info.Version = string.IsNullOrEmpty(version) ? "unknown" : version;
             info.Tag = string.IsNullOrEmpty(tag) ? ("v" + info.Version) : tag;
             info.Filename = filename;
@@ -1015,6 +1057,7 @@ namespace Labryo.SmartInstaller
                 if (onStatus != null) onStatus("جاري الاتصال بـ GitHub Releases لجلب معلومات أحدث نسخة...");
                 ChannelReleaseInfo release = FetchChannelFromManifest(manifestUrl, channel);
 
+                outcome.Channel = release.Channel;
                 outcome.Version = release.Version;
                 outcome.Filename = release.Filename;
                 outcome.DownloadUrl = release.Url;
@@ -1641,7 +1684,9 @@ namespace Labryo.SmartInstaller
             Panel decisionCard = CreateCardPanel(new Point(20, 248), new Size(540, 92));
             decisionCard.BackColor = (_profile.Channel == Constants.ChannelModern)
                 ? Color.FromArgb(236, 250, 245)
-                : Color.FromArgb(254, 249, 235);
+                : (_profile.Channel == Constants.ChannelWin7X64)
+                    ? Color.FromArgb(239, 246, 255)
+                    : Color.FromArgb(254, 249, 235);
 
             Label lblDecHeader = new Label();
             lblDecHeader.Text = "قرار التثبيت الذكي";
@@ -1654,7 +1699,9 @@ namespace Labryo.SmartInstaller
 
             string editionDetail = (_profile.Channel == Constants.ChannelModern)
                 ? _profile.EditionLabel + " (Modern x64)"
-                : _profile.EditionLabel + " (Universal LTS)";
+                : (_profile.Channel == Constants.ChannelWin7X64)
+                    ? _profile.EditionLabel + " (Win7/8 x64)"
+                    : _profile.EditionLabel + " (Universal LTS 32-bit)";
             AddInfoRow(decisionCard, "النسخة المختارة:", editionDetail, 38, Color.FromArgb(13, 76, 92));
 
             string modeDetail = FormatModeDetail();

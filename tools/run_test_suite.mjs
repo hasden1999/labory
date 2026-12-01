@@ -47,6 +47,7 @@ const SUITES = {
       'desktopRecoveryAndDiagnostics.test.ts',
       'englishNormalRangeLabels.test.ts',
       'inventoryReagentsSystem.test.ts',
+      'quickPanelsEditDelete.test.ts',
     ]),
   },
   security: {

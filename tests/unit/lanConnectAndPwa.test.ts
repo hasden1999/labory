@@ -138,6 +138,77 @@ async function run() {
       .digest('hex')
       .slice(0, 16);
     assert.strictEqual(newSig, newExpectedSig, 'Re-signed token must match LABRYO_DEVICE_SECRET shared with Edge middleware');
+
+    // 5. Official favicon.ico exists (for standalone Windows App-Mode desktop icon offline over LAN)
+    const favBuf = fs.readFileSync(path.join(root, 'apps/web/public/favicon.ico'));
+    assert.strictEqual(favBuf.slice(0, 4).toString('hex'), '00000100', 'favicon.ico must be a genuine Windows ICO file');
+
+    // 6. Dynamic PORT resolution in getServerStatus() (no hardcoded 8080 when fallback port is active)
+    const prevPort = process.env.PORT;
+    try {
+      process.env.PORT = '8085';
+      const dynStatus = mgrReloaded.getServerStatus();
+      assert.strictEqual(dynStatus.port, 8085, 'getServerStatus must read active PORT dynamically');
+      assert.ok(dynStatus.lanUrl.endsWith(':8085'), 'lanUrl must reflect active PORT');
+      assert.ok(dynStatus.hostUrl.endsWith(':8085'), 'hostUrl must reflect active PORT');
+      assert.ok(dynStatus.mdnsUrl.endsWith(':8085'), 'mdnsUrl must reflect active PORT');
+    } finally {
+      if (prevPort === undefined) delete process.env.PORT;
+      else process.env.PORT = prevPort;
+    }
+
+    // 7. Multi-NIC gateway ranking: Lab Wi-Fi router (with gateway) beats direct medical analyzer Ethernet cable (no gateway)
+    const sampleRouteOutput = [
+      'IPv4 Route Table',
+      'Active Routes:',
+      'Network Destination        Netmask          Gateway       Interface  Metric',
+      '          0.0.0.0          0.0.0.0      192.168.0.1    192.168.0.105     35',
+    ].join('\r\n');
+    const gwIps = mgrReloaded.parseWindowsDefaultRouteInterfaceIps(sampleRouteOutput);
+    assert.deepStrictEqual(gwIps, ['192.168.0.105'], 'Must parse Windows default route interface IP');
+
+    const mockInterfaces = {
+      Ethernet: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+      'Wi-Fi': [{ address: '192.168.0.105', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+      'vEthernet (WSL)': [{ address: '172.24.16.1', netmask: '255.255.240.0', family: 'IPv4', internal: false }],
+      'Ethernet 2': [{ address: '169.254.12.34', netmask: '255.255.0.0', family: 'IPv4', internal: false }],
+    };
+    const rankedAuto = mgrReloaded.rankNetworkInterfaces(mockInterfaces, new Set(gwIps), null);
+    assert.strictEqual(rankedAuto.length, 2, 'Virtual and link-local 169.254 interfaces must be excluded');
+    assert.strictEqual(rankedAuto[0].address, '192.168.0.105', 'Router Wi-Fi interface with default gateway must rank first');
+    assert.strictEqual(rankedAuto[0].hasDefaultGateway, true);
+    assert.strictEqual(rankedAuto[1].address, '192.168.1.10', 'Direct analyzer Ethernet card must remain available as secondary');
+    assert.strictEqual(rankedAuto[1].hasDefaultGateway, false);
+
+    // Preferred LAN IP persistence & override
+    mgrReloaded.setPreferredLanIp('192.168.1.10');
+    assert.strictEqual(mgrReloaded.getPreferredLanIp(), '192.168.1.10');
+    const rankedOverride = mgrReloaded.rankNetworkInterfaces(mockInterfaces, new Set(gwIps), mgrReloaded.getPreferredLanIp());
+    assert.strictEqual(rankedOverride[0].address, '192.168.1.10', 'Explicit user preferred IP must override auto ranking');
+    mgrReloaded.setPreferredLanIp(null);
+    assert.strictEqual(mgrReloaded.getPreferredLanIp(), null, 'Clearing preferred IP must restore automatic selection');
+
+    // 8. Installer LocalSubnet rules (Private + Public localsubnet) & Shortcut App-Mode / Firewall Fix route invariants
+    for (const nshName of ['installer.nsh', 'installer-legacy.nsh']) {
+      const nsh = fs.readFileSync(path.join(root, 'apps/desktop', nshName), 'utf8');
+      assert.ok(
+        nsh.includes('localport=8080,8085,8088,8090,8180,3080,3880 profile=private,public remoteip=localsubnet'),
+        `${nshName} must include localsubnet firewall rule covering 8080 and all fallback ports`
+      );
+      assert.ok(
+        nsh.includes('localport=5000 profile=private,public remoteip=localsubnet'),
+        `${nshName} must include localsubnet firewall rule for medical analyzers (5000)`
+      );
+      assert.ok(
+        nsh.includes('localport=41234 profile=private,public remoteip=localsubnet'),
+        `${nshName} must include localsubnet firewall rule for LAN UDP discovery (41234)`
+      );
+    }
+
+    const shortcutSrc = fs.readFileSync(path.join(root, 'apps/web/src/app/api/network/shortcut/route.ts'), 'utf8');
+    assert.ok(shortcutSrc.includes("format === 'app'") && shortcutSrc.includes('--app='), 'shortcut route must support standalone --app mode');
+    assert.ok(shortcutSrc.includes("format === 'firewall_fix'") && shortcutSrc.includes('remoteip=localsubnet'), 'shortcut route must support safe localsubnet firewall repair tool');
+    assert.ok(shortcutSrc.includes('/favicon.ico'), 'standalone app installer must download official favicon.ico from local server');
   } finally {
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;
     else process.env.LABRYO_DATA_DIR = prevDataDir;

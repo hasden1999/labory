@@ -1,9 +1,16 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Search, X, Star, Plus, Check, FolderPlus, Trash2 } from 'lucide-react';
+import { Search, X, Star, Plus, Check, FolderPlus, Trash2, Pencil } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { RECEPTION_CATEGORIES } from '../lib/catalogOrdering';
+import {
+  filterVisibleQuickBundles,
+  filterUserCustomPanels,
+  resolveQuickBundleTestIds,
+  extractPanelTestIds,
+  type QuickBundleDefinition,
+} from '../lib/quickBundles';
 import { useToast } from '../../../components/Toast';
 import { useConfirmDialog } from '../../../components/common/ConfirmModal';
 import { apiRequest } from '../../../lib/api';
@@ -16,13 +23,10 @@ interface CatalogCartPanelProps {
   className?: string;
 }
 
-const PROFILES = [
-  { key: 'thyroid', label: '+ Thyroid' },
-  { key: 'diabetes', label: '+ Diabetes' },
-  { key: 'liver', label: '+ Liver' },
-  { key: 'kidney', label: '+ Kidney' },
-  { key: 'lipid', label: '+ Lipid' },
-];
+type EditingPanelTarget =
+  | { kind: 'custom'; panel: any }
+  | { kind: 'builtin'; bundle: QuickBundleDefinition }
+  | null;
 
 export default function CatalogCartPanel({ workspace, onOpenSpecialModal, className }: CatalogCartPanelProps) {
   const toast = useToast();
@@ -42,6 +46,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     isFavoriteTest,
     toggleFavoriteTest,
     applyBundle,
+    hiddenQuickBundles = [],
+    hideQuickBundle,
     customPanels = [],
     applyPanel,
     refreshPanels,
@@ -60,15 +66,16 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     return filteredCatalog.slice(0, visibleCatalogCount);
   }, [filteredCatalog, visibleCatalogCount]);
 
-  // Custom Panels Modal & Interaction State
+  // Custom / Built-in Panels Modal & Interaction State
   const [showAddPanelModal, setShowAddPanelModal] = useState(false);
+  const [editingPanelTarget, setEditingPanelTarget] = useState<EditingPanelTarget>(null);
   const [newPanelName, setNewPanelName] = useState('');
   const [newPanelPrice, setNewPanelPrice] = useState('');
   const [newPanelDescription, setNewPanelDescription] = useState('');
   const [selectedTestIdsForNewPanel, setSelectedTestIdsForNewPanel] = useState<string[]>([]);
   const [panelSearchQuery, setPanelSearchQuery] = useState('');
   const [isSubmittingPanel, setIsSubmittingPanel] = useState(false);
-  const [hoveredCustomPanelId, setHoveredCustomPanelId] = useState<string | null>(null);
+  const [hasManuallyEditedPanelPrice, setHasManuallyEditedPanelPrice] = useState(false);
 
   // Inline Price Editing State (Item 11)
   const [editingPriceTestId, setEditingPriceTestId] = useState<string | null>(null);
@@ -96,23 +103,32 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     }
   };
 
-  // Filter out the 5 standard built-in profiles to only show true custom user-added panels
-  const userCustomPanels = useMemo(() => {
-    return (customPanels || []).filter((panel: any) => {
-      if (!panel || !panel.id) return false;
-      const id = String(panel.id).toLowerCase();
-      if (id.startsWith('panel_')) return true;
-      const code = String(panel.code || '').toLowerCase();
-      const name = String(panel.name || '').toLowerCase();
-      if (['p-1', 'p-2', 'p-3', 'p-4', 'p-5', 'p-6', 'p-7', 'p-8', 'p-9', 'p-10', 'p-11', 'p-12', 'p-13', 'p-14', 'p-15', 'p-16', 'p-17', 'p-18'].includes(id)) return false;
-      if (['lipid', 'kidney', 'liver', 'diabetes', 'thyroid'].includes(code)) return false;
-      if (id.startsWith('panel-lipid') || id.startsWith('panel-kidney') || id.startsWith('panel-liver') || id.startsWith('panel-diabetes') || id.startsWith('panel-thyroid')) return false;
-      if (name.includes('دهون الدم') || name.includes('وظائف الكلى') || name.includes('وظائف الكبد') || name.includes('مرضى السكري') || name.includes('الغدة الدرقية')) return false;
-      return true;
-    });
-  }, [customPanels]);
+  const visibleQuickBundles = useMemo(
+    () => filterVisibleQuickBundles(hiddenQuickBundles),
+    [hiddenQuickBundles]
+  );
 
-  // Sum of individual test prices in the custom panel creation modal
+  // Filter out the legacy seeded profiles to only show true user-added / promoted panels
+  const userCustomPanels = useMemo(
+    () => filterUserCustomPanels(customPanels),
+    [customPanels]
+  );
+
+  const catalogByIdMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const t of catalogTests || []) {
+      if (t && t.id) map.set(String(t.id), t);
+    }
+    return map;
+  }, [catalogTests]);
+
+  const selectedTestsObjectsForPanel = useMemo(() => {
+    return selectedTestIdsForNewPanel
+      .map((id) => catalogByIdMap.get(String(id)))
+      .filter(Boolean);
+  }, [selectedTestIdsForNewPanel, catalogByIdMap]);
+
+  // Sum of individual test prices in the panel creation/edit modal
   const sumOfSelectedPrices = useMemo(() => {
     const selectedSet = new Set(selectedTestIdsForNewPanel);
     return (catalogTests || [])
@@ -120,57 +136,169 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
       .reduce((sum, t) => sum + (Number(t.price) || 0), 0);
   }, [selectedTestIdsForNewPanel, catalogTests]);
 
-  // Auto-fill price suggestion when tests are picked
+  // Auto-fill price suggestion ONLY when creating a new panel and user hasn't edited price manually
   useEffect(() => {
-    if (sumOfSelectedPrices > 0 && (!newPanelPrice || newPanelPrice === '0')) {
+    if (
+      showAddPanelModal &&
+      !editingPanelTarget &&
+      !hasManuallyEditedPanelPrice &&
+      sumOfSelectedPrices > 0 &&
+      (!newPanelPrice || newPanelPrice === '0')
+    ) {
       setNewPanelPrice(String(sumOfSelectedPrices));
     }
-  }, [sumOfSelectedPrices]);
+  }, [showAddPanelModal, editingPanelTarget, hasManuallyEditedPanelPrice, sumOfSelectedPrices, newPanelPrice]);
 
-  // Filter tests inside the modal
+  // Filter tests inside the modal (pin selected tests at the top when search is empty so editing is effortless)
   const filteredCatalogForNewPanel = useMemo(() => {
-    if (!panelSearchQuery.trim()) return catalogTests;
-    const q = panelSearchQuery.toLowerCase().trim();
-    return (catalogTests || []).filter((t: any) => {
-      const name = (t.name || '').toLowerCase();
-      const code = (t.code || '').toLowerCase();
-      const arabic = (t.arabicName || '').toLowerCase();
-      return name.includes(q) || code.includes(q) || arabic.includes(q);
-    });
-  }, [catalogTests, panelSearchQuery]);
+    const selectedSet = new Set(selectedTestIdsForNewPanel);
+    const list = !panelSearchQuery.trim()
+      ? catalogTests || []
+      : (catalogTests || []).filter((t: any) => {
+          const q = panelSearchQuery.toLowerCase().trim();
+          const name = (t.name || '').toLowerCase();
+          const code = (t.code || '').toLowerCase();
+          const arabic = (t.arabicName || '').toLowerCase();
+          return name.includes(q) || code.includes(q) || arabic.includes(q);
+        });
 
-  // Create Custom Panel
-  const handleCreateCustomPanel = async (e: React.FormEvent) => {
+    if (!panelSearchQuery.trim() && selectedSet.size > 0) {
+      const pinned: any[] = [];
+      const rest: any[] = [];
+      for (const t of list) {
+        if (selectedSet.has(String(t.id))) pinned.push(t);
+        else rest.push(t);
+      }
+      return [...pinned, ...rest];
+    }
+    return list;
+  }, [catalogTests, panelSearchQuery, selectedTestIdsForNewPanel]);
+
+  const closePanelModal = useCallback(() => {
+    setShowAddPanelModal(false);
+    setEditingPanelTarget(null);
+    setPanelSearchQuery('');
+    setHasManuallyEditedPanelPrice(false);
+  }, []);
+
+  const openCreatePanelModal = useCallback(() => {
+    setEditingPanelTarget(null);
+    setNewPanelName('');
+    setNewPanelPrice('');
+    setNewPanelDescription('');
+    setSelectedTestIdsForNewPanel([]);
+    setPanelSearchQuery('');
+    setHasManuallyEditedPanelPrice(false);
+    setShowAddPanelModal(true);
+  }, []);
+
+  const openEditBuiltinBundleModal = useCallback(
+    (bundle: QuickBundleDefinition) => {
+      const resolvedIds = resolveQuickBundleTestIds(bundle.key, catalogTests);
+      setEditingPanelTarget({ kind: 'builtin', bundle });
+      setNewPanelName(bundle.name);
+      setNewPanelPrice('');
+      setNewPanelDescription('');
+      setSelectedTestIdsForNewPanel(resolvedIds);
+      setPanelSearchQuery('');
+      setHasManuallyEditedPanelPrice(true);
+      setShowAddPanelModal(true);
+    },
+    [catalogTests]
+  );
+
+  const openEditCustomPanelModal = useCallback(
+    (panel: any) => {
+      if (!panel || !panel.id) return;
+      const extractedIds = extractPanelTestIds(panel, catalogTests);
+      setEditingPanelTarget({ kind: 'custom', panel });
+      setNewPanelName(String(panel.name || ''));
+      const numericPrice = Number(panel.price || 0);
+      setNewPanelPrice(numericPrice > 0 ? String(numericPrice) : '');
+      setNewPanelDescription(String(panel.description || ''));
+      setSelectedTestIdsForNewPanel(extractedIds);
+      setPanelSearchQuery('');
+      setHasManuallyEditedPanelPrice(true);
+      setShowAddPanelModal(true);
+    },
+    [catalogTests]
+  );
+
+  // Create or Update Package (handles new custom panel, editing custom panel, and editing built-in quick bundle)
+  const handleSavePanel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPanelName.trim() || selectedTestIdsForNewPanel.length === 0) {
+    const trimmedName = newPanelName.trim();
+    if (!trimmedName || selectedTestIdsForNewPanel.length === 0) {
       toast.warning('يرجى كتابة اسم الباقة واختيار فحص واحد على الأقل', 'بيانات ناقصة');
       return;
     }
 
+    const parsedPrice =
+      newPanelPrice.trim() === ''
+        ? 0
+        : Math.max(0, Number(toEnglishDigits(newPanelPrice).replace(/[^0-9.]/g, '')) || 0);
+
+    const payload = {
+      name: trimmedName,
+      description: newPanelDescription.trim() || null,
+      price: parsedPrice,
+      testIds: selectedTestIdsForNewPanel,
+    };
+
     try {
       setIsSubmittingPanel(true);
-      const payload = {
-        name: newPanelName.trim(),
-        description: newPanelDescription.trim() || undefined,
-        price: Number(toEnglishDigits(newPanelPrice)) || 0,
-        testIds: selectedTestIdsForNewPanel,
-      };
 
-      await apiRequest('/tests/panels', 'POST', payload);
-      toast.success(`تم إنشاء باقة (${newPanelName.trim()}) بنجاح!`, 'تم الحفظ');
-      setShowAddPanelModal(false);
+      if (editingPanelTarget?.kind === 'custom') {
+        await apiRequest(
+          `/tests/panels/${encodeURIComponent(String(editingPanelTarget.panel.id))}`,
+          'PATCH',
+          payload
+        );
+        toast.success(`تم تحديث باقة "${trimmedName}" بنجاح!`, 'تم التعديل');
+      } else if (editingPanelTarget?.kind === 'builtin') {
+        await apiRequest('/tests/panels', 'POST', payload);
+        if (hideQuickBundle) {
+          await hideQuickBundle(editingPanelTarget.bundle.key);
+        }
+        toast.success(`تم تعديل وحفظ باقة "${trimmedName}" بنجاح!`, 'تم التعديل');
+      } else {
+        await apiRequest('/tests/panels', 'POST', payload);
+        toast.success(`تم إنشاء باقة (${trimmedName}) بنجاح!`, 'تم الحفظ');
+      }
+
+      closePanelModal();
       setNewPanelName('');
       setNewPanelPrice('');
       setNewPanelDescription('');
       setSelectedTestIdsForNewPanel([]);
-      setPanelSearchQuery('');
       if (refreshPanels) {
         await refreshPanels();
       }
     } catch (err: any) {
-      toast.error(err?.message || 'خطأ أثناء إنشاء الباقة', 'فشل الحفظ');
+      toast.error(err?.message || 'خطأ أثناء حفظ الباقة', 'فشل الحفظ');
     } finally {
       setIsSubmittingPanel(false);
+    }
+  };
+
+  // Delete Built-in Quick Bundle (persisted in SQLite Settings.extendedJson)
+  const handleDeleteBuiltinBundle = async (bundle: QuickBundleDefinition) => {
+    const confirmed = await confirm({
+      title: 'حذف الباقة السريعة',
+      message: `هل أنت متأكد من حذف باقة "${bundle.name}" من الشاشة الرئيسية؟`,
+      confirmText: 'نعم، حذف الباقة',
+      cancelText: 'إلغاء',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    try {
+      if (hideQuickBundle) {
+        await hideQuickBundle(bundle.key);
+      }
+      toast.success(`تم حذف باقة "${bundle.name}" بنجاح`, 'تم الحذف');
+    } catch (err: any) {
+      toast.error(err?.message || 'خطأ أثناء حذف الباقة', 'فشل الحذف');
     }
   };
 
@@ -178,7 +306,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
   const handleDeleteCustomPanel = async (panel: any) => {
     if (!panel || !panel.id) return;
     const confirmed = await confirm({
-      title: 'حذف الباقة المخصصة',
+      title: 'حذف الباقة',
       message: `هل أنت متأكد من حذف باقة "${panel.name}"؟`,
       confirmText: 'نعم، حذف الباقة',
       cancelText: 'إلغاء',
@@ -187,7 +315,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     if (!confirmed) return;
 
     try {
-      await apiRequest(`/tests/panels/${panel.id}`, 'DELETE');
+      await apiRequest(`/tests/panels/${encodeURIComponent(String(panel.id))}`, 'DELETE');
       toast.success(`تم حذف باقة "${panel.name}" بنجاح`, 'تم الحذف');
       if (refreshPanels) {
         await refreshPanels();
@@ -404,49 +532,130 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
         >
           الباقات السريعة:
         </span>
-        {PROFILES.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            onClick={() => {
-              applyBundle(p.key);
-              toast.info(`Added ${p.label.replace('+', '').trim()} profile`);
-            }}
+        {visibleQuickBundles.map((bundle) => (
+          <div
+            key={bundle.key}
             style={{
-              padding: '4px 10px',
-              fontSize: '12px',
-              fontWeight: 600,
-              color: 'var(--accent-teal)',
+              display: 'inline-flex',
+              alignItems: 'center',
               backgroundColor: 'rgba(20, 184, 166, 0.12)',
-              border: '1px solid rgba(20, 184, 166, 0.25)',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = '#0f766e';
-              e.currentTarget.style.color = '#ffffff';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'rgba(20, 184, 166, 0.12)';
-              e.currentTarget.style.color = 'var(--accent-teal)';
+              border: '1px solid rgba(20, 184, 166, 0.28)',
+              borderRadius: '7px',
+              overflow: 'hidden',
+              transition: 'border-color 0.15s ease',
             }}
           >
-            {p.label}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                applyBundle(bundle.key);
+                toast.info(`Added ${bundle.name} profile`);
+              }}
+              title={`إضافة فحوصات باقة ${bundle.name}`}
+              style={{
+                padding: '4px 8px',
+                fontSize: '12px',
+                fontWeight: 600,
+                color: 'var(--accent-teal)',
+                backgroundColor: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = '#0f766e';
+                e.currentTarget.style.color = '#ffffff';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+                e.currentTarget.style.color = 'var(--accent-teal)';
+              }}
+            >
+              {bundle.label}
+            </button>
+            <span
+              aria-hidden="true"
+              style={{
+                width: '1px',
+                height: '14px',
+                backgroundColor: 'rgba(20, 184, 166, 0.28)',
+                flexShrink: 0,
+              }}
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openEditBuiltinBundleModal(bundle);
+              }}
+              title={`تعديل باقة ${bundle.name}`}
+              aria-label={`تعديل باقة ${bundle.name}`}
+              style={{
+                padding: '4px 5px',
+                backgroundColor: 'transparent',
+                color: 'var(--accent-teal)',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'rgba(15, 118, 110, 0.18)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+              }}
+            >
+              <Pencil size={11} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDeleteBuiltinBundle(bundle);
+              }}
+              title={`حذف باقة ${bundle.name}`}
+              aria-label={`حذف باقة ${bundle.name}`}
+              style={{
+                padding: '4px 5px',
+                backgroundColor: 'transparent',
+                color: 'var(--text-muted)',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.16)';
+                e.currentTarget.style.color = '#ef4444';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+                e.currentTarget.style.color = 'var(--text-muted)';
+              }}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
         ))}
 
-        {/* Custom User-Added Panels (Rendered next to the packages in the picture) */}
+        {/* Custom & Edited Panels (Always show clear Edit & Delete controls) */}
         {userCustomPanels.map((panel: any) => (
           <div
             key={panel.id}
             style={{
-              position: 'relative',
               display: 'inline-flex',
               alignItems: 'center',
+              backgroundColor: 'var(--accent-cyan-subtle)',
+              border: '1px solid rgba(56, 189, 248, 0.3)',
+              borderRadius: '7px',
+              overflow: 'hidden',
+              transition: 'border-color 0.15s ease',
             }}
-            onMouseEnter={() => setHoveredCustomPanelId(panel.id)}
-            onMouseLeave={() => setHoveredCustomPanelId(null)}
           >
             <button
               type="button"
@@ -458,13 +667,12 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
               }}
               title={panel.description || panel.name}
               style={{
-                padding: '4px 10px',
+                padding: '4px 8px',
                 fontSize: '12px',
                 fontWeight: 600,
                 color: 'var(--accent-cyan)',
-                backgroundColor: 'var(--accent-cyan-subtle)',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                borderRadius: '6px',
+                backgroundColor: 'transparent',
+                border: 'none',
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 display: 'inline-flex',
@@ -476,50 +684,91 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                 e.currentTarget.style.color = '#ffffff';
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--accent-cyan-subtle)';
+                e.currentTarget.style.backgroundColor = 'transparent';
                 e.currentTarget.style.color = 'var(--accent-cyan)';
               }}
             >
-              <span>+ {panel.name} {Number(panel.price || 0) > 0 ? `(${Number(panel.price).toLocaleString('en-US')} د.ع)` : ''}</span>
+              <span>
+                + {panel.name}{' '}
+                {Number(panel.price || 0) > 0
+                  ? `(${Number(panel.price).toLocaleString('en-US')} د.ع)`
+                  : ''}
+              </span>
             </button>
-            {hoveredCustomPanelId === panel.id && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteCustomPanel(panel);
-                }}
-                title="حذف هذه الباقة"
-                style={{
-                  position: 'absolute',
-                  top: '-6px',
-                  left: '-6px',
-                  width: '16px',
-                  height: '16px',
-                  borderRadius: '50%',
-                  backgroundColor: '#ef4444',
-                  color: '#ffffff',
-                  border: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  zIndex: 2,
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                }}
-              >
-                ×
-              </button>
-            )}
+            <span
+              aria-hidden="true"
+              style={{
+                width: '1px',
+                height: '14px',
+                backgroundColor: 'rgba(56, 189, 248, 0.3)',
+                flexShrink: 0,
+              }}
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openEditCustomPanelModal(panel);
+              }}
+              title={`تعديل باقة ${panel.name}`}
+              aria-label={`تعديل باقة ${panel.name}`}
+              style={{
+                padding: '4px 5px',
+                backgroundColor: 'transparent',
+                color: 'var(--accent-cyan)',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'rgba(37, 99, 235, 0.16)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+              }}
+            >
+              <Pencil size={11} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDeleteCustomPanel(panel);
+              }}
+              title={`حذف باقة ${panel.name}`}
+              aria-label={`حذف باقة ${panel.name}`}
+              style={{
+                padding: '4px 5px',
+                backgroundColor: 'transparent',
+                color: 'var(--text-muted)',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.16)';
+                e.currentTarget.style.color = '#ef4444';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+                e.currentTarget.style.color = 'var(--text-muted)';
+              }}
+            >
+              <Trash2 size={11} />
+            </button>
           </div>
         ))}
 
         {/* Add Package Button */}
         <button
           type="button"
-          onClick={() => setShowAddPanelModal(true)}
+          onClick={openCreatePanelModal}
           title="إضافة باقة تحاليل مخصصة جديدة لتظهر هنا"
           style={{
             padding: '4px 10px',
@@ -1023,9 +1272,11 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
       </div>
     </div>
 
-    {/* Modal: Add Custom Diagnostic Package */}
+    {/* Modal: Add / Edit Diagnostic Package */}
     {showAddPanelModal && (
       <div
+        role="dialog"
+        aria-modal="true"
         style={{
           position: 'fixed',
           inset: 0,
@@ -1038,7 +1289,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
           backdropFilter: 'blur(3px)',
           direction: 'rtl',
         }}
-        onClick={() => setShowAddPanelModal(false)}
+        onClick={closePanelModal}
       >
         <div
           style={{
@@ -1067,14 +1318,18 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FolderPlus size={20} color="var(--accent-teal)" />
+              {editingPanelTarget ? (
+                <Pencil size={18} color="var(--accent-teal)" />
+              ) : (
+                <FolderPlus size={20} color="var(--accent-teal)" />
+              )}
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--text-main)' }}>
-                إضافة باقة تحاليل مخصصة
+                {editingPanelTarget ? 'تعديل الباقة' : 'إضافة باقة تحاليل مخصصة'}
               </h3>
             </div>
             <button
               type="button"
-              onClick={() => setShowAddPanelModal(false)}
+              onClick={closePanelModal}
               style={{
                 background: 'none',
                 border: 'none',
@@ -1091,7 +1346,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
           </div>
 
           {/* Modal Body */}
-          <form onSubmit={handleCreateCustomPanel} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+          <form onSubmit={handleSavePanel} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
             <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px', flex: 1 }}>
               {/* Panel Name */}
               <div>
@@ -1120,14 +1375,33 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
 
               {/* Price */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
                   <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-main)' }}>
-                    سعر الباقة (د.ع) <span style={{ color: '#ef4444' }}>*</span>
+                    سعر الباقة (د.ع) <span style={{ fontSize: '11px', color: 'var(--text-dim)', fontWeight: 500 }}>(اختياري)</span>
                   </label>
                   {sumOfSelectedPrices > 0 && (
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      مجموع الفحوصات الفردية: <strong style={{ color: 'var(--accent-teal)' }}>{sumOfSelectedPrices.toLocaleString('en-US')} د.ع</strong>
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHasManuallyEditedPanelPrice(true);
+                        setNewPanelPrice(String(sumOfSelectedPrices));
+                      }}
+                      title="انقر لتعبئة مجموع أسعار الفحوصات الفردية"
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                        background: 'rgba(20, 184, 166, 0.08)',
+                        border: '1px solid rgba(20, 184, 166, 0.25)',
+                        borderRadius: '6px',
+                        padding: '2px 8px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      مجموع الفحوصات الفردية:{' '}
+                      <strong style={{ color: 'var(--accent-teal)' }}>
+                        {sumOfSelectedPrices.toLocaleString('en-US')} د.ع
+                      </strong>
+                    </button>
                   )}
                 </div>
                 <input
@@ -1136,10 +1410,12 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   dir="ltr"
                   min="0"
                   step="500"
-                  required
-                  placeholder="حدد سعر الباقة..."
+                  placeholder="اتركه فارغاً أو 0 لاستخدام أسعار الفحوصات الفردية"
                   value={newPanelPrice}
-                  onChange={(e) => setNewPanelPrice(toEnglishDigits(e.target.value))}
+                  onChange={(e) => {
+                    setHasManuallyEditedPanelPrice(true);
+                    setNewPanelPrice(toEnglishDigits(e.target.value));
+                  }}
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -1190,6 +1466,60 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   </span>
                 </div>
 
+                {/* Selected Tests Chips Strip (Quick review & 1-click removal when editing) */}
+                {selectedTestsObjectsForPanel.length > 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '5px',
+                      marginBottom: '8px',
+                      padding: '6px',
+                      borderRadius: '6px',
+                      backgroundColor: 'rgba(20, 184, 166, 0.06)',
+                      border: '1px solid rgba(20, 184, 166, 0.2)',
+                    }}
+                  >
+                    {selectedTestsObjectsForPanel.map((t: any) => (
+                      <span
+                        key={t.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '2px 7px',
+                          borderRadius: '5px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          backgroundColor: 'var(--bg-card)',
+                          border: '1px solid var(--accent-teal)',
+                          color: 'var(--text-main)',
+                        }}
+                      >
+                        <span dir="ltr">{t.code || formatTestDisplayName(t.name, t.code)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedTestIdsForNewPanel((prev) => prev.filter((id) => id !== String(t.id)))
+                          }
+                          title={`إزالة ${t.name || t.code}`}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            cursor: 'pointer',
+                            color: '#ef4444',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {/* Filter Tests Input */}
                 <div style={{ position: 'relative', marginBottom: '8px' }}>
                   <input
@@ -1225,64 +1555,66 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                     gap: '3px',
                   }}
                 >
-                  {filteredCatalogForNewPanel.slice(0, 60).map((test: any) => {
-                    const isSelected = selectedTestIdsForNewPanel.includes(String(test.id));
-                    return (
-                      <div
-                        key={test.id}
-                        onClick={() => {
-                          if (isSelected) {
-                            setSelectedTestIdsForNewPanel(prev => prev.filter(id => id !== String(test.id)));
-                          } else {
-                            setSelectedTestIdsForNewPanel(prev => Array.from(new Set([...prev, String(test.id)])));
-                          }
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '6px 10px',
-                          borderRadius: '4px',
-                          backgroundColor: isSelected ? 'rgba(20, 184, 166, 0.16)' : 'var(--bg-card)',
-                          border: `1px solid ${isSelected ? 'var(--accent-teal)' : 'var(--border-color)'}`,
-                          cursor: 'pointer',
-                          fontSize: '12px',
-                          transition: 'all 0.1s ease',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <div
-                            style={{
-                              width: '16px',
-                              height: '16px',
-                              borderRadius: '3px',
-                              border: `1.5px solid ${isSelected ? '#0f766e' : 'var(--text-dim)'}`,
-                              backgroundColor: isSelected ? '#0f766e' : 'var(--bg-input)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isSelected && <Check size={12} color="#ffffff" strokeWidth={3} />}
-                          </div>
-                          {test.code && (
-                            <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '3px', backgroundColor: 'rgba(20, 184, 166, 0.12)', color: 'var(--accent-teal, #0d9488)', fontWeight: 800, fontFamily: 'monospace' }}>
-                              {test.code}
+                  {filteredCatalogForNewPanel
+                    .slice(0, Math.max(80, selectedTestIdsForNewPanel.length + 40))
+                    .map((test: any) => {
+                      const isSelected = selectedTestIdsForNewPanel.includes(String(test.id));
+                      return (
+                        <div
+                          key={test.id}
+                          onClick={() => {
+                            if (isSelected) {
+                              setSelectedTestIdsForNewPanel(prev => prev.filter(id => id !== String(test.id)));
+                            } else {
+                              setSelectedTestIdsForNewPanel(prev => Array.from(new Set([...prev, String(test.id)])));
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '6px 10px',
+                            borderRadius: '4px',
+                            backgroundColor: isSelected ? 'rgba(20, 184, 166, 0.16)' : 'var(--bg-card)',
+                            border: `1px solid ${isSelected ? 'var(--accent-teal)' : 'var(--border-color)'}`,
+                            cursor: 'pointer',
+                            fontSize: '12px',
+                            transition: 'all 0.1s ease',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <div
+                              style={{
+                                width: '16px',
+                                height: '16px',
+                                borderRadius: '3px',
+                                border: `1.5px solid ${isSelected ? '#0f766e' : 'var(--text-dim)'}`,
+                                backgroundColor: isSelected ? '#0f766e' : 'var(--bg-input)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isSelected && <Check size={12} color="#ffffff" strokeWidth={3} />}
+                            </div>
+                            {test.code && (
+                              <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '3px', backgroundColor: 'rgba(20, 184, 166, 0.12)', color: 'var(--accent-teal, #0d9488)', fontWeight: 800, fontFamily: 'monospace' }}>
+                                {test.code}
+                              </span>
+                            )}
+                            <span style={{ fontWeight: isSelected ? 700 : 500, color: 'var(--text-main)' }}>
+                              {formatTestDisplayName(test.name, test.code)}
                             </span>
-                          )}
-                          <span style={{ fontWeight: isSelected ? 700 : 500, color: 'var(--text-main)' }}>
-                            {formatTestDisplayName(test.name, test.code)}
-                          </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                              {(Number(test.price) || 0).toLocaleString('en-US')} د.ع
+                            </span>
+                          </div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {(Number(test.price) || 0).toLocaleString('en-US')} د.ع
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
                 </div>
               </div>
             </div>
@@ -1301,7 +1633,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
             >
               <button
                 type="button"
-                onClick={() => setShowAddPanelModal(false)}
+                onClick={closePanelModal}
                 style={{
                   padding: '6px 14px',
                   fontSize: '13px',
@@ -1332,7 +1664,11 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                   gap: '6px',
                 }}
               >
-                {isSubmittingPanel ? 'جاري الحفظ...' : 'حفظ وإضافة الباقة'}
+                {isSubmittingPanel
+                  ? 'جاري الحفظ...'
+                  : editingPanelTarget
+                    ? 'حفظ التعديلات'
+                    : 'حفظ وإضافة الباقة'}
               </button>
             </div>
           </form>

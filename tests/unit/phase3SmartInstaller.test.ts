@@ -151,11 +151,15 @@ function testHostInspectJson(): void {
     assert.equal(info.is64BitOS, hostIs64, `is64BitOS (${info.is64BitOS}) must match current Windows host (${hostIs64})`);
     assert.equal(info.arch, hostIs64 ? '64-bit' : '32-bit');
 
-    const expectedChannel = info.osMajor >= 10 && hostIs64 ? 'modern' : 'legacy';
+    const expectedChannel = info.osMajor >= 10 && hostIs64 ? 'modern' : hostIs64 ? 'win7x64' : 'legacy';
     assert.equal(info.channel, expectedChannel);
     assert.equal(
       info.editionLabel,
-      expectedChannel === 'modern' ? 'النسخة الحديثة السريعة' : 'النسخة المتوافقة للأجهزة القديمة',
+      expectedChannel === 'modern'
+        ? 'النسخة الحديثة السريعة'
+        : expectedChannel === 'win7x64'
+          ? 'النسخة الحديثة لويندوز 7/8 (64-bit)'
+          : 'النسخة المتوافقة للأجهزة القديمة',
       'Arabic editionLabel must be encoded cleanly in UTF-8'
     );
     assert.ok(info.totalRamBytes > 0 && info.totalRamGb > 0, 'Total RAM must be detected via GlobalMemoryStatusEx');
@@ -178,14 +182,14 @@ function testOsMatrixAndOfflineUsbDetection(): void {
   const populatedUsb = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-usb-full-'));
 
   try {
-    // 4a. 5+ OS Matrix Cases (Online mode on empty USB dir)
+    // 4a. 6 OS/Arch Matrix Cases (3-Channel Routing: Win10/11 x64 -> modern, Win7/8.1 x64 -> win7x64, any 32-bit -> legacy)
     const matrix = [
       { label: 'Win11 x64', major: 10, minor: 0, build: 22631, is64: true, expectChannel: 'modern', expectOs: 'Windows 11' },
       { label: 'Win10 x64', major: 10, minor: 0, build: 19045, is64: true, expectChannel: 'modern', expectOs: 'Windows 10' },
       { label: 'Win10 x86', major: 10, minor: 0, build: 19045, is64: false, expectChannel: 'legacy', expectOs: 'Windows 10' },
-      { label: 'Win7 x64', major: 6, minor: 1, build: 7601, is64: true, expectChannel: 'legacy', expectOs: 'Windows 7' },
+      { label: 'Win7 x64', major: 6, minor: 1, build: 7601, is64: true, expectChannel: 'win7x64', expectOs: 'Windows 7' },
       { label: 'Win7 x86', major: 6, minor: 1, build: 7601, is64: false, expectChannel: 'legacy', expectOs: 'Windows 7' },
-      { label: 'Win8.1 x64', major: 6, minor: 3, build: 9600, is64: true, expectChannel: 'legacy', expectOs: 'Windows 8.1' },
+      { label: 'Win8.1 x64', major: 6, minor: 3, build: 9600, is64: true, expectChannel: 'win7x64', expectOs: 'Windows 8.1' },
     ];
 
     for (const c of matrix) {
@@ -206,23 +210,27 @@ function testOsMatrixAndOfflineUsbDetection(): void {
       assert.equal(res.json.offlineFile, null);
     }
 
-    // 4b. Offline USB directory with multiple modern versions + universal legacy setup + smart installer itself
+    // 4b. Offline USB directory with modern, Win7x64, and Universal legacy setups + smart installer itself
     const modernOld = path.join(populatedUsb, 'Labryo.LIMS.Setup.2.4.5.exe');
     const modernNew = path.join(populatedUsb, 'Labryo.LIMS.Setup.2.5.0.exe');
+    const win7x64New = path.join(populatedUsb, 'Labryo.LIMS.Win7x64.Setup.2.5.4.exe');
     const legacyUni = path.join(populatedUsb, 'Labryo_LIMS_v2_Universal_All_Windows_32-64bit_Setup.exe');
     const selfCopy = path.join(populatedUsb, 'Labryo-LIMS-Smart-Installer.exe');
 
     const modernBytes = Buffer.from('MOCK-MODERN-SETUP-2.5.0-BINARY-CONTENT');
+    const win7x64Bytes = Buffer.from('MOCK-WIN7X64-SETUP-2.5.4-BINARY-CONTENT');
     const legacyBytes = Buffer.from('MOCK-UNIVERSAL-LEGACY-SETUP-2.4.6-BINARY-CONTENT');
 
     fs.writeFileSync(modernOld, 'MOCK-MODERN-OLD-2.4.5');
     fs.writeFileSync(modernNew, modernBytes);
     fs.writeFileSync(`${modernNew}.sha256`, `${sha256Hex(modernBytes)}  Labryo.LIMS.Setup.2.5.0.exe\n`);
+    fs.writeFileSync(win7x64New, win7x64Bytes);
+    fs.writeFileSync(`${win7x64New}.sha256`, `${sha256Hex(win7x64Bytes)}  Labryo.LIMS.Win7x64.Setup.2.5.4.exe\n`);
     fs.writeFileSync(legacyUni, legacyBytes);
     fs.writeFileSync(`${legacyUni}.sha256`, `${sha256Hex(legacyBytes)}\n`);
     fs.writeFileSync(selfCopy, 'MOCK-SELF');
 
-    // Modern profile -> picks highest semver Labryo.LIMS.Setup.2.5.0.exe & verifies .sha256
+    // Modern profile -> picks highest semver Labryo.LIMS.Setup.2.5.0.exe (NEVER picks Win7x64 even with higher version 2.5.4!)
     const usbModern = runSmartInstaller([
       '--test-decision',
       '--os-major=10',
@@ -238,6 +246,22 @@ function testOsMatrixAndOfflineUsbDetection(): void {
     assert.equal(usbModern.json.modeLabel, 'أوفلاين USB');
     assert.equal(usbModern.json.offlineFileName, 'Labryo.LIMS.Setup.2.5.0.exe');
     assert.equal(usbModern.json.offlineHashVerified, true);
+
+    // Win7 x64 profile -> picks Labryo.LIMS.Win7x64.Setup.2.5.4.exe & verifies .sha256
+    const usbWin7x64 = runSmartInstaller([
+      '--test-decision',
+      '--os-major=6',
+      '--os-minor=1',
+      '--os-build=7601',
+      '--is64=true',
+      `--usb-dir=${populatedUsb}`,
+      '--verify-offline',
+    ]);
+    assert.equal(usbWin7x64.status, 0);
+    assert.equal(usbWin7x64.json.channel, 'win7x64');
+    assert.equal(usbWin7x64.json.mode, 'offline');
+    assert.equal(usbWin7x64.json.offlineFileName, 'Labryo.LIMS.Win7x64.Setup.2.5.4.exe');
+    assert.equal(usbWin7x64.json.offlineHashVerified, true);
 
     // Legacy profile -> picks Universal setup & verifies .sha256
     const usbLegacy = runSmartInstaller([
@@ -281,10 +305,12 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
 
   const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-smart-dl-'));
   const modernPayload = Buffer.from('MZ-MOCK-LABRYO-MODERN-INSTALLER-2.5.0-' + 'A'.repeat(128 * 1024));
+  const win7x64Payload = Buffer.from('MZ-MOCK-LABRYO-WIN7X64-INSTALLER-2.5.0-' + 'W'.repeat(112 * 1024));
   const legacyPayload = Buffer.from('MZ-MOCK-LABRYO-LEGACY-UNIVERSAL-2.4.6-' + 'B'.repeat(96 * 1024));
   const tamperedPayload = Buffer.from('MZ-TAMPERED-EVIL-PAYLOAD-' + 'X'.repeat(64 * 1024));
 
   const modernSha = sha256Hex(modernPayload);
+  const win7x64Sha = sha256Hex(win7x64Payload);
   const legacySha = sha256Hex(legacyPayload);
 
   let serverPort = 0;
@@ -300,6 +326,40 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
         filename: 'Labryo.LIMS.Setup.2.5.0.exe',
         sha256: modernSha,
         downloadUrl: `${baseUrl}/files/Labryo.LIMS.Setup.2.5.0.exe`,
+        modern: {
+          version: '2.5.0',
+          tag: 'v2.5.0',
+          filename: 'Labryo.LIMS.Setup.2.5.0.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Setup.2.5.0.exe`,
+          sha256: modernSha,
+          sizeBytes: modernPayload.length,
+        },
+        win7x64: {
+          version: '2.5.0',
+          tag: 'v2.5.0',
+          filename: 'Labryo.LIMS.Win7x64.Setup.2.5.0.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Win7x64.Setup.2.5.0.exe`,
+          sha256: win7x64Sha,
+          sizeBytes: win7x64Payload.length,
+        },
+        legacy: {
+          version: '2.4.6',
+          tag: 'v2.4.6',
+          filename: 'Labryo.LIMS.Universal.Setup.2.4.6.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Universal.Setup.2.4.6.exe`,
+          sha256: legacySha,
+          sizeBytes: legacyPayload.length,
+        },
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(manifest));
+      return;
+    }
+
+    if (reqUrl === '/latest-no-win7x64.json') {
+      const manifest = {
+        schemaVersion: 2,
+        version: '2.5.0',
         modern: {
           version: '2.5.0',
           tag: 'v2.5.0',
@@ -357,6 +417,15 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
       return;
     }
 
+    if (reqUrl === '/files/Labryo.LIMS.Win7x64.Setup.2.5.0.exe') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(win7x64Payload.length),
+      });
+      res.end(win7x64Payload);
+      return;
+    }
+
     if (reqUrl === '/files/Labryo.LIMS.Universal.Setup.2.4.6.exe') {
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -411,7 +480,41 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
     assert.equal(modernRes.json.expectedSha256, modernSha);
     assert.ok(fs.existsSync(modernRes.json.savedPath), 'Verified modern file must exist in download dir');
 
-    // 5b. Valid legacy download (Win7 32-bit)
+    // 5b. Valid Win7 64-bit download (`win7x64` channel -> latest v2.5.0)
+    const win7x64Res = await runSmartInstallerAsync([
+      '--test-verify-download',
+      `--manifest-url=${validManifestUrl}`,
+      '--os-major=6',
+      '--os-minor=1',
+      '--is64=true',
+      `--download-dir=${downloadDir}`,
+      '--no-cache',
+    ]);
+    assert.equal(win7x64Res.status, 0, `Valid win7x64 download must exit 0: ${win7x64Res.stdout}`);
+    assert.equal(win7x64Res.json.ok, true);
+    assert.equal(win7x64Res.json.verified, true);
+    assert.equal(win7x64Res.json.channel, 'win7x64');
+    assert.equal(win7x64Res.json.version, '2.5.0');
+    assert.equal(win7x64Res.json.filename, 'Labryo.LIMS.Win7x64.Setup.2.5.0.exe');
+    assert.equal(win7x64Res.json.actualSha256, win7x64Sha);
+    assert.ok(fs.existsSync(win7x64Res.json.savedPath), 'Verified win7x64 file must exist in download dir');
+
+    // 5b-fallback. Win7 64-bit falls back cleanly to `legacy` LTS if older manifest lacks `win7x64`
+    const win7FallbackRes = await runSmartInstallerAsync([
+      '--test-verify-download',
+      `--manifest-url=http://127.0.0.1:${serverPort}/latest-no-win7x64.json`,
+      '--os-major=6',
+      '--os-minor=1',
+      '--is64=true',
+      `--download-dir=${downloadDir}`,
+      '--no-cache',
+    ]);
+    assert.equal(win7FallbackRes.status, 0, `Win7 fallback to legacy must exit 0: ${win7FallbackRes.stdout}`);
+    assert.equal(win7FallbackRes.json.ok, true);
+    assert.equal(win7FallbackRes.json.channel, 'legacy');
+    assert.equal(win7FallbackRes.json.version, '2.4.6');
+
+    // 5b-legacy. Valid legacy download (Win7 32-bit -> v2.4.6 LTS)
     const legacyRes = await runSmartInstallerAsync([
       '--test-verify-download',
       `--manifest-url=${validManifestUrl}`,
@@ -693,6 +796,88 @@ function testPublishDesktopReleaseDualChannelPreservation(): void {
     assert.ok(!legacyPlanNames.includes('latest.yml'));
     assert.ok(!legacyPlanNames.includes('stable.yml'));
     assert.ok(!legacyPlanNames.includes('Labryo.LIMS.Setup.2.5.0.exe'));
+
+    // 6f. Three-channel preservation & win7x64-only / orphan win7x64.yml protection
+    const shaWin7x64 = 'd'.repeat(64);
+    const win7x64Args = pub.parsePublishArgs(['--win7x64-only']);
+    assert.equal(win7x64Args.mode, 'win7x64-only');
+    assert.equal(win7x64Args.win7x64Only, true);
+    assert.throws(() => pub.parsePublishArgs(['--modern-only', '--win7x64-only']));
+    assert.throws(() => pub.parsePublishArgs(['--channel=beta', '--win7x64-only']));
+
+    const threeChannelManifest = pub.buildDualChannelManifest({
+      mode: 'win7x64-only',
+      existingManifest: modernOnlyManifest,
+      freshWin7X64: {
+        version: '2.5.4',
+        tag: 'v2.5.4',
+        filename: 'Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+        url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+        sha256: shaWin7x64,
+        sizeBytes: 88000000,
+      },
+      env: {},
+    });
+    assert.equal(threeChannelManifest.modern.version, '2.5.0', 'win7x64-only must preserve modern');
+    assert.equal(threeChannelManifest.win7x64.version, '2.5.4', 'win7x64-only must write win7x64');
+    assert.equal(threeChannelManifest.win7x64.sha256, shaWin7x64);
+    assert.equal(threeChannelManifest.legacy.version, '2.4.6', 'win7x64-only must preserve legacy v2.4.6 LTS');
+    assert.ok(threeChannelManifest.rollout.win7x64, 'rollout must include win7x64 policy');
+
+    // Subsequent --modern-only release preserves BOTH existing win7x64 AND legacy v2.4.6
+    const afterModernOnly = pub.buildDualChannelManifest({
+      mode: 'modern-only',
+      existingManifest: threeChannelManifest,
+      freshModern: {
+        version: '2.5.5',
+        tag: 'v2.5.5',
+        filename: 'Labryo.LIMS.Setup.2.5.5.exe',
+        url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5/Labryo.LIMS.Setup.2.5.5.exe',
+        sha256: 'e'.repeat(64),
+        sizeBytes: 87000000,
+      },
+      env: {},
+    });
+    assert.equal(afterModernOnly.modern.version, '2.5.5');
+    assert.equal(afterModernOnly.win7x64.version, '2.5.4', 'modern-only must preserve win7x64');
+    assert.equal(afterModernOnly.legacy.version, '2.4.6', 'modern-only must preserve legacy');
+
+    const win7x64Artifacts = {
+      exePath: f('win7x64.exe'),
+      remoteName: 'Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+      blockmapPath: f('win7x64.exe.blockmap'),
+      sha256Path: f('win7x64.exe.sha256'),
+      win7x64YmlPath: f('win7x64.yml'),
+    };
+    const win7PlanNames = pub
+      .collectUploadPlan({
+        mode: 'win7x64-only',
+        manifestPath: manifestFile,
+        modernArtifacts,
+        win7x64Artifacts,
+        legacyArtifacts,
+      })
+      .map((i: any) => i.remoteName);
+    assert.ok(win7PlanNames.includes('Labryo.LIMS.Win7x64.Setup.2.5.4.exe'));
+    assert.ok(win7PlanNames.includes('win7x64.yml'));
+    assert.ok(win7PlanNames.includes('latest.json'));
+    assert.ok(!win7PlanNames.includes('latest.yml'));
+    assert.ok(!win7PlanNames.includes('legacy.yml'));
+
+    // Orphan win7x64.yml invariant: missing exe -> must NOT upload win7x64.yml
+    const orphanWin7Plan = pub
+      .collectUploadPlan({
+        mode: 'dual',
+        manifestPath: manifestFile,
+        modernArtifacts,
+        win7x64Artifacts: {
+          exePath: path.join(tmpPlanDir, 'MISSING_WIN7.exe'),
+          remoteName: 'Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+          win7x64YmlPath: f('win7x64-orphan.yml'),
+        },
+      })
+      .map((i: any) => i.remoteName);
+    assert.ok(!orphanWin7Plan.includes('win7x64.yml'), 'Must NEVER upload orphan win7x64.yml without matching .exe');
   } finally {
     fs.rmSync(tmpPlanDir, { recursive: true, force: true });
   }

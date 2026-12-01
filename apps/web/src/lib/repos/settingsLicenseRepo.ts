@@ -139,6 +139,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   logoOffsetXMm: null,
   logoOffsetYMm: null,
   favoriteTestIds: [],
+  hiddenQuickBundles: [],
   settingsRevision: 0,
   barcodePrinterName: '',
   barcodeLabelSize: '50x25',
@@ -153,6 +154,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   barcodeCopiesPerTube: 1,
   barcodeOffsetXMm: 0,
   barcodeOffsetYMm: 0,
+  barcodePrintScale: 100,
   barcodeShowLabName: true,
   barcodeShowAgeSex: true,
   barcodeShowTime: true,
@@ -169,6 +171,19 @@ function normalizeFavoriteTestIds(val: unknown): string[] {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     cleaned.push(id);
+  }
+  return cleaned;
+}
+
+function normalizeHiddenQuickBundles(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of val) {
+    const key = String(item ?? '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(key);
   }
   return cleaned;
 }
@@ -286,6 +301,7 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
 
   sanitizeLabLicensePlaceholder(base);
   base.favoriteTestIds = normalizeFavoriteTestIds(base.favoriteTestIds);
+  base.hiddenQuickBundles = normalizeHiddenQuickBundles(base.hiddenQuickBundles);
   base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
   base.enableCbcDiagnosticReport = base.enableCbcDiagnosticReport === true;
   base.enableSfaDiagnosticReport = base.enableSfaDiagnosticReport === true;
@@ -562,6 +578,15 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           delete sanitizedPatch.printerPrefs;
         }
 
+        if (
+          Object.prototype.hasOwnProperty.call(rawPatch, 'hiddenQuickBundles') &&
+          Array.isArray(rawPatch.hiddenQuickBundles)
+        ) {
+          sanitizedPatch.hiddenQuickBundles = normalizeHiddenQuickBundles(rawPatch.hiddenQuickBundles);
+        } else {
+          delete sanitizedPatch.hiddenQuickBundles;
+        }
+
         const merged: Record<string, any> = {
           ...prevExt,
           ...current,
@@ -570,6 +595,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         };
         sanitizeLabLicensePlaceholder(merged);
         merged.favoriteTestIds = normalizeFavoriteTestIds(merged.favoriteTestIds);
+        merged.hiddenQuickBundles = normalizeHiddenQuickBundles(merged.hiddenQuickBundles);
         merged.cbcConfig = isPlainRecord(merged.cbcConfig) ? merged.cbcConfig : undefined;
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         const extendedJson = JSON.stringify(merged);

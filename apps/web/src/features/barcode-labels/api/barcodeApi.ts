@@ -205,6 +205,9 @@ export function buildSampleBarcodeUrl(params: {
   tubeId?: string;
   tubeIds?: string[];
   copies?: number;
+  offsetXMm?: number;
+  offsetYMm?: number;
+  scale?: number;
   trackPrint?: boolean;
   labProfile?: any;
 }): string {
@@ -212,6 +215,18 @@ export function buildSampleBarcodeUrl(params: {
   const qs = new URLSearchParams();
   qs.set('widthMm', String(dims.widthMm));
   qs.set('heightMm', String(dims.heightMm));
+  const resolvedOffsetX = params.offsetXMm ?? Number(params.labProfile?.barcodeOffsetXMm ?? 0);
+  const resolvedOffsetY = params.offsetYMm ?? Number(params.labProfile?.barcodeOffsetYMm ?? 0);
+  if (Number.isFinite(resolvedOffsetX) && resolvedOffsetX !== 0) {
+    qs.set('offsetXMm', String(Math.max(-10, Math.min(10, resolvedOffsetX))));
+  }
+  if (Number.isFinite(resolvedOffsetY) && resolvedOffsetY !== 0) {
+    qs.set('offsetYMm', String(Math.max(-10, Math.min(10, resolvedOffsetY))));
+  }
+  const resolvedScale = params.scale ?? Number(params.labProfile?.barcodePrintScale ?? 100);
+  if (Number.isFinite(resolvedScale) && resolvedScale >= 65 && resolvedScale <= 115 && resolvedScale !== 100) {
+    qs.set('scale', String(Math.round(resolvedScale)));
+  }
   if (params.tubeId) qs.set('tubeId', params.tubeId);
   if (params.tubeIds && params.tubeIds.length > 0) qs.set('tubeIds', params.tubeIds.join(','));
   if (params.copies && params.copies >= 1) qs.set('copies', String(params.copies));
@@ -273,6 +288,7 @@ export async function printBarcodeTestLabel(params: {
   heightMm?: number;
   offsetXMm?: number;
   offsetYMm?: number;
+  scale?: number;
   format?: BarcodeFormatMode;
   deviceName?: string;
   silent?: boolean;
@@ -282,6 +298,10 @@ export async function printBarcodeTestLabel(params: {
   const heightMm = params.heightMm ?? dims.heightMm;
   const offsetXMm = params.offsetXMm ?? Number(params.labProfile?.barcodeOffsetXMm || 0);
   const offsetYMm = params.offsetYMm ?? Number(params.labProfile?.barcodeOffsetYMm || 0);
+  const scale = Math.max(
+    65,
+    Math.min(115, Math.round(Number(params.scale ?? params.labProfile?.barcodePrintScale ?? 100) || 100))
+  );
   const format = params.format ?? params.labProfile?.barcodeFormat ?? 'SHORT_DASH';
   const deviceName =
     params.deviceName !== undefined
@@ -293,6 +313,7 @@ export async function printBarcodeTestLabel(params: {
     heightMm: String(heightMm),
     offsetXMm: String(offsetXMm),
     offsetYMm: String(offsetYMm),
+    scale: String(scale),
     format: String(format),
   });
 

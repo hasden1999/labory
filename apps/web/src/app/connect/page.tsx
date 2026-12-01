@@ -386,10 +386,10 @@ export default function ConnectPage() {
     }
 
     if (activeTab === 'WINDOWS') {
-      // Download desktop shortcut directly AND open guide
+      // Download official Standalone App-Mode Icon Installer (opens as a native frameless window without browser chrome, 100% offline over Wi-Fi)
       const a = document.createElement('a');
-      a.href = '/api/network/shortcut';
-      a.download = 'Labryo_LIMS.url';
+      a.href = '/api/network/shortcut?format=app';
+      a.download = 'Install_Labryo_App_Icon.cmd';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -827,30 +827,51 @@ export default function ConnectPage() {
             <div style={{ background: 'rgba(15, 23, 42, 0.7)', padding: '14px 16px', borderRadius: '10px', fontSize: '13px', lineHeight: '1.7', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
-                  <strong style={{ color: '#38bdf8', display: 'block' }}>أيقونة سطح المكتب الجاهزة للكمبيوتر الفرعي:</strong>
+                  <strong style={{ color: '#38bdf8', display: 'block' }}>تثبيت الأيقونة الرسمية للكمبيوتر الفرعي (يفتح كتطبيق مستقل بدون متصفح):</strong>
                   <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                    قم بتحميل ملف الاختصار ووضعه على سطح المكتب لفتح نظام المختبر فوراً بنقرة مزدوجة (يعتمد اسم الحاسبة الدائم ليبقى متصلاً بعد إعادة تشغيل الراوتر):
+                    قم بتحميل الأداة وتشغيلها مرة واحدة لإنشاء أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب بوضع التطبيق الكامل (بدون شريط عنوان وبملف تعريف مستقل، ويعمل بالواي فاي المحلي بدون إنترنت):
                   </span>
                 </div>
-                <a
-                  href="/api/network/shortcut"
-                  download="Labryo_LIMS.url"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: '#0284c7',
-                    color: '#fff',
-                    borderRadius: '8px',
-                    padding: '8px 16px',
-                    fontSize: '12.5px',
-                    fontWeight: 800,
-                    textDecoration: 'none',
-                  }}
-                >
-                  <Download size={14} />
-                  <span>تحميل أيقونة سطح المكتب (Labryo_LIMS.url)</span>
-                </a>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <a
+                    href="/api/network/shortcut?format=app"
+                    download="Install_Labryo_App_Icon.cmd"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                      color: '#fff',
+                      borderRadius: '8px',
+                      padding: '8px 16px',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <Download size={14} />
+                    <span>تثبيت أيقونة التطبيق الرسمية (بدون متصفح)</span>
+                  </a>
+                  <a
+                    href="/api/network/shortcut"
+                    download="Labryo_LIMS.url"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'rgba(255, 255, 255, 0.08)',
+                      color: '#cbd5e1',
+                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      borderRadius: '8px',
+                      padding: '8px 12px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <span>اختصار متصفح (.url)</span>
+                  </a>
+                </div>
               </div>
               {serverInfo?.hostUrl && (
                 <div style={{ fontSize: '11.5px', color: '#34d399', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)', padding: '6px 10px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
@@ -1261,10 +1282,14 @@ export default function ConnectPage() {
             )}
 
             {activeTab === 'WINDOWS' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px', lineHeight: '1.7' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '13px', lineHeight: '1.7' }}>
                 <p style={{ margin: 0 }}>
-                  تم بدء تنزيل ملف اختصار سطح المكتب <code>Labryo_LIMS.url</code>! انقله إلى سطح المكتب لفتح النظام بضغطة مزدوجة في أي وقت.
+                  تم تحميل مثبّت الأيقونة الرسمية <code>Install_Labryo_App_Icon.cmd</code>!
                 </p>
+                <ol style={{ margin: 0, paddingRight: '20px' }}>
+                  <li>افتح الملف الذي تم تنزيله (<code>Install_Labryo_App_Icon.cmd</code>) بنقرة مزدوجة.</li>
+                  <li>سيقوم تلقائياً بتثبيت أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب وفتح النظام كـ <strong>تطبيق مستقل بدون شريط متصفح</strong> (يعمل على شبكة الواي فاي المحلية بدون إنترنت).</li>
+                </ol>
               </div>
             )}
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Barcode,
   Printer,
@@ -52,8 +52,14 @@ export default function BarcodeSettingsPanel({
   const [customWidthMm, setCustomWidthMm] = useState<number>(
     Number(labProfile?.barcodeLabelWidthMm || 50)
   );
+  const [widthDraft, setWidthDraft] = useState<string>(
+    String(Number(labProfile?.barcodeLabelWidthMm || 50))
+  );
   const [customHeightMm, setCustomHeightMm] = useState<number>(
     Number(labProfile?.barcodeLabelHeightMm || 25)
+  );
+  const [heightDraft, setHeightDraft] = useState<string>(
+    String(Number(labProfile?.barcodeLabelHeightMm || 25))
   );
   const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormatMode>(
     (labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode
@@ -79,9 +85,19 @@ export default function BarcodeSettingsPanel({
   const [offsetXMm, setOffsetXMm] = useState<number>(
     Number(labProfile?.barcodeOffsetXMm || 0)
   );
+  const [offsetXDraft, setOffsetXDraft] = useState<string>(
+    String(Number(labProfile?.barcodeOffsetXMm || 0))
+  );
   const [offsetYMm, setOffsetYMm] = useState<number>(
     Number(labProfile?.barcodeOffsetYMm || 0)
   );
+  const [offsetYDraft, setOffsetYDraft] = useState<string>(
+    String(Number(labProfile?.barcodeOffsetYMm || 0))
+  );
+  const [printScale, setPrintScale] = useState<number>(() => {
+    const v = Number(labProfile?.barcodePrintScale ?? 100);
+    return Number.isFinite(v) ? Math.max(65, Math.min(115, Math.round(v))) : 100;
+  });
   const [showLabName, setShowLabName] = useState<boolean>(labProfile?.barcodeShowLabName !== false);
   const [showAgeSex, setShowAgeSex] = useState<boolean>(labProfile?.barcodeShowAgeSex !== false);
   const [showTime, setShowTime] = useState<boolean>(labProfile?.barcodeShowTime !== false);
@@ -97,6 +113,51 @@ export default function BarcodeSettingsPanel({
       setLoadingPrinters(false);
     }
   }, []);
+
+  const lastSyncedRevRef = useRef<number | null>(
+    typeof labProfile?.settingsRevision === 'number' ? labProfile.settingsRevision : null
+  );
+
+  useEffect(() => {
+    const incomingRev = typeof labProfile?.settingsRevision === 'number' ? labProfile.settingsRevision : null;
+    if (incomingRev === null || incomingRev === lastSyncedRevRef.current) return;
+    lastSyncedRevRef.current = incomingRev;
+
+    const nextSize = (labProfile?.barcodeLabelSize || '50x25') as BarcodeLabelSizePreset;
+    const nextDims = resolveBarcodeLabelDimensions({
+      barcodeLabelSize: nextSize,
+      barcodeLabelWidthMm: labProfile?.barcodeLabelWidthMm,
+      barcodeLabelHeightMm: labProfile?.barcodeLabelHeightMm,
+    });
+    const nextOffsetX = Number(labProfile?.barcodeOffsetXMm || 0);
+    const nextOffsetY = Number(labProfile?.barcodeOffsetYMm || 0);
+    const nextScaleRaw = Number(labProfile?.barcodePrintScale ?? 100);
+    const nextScale = Number.isFinite(nextScaleRaw) ? Math.max(65, Math.min(115, Math.round(nextScaleRaw))) : 100;
+
+    setSelectedPrinter(resolveConfiguredBarcodePrinter(labProfile));
+    setLabelSize(nextSize);
+    setCustomWidthMm(nextDims.widthMm);
+    setWidthDraft(String(nextDims.widthMm));
+    setCustomHeightMm(nextDims.heightMm);
+    setHeightDraft(String(nextDims.heightMm));
+    setBarcodeFormat((labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode);
+    setBarcodeSymbology(labProfile?.barcodeSymbology === 'CODE128_WITH_QR' ? 'CODE128_WITH_QR' : 'CODE128');
+    setAutoPrintOnSave(Boolean(labProfile?.autoPrintBarcodeOnSave));
+    setSplitHormonesTube(labProfile?.splitHormonesTube !== false);
+    setSeparateEsrTube(Boolean(labProfile?.separateEsrTube));
+    setMaxTestsPerTube(Number(labProfile?.barcodeMaxTestsPerTube || 10));
+    setCopiesPerTube(Number(labProfile?.barcodeCopiesPerTube || 1));
+    setOffsetXMm(nextOffsetX);
+    setOffsetXDraft(String(nextOffsetX));
+    setOffsetYMm(nextOffsetY);
+    setOffsetYDraft(String(nextOffsetY));
+    setPrintScale(nextScale);
+    setShowLabName(labProfile?.barcodeShowLabName !== false);
+    setShowAgeSex(labProfile?.barcodeShowAgeSex !== false);
+    setShowTime(labProfile?.barcodeShowTime !== false);
+    setShowTestCodes(labProfile?.barcodeShowTestCodes !== false);
+    setShowTubeColor(labProfile?.barcodeShowTubeColor !== false);
+  }, [labProfile]);
 
   useEffect(() => {
     void loadPrinters();
@@ -117,9 +178,43 @@ export default function BarcodeSettingsPanel({
     [barcodeFormat]
   );
 
+  const resolveCommittedCalibration = () => {
+    const resolvedWidth =
+      labelSize === 'custom'
+        ? Math.round(parseAsciiNum(widthDraft, customWidthMm, 25, 110) * 10) / 10
+        : effectiveDims.widthMm;
+    const resolvedHeight =
+      labelSize === 'custom'
+        ? Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 80) * 10) / 10
+        : effectiveDims.heightMm;
+    const resolvedOffsetX = Math.round(parseAsciiNum(offsetXDraft, offsetXMm, -10, 10) * 10) / 10;
+    const resolvedOffsetY = Math.round(parseAsciiNum(offsetYDraft, offsetYMm, -10, 10) * 10) / 10;
+    const resolvedScale = Math.max(65, Math.min(115, Math.round(Number(printScale || 100))));
+
+    if (labelSize === 'custom') {
+      setCustomWidthMm(resolvedWidth);
+      setWidthDraft(String(resolvedWidth));
+      setCustomHeightMm(resolvedHeight);
+      setHeightDraft(String(resolvedHeight));
+    }
+    setOffsetXMm(resolvedOffsetX);
+    setOffsetXDraft(String(resolvedOffsetX));
+    setOffsetYMm(resolvedOffsetY);
+    setOffsetYDraft(String(resolvedOffsetY));
+
+    return {
+      widthMm: resolvedWidth,
+      heightMm: resolvedHeight,
+      offsetXMm: resolvedOffsetX,
+      offsetYMm: resolvedOffsetY,
+      scale: resolvedScale,
+    };
+  };
+
   const handleSaveSettings = async () => {
     setSaving(true);
     try {
+      const committed = resolveCommittedCalibration();
       const wsId = getWorkstationId();
       const existingPrefs =
         labProfile?.printerPrefs && typeof labProfile.printerPrefs === 'object'
@@ -134,8 +229,8 @@ export default function BarcodeSettingsPanel({
         barcodePrinterName: selectedPrinter,
         printerPrefs: existingPrefs,
         barcodeLabelSize: labelSize,
-        barcodeLabelWidthMm: effectiveDims.widthMm,
-        barcodeLabelHeightMm: effectiveDims.heightMm,
+        barcodeLabelWidthMm: committed.widthMm,
+        barcodeLabelHeightMm: committed.heightMm,
         barcodeFormat,
         barcodeSymbology,
         autoPrintBarcodeOnSave: autoPrintOnSave,
@@ -143,8 +238,9 @@ export default function BarcodeSettingsPanel({
         separateEsrTube,
         barcodeMaxTestsPerTube: Math.max(4, Math.min(25, Math.trunc(maxTestsPerTube || 10))),
         barcodeCopiesPerTube: Math.max(1, Math.min(5, Math.trunc(copiesPerTube || 1))),
-        barcodeOffsetXMm: Math.max(-10, Math.min(10, Number(offsetXMm || 0))),
-        barcodeOffsetYMm: Math.max(-10, Math.min(10, Number(offsetYMm || 0))),
+        barcodeOffsetXMm: committed.offsetXMm,
+        barcodeOffsetYMm: committed.offsetYMm,
+        barcodePrintScale: committed.scale,
         barcodeShowLabName: showLabName,
         barcodeShowAgeSex: showAgeSex,
         barcodeShowTime: showTime,
@@ -163,12 +259,14 @@ export default function BarcodeSettingsPanel({
   const handleTestPrint = async (silentMode = true) => {
     setTestingPrint(true);
     try {
+      const committed = resolveCommittedCalibration();
       const res = await printBarcodeTestLabel({
         labProfile,
-        widthMm: effectiveDims.widthMm,
-        heightMm: effectiveDims.heightMm,
-        offsetXMm,
-        offsetYMm,
+        widthMm: committed.widthMm,
+        heightMm: committed.heightMm,
+        offsetXMm: committed.offsetXMm,
+        offsetYMm: committed.offsetYMm,
+        scale: committed.scale,
         format: barcodeFormat,
         deviceName: selectedPrinter,
         silent: silentMode,
@@ -189,11 +287,13 @@ export default function BarcodeSettingsPanel({
   };
 
   const handleOpenTestLabelPreview = () => {
+    const committed = resolveCommittedCalibration();
     const qs = new URLSearchParams({
-      widthMm: String(effectiveDims.widthMm),
-      heightMm: String(effectiveDims.heightMm),
-      offsetXMm: String(offsetXMm),
-      offsetYMm: String(offsetYMm),
+      widthMm: String(committed.widthMm),
+      heightMm: String(committed.heightMm),
+      offsetXMm: String(committed.offsetXMm),
+      offsetYMm: String(committed.offsetYMm),
+      scale: String(committed.scale),
       format: barcodeFormat,
     });
     window.open(`/api/barcode/test-label?${qs.toString()}`, '_blank', 'noopener,noreferrer');
@@ -342,8 +442,11 @@ export default function BarcodeSettingsPanel({
                   const val = e.target.value as BarcodeLabelSizePreset;
                   setLabelSize(val);
                   if (val !== 'custom' && BARCODE_LABEL_PRESETS[val]) {
-                    setCustomWidthMm(BARCODE_LABEL_PRESETS[val].widthMm);
-                    setCustomHeightMm(BARCODE_LABEL_PRESETS[val].heightMm);
+                    const preset = BARCODE_LABEL_PRESETS[val];
+                    setCustomWidthMm(preset.widthMm);
+                    setWidthDraft(String(preset.widthMm));
+                    setCustomHeightMm(preset.heightMm);
+                    setHeightDraft(String(preset.heightMm));
                   }
                 }}
                 style={selectStyle}
@@ -366,8 +469,28 @@ export default function BarcodeSettingsPanel({
                 dir="ltr"
                 lang="en-US"
                 disabled={labelSize !== 'custom'}
-                value={String(effectiveDims.widthMm)}
-                onChange={(e) => setCustomWidthMm(parseAsciiNum(e.target.value, effectiveDims.widthMm, 25, 110))}
+                value={labelSize === 'custom' ? widthDraft : String(effectiveDims.widthMm)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWidthDraft(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed !== '' && trimmed !== '.') {
+                    const parsed = Number(
+                      trimmed
+                        .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                        .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+                        .replace(/٫/g, '.')
+                    );
+                    if (Number.isFinite(parsed) && parsed >= 25 && parsed <= 110) {
+                      setCustomWidthMm(Math.round(parsed * 10) / 10);
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.round(parseAsciiNum(widthDraft, customWidthMm, 25, 110) * 10) / 10;
+                  setCustomWidthMm(clamped);
+                  setWidthDraft(String(clamped));
+                }}
                 style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace', opacity: labelSize === 'custom' ? 1 : 0.7 }}
               />
             </div>
@@ -379,15 +502,35 @@ export default function BarcodeSettingsPanel({
                 dir="ltr"
                 lang="en-US"
                 disabled={labelSize !== 'custom'}
-                value={String(effectiveDims.heightMm)}
-                onChange={(e) => setCustomHeightMm(parseAsciiNum(e.target.value, effectiveDims.heightMm, 15, 80))}
+                value={labelSize === 'custom' ? heightDraft : String(effectiveDims.heightMm)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setHeightDraft(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed !== '' && trimmed !== '.') {
+                    const parsed = Number(
+                      trimmed
+                        .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                        .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+                        .replace(/٫/g, '.')
+                    );
+                    if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 80) {
+                      setCustomHeightMm(Math.round(parsed * 10) / 10);
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 80) * 10) / 10;
+                  setCustomHeightMm(clamped);
+                  setHeightDraft(String(clamped));
+                }}
                 style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace', opacity: labelSize === 'custom' ? 1 : 0.7 }}
               />
             </div>
           </div>
 
           {/* Calibration & Copies */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '8px' }}>
             <div>
               <label style={labelStyle}>إزاحة أفقية X (mm)</label>
               <input
@@ -395,8 +538,20 @@ export default function BarcodeSettingsPanel({
                 inputMode="decimal"
                 dir="ltr"
                 lang="en-US"
-                value={String(offsetXMm)}
-                onChange={(e) => setOffsetXMm(parseAsciiNum(e.target.value, offsetXMm, -10, 10))}
+                value={offsetXDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setOffsetXDraft(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed !== '' && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.') {
+                    setOffsetXMm(parseAsciiNum(raw, offsetXMm, -10, 10));
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = parseAsciiNum(offsetXDraft, 0, -10, 10);
+                  setOffsetXMm(clamped);
+                  setOffsetXDraft(String(clamped));
+                }}
                 style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace' }}
               />
             </div>
@@ -407,10 +562,37 @@ export default function BarcodeSettingsPanel({
                 inputMode="decimal"
                 dir="ltr"
                 lang="en-US"
-                value={String(offsetYMm)}
-                onChange={(e) => setOffsetYMm(parseAsciiNum(e.target.value, offsetYMm, -10, 10))}
+                value={offsetYDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setOffsetYDraft(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed !== '' && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.') {
+                    setOffsetYMm(parseAsciiNum(raw, offsetYMm, -10, 10));
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = parseAsciiNum(offsetYDraft, 0, -10, 10);
+                  setOffsetYMm(clamped);
+                  setOffsetYDraft(String(clamped));
+                }}
                 style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace' }}
               />
+            </div>
+            <div>
+              <label style={labelStyle}>حجم المحتوى (%)</label>
+              <select
+                value={printScale}
+                onChange={(e) => setPrintScale(Number(e.target.value) || 100)}
+                dir="ltr"
+                style={{ ...selectStyle, textAlign: 'center', fontFamily: 'monospace' }}
+              >
+                {[70, 75, 80, 85, 90, 95, 100, 105, 110].map((pct) => (
+                  <option key={pct} value={pct}>
+                    {pct}%{pct === 100 ? ' (افتراضي)' : ''}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label style={labelStyle}>نسخ لكل أنبوب</label>
@@ -435,6 +617,20 @@ export default function BarcodeSettingsPanel({
                 <option value="CODE128_WITH_QR">Code-128 + QR</option>
               </select>
             </div>
+          </div>
+
+          <div
+            style={{
+              fontSize: '11px',
+              color: 'var(--text-muted)',
+              backgroundColor: 'var(--bg-input)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              padding: '7px 10px',
+              lineHeight: 1.5,
+            }}
+          >
+            تلميح المعايرة: إذا ظهر أسفل الملصق مقطوعاً على طابعتك، خفّض <strong>حجم المحتوى</strong> (مثلاً <code>90%</code> أو <code>85%</code>) أو ضع إزاحة عمودية <code>Y</code> سالبة (مثلاً <code>-1.5</code>)، وتأكد من تطابق مقاس الورق في تفضيلات الطابعة بويندوز.
           </div>
         </div>
 
@@ -628,102 +824,118 @@ export default function BarcodeSettingsPanel({
             <div
               style={{
                 width: `${Math.min(280, Math.round(effectiveDims.widthMm * 5.2))}px`,
-                minHeight: `${Math.min(185, Math.round(effectiveDims.heightMm * 5.2))}px`,
+                height: `${Math.max(104, Math.min(210, Math.round(effectiveDims.heightMm * 5.2)))}px`,
                 backgroundColor: '#ffffff',
                 color: '#000000',
                 borderRadius: '4px',
-                padding: '7px 10px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
+                overflow: 'hidden',
                 boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                border: '1px dashed rgba(0,0,0,0.25)',
-                gap: '4px',
+                border: '1px dashed rgba(0,0,0,0.3)',
+                position: 'relative',
               }}
             >
               <div
                 style={{
+                  width: '100%',
+                  height: '100%',
+                  padding: `${Math.max(2, Math.round((0.85 + Math.max(0, offsetYMm)) * 4.2))}px ${Math.max(4, Math.round((1.4 - Math.min(0, offsetXMm)) * 4.2))}px ${Math.max(4, Math.round((2.3 + Math.max(0, -offsetYMm)) * 4.2))}px ${Math.max(4, Math.round((1.4 + Math.max(0, offsetXMm)) * 4.2))}px`,
                   display: 'flex',
+                  flexDirection: 'column',
                   justifyContent: 'space-between',
-                  alignItems: 'center',
-                  borderBottom: '1px solid #000',
-                  paddingBottom: '2px',
-                  fontSize: '10px',
-                  fontWeight: 900,
+                  gap: '2px',
+                  transform: `scale(${Math.round(printScale) / 100})`,
+                  transformOrigin: 'top center',
+                  transition: 'padding 120ms ease, transform 120ms ease',
                 }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '58%' }}>
-                  {showLabName ? labProfile?.labName || 'مختبر لابريو الطبي' : ''}
-                </span>
-                <span dir="ltr" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
-                  <span>#1042</span>
-                  <span style={{ background: '#000', color: '#fff', padding: '0 4px', borderRadius: '2px', fontSize: '9px' }}>
-                    [1/3]
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    borderBottom: '1px solid #000',
+                    paddingBottom: '2px',
+                    fontSize: '10px',
+                    fontWeight: 900,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '58%' }}>
+                    {showLabName ? labProfile?.labName || 'مختبر لابريو الطبي' : ''}
                   </span>
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', fontWeight: 900 }}>
-                <span>علي محمد حسن</span>
-                {showAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px' }}>34y/M</span>}
-              </div>
-
-              {showTubeColor && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9.5px', fontWeight: 900 }}>
-                  <span style={{ background: '#000', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>
-                    أنبوب بنفسجي
+                  <span dir="ltr" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
+                    <span>#1042</span>
+                    <span style={{ background: '#000', color: '#fff', padding: '0 4px', borderRadius: '2px', fontSize: '9px' }}>
+                      [1/3]
+                    </span>
                   </span>
-                  <span dir="ltr">Hematology</span>
                 </div>
-              )}
 
-              {/* Visual Barcode Bars */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '2px 0' }}>
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <div
-                    style={{
-                      width: '88%',
-                      height: '32px',
-                      backgroundImage:
-                        'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
-                    }}
-                  />
-                  <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px', fontWeight: 900, letterSpacing: '1.2px', marginTop: '1px' }}>
-                    {previewBarcodeText}
-                  </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', fontWeight: 900 }}>
+                  <span>علي محمد حسن</span>
+                  {showAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px' }}>34y/M</span>}
                 </div>
-                {barcodeSymbology === 'CODE128_WITH_QR' && (
-                  <div
-                    style={{
-                      width: '34px',
-                      height: '34px',
-                      border: '2px solid #000',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: '8px',
-                      fontWeight: 900,
-                    }}
-                  >
-                    QR
+
+                {showTubeColor && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px', fontWeight: 900 }}>
+                    <span style={{ background: '#000', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>
+                      أنبوب بنفسجي
+                    </span>
+                    <span dir="ltr">Hematology</span>
                   </div>
                 )}
-              </div>
 
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  borderTop: '1px solid #000',
-                  paddingTop: '2px',
-                  fontSize: '9px',
-                  fontWeight: 800,
-                }}
-              >
-                <span dir="ltr">{showTestCodes ? 'CBC, HbA1c' : ''}</span>
-                <span dir="ltr">{showTime ? '28/11/26 16:50' : ''}</span>
+                {/* Visual Barcode Bars */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '1px 0' }}>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                    <div
+                      style={{
+                        width: '88%',
+                        height: `${effectiveDims.heightMm <= 21 ? 22 : effectiveDims.heightMm >= 34 ? 40 : 28}px`,
+                        backgroundImage:
+                          'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
+                      }}
+                    />
+                    <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: '9.5px', fontWeight: 900, letterSpacing: '1.2px', marginTop: '1px' }}>
+                      {previewBarcodeText}
+                    </div>
+                  </div>
+                  {barcodeSymbology === 'CODE128_WITH_QR' && (
+                    <div
+                      style={{
+                        width: '32px',
+                        height: '32px',
+                        border: '2px solid #000',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '8px',
+                        fontWeight: 900,
+                      }}
+                    >
+                      QR
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    borderTop: '1px solid #000',
+                    paddingTop: '2px',
+                    fontSize: '8.5px',
+                    fontWeight: 800,
+                  }}
+                >
+                  <span dir="ltr">{showTestCodes ? 'CBC, HbA1c' : ''}</span>
+                  <span dir="ltr">{showTime ? '28/11/26 16:50' : ''}</span>
+                </div>
               </div>
+            </div>
+
+            <div dir="ltr" style={{ fontSize: '10.5px', color: '#cbd5e1', fontFamily: 'monospace', textAlign: 'center' }}>
+              {effectiveDims.widthMm}×{effectiveDims.heightMm}mm · X:{offsetXMm}mm · Y:{offsetYMm}mm · Scale:{printScale}%
             </div>
 
             <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>

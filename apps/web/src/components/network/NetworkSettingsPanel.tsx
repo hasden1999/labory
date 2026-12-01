@@ -101,6 +101,51 @@ export default function NetworkSettingsPanel({
     return () => clearInterval(interval);
   }, [subTab]);
 
+  const downloadStandaloneAppInstaller = () => {
+    const a = document.createElement('a');
+    a.href = '/api/network/shortcut?format=app';
+    a.download = 'Install_Labryo_App_Icon.cmd';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    toast.success(
+      'تم تحميل مثبّت الأيقونة الرسمية! شغّله على أي حاسبة فرعية لإنشاء أيقونة Labryo تفتح كتطبيق مستقل بدون متصفح (يعمل بالواي فاي بدون إنترنت).',
+      'أيقونة التطبيق الرسمية'
+    );
+  };
+
+  const downloadFirewallFixTool = () => {
+    const a = document.createElement('a');
+    a.href = '/api/network/shortcut?format=firewall_fix';
+    a.download = 'Labryo_Fix_LAN_Firewall.cmd';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    toast.info(
+      'تم تحميل أداة إصلاح جدار الحماية! شغّلها على الحاسبة الرئيسية لفتح منافذ الشبكة المحلية بأمان دون المساس بكيبل أجهزة التحليل.',
+      'إصلاح جدار الحماية'
+    );
+  };
+
+  const handleSelectPreferredIp = async (ip: string | null) => {
+    try {
+      const res = await fetch('/api/network/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_preferred_ip', ip }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success(data.message || 'تم تحديث كرت الشبكة المفضّل', 'شبكة المختبر');
+        await fetchStatus();
+      } else {
+        toast.error(data.error || 'تعذر تغيير كرت الشبكة', 'تنبيه');
+      }
+    } catch {
+      toast.error('تعذر تحديث كرت الشبكة', 'خطأ');
+    }
+  };
+
   const downloadClientDesktopShortcut = () => {
     const targetUrl = serverInfo?.lanUrl || `http://${serverInfo?.ip || '192.168.1.100'}:${serverInfo?.port || 8080}`;
     const shortcutContent = `[InternetShortcut]\r\nURL=${targetUrl}\r\nIconIndex=0\r\n`;
@@ -492,56 +537,80 @@ export default function NetworkSettingsPanel({
 
           {/* Connect Gateway URL Card */}
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '20px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--accent-cyan)', fontWeight: 800, fontSize: '15px' }}>
                 <Radio size={20} />
                 <span>رابط صفحة ربط وتثبيت التطبيق على الأجهزة الأخرى (/connect)</span>
               </div>
 
-              <a
-                href="/connect"
-                target="_blank"
-                rel="noreferrer"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  background: 'rgba(6, 182, 212, 0.15)',
-                  color: 'var(--accent-cyan)',
-                  padding: '5px 12px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  textDecoration: 'none',
-                }}
-              >
-                <span>معاينة الصفحة</span>
-                <ExternalLink size={13} />
-              </a>
-              <button
-                type="button"
-                onClick={downloadClientDesktopShortcut}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: 'linear-gradient(135deg, #0d9488 0%, #0f766e 100%)',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                <Laptop size={14} />
-                <span>تحميل أيقونة فتح البرنامج للحواسيب الفرعية (.url)</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <a
+                  href="/connect"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    background: 'rgba(6, 182, 212, 0.15)',
+                    color: 'var(--accent-cyan)',
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    textDecoration: 'none',
+                  }}
+                >
+                  <span>معاينة الصفحة</span>
+                  <ExternalLink size={13} />
+                </a>
+                <button
+                  type="button"
+                  onClick={downloadStandaloneAppInstaller}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                    color: '#fff',
+                    border: 'none',
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Laptop size={14} />
+                  <span>تثبيت أيقونة التطبيق المستقل (بدون متصفح)</span>
+                </button>
+                {serverInfo?.isWindows && (
+                  <button
+                    type="button"
+                    onClick={downloadFirewallFixTool}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'rgba(245, 158, 11, 0.14)',
+                      color: '#f59e0b',
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      padding: '6px 12px',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <ShieldCheck size={14} />
+                    <span>إصلاح جدار الحماية للشبكة (للسيرفر)</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: '1.6', marginBottom: '14px' }}>
-              افتح هذا الرابط على أي حاسبة أو جهاز لوحي أو هاتف في نفس الشبكة، وسيحصل الجهاز على كود اقتران وتظهر أزرار التثبيت المباشرة:
+              افتح هذا الرابط على أي حاسبة أو جهاز لوحي أو هاتف في نفس شبكة الواي فاي المحلية (يعمل بدون إنترنت)، وسيحصل الجهاز على كود اقتران وتظهر أزرار تثبيت الأيقونة الرسمية مباشرة:
             </p>
 
             <div
@@ -553,32 +622,118 @@ export default function NetworkSettingsPanel({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
               }}
             >
               <span style={{ fontFamily: 'monospace', fontSize: '14px', color: 'var(--accent-cyan)', direction: 'ltr' }}>
                 {lanUrl}/connect
               </span>
-              <button
-                type="button"
-                onClick={() => copyLanUrl(`${lanUrl}/connect`)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={downloadClientDesktopShortcut}
+                  style={{
+                    background: 'transparent',
+                    color: 'var(--text-muted)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '6px',
+                    padding: '5px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  اختصار (.url)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyLanUrl(`${lanUrl}/connect`)}
+                  style={{
+                    background: copied ? '#10b981' : 'var(--bg-card)',
+                    color: copied ? '#fff' : 'var(--text-main)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '6px',
+                    padding: '5px 12px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  {copied ? <CheckCircle2 size={13} /> : <Copy size={13} />}
+                  <span>{copied ? 'تم النسخ' : 'نسخ الرابط'}</span>
+                </button>
+              </div>
+            </div>
+
+            {Array.isArray(serverInfo?.interfaces) && serverInfo.interfaces.length > 1 && (
+              <div
                 style={{
-                  background: copied ? '#10b981' : 'var(--bg-card)',
-                  color: copied ? '#fff' : 'var(--text-main)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '6px',
-                  padding: '5px 12px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
+                  marginTop: '14px',
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  background: 'rgba(2, 132, 199, 0.06)',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
                 }}
               >
-                {copied ? <CheckCircle2 size={13} /> : <Copy size={13} />}
-                <span>{copied ? 'تم النسخ' : 'نسخ الرابط'}</span>
-              </button>
-            </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>
+                    كروت الشبكة المكتشفة على السيرفر (لا يؤثر الاختيار على كيبل أجهزة التحليل الطبية):
+                  </div>
+                  {serverInfo?.preferredIp && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPreferredIp(null)}
+                      style={{
+                        background: 'transparent',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px',
+                        padding: '3px 9px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        color: 'var(--accent-cyan)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      إعادة للاختيار التلقائي
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {serverInfo.interfaces.map((nic: any) => {
+                    const isActive = nic.address === serverInfo.ip;
+                    return (
+                      <button
+                        key={`${nic.name}-${nic.address}`}
+                        type="button"
+                        onClick={() => handleSelectPreferredIp(nic.address)}
+                        style={{
+                          background: isActive ? 'rgba(16, 185, 129, 0.14)' : 'var(--bg-card)',
+                          border: isActive ? '1px solid rgba(16, 185, 129, 0.5)' : '1px solid var(--border-color)',
+                          borderRadius: '8px',
+                          padding: '7px 11px',
+                          cursor: 'pointer',
+                          textAlign: 'right',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                        }}
+                      >
+                        <span style={{ fontSize: '12px', fontWeight: 800, color: isActive ? '#10b981' : 'var(--text-main)', fontFamily: 'monospace', direction: 'ltr' }}>
+                          {nic.address} {isActive ? '✓' : ''}
+                        </span>
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {nic.name} — {nic.hasDefaultGateway ? 'شبكة المختبر / الراوتر' : 'بدون بوابة (كيبل جهاز غالباً)'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Desktop & External Portal Settings */}

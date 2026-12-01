@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerStatus, logNetworkEvent } from '@/lib/networkDeviceManager';
+import { getServerStatus, logNetworkEvent, setPreferredLanIp } from '@/lib/networkDeviceManager';
 import { getSettingsSql } from '@/lib/repos';
 import { resolveLabSupervisors } from '@/lib/supervisors';
 import fs from 'fs';
@@ -130,6 +130,29 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: true, hasStartupShortcut: true, message: 'تم تفعيل التشغيل التلقائي مع تشغيل الجهاز' });
         }
       }
+    }
+
+    if (action === 'set_preferred_ip') {
+      if (!isLoopback(req)) {
+        logNetworkEvent('WARN', 'SECURITY', 'محاولة غير مصرح بها لتغيير كرت الشبكة المفضّل من جهاز خارجي', { ip: req.ip });
+        return NextResponse.json(
+          { success: false, error: 'غير مصرح: اختيار كرت الشبكة مسموح فقط من السيرفر المحلي (Forbidden: Loopback only)' },
+          { status: 403 }
+        );
+      }
+
+      const ip = typeof body?.ip === 'string' ? body.ip.trim() : null;
+      const savedIp = setPreferredLanIp(ip || null);
+      globalForNetworkQr.__labryoNetworkQrCache = null;
+      const updatedStatus = getServerStatus();
+      return NextResponse.json({
+        success: true,
+        preferredIp: savedIp,
+        status: updatedStatus,
+        message: savedIp
+          ? `تم تثبيت كرت شبكة المختبر على ${savedIp} وتحديث رابط الربط والباركود تلقائياً.`
+          : 'تمت إعادة اختيار كرت الشبكة إلى الوضع التلقائي الذكي.',
+      });
     }
 
     return NextResponse.json({ success: false, error: 'Unknown action' }, { status: 400 });

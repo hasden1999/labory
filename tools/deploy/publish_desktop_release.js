@@ -20,6 +20,7 @@ const { assertReleaseGitAndVersionGuard } = require('../build-standalone-install
 const rootDir = path.resolve(__dirname, '../..');
 const desktopDir = path.join(rootDir, 'apps', 'desktop');
 const distDir = path.join(desktopDir, 'dist');
+const distWin7X64Dir = path.join(desktopDir, 'dist-win7-x64');
 const distLegacyDir = path.join(desktopDir, 'dist-legacy');
 const desktopPkg = require(path.join(desktopDir, 'package.json'));
 
@@ -61,22 +62,27 @@ const DEFAULT_ROLLOUT_POLICY = Object.freeze({
   globalPaused: false,
   stable: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
   beta: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
+  win7x64: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
   legacy: Object.freeze({ paused: false, blockedVersions: Object.freeze([]) }),
 });
 
 function parsePublishArgs(argv = process.argv.slice(2)) {
   const modernOnly = argv.includes('--modern-only');
   const legacyOnly = argv.includes('--legacy-only');
-  if (modernOnly && legacyOnly) {
-    throw new Error('لا يمكن تمرير --modern-only و --legacy-only معاً في نفس الأمر.');
+  const win7x64Only = argv.includes('--win7x64-only') || argv.includes('--win7-x64-only');
+  const includeWin7x64 = argv.includes('--with-win7x64') || argv.includes('--include-win7x64');
+
+  const exclusiveCount = [modernOnly, legacyOnly, win7x64Only].filter(Boolean).length;
+  if (exclusiveCount > 1) {
+    throw new Error('لا يمكن الجمع بين --modern-only و --legacy-only و --win7x64-only في نفس الأمر.');
   }
 
   const rawChannel = (getArgValue(argv, '--channel') || 'stable').toLowerCase();
   if (rawChannel !== 'stable' && rawChannel !== 'beta') {
     throw new Error(`قناة التوزيع غير صالحة (${rawChannel}). القيم المدعومة: stable أو beta.`);
   }
-  if (rawChannel === 'beta' && legacyOnly) {
-    throw new Error('لا يمكن الجمع بين --channel=beta و --legacy-only (قناة beta مخصّصة لإصدار modern x64).');
+  if (rawChannel === 'beta' && (legacyOnly || win7x64Only)) {
+    throw new Error('لا يمكن الجمع بين --channel=beta و --legacy-only أو --win7x64-only (قناة beta مخصّصة لإصدار modern x64).');
   }
 
   const pauseChannelRaw = getArgValue(argv, '--pause-channel');
@@ -84,7 +90,7 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
     ? pauseChannelRaw
         .split(',')
         .map((c) => c.trim().toLowerCase())
-        .filter((c) => c === 'stable' || c === 'beta' || c === 'legacy' || c === 'all')
+        .filter((c) => c === 'stable' || c === 'beta' || c === 'win7x64' || c === 'legacy' || c === 'all')
     : [];
   const blockVersionsRaw = getArgValue(argv, '--block-version');
   const blockedVersions = blockVersionsRaw
@@ -95,7 +101,14 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
     : [];
   const rolloutMessage = getArgValue(argv, '--rollout-message') || undefined;
 
-  const mode = modernOnly || rawChannel === 'beta' ? 'modern-only' : legacyOnly ? 'legacy-only' : 'dual';
+  const mode =
+    modernOnly || rawChannel === 'beta'
+      ? 'modern-only'
+      : legacyOnly
+        ? 'legacy-only'
+        : win7x64Only
+          ? 'win7x64-only'
+          : 'dual';
   const legacySizeRaw = getArgValue(argv, '--legacy-size');
   const legacySizeNum = legacySizeRaw ? Number(legacySizeRaw) : undefined;
 
@@ -105,6 +118,8 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
     isBetaChannel: rawChannel === 'beta',
     modernOnly: modernOnly || rawChannel === 'beta',
     legacyOnly,
+    win7x64Only,
+    includeWin7x64,
     shouldBuild: argv.includes('--build'),
     shouldPublish: argv.includes('--publish'),
     allowSameVersion: argv.includes('--allow-same-version'),
@@ -296,7 +311,7 @@ function resolveLegacyChannel({
       : null;
 
   let base;
-  if (mode !== 'modern-only' && isValidChannelEntry(freshLegacy)) {
+  if (mode !== 'modern-only' && mode !== 'win7x64-only' && isValidChannelEntry(freshLegacy)) {
     base = normalizeChannelEntry(freshLegacy, DEFAULT_LEGACY_LTS_CHANNEL);
   } else if (existingLegacy) {
     base = normalizeChannelEntry(existingLegacy, DEFAULT_LEGACY_LTS_CHANNEL);
@@ -348,7 +363,7 @@ function resolveModernChannel({
   freshModern = null,
   existingManifest = null,
 } = {}) {
-  if (mode !== 'legacy-only' && isValidChannelEntry(freshModern)) {
+  if (mode !== 'legacy-only' && mode !== 'win7x64-only' && isValidChannelEntry(freshModern)) {
     return normalizeChannelEntry(freshModern, {
       arch: 'x64',
       minOs: 'Windows 10 / 11 (64-bit)',
@@ -388,6 +403,28 @@ function resolveModernChannel({
   return null;
 }
 
+/**
+ * Resolves the `win7x64` channel entry (Windows 7 SP1 / 8 / 8.1 64-bit running latest Electron 22 x64 + Node 18 x64).
+ * Preserves existing `win7x64` entry across `--modern-only` / `--legacy-only` releases.
+ */
+function resolveWin7X64Channel({
+  mode = 'dual',
+  freshWin7X64 = null,
+  existingManifest = null,
+} = {}) {
+  const defaults = {
+    arch: 'x64',
+    minOs: 'Windows 7 SP1 / 8 / 8.1 (64-bit)',
+  };
+  if (mode !== 'legacy-only' && isValidChannelEntry(freshWin7X64)) {
+    return normalizeChannelEntry(freshWin7X64, defaults);
+  }
+  if (existingManifest && isValidChannelEntry(existingManifest.win7x64)) {
+    return normalizeChannelEntry(existingManifest.win7x64, defaults);
+  }
+  return null;
+}
+
 function resolveRolloutPolicy({ existingManifest = null, rolloutOverrides = {} } = {}) {
   const prev =
     existingManifest && existingManifest.rollout && typeof existingManifest.rollout === 'object'
@@ -411,6 +448,7 @@ function resolveRolloutPolicy({ existingManifest = null, rolloutOverrides = {} }
     globalPaused: Boolean(prev.globalPaused),
     stable: normalizeChannel('stable'),
     beta: normalizeChannel('beta'),
+    win7x64: normalizeChannel('win7x64'),
     legacy: normalizeChannel('legacy'),
   };
   if (typeof prev.message === 'string' && prev.message.trim()) {
@@ -428,8 +466,8 @@ function resolveRolloutPolicy({ existingManifest = null, rolloutOverrides = {} }
 
   const blockedVersions = Array.isArray(rolloutOverrides?.blockedVersions) ? rolloutOverrides.blockedVersions : [];
   if (blockedVersions.length > 0) {
-    const targetChannels = pausedChannels.filter((c) => c === 'stable' || c === 'beta' || c === 'legacy');
-    const applyTo = targetChannels.length > 0 ? targetChannels : ['stable', 'beta', 'legacy'];
+    const targetChannels = pausedChannels.filter((c) => c === 'stable' || c === 'beta' || c === 'win7x64' || c === 'legacy');
+    const applyTo = targetChannels.length > 0 ? targetChannels : ['stable', 'beta', 'win7x64', 'legacy'];
     for (const ch of applyTo) {
       policy[ch].blockedVersions = Array.from(new Set([...policy[ch].blockedVersions, ...blockedVersions]));
     }
@@ -443,9 +481,8 @@ function resolveRolloutPolicy({ existingManifest = null, rolloutOverrides = {} }
 }
 
 /**
- * Builds the dual-channel `latest.json` manifest cleanly while maintaining
- * full backward compatibility with existing top-level fields AND preserving
- * both `modern` and `legacy` channel sections across `--modern-only` / `--legacy-only`.
+ * Builds the multi-channel `latest.json` manifest (`modern` + optional `win7x64` + `legacy` LTS)
+ * while maintaining full backward compatibility with existing top-level fields.
  */
 function buildDualChannelManifest({
   productName = desktopPkg.build?.productName || 'Labryo LIMS',
@@ -454,6 +491,7 @@ function buildDualChannelManifest({
   mandatory = false,
   mode = 'dual',
   freshModern = null,
+  freshWin7X64 = null,
   freshLegacy = null,
   existingManifest = null,
   cliOverrides = {},
@@ -462,16 +500,20 @@ function buildDualChannelManifest({
   smartInstaller = null,
 } = {}) {
   const modern = resolveModernChannel({ mode, freshModern, existingManifest });
+  const win7x64 = resolveWin7X64Channel({ mode, freshWin7X64, existingManifest });
   const legacy = resolveLegacyChannel({ mode, freshLegacy, existingManifest, cliOverrides, env });
 
-  if (!modern && mode !== 'legacy-only') {
+  if (!modern && mode !== 'legacy-only' && mode !== 'win7x64-only') {
     throw new Error('بيانات القناة الحديثة (modern) مطلوبة لبناء بيان الإصدار latest.json.');
+  }
+  if (!win7x64 && mode === 'win7x64-only') {
+    throw new Error('بيانات قناة Windows 7/8 64-bit (win7x64) مطلوبة عند استخدام --win7x64-only.');
   }
   if (!legacy || !isValidChannelEntry(legacy)) {
     throw new Error('بيانات قناة الأجهزة القديمة (legacy) غير صالحة أو مفقودة.');
   }
 
-  const primary = modern || legacy;
+  const primary = modern || win7x64 || legacy;
   const manifest = {
     schemaVersion: 2,
     version: primary.version,
@@ -489,6 +531,7 @@ function buildDualChannelManifest({
       (existingManifest && existingManifest.releaseNotes) ||
       `تحديث Labryo LIMS ${primary.tag}: تحسينات السرعة والاستقرار والأمان.`,
     modern: modern || null,
+    ...(win7x64 ? { win7x64 } : {}),
     legacy,
     rollout: resolveRolloutPolicy({ existingManifest, rolloutOverrides }),
   };
@@ -523,13 +566,14 @@ function collectUploadPlan({
   channel = 'stable',
   manifestPath,
   modernArtifacts = null,
+  win7x64Artifacts = null,
   legacyArtifacts = null,
   smartInstallerArtifacts = null,
 }) {
   const items = [];
   const isBeta = String(channel || 'stable').toLowerCase() === 'beta';
 
-  if (mode !== 'legacy-only' && modernArtifacts) {
+  if (mode !== 'legacy-only' && mode !== 'win7x64-only' && modernArtifacts) {
     items.push({ localFile: modernArtifacts.exePath, remoteName: modernArtifacts.remoteName });
     if (modernArtifacts.blockmapPath && fs.existsSync(modernArtifacts.blockmapPath)) {
       items.push({
@@ -550,7 +594,7 @@ function collectUploadPlan({
       if (modernArtifacts.betaYmlPath) {
         items.push({ localFile: modernArtifacts.betaYmlPath, remoteName: 'beta.yml' });
       }
-      // Beta prereleases NEVER overwrite production stable.yml, legacy.yml, SmartInstaller, or latest.json
+      // Beta prereleases NEVER overwrite production stable.yml, win7x64.yml, legacy.yml, SmartInstaller, or latest.json
       return items;
     }
     if (modernArtifacts.stableYmlPath) {
@@ -558,7 +602,35 @@ function collectUploadPlan({
     }
   }
 
-  if (!isBeta && mode !== 'modern-only' && legacyArtifacts) {
+  if (!isBeta && mode !== 'legacy-only' && win7x64Artifacts) {
+    const hasMatchingWin7X64Exe = Boolean(
+      win7x64Artifacts.exePath &&
+        fs.existsSync(win7x64Artifacts.exePath) &&
+        typeof win7x64Artifacts.remoteName === 'string' &&
+        win7x64Artifacts.remoteName.trim().length > 0
+    );
+    if (hasMatchingWin7X64Exe) {
+      items.push({ localFile: win7x64Artifacts.exePath, remoteName: win7x64Artifacts.remoteName });
+      if (win7x64Artifacts.blockmapPath && fs.existsSync(win7x64Artifacts.blockmapPath)) {
+        items.push({
+          localFile: win7x64Artifacts.blockmapPath,
+          remoteName: `${win7x64Artifacts.remoteName}.blockmap`,
+        });
+      }
+      if (win7x64Artifacts.sha256Path && fs.existsSync(win7x64Artifacts.sha256Path)) {
+        items.push({
+          localFile: win7x64Artifacts.sha256Path,
+          remoteName: `${win7x64Artifacts.remoteName}.sha256`,
+        });
+      }
+      // Invariant: NEVER upload an orphan win7x64.yml unless matching Win7x64 Setup .exe is uploaded alongside it
+      if (win7x64Artifacts.win7x64YmlPath && fs.existsSync(win7x64Artifacts.win7x64YmlPath)) {
+        items.push({ localFile: win7x64Artifacts.win7x64YmlPath, remoteName: 'win7x64.yml' });
+      }
+    }
+  }
+
+  if (!isBeta && mode !== 'modern-only' && mode !== 'win7x64-only' && legacyArtifacts) {
     const hasMatchingLegacyExe = Boolean(
       legacyArtifacts.exePath &&
         fs.existsSync(legacyArtifacts.exePath) &&
@@ -694,6 +766,83 @@ function inspectModernBuild(version) {
   };
 }
 
+function inspectWin7X64Build(expectedVersion) {
+  if (!fs.existsSync(distWin7X64Dir)) {
+    return null;
+  }
+  const files = fs.readdirSync(distWin7X64Dir);
+  const remoteName = `Labryo.LIMS.Win7x64.Setup.${expectedVersion}.exe`;
+  const setupExe = files.find(
+    (f) =>
+      f.endsWith('.exe') &&
+      !f.includes('elevate') &&
+      !f.includes('unins') &&
+      !f.includes('Smart-Installer') &&
+      f.includes('Win7x64') &&
+      f.includes(expectedVersion)
+  );
+  if (!setupExe) {
+    return null;
+  }
+
+  const setupExePath = path.join(distWin7X64Dir, setupExe);
+  const productVersion = readPeProductVersion(setupExePath);
+  if (productVersion !== expectedVersion) {
+    throw new Error(
+      `تعارض في الإصدار الداخلي لنسخة Win7x64: الملف يحمل ${productVersion} والمطلوب ${expectedVersion}`
+    );
+  }
+
+  const stats = fs.statSync(setupExePath);
+  const buf = fs.readFileSync(setupExePath);
+  const sha256Hash = crypto.createHash('sha256').update(buf).digest('hex');
+  const sha512Hash = crypto.createHash('sha512').update(buf).digest('base64');
+  const sha256Path = `${setupExePath}.sha256`;
+  fs.writeFileSync(sha256Path, `${sha256Hash} *${remoteName}\n`, 'utf8');
+
+  const releaseDate = new Date().toISOString();
+  const win7x64YmlPath = path.join(distWin7X64Dir, 'win7x64.yml');
+  const ymlContent = `version: ${expectedVersion}
+files:
+  - url: ${remoteName}
+    sha512: ${sha512Hash}
+    size: ${stats.size}
+path: ${remoteName}
+sha512: ${sha512Hash}
+releaseDate: '${releaseDate}'
+`;
+  fs.writeFileSync(win7x64YmlPath, ymlContent, 'utf8');
+
+  const tag = `v${expectedVersion}`;
+  const downloadUrl = `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${remoteName}`;
+
+  return {
+    channel: {
+      version: expectedVersion,
+      tag,
+      filename: remoteName,
+      localFilename: setupExe,
+      url: downloadUrl,
+      downloadUrl,
+      sha256: sha256Hash,
+      sizeBytes: stats.size,
+      arch: 'x64',
+      minOs: 'Windows 7 SP1 / 8 / 8.1 (64-bit)',
+      releaseDate,
+    },
+    artifacts: {
+      exePath: setupExePath,
+      remoteName,
+      blockmapPath: `${setupExePath}.blockmap`,
+      sha256Path,
+      win7x64YmlPath,
+      sha512Hash,
+      sizeBytes: stats.size,
+      releaseDate,
+    },
+  };
+}
+
 function inspectLegacyBuild(fallbackVersion) {
   if (!fs.existsSync(distLegacyDir)) {
     return null;
@@ -818,24 +967,37 @@ async function runCli() {
 
   // 1. خيار البناء قبل التجهيز
   if (parsedArgs.shouldBuild) {
+    const allowSame = parsedArgs.allowSameVersion ? ' --allow-same-version' : '';
     if (parsedArgs.legacyOnly) {
       console.log('⚠️ وضع --legacy-only يستخدم مخرجات apps/desktop/dist-legacy الجاهزة (تخطي بناء modern).');
+    } else if (parsedArgs.win7x64Only) {
+      console.log('جاري بناء مثبت Windows 7/8/8.1 (64-bit) عبر tools/build-legacy-installer.js --x64...');
+      execSync(`node tools/build-legacy-installer.js --x64 --no-desktop-copy${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
     } else {
       console.log('جاري بناء مثبت سطح المكتب عبر tools/build-standalone-installer.js --rebuild...');
-      const allowSame = parsedArgs.allowSameVersion ? ' --allow-same-version' : '';
       execSync(`node tools/build-standalone-installer.js --rebuild${allowSame}`, { cwd: rootDir, stdio: 'inherit' });
+      if (parsedArgs.includeWin7x64) {
+        console.log('جاري بناء مثبت Windows 7/8/8.1 (64-bit) عبر tools/build-legacy-installer.js --x64 --skip-web-build...');
+        execSync(`node tools/build-legacy-installer.js --x64 --skip-web-build --no-desktop-copy${allowSame}`, {
+          cwd: rootDir,
+          stdio: 'inherit',
+        });
+      }
     }
   }
 
   fs.mkdirSync(distDir, { recursive: true });
   const manifestPath = path.join(distDir, 'latest.json');
 
-  // قراءة latest.json السابق محلياً (ومن GitHub عند النشر إذا لزم) للحفاظ الكامل على القناة غير المعدّلة
+  // قراءة latest.json السابق محلياً (ومن GitHub عند النشر إذا لزم) للحفاظ الكامل على القنوات غير المعدّلة
   let existingManifest = readExistingManifest(manifestPath);
   if (
     parsedArgs.shouldPublish &&
     !parsedArgs.skipRemoteManifestFetch &&
-    (!existingManifest || !isValidChannelEntry(existingManifest.legacy) || (parsedArgs.legacyOnly && !isValidChannelEntry(existingManifest.modern)))
+    (!existingManifest ||
+      !isValidChannelEntry(existingManifest.legacy) ||
+      ((parsedArgs.legacyOnly || parsedArgs.win7x64Only) && !isValidChannelEntry(existingManifest.modern)) ||
+      (!parsedArgs.win7x64Only && !isValidChannelEntry(existingManifest.win7x64)))
   ) {
     const remoteManifest = await fetchJsonUrl(
       `https://github.com/${OWNER}/${REPO}/releases/latest/download/latest.json`
@@ -847,6 +1009,9 @@ async function runCli() {
         modern: isValidChannelEntry(existingManifest?.modern)
           ? existingManifest.modern
           : remoteManifest.modern,
+        win7x64: isValidChannelEntry(existingManifest?.win7x64)
+          ? existingManifest.win7x64
+          : remoteManifest.win7x64,
         legacy: isValidChannelEntry(existingManifest?.legacy)
           ? existingManifest.legacy
           : remoteManifest.legacy,
@@ -855,16 +1020,28 @@ async function runCli() {
   }
 
   let modernResult = null;
+  let win7x64Result = null;
   let legacyResult = null;
 
-  if (!parsedArgs.legacyOnly) {
+  if (!parsedArgs.legacyOnly && !parsedArgs.win7x64Only) {
     modernResult = inspectModernBuild(VERSION);
     console.log(`✅ تم التحقق بنجاح من ملف التثبيت الحديث (modern x64): ${modernResult.channel.localFilename}`);
     console.log(`   الإصدار: ${modernResult.channel.version} | الحجم: ${(modernResult.channel.sizeBytes / (1024 * 1024)).toFixed(2)} MB`);
     console.log(`   SHA-256: ${modernResult.channel.sha256}`);
   }
 
-  if (!parsedArgs.modernOnly) {
+  if (!parsedArgs.legacyOnly && !parsedArgs.isBetaChannel && (parsedArgs.win7x64Only || parsedArgs.includeWin7x64 || !parsedArgs.modernOnly)) {
+    win7x64Result = inspectWin7X64Build(VERSION);
+    if (win7x64Result) {
+      console.log(`✅ تم تجهيز مثبت Windows 7/8/8.1 (win7x64): ${win7x64Result.channel.localFilename}`);
+      console.log(`   الإصدار: ${win7x64Result.channel.version} | الحجم: ${(win7x64Result.channel.sizeBytes / (1024 * 1024)).toFixed(2)} MB`);
+      console.log(`   SHA-256: ${win7x64Result.channel.sha256}`);
+    } else if (parsedArgs.win7x64Only) {
+      throw new Error(`لم يتم العثور على مثبت Win7x64 للإصدار ${VERSION} في مجلد: ${distWin7X64Dir}`);
+    }
+  }
+
+  if (!parsedArgs.modernOnly && !parsedArgs.win7x64Only) {
     legacyResult = inspectLegacyBuild(VERSION);
     if (legacyResult) {
       console.log(`📦 تم تجهيز مثبت النسخة الشاملة (legacy ia32): ${legacyResult.channel.localFilename}`);
@@ -874,7 +1051,7 @@ async function runCli() {
       throw new Error(`لم يتم العثور على مثبت النسخة الشاملة في مجلد: ${distLegacyDir}`);
     }
   } else {
-    console.log('🔒 وضع --modern-only مفعّل: سيتم الحفاظ على بيانات قناة legacy LTS في latest.json دون مسح أو استبدال بـ null.');
+    console.log('🔒 سيتم الحفاظ على بيانات قناة legacy LTS (v2.4.6 32-bit) في latest.json دون مسح أو استبدال.');
   }
 
   const releaseTag = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.tag : TAG;
@@ -896,7 +1073,7 @@ async function runCli() {
 
   const smartInstallerResult = inspectSmartInstaller(releaseTag);
 
-  // 2. توليد بيان التحديث ثنائي القناة latest.json (يُستخدم للقناة المستقرة stable فقط؛ beta لا يكتب فوق الإنتاج)
+  // 2. توليد بيان التحديث متعدد القنوات latest.json (يُستخدم للقناة المستقرة stable فقط؛ beta لا يكتب فوق الإنتاج)
   const manifest = buildDualChannelManifest({
     productName: desktopPkg.build?.productName || 'Labryo LIMS',
     releaseNotes:
@@ -905,6 +1082,7 @@ async function runCli() {
     mandatory: false,
     mode: parsedArgs.mode,
     freshModern: modernResult ? modernResult.channel : null,
+    freshWin7X64: win7x64Result ? win7x64Result.channel : null,
     freshLegacy: legacyResult ? legacyResult.channel : null,
     existingManifest,
     cliOverrides: parsedArgs.legacyOverrides,
@@ -915,14 +1093,17 @@ async function runCli() {
 
   if (!parsedArgs.isBetaChannel) {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-    console.log(`✅ تم إنشاء بيان الإصدار ثنائي القناة: ${manifestPath}`);
+    console.log(`✅ تم إنشاء بيان الإصدار متعدد القنوات: ${manifestPath}`);
   } else {
     console.log('🧪 قناة Pilot/Beta مفعّلة: لن يتم تعديل ملف الإنتاج latest.json أو stable.yml.');
   }
   if (manifest.modern) {
-    console.log(`   • modern: v${manifest.modern.version} -> ${manifest.modern.filename}`);
+    console.log(`   • modern:  v${manifest.modern.version} -> ${manifest.modern.filename}`);
   }
-  console.log(`   • legacy: v${manifest.legacy.version} -> ${manifest.legacy.filename} (محفوظ وموثّق بـ SHA-256)`);
+  if (manifest.win7x64) {
+    console.log(`   • win7x64: v${manifest.win7x64.version} -> ${manifest.win7x64.filename}`);
+  }
+  console.log(`   • legacy:  v${manifest.legacy.version} -> ${manifest.legacy.filename} (32-bit LTS محفوظ وموثّق بـ SHA-256)`);
 
   // 3. النشر على GitHub Releases فقط إذا تم تمرير --publish
   if (!parsedArgs.shouldPublish) {
@@ -1146,6 +1327,7 @@ releaseDate: '${modernResult.artifacts.releaseDate}'
     channel: parsedArgs.channel,
     manifestPath: parsedArgs.isBetaChannel ? null : manifestPath,
     modernArtifacts: modernArtifactsForUpload,
+    win7x64Artifacts: win7x64Result ? win7x64Result.artifacts : null,
     legacyArtifacts: legacyResult ? legacyResult.artifacts : null,
     smartInstallerArtifacts: parsedArgs.isBetaChannel ? null : (smartInstallerResult ? smartInstallerResult.artifacts : null),
   });
@@ -1219,7 +1401,9 @@ module.exports = {
   readExistingManifest,
   resolveLegacyChannel,
   resolveModernChannel,
+  resolveWin7X64Channel,
   resolveRolloutPolicy,
+  inspectWin7X64Build,
   buildDualChannelManifest,
   collectUploadPlan,
 };

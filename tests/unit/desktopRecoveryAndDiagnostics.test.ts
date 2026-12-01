@@ -820,6 +820,41 @@ async function suite5_PilotBetaAndKillSwitch() {
     assert.equal(legCheck.upToDate, true);
     assert.equal(legSvc.getState().status, 'idle');
 
+    // 5d-win7x64. Win7/8 64-bit profile handles missing win7x64.yml cleanly via latest.json & respects rollout.win7x64 kill-switch
+    delete process.env.LABRYO_LEGACY_EDITION;
+    process.env.LABRYO_WIN7_X64_EDITION = '1';
+    mockAutoUpdater.checkForUpdates = async () => {
+      throw new Error('Cannot find win7x64.yml in the latest release artifacts (ERR_UPDATER_CHANNEL_FILE_NOT_FOUND)');
+    };
+    const win7Svc = new UpdateService();
+    win7Svc.log = () => {};
+    win7Svc.state.currentVersion = '2.5.4';
+    win7Svc.setRolloutManifestFetcher(async () => ({
+      win7x64: {
+        version: '2.5.5',
+        url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5/Labryo.LIMS.Win7x64.Setup.2.5.5.exe',
+      },
+      rollout: { win7x64: { paused: true, blockedVersions: [], message: 'Win7x64 rollout paused' } },
+    }));
+    const win7PausedCheck = await win7Svc.checkForUpdates(true);
+    assert.equal(win7PausedCheck.success, true);
+    assert.equal(win7PausedCheck.rolloutPaused, true);
+    assert.equal(win7Svc.getState().status, 'idle');
+    assert.equal(win7Svc.getState().rolloutPaused, true);
+
+    win7Svc.setRolloutManifestFetcher(async () => ({
+      win7x64: {
+        version: '2.5.5',
+        url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5/Labryo.LIMS.Win7x64.Setup.2.5.5.exe',
+      },
+      rollout: { win7x64: { paused: false, blockedVersions: [] } },
+    }));
+    const win7AvailCheck = await win7Svc.checkForUpdates(true);
+    assert.equal(win7AvailCheck.success, true);
+    assert.equal(win7Svc.getState().status, 'available');
+    assert.equal(win7Svc.getState().latestVersion, '2.5.5');
+    delete process.env.LABRYO_WIN7_X64_EDITION;
+
     // 5e. publish_desktop_release.js --channel=beta, rollout block & no orphan legacy.yml
     const betaArgs = publishRelease.parsePublishArgs(['--channel=beta', '--build']);
     assert.equal(betaArgs.channel, 'beta');

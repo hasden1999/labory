@@ -149,6 +149,7 @@ export interface LabSettings {
   tableHeadStyle?: 'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark';
   tableFullGrid?: boolean;
   favoriteTestIds?: string[];
+  hiddenQuickBundles?: string[];
   settingsRevision?: number;
   cbcConfig?: Record<string, any>;
   printerPrefs?: Record<string, any>;
@@ -166,6 +167,7 @@ export interface LabSettings {
   barcodeCopiesPerTube?: number;
   barcodeOffsetXMm?: number;
   barcodeOffsetYMm?: number;
+  barcodePrintScale?: number;
   barcodeShowLabName?: boolean;
   barcodeShowAgeSex?: boolean;
   barcodeShowTime?: boolean;

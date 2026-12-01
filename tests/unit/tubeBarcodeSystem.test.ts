@@ -387,6 +387,9 @@ async function runTests() {
       assert.ok(testLabelSrc.includes('<html lang="ar" dir="ltr">'), 'test-label root html must be dir="ltr" to prevent right-edge A4 shift');
       assert.ok(testLabelSrc.includes('<div class="frame" dir="rtl">'), 'test-label inner frame must preserve RTL Arabic layout');
       assert.ok(testLabelSrc.includes('direction: ltr !important;'), 'test-label @media print must enforce LTR origin');
+      assert.ok(testLabelSrc.includes('transform-origin: top center;'), 'test-label must anchor scale transform at top center to protect bottom edge');
+      assert.ok(testLabelSrc.includes('.mid-name'), 'test-label patient name must prevent 2-line wrap on narrow labels');
+      assert.ok(testLabelSrc.includes('barcodePrintScale'), 'test-label must support barcodePrintScale calibration');
 
       const sampleBarcodeSrc = fs.readFileSync(
         path.resolve(__dirname, '../../apps/web/src/app/api/samples/[id]/barcode/route.ts'),
@@ -395,12 +398,79 @@ async function runTests() {
       assert.ok(sampleBarcodeSrc.includes('min-height: 0 !important;'), 'sample barcode @media print must reset body min-height: 100vh');
       assert.ok(sampleBarcodeSrc.includes('direction: ltr !important;'), 'sample barcode @media print must anchor root at LTR top-left');
       assert.ok(sampleBarcodeSrc.includes('<div class="label-inner" dir="rtl">'), 'sample barcode inner label must preserve RTL Arabic layout');
+      assert.ok(sampleBarcodeSrc.includes('transform-origin: top center;'), 'sample barcode must anchor scale transform at top center');
+      assert.ok(sampleBarcodeSrc.includes('barcodePrintScale'), 'sample barcode must support barcodePrintScale calibration');
 
       const panelSrc = fs.readFileSync(
         path.resolve(__dirname, '../../apps/web/src/features/barcode-labels/ui/BarcodeSettingsPanel.tsx'),
         'utf8'
       );
       assert.ok(panelSrc.includes('handleTestPrint(false)'), 'BarcodeSettingsPanel must expose interactive system print dialog fallback');
+      assert.ok(panelSrc.includes('barcodePrintScale'), 'BarcodeSettingsPanel must persist barcodePrintScale calibration setting');
+      assert.ok(panelSrc.includes('offsetYDraft'), 'BarcodeSettingsPanel must allow typing negative/decimal Y offsets cleanly');
+      assert.ok(panelSrc.includes('widthDraft') && panelSrc.includes('heightDraft'), 'BarcodeSettingsPanel must allow typing custom width/height freely without premature clamping');
+      assert.ok(panelSrc.includes('lastSyncedRevRef'), 'BarcodeSettingsPanel must resync state when labProfile hydrates from server');
+    });
+
+    await check('End-to-end SQLite persistence & real route rendering verify custom height, X/Y offset, and scale actually take effect', async () => {
+      const { updateSettingsSql, getSettingsSql } = await import('../../apps/web/src/lib/repos');
+      const { buildSampleBarcodeUrl } = await import('../../apps/web/src/features/barcode-labels/api/barcodeApi');
+      const { GET: getTestLabel } = await import('../../apps/web/src/app/api/barcode/test-label/route');
+      const { GET: getSampleBarcode } = await import('../../apps/web/src/app/api/samples/[id]/barcode/route');
+
+      await updateSettingsSql({
+        barcodeLabelSize: 'custom',
+        barcodeLabelWidthMm: 45,
+        barcodeLabelHeightMm: 22,
+        barcodeOffsetXMm: -1.5,
+        barcodeOffsetYMm: -2,
+        barcodePrintScale: 85,
+      });
+
+      const saved = await getSettingsSql();
+      assert.equal(saved.barcodeLabelSize, 'custom');
+      assert.equal(saved.barcodeLabelWidthMm, 45);
+      assert.equal(saved.barcodeLabelHeightMm, 22);
+      assert.equal(saved.barcodeOffsetXMm, -1.5);
+      assert.equal(saved.barcodeOffsetYMm, -2);
+      assert.equal(saved.barcodePrintScale, 85);
+
+      // URL builder must carry exact saved width, height, offsets, and scale
+      const builtUrl = buildSampleBarcodeUrl({ sampleId: sample.id, labProfile: saved });
+      assert.ok(builtUrl.includes('widthMm=45'), `Expected widthMm=45 in ${builtUrl}`);
+      assert.ok(builtUrl.includes('heightMm=22'), `Expected heightMm=22 in ${builtUrl}`);
+      assert.ok(builtUrl.includes('offsetXMm=-1.5'), `Expected offsetXMm=-1.5 in ${builtUrl}`);
+      assert.ok(builtUrl.includes('offsetYMm=-2'), `Expected offsetYMm=-2 in ${builtUrl}`);
+      assert.ok(builtUrl.includes('scale=85'), `Expected scale=85 in ${builtUrl}`);
+
+      // Real test-label route with NO query params must read persisted custom dims/offset/scale from SQLite
+      const testLabelRes = await getTestLabel(new Request('http://127.0.0.1:8080/api/barcode/test-label'));
+      assert.equal(testLabelRes.status, 200);
+      const testHtml = await testLabelRes.text();
+      assert.ok(testHtml.includes('@page { size: 45mm 22mm; margin: 0; }'), 'test-label must apply saved 45x22mm @page size');
+      assert.ok(testHtml.includes('padding: 0.2mm 2.9mm 4.3mm 0.3mm;'), 'test-label must shift padding UP/LEFT for X=-1.5, Y=-2');
+      assert.ok(testHtml.includes('scale(0.85)'), 'test-label must apply saved 85% scale');
+      assert.ok(testHtml.includes('45x22mm · 85%'), 'test-label footer must reflect saved 45x22mm · 85%');
+
+      // Real sample barcode route with NO query params must also apply persisted custom dims/offset/scale
+      const sampleRes = await getSampleBarcode(
+        new Request(`http://127.0.0.1:8080/api/samples/${sample.id}/barcode`),
+        { params: { id: sample.id } }
+      );
+      assert.equal(sampleRes.status, 200);
+      const sampleHtml = await sampleRes.text();
+      assert.ok(sampleHtml.includes('size: 45mm 22mm;'), 'sample barcode must apply saved 45x22mm @page size');
+      assert.ok(sampleHtml.includes('padding: 0.2mm 2.9mm 4.3mm 0.3mm;'), 'sample barcode must shift padding UP/LEFT for X=-1.5, Y=-2');
+      assert.ok(sampleHtml.includes('scale(0.85)'), 'sample barcode must apply saved 85% scale');
+
+      // Positive offset & taller preset override via query params must shift DOWN/RIGHT cleanly
+      const shiftedDownRes = await getTestLabel(
+        new Request('http://127.0.0.1:8080/api/barcode/test-label?widthMm=50&heightMm=30&offsetXMm=2&offsetYMm=1.5&scale=95')
+      );
+      const shiftedDownHtml = await shiftedDownRes.text();
+      assert.ok(shiftedDownHtml.includes('@page { size: 50mm 30mm; margin: 0; }'), 'query heightMm=30 must override saved height');
+      assert.ok(shiftedDownHtml.includes('padding: 2.5mm 0.3mm 0.9mm 3.5mm;'), 'positive X=+2, Y=+1.5 must shift padding DOWN/RIGHT');
+      assert.ok(shiftedDownHtml.includes('scale(0.95)'), 'query scale=95 must apply scale(0.95)');
     });
   } finally {
     process.env.DATABASE_URL = prevDbUrl;

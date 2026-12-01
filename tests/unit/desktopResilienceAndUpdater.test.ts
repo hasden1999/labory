@@ -297,10 +297,14 @@ async function testMainJsBehavioralAndSecurity() {
     // 1e-3. ElectronPdfRenderer.printUrl resizes hidden window for barcode viewport and restores 840x1122 afterwards
     const { ElectronPdfRenderer } = require(path.join(DESKTOP_DIR, 'services', 'electronPdfRenderer.js'));
     const resizeCalls: Array<[number, number]> = [];
+    const zoomCalls: number[] = [];
     let printedOptsSeen: any = null;
     class FakePrintWindow {
       webContents = {
         setWindowOpenHandler: () => {},
+        setZoomFactor: (factor: number) => {
+          zoomCalls.push(factor);
+        },
         on: () => {},
         executeJavaScript: async () => true,
         print: (opts: any, cb: (ok: boolean, reason?: string) => void) => {
@@ -322,6 +326,10 @@ async function testMainJsBehavioralAndSecurity() {
     );
     assert.strictEqual(printRes.success, true);
     assert.deepStrictEqual(printedOptsSeen.pageSize, { width: 50000, height: 25000 });
+    assert.ok(
+      zoomCalls.length >= 1 && zoomCalls.every((z) => z === 1),
+      `ElectronPdfRenderer.printUrl must force zoomFactor=1 to prevent OS DPI magnification, got ${JSON.stringify(zoomCalls)}`
+    );
     assert.deepStrictEqual(
       resizeCalls,
       [
@@ -488,6 +496,39 @@ async function testUpdateServiceResilience() {
     assert.strictEqual(legacySvc.getState().loopDetected, false);
     assert.strictEqual(legacySvc.getState().manualDownloadUrl, null);
 
+    // 3a-win7x64. Win7/8/8.1 64-bit profile locks to `win7x64`, uses Win7x64 Setup URL, and backs up `lab.db` (NOT lab_store.json!)
+    delete process.env.LABRYO_LEGACY_EDITION;
+    process.env.LABRYO_WIN7_X64_EDITION = '1';
+    ipcHandlers.clear();
+    const win7Svc = new UpdateService();
+    win7Svc.log = () => {};
+    win7Svc.setupIpcHandlers();
+    assert.strictEqual(win7Svc.isLegacyProfile(), false, 'Win7 x64 profile MUST NOT be misclassified as ia32 legacy');
+    assert.strictEqual(win7Svc.isWin7X64Profile(), true);
+    assert.strictEqual(win7Svc.getChannel(), 'win7x64');
+
+    const win7SetChannelIpc = ipcHandlers.get('updater:set-channel')!;
+    assert.strictEqual(win7SetChannelIpc({}, 'stable').success, false, 'Win7 x64 profile MUST refuse switching to stable');
+    assert.strictEqual(win7SetChannelIpc({}, 'beta').success, false, 'Win7 x64 profile MUST refuse switching to beta');
+    assert.strictEqual(win7SetChannelIpc({}, 'legacy').success, false, 'Win7 x64 profile MUST refuse switching to legacy ia32');
+    assert.strictEqual(win7Svc.getChannel(), 'win7x64');
+    assert.strictEqual(
+      win7Svc.buildManualDownloadUrl('2.5.4'),
+      'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+      'Win7 x64 manualDownloadUrl must point to tag-specific Labryo.LIMS.Win7x64.Setup.<ver>.exe'
+    );
+
+    // Verify pre-update backup on Win7 x64 requires & backs up SQLite `lab.db` (NOT lab_store.json)
+    const win7DataDir = path.join(tmpDir, 'win7-sqlite-data');
+    fs.mkdirSync(win7DataDir, { recursive: true });
+    fs.writeFileSync(path.join(win7DataDir, 'lab.db'), 'SQLITE-WIN7-X64-TEST-DATA');
+    process.env.LABRYO_DATA_DIR = win7DataDir;
+    const win7BackupOk = await win7Svc.createPreUpdateBackup({ targetVersion: '2.5.5' });
+    assert.strictEqual(win7BackupOk, true, 'Win7 x64 pre-update backup MUST succeed using lab.db even without lab_store.json');
+    const win7Backups = fs.readdirSync(path.join(win7DataDir, 'backups'));
+    assert.ok(win7Backups.some((f) => f.endsWith('_lab.db')), 'Win7 x64 pre-update backup must include lab.db');
+    delete process.env.LABRYO_WIN7_X64_EDITION;
+
     // 3b. Modern x64 profile channel switching updates autoUpdater.channel & uses x64 Setup URL
     delete process.env.LABRYO_LEGACY_EDITION;
     ipcHandlers.clear();
@@ -568,6 +609,7 @@ async function testUpdateServiceResilience() {
     (Module as any)._load = origLoad;
     if (origLegacyEnv === undefined) delete process.env.LABRYO_LEGACY_EDITION;
     else process.env.LABRYO_LEGACY_EDITION = origLegacyEnv;
+    delete process.env.LABRYO_WIN7_X64_EDITION;
     if (origDataDirEnv === undefined) delete process.env.LABRYO_DATA_DIR;
     else process.env.LABRYO_DATA_DIR = origDataDirEnv;
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -621,9 +663,10 @@ function testInstallersAndBuilderConfigs() {
     'installer-legacy.nsh must NOT leave :8080 taskkill in customInstall after file copy'
   );
 
-  console.log('▶ [5/5] Testing electron-builder-legacy.json & apps/desktop/package.json packaging exclusions...');
+  console.log('▶ [5/5] Testing electron-builder-legacy.json, electron-builder-win7-x64.json & apps/desktop/package.json packaging exclusions...');
 
   const legacyCfg = JSON.parse(readDesktopFile('electron-builder-legacy.json'));
+  const win7x64Cfg = JSON.parse(readDesktopFile('electron-builder-win7-x64.json'));
   const desktopPkg = JSON.parse(readDesktopFile('package.json'));
 
   assert.strictEqual(
@@ -636,11 +679,24 @@ function testInstallersAndBuilderConfigs() {
     false,
     'electron-builder-legacy.json nsis.deleteAppDataOnUninstall MUST be explicitly false'
   );
+  assert.strictEqual(
+    win7x64Cfg.nsis?.deleteAppDataOnUninstall,
+    false,
+    'electron-builder-win7-x64.json nsis.deleteAppDataOnUninstall MUST be explicitly false'
+  );
+  assert.strictEqual(win7x64Cfg.electronVersion, '22.3.27', 'electron-builder-win7-x64.json must pin Electron 22.3.27');
+  assert.deepStrictEqual(win7x64Cfg.win?.target?.[0]?.arch, ['x64'], 'electron-builder-win7-x64.json must target x64');
+  assert.strictEqual(win7x64Cfg.publish?.[0]?.channel, 'win7x64', 'electron-builder-win7-x64.json must publish to win7x64 channel');
 
   assert.deepStrictEqual(
     legacyCfg.asarUnpack,
     ['services/**/*'],
     'electron-builder-legacy.json must define asarUnpack: ["services/**/*"]'
+  );
+  assert.deepStrictEqual(
+    win7x64Cfg.asarUnpack,
+    ['services/**/*'],
+    'electron-builder-win7-x64.json must define asarUnpack: ["services/**/*"]'
   );
 
   const requiredExclusions = [
@@ -665,10 +721,12 @@ function testInstallersAndBuilderConfigs() {
   ];
 
   const legacyFilter: string[] = legacyCfg.extraResources?.[0]?.filter || [];
+  const win7x64Filter: string[] = win7x64Cfg.extraResources?.[0]?.filter || [];
   const modernFilter: string[] = desktopPkg.build?.extraResources?.[0]?.filter || [];
 
   for (const rule of requiredExclusions) {
     assert.ok(legacyFilter.includes(rule), `electron-builder-legacy.json extraResources.filter missing: ${rule}`);
+    assert.ok(win7x64Filter.includes(rule), `electron-builder-win7-x64.json extraResources.filter missing: ${rule}`);
     assert.ok(modernFilter.includes(rule), `apps/desktop/package.json build.extraResources.filter missing: ${rule}`);
   }
 

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
+import { execFileSync } from 'child_process';
 
 export interface PairedDevice {
   id: string;
@@ -237,31 +238,184 @@ export function logNetworkEvent(
   }
 }
 
+export interface LanNetworkInterface {
+  name: string;
+  address: string;
+  netmask: string;
+  isWireless: boolean;
+  isEthernet: boolean;
+  hasDefaultGateway: boolean;
+  isPreferred: boolean;
+  score: number;
+}
+
+const VIRTUAL_IFACE_PATTERN =
+  /(vethernet|virtual|hyper-v|wsl|vmware|vbox|docker|tailscale|zerotier|\bvpn\b|\btap\b|\btun\b|bluetooth|hamachi|radmin|loopback|npcap)/i;
+
+function isPrivateIpv4(ip: string): boolean {
+  if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+  const m = /^172\.(\d+)\./.exec(ip);
+  if (m) {
+    const second = Number(m[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function getPreferredLanIpFilePath(): string {
+  return path.join(getDataDir(), 'network_lan_pref.json');
+}
+
+export function getPreferredLanIp(): string | null {
+  try {
+    const filePath = getPreferredLanIpFilePath();
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    const raw = typeof parsed?.preferredIp === 'string' ? parsed.preferredIp.trim() : '';
+    if (raw && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(raw)) {
+      return raw;
+    }
+  } catch {}
+  return null;
+}
+
+export function setPreferredLanIp(ip: string | null): string | null {
+  const clean = typeof ip === 'string' ? ip.trim() : '';
+  const validIp = clean && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean) ? clean : null;
+  try {
+    const filePath = getPreferredLanIpFilePath();
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (validIp) {
+      fs.writeFileSync(filePath, JSON.stringify({ preferredIp: validIp, updatedAt: Date.now() }, null, 2), 'utf-8');
+      logNetworkEvent('INFO', 'SYSTEM', `تم تثبيت كرت شبكة المختبر المفضّل على العنوان ${validIp}`);
+    } else if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+      logNetworkEvent('INFO', 'SYSTEM', 'تمت إعادة اختيار كرت شبكة المختبر إلى الوضع التلقائي');
+    }
+  } catch {}
+  return validIp;
+}
+
+export function resolveActiveServerPort(): number {
+  const candidates = [process.env.PORT, process.env.WEB_PORT];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const parsed = Number.parseInt(String(raw).trim(), 10);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return 8080;
+}
+
+const gGatewayCache = globalThis as unknown as {
+  __labryoGatewayCache?: { ips: string[]; checkedAt: number };
+};
+
+export function parseWindowsDefaultRouteInterfaceIps(routeOutput: string): string[] {
+  const found = new Set<string>();
+  const lines = String(routeOutput || '').split(/\r?\n/);
+  for (const line of lines) {
+    const match = /^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+\d+/.exec(line);
+    if (match && match[2] && !match[2].startsWith('127.')) {
+      found.add(match[2]);
+    }
+  }
+  return Array.from(found);
+}
+
+function getDefaultGatewayInterfaceIps(): Set<string> {
+  if (process.platform !== 'win32') return new Set();
+  const now = Date.now();
+  if (gGatewayCache.__labryoGatewayCache && now - gGatewayCache.__labryoGatewayCache.checkedAt < 60_000) {
+    return new Set(gGatewayCache.__labryoGatewayCache.ips);
+  }
+  try {
+    const out = execFileSync('route', ['print', '0.0.0.0'], {
+      encoding: 'utf8',
+      timeout: 700,
+      windowsHide: true,
+    });
+    const ips = parseWindowsDefaultRouteInterfaceIps(out);
+    gGatewayCache.__labryoGatewayCache = { ips, checkedAt: now };
+    return new Set(ips);
+  } catch {
+    gGatewayCache.__labryoGatewayCache = { ips: [], checkedAt: now };
+    return new Set();
+  }
+}
+
+export function rankNetworkInterfaces(
+  rawInterfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+  gatewayIps: Set<string>,
+  preferredIp: string | null = null
+): LanNetworkInterface[] {
+  const ranked: LanNetworkInterface[] = [];
+  for (const name of Object.keys(rawInterfaces || {})) {
+    if (VIRTUAL_IFACE_PATTERN.test(name)) continue;
+    const lower = name.toLowerCase();
+    const isWireless = /(wi-fi|wifi|wlan|wireless)/i.test(lower);
+    const isEthernet = /(ethernet|local area|\blan\b)/i.test(lower);
+
+    for (const iface of rawInterfaces[name] || []) {
+      const family = String(iface.family);
+      if ((family !== 'IPv4' && family !== '4') || iface.internal) continue;
+      if (!iface.address || iface.address.startsWith('127.') || iface.address.startsWith('169.254.')) continue;
+
+      const hasDefaultGateway = gatewayIps.has(iface.address);
+      const isPrivate = isPrivateIpv4(iface.address);
+      const isManualPreferred = Boolean(preferredIp && iface.address === preferredIp);
+
+      let score = 0;
+      if (isManualPreferred) score += 1000;
+      if (hasDefaultGateway) score += 500;
+      if (isPrivate) score += 100;
+      if (isWireless) score += 40;
+      else if (isEthernet) score += 20;
+
+      ranked.push({
+        name,
+        address: iface.address,
+        netmask: iface.netmask || '255.255.255.0',
+        isWireless,
+        isEthernet,
+        hasDefaultGateway,
+        isPreferred: isManualPreferred,
+        score,
+      });
+    }
+  }
+
+  ranked.sort((a, b) => b.score - a.score);
+  if (ranked.length > 0 && !ranked.some((r) => r.isPreferred)) {
+    ranked[0].isPreferred = true;
+  }
+  return ranked;
+}
+
+export function listNetworkInterfaces(): LanNetworkInterface[] {
+  try {
+    return rankNetworkInterfaces(
+      os.networkInterfaces(),
+      getDefaultGatewayInterfaceIps(),
+      getPreferredLanIp()
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function getLocalIpAddress(): string {
   try {
+    const ranked = listNetworkInterfaces();
+    if (ranked.length > 0) return ranked[0].address;
     const interfaces = os.networkInterfaces();
-    const candidates: string[] = [];
     for (const name of Object.keys(interfaces)) {
-      const lower = name.toLowerCase();
-      if (lower.includes('vethernet') || lower.includes('virtual') || lower.includes('hyper-v') || lower.includes('wsl')) {
-        continue;
-      }
       for (const iface of interfaces[name] || []) {
-        if (iface.family === 'IPv4' && !iface.internal) {
-          if (iface.address.startsWith('192.168.') || iface.address.startsWith('10.') || iface.address.startsWith('172.16.')) {
-            if (lower.includes('wi-fi') || lower.includes('wlan') || lower.includes('wireless') || lower.includes('ethernet')) {
-              candidates.unshift(iface.address);
-            } else {
-              candidates.push(iface.address);
-            }
-          }
+        if ((String(iface.family) === 'IPv4' || String(iface.family) === '4') && !iface.internal) {
+          return iface.address;
         }
-      }
-    }
-    if (candidates.length > 0) return candidates[0];
-    for (const name of Object.keys(interfaces)) {
-      for (const iface of interfaces[name] || []) {
-        if (iface.family === 'IPv4' && !iface.internal) return iface.address;
       }
     }
   } catch {}
@@ -274,8 +428,10 @@ export function getServerBootId(): string {
 
 export function getServerStatus() {
   loadPersistedDevices();
-  const ip = getLocalIpAddress();
-  const port = 8080;
+  const interfaces = listNetworkInterfaces();
+  const preferredIp = getPreferredLanIp();
+  const ip = interfaces.length > 0 ? interfaces[0].address : getLocalIpAddress();
+  const port = resolveActiveServerPort();
   const uptimeSeconds = Math.floor((Date.now() - state.serverBootTime) / 1000);
   const now = Date.now();
   // Active if pinged in last 60s or currently connected via SSE
@@ -292,6 +448,8 @@ export function getServerStatus() {
   return {
     ip,
     port,
+    preferredIp,
+    interfaces,
     serverId: getOrCreateServerId(),
     hostname,
     hostUrl,

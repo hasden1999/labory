@@ -1,0 +1,94 @@
+{
+  "appId": "com.labryo.lims.win7x64",
+  "productName": "Labryo LIMS",
+  "executableName": "LabryoLIMS",
+  "electronVersion": "22.3.27",
+  "nodeGypRebuild": false,
+  "directories": {
+    "output": "dist-win7-x64"
+  },
+  "win": {
+    "icon": "assets/app.ico",
+    "executableName": "LabryoLIMS",
+    "artifactName": "Labryo.LIMS.Win7x64.Setup.${version}.${ext}",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": true,
+    "allowToChangeInstallationDirectory": true,
+    "installerIcon": "assets/app.ico",
+    "uninstallerIcon": "assets/app.ico",
+    "installerHeaderIcon": "assets/app.ico",
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Labryo LIMS - نظام لابريو للمختبرات",
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false,
+    "include": "installer-legacy.nsh"
+  },
+  "files": [
+    "main.js",
+    "preload.js",
+    "services/**/*",
+    "assets/**/*"
+  ],
+  "asarUnpack": [
+    "services/**/*"
+  ],
+  "compression": "maximum",
+  "electronLanguages": [
+    "ar",
+    "en-US"
+  ],
+  "extraResources": [
+    {
+      "from": "engine-win7-x64",
+      "to": "engine",
+      "filter": [
+        "**/*",
+        "!**/*.map",
+        "!**/*.md",
+        "!**/*.tsbuildinfo",
+        "!**/*.so.node",
+        "!**/*.d.ts",
+        "!**/node_modules/@types/**",
+        "!**/.env*",
+        "!**/secrets/**",
+        "!**/*.key",
+        "!**/backups/**",
+        "!**/whatsapp_auth/**",
+        "!**/outbox_media/**",
+        "!**/device_bridge_spool.ndjson",
+        "!**/config_lock_snapshot.json",
+        "!**/pre_update_*",
+        "!**/*.db.lock",
+        "!**/display-zoom.json",
+        "!**/network_server_id.txt",
+        "!**/network_devices.json",
+        "!**/updater_settings.json",
+        "!**/upgrade_report.json",
+        "!**/*.labbak",
+        "!**/.cache/**",
+        "!**/*.bak",
+        "!**/auto_snapshot_*"
+      ]
+    }
+  ],
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "hasden1999",
+      "repo": "lab-releases",
+      "channel": "win7x64"
+    }
+  ]
+}

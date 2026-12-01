@@ -187,7 +187,7 @@ class UpdateService {
       releaseNotes: null,
       releaseDate: null,
       isCritical: false,
-      channel: this.isLegacyProfile() ? 'legacy' : 'stable',
+      channel: this.isLegacyProfile() ? 'legacy' : this.isWin7X64Profile() ? 'win7x64' : 'stable',
       progress: {
         percent: 0,
         bytesPerSecond: 0,
@@ -225,7 +225,19 @@ class UpdateService {
     return (
       appName.toLowerCase().includes('legacy') ||
       process.env.LABRYO_LEGACY_EDITION === '1' ||
-      process.arch === 'ia32' ||
+      process.arch === 'ia32'
+    );
+  }
+
+  isWin7X64Profile() {
+    if (this.isLegacyProfile()) return false;
+    let appName = '';
+    try {
+      appName = typeof app?.getName === 'function' ? String(app.getName() || '') : '';
+    } catch {}
+    return (
+      appName.toLowerCase().includes('win7x64') ||
+      process.env.LABRYO_WIN7_X64_EDITION === '1' ||
       Boolean(process.versions && process.versions.electron && process.versions.electron.startsWith('22.'))
     );
   }
@@ -239,9 +251,12 @@ class UpdateService {
       return 'https://github.com/hasden1999/lab-releases/releases/latest';
     }
     const useUniversalAsset = this.isLegacyProfile() || this.state.channel === 'legacy';
+    const useWin7X64Asset = !useUniversalAsset && (this.isWin7X64Profile() || this.state.channel === 'win7x64');
     const assetName = useUniversalAsset
       ? `Labryo.LIMS.Universal.Setup.${safeTarget}.exe`
-      : `Labryo.LIMS.Setup.${safeTarget}.exe`;
+      : useWin7X64Asset
+        ? `Labryo.LIMS.Win7x64.Setup.${safeTarget}.exe`
+        : `Labryo.LIMS.Setup.${safeTarget}.exe`;
     return `https://github.com/hasden1999/lab-releases/releases/download/v${safeTarget}/${assetName}`;
   }
 
@@ -326,6 +341,23 @@ class UpdateService {
       this.saveSettings();
       this.broadcastState();
       return { success: true, channel: 'legacy' };
+    }
+
+    if (this.isWin7X64Profile()) {
+      if (newChannel !== 'win7x64') {
+        this.log(`Blocked channel switch to '${newChannel}' on Win7/8 x64 profile (locked to 'win7x64').`, 'WARN');
+        return {
+          success: false,
+          channel: 'win7x64',
+          error: 'قناة التحديث مقفلة على قناة win7x64 لنسخة Windows 7/8/8.1 (64-bit) لحماية توافق المحرك.',
+        };
+      }
+      this.state.channel = 'win7x64';
+      autoUpdater.channel = 'win7x64';
+      autoUpdater.allowPrerelease = false;
+      this.saveSettings();
+      this.broadcastState();
+      return { success: true, channel: 'win7x64' };
     }
 
     if (newChannel === 'stable' || newChannel === 'beta') {
@@ -439,8 +471,13 @@ class UpdateService {
         const raw = fs.readFileSync(settingsPath, 'utf-8');
         const data = JSON.parse(raw);
         const isLegacyMachine = this.isLegacyProfile();
-        if (data.channel === 'beta' || data.channel === 'stable' || data.channel === 'legacy') {
-          this.state.channel = isLegacyMachine ? 'legacy' : data.channel;
+        const isWin7X64Machine = this.isWin7X64Profile();
+        if (isLegacyMachine) {
+          this.state.channel = 'legacy';
+        } else if (isWin7X64Machine) {
+          this.state.channel = 'win7x64';
+        } else if (data.channel === 'beta' || data.channel === 'stable') {
+          this.state.channel = data.channel;
         }
         if (data.updateHistory) {
           this.updateHistory = data.updateHistory;
@@ -494,6 +531,9 @@ class UpdateService {
     if (this.isLegacyProfile()) {
       this.state.channel = 'legacy';
       this.log('Legacy profile detected: auto-update channel locked to legacy');
+    } else if (this.isWin7X64Profile()) {
+      this.state.channel = 'win7x64';
+      this.log('Win7/8 x64 profile detected: auto-update channel locked to win7x64');
     }
 
     autoUpdater.autoDownload = false;
@@ -613,6 +653,10 @@ class UpdateService {
         this.log('Legacy channel metadata file (legacy.yml) absent on latest modern-only release; fallback handled via latest.json.', 'INFO');
         return;
       }
+      if (this.isWin7X64Profile() && /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|win7x64\.yml.*404|Cannot find win7x64\.yml/i.test(msg)) {
+        this.log('Win7 x64 channel metadata file (win7x64.yml) absent on latest release; fallback handled via latest.json.', 'INFO');
+        return;
+      }
       this.log(`Update error: ${msg}`, 'ERROR');
       
       const isNetworkError = /net::ERR|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up|offline/i.test(msg);
@@ -696,16 +740,26 @@ class UpdateService {
       }
       const msg = err?.message || String(err);
 
-      // Lean --modern-only policy fallback: when latest GitHub release has no legacy.yml,
-      // inspect latest.json's `legacy` LTS entry cleanly instead of surfacing a false 404 error.
-      if (
+      // Clean 404 fallback via latest.json for dedicated locked channels (`legacy` ia32 & `win7x64`)
+      const isMissingLegacyYml =
         this.isLegacyProfile() &&
-        /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|legacy\.yml.*404|Cannot find legacy\.yml/i.test(msg)
-      ) {
+        /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|legacy\.yml.*404|Cannot find legacy\.yml/i.test(msg);
+      const isMissingWin7X64Yml =
+        this.isWin7X64Profile() &&
+        /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|win7x64\.yml.*404|Cannot find win7x64\.yml/i.test(msg);
+
+      if (isMissingLegacyYml || isMissingWin7X64Yml) {
+        const channelKey = isMissingWin7X64Yml ? 'win7x64' : 'legacy';
+        const defaultNotes = isMissingWin7X64Yml
+          ? 'تحديث متوفر لنسخة Windows 7/8/8.1 (64-bit)'
+          : 'تحديث متوفر لنسخة الأجهزة القديمة (Universal LTS)';
         const manifest = await this.fetchRolloutManifest(3500);
-        const legacyInfo = manifest && manifest.legacy && typeof manifest.legacy === 'object' ? manifest.legacy : null;
-        if (legacyInfo && legacyInfo.version) {
-          const killCheck = evaluateRolloutKillSwitch('legacy', legacyInfo.version, manifest);
+        const channelInfo =
+          manifest && manifest[channelKey] && typeof manifest[channelKey] === 'object'
+            ? manifest[channelKey]
+            : null;
+        if (channelInfo && channelInfo.version) {
+          const killCheck = evaluateRolloutKillSwitch(channelKey, channelInfo.version, manifest);
           if (killCheck.blocked) {
             this.updateState({
               status: 'idle',
@@ -717,7 +771,7 @@ class UpdateService {
             });
             return { success: true, upToDate: true, rolloutPaused: true, source: 'latest.json' };
           }
-          if (compareSemver(legacyInfo.version, this.state.currentVersion) <= 0) {
+          if (compareSemver(channelInfo.version, this.state.currentVersion) <= 0) {
             this.updateState({
               status: 'idle',
               latestVersion: this.state.currentVersion,
@@ -728,14 +782,25 @@ class UpdateService {
           }
           this.updateState({
             status: 'available',
-            latestVersion: legacyInfo.version,
-            releaseNotes: manifest.releaseNotes || 'تحديث متوفر لنسخة الأجهزة القديمة (Universal LTS)',
-            releaseDate: legacyInfo.releaseDate || new Date().toISOString(),
-            manualDownloadUrl: legacyInfo.url || legacyInfo.downloadUrl || this.buildManualDownloadUrl(legacyInfo.version),
+            latestVersion: channelInfo.version,
+            releaseNotes: manifest.releaseNotes || defaultNotes,
+            releaseDate: channelInfo.releaseDate || new Date().toISOString(),
+            manualDownloadUrl:
+              channelInfo.url || channelInfo.downloadUrl || this.buildManualDownloadUrl(channelInfo.version),
             lastChecked: new Date().toISOString(),
             error: null,
           });
-          return { success: true, updateInfo: legacyInfo, source: 'latest.json' };
+          return { success: true, updateInfo: channelInfo, source: 'latest.json' };
+        }
+        if (isMissingWin7X64Yml) {
+          // Graceful up-to-date state if win7x64 is not published on this release yet
+          this.updateState({
+            status: 'idle',
+            latestVersion: this.state.currentVersion,
+            lastChecked: new Date().toISOString(),
+            error: null,
+          });
+          return { success: true, upToDate: true, source: 'latest.json' };
         }
       }
 
@@ -925,6 +990,7 @@ class UpdateService {
 
       let copiedFiles = 0;
       const manifestFiles = [];
+      // Win7/8 x64 (Electron 22 + x64) uses SQLite `lab.db`; only 32-bit `ia32` legacy uses `lab_store.json`.
       const isIa32 = process.arch === 'ia32' || this.isLegacyProfile();
       const primaryDbName = isIa32 ? 'lab_store.json' : 'lab.db';
       const primaryDbExisted = fs.existsSync(path.join(baseDir, primaryDbName));

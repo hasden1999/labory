@@ -124,6 +124,12 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const offsetYMm = url.searchParams.has('offsetYMm')
     ? clampNumber(url.searchParams.get('offsetYMm'), -10, 10, Number(settings.barcodeOffsetYMm || 0))
     : clampNumber(settings.barcodeOffsetYMm ?? 0, -10, 10, 0);
+  const scalePct = Math.round(
+    url.searchParams.has('scale')
+      ? clampNumber(url.searchParams.get('scale'), 65, 115, Number(settings.barcodePrintScale ?? 100))
+      : clampNumber(settings.barcodePrintScale ?? 100, 65, 115, 100)
+  );
+  const scaleRatio = Math.round(scalePct) / 100;
   const copies = Math.trunc(
     clampNumber(
       url.searchParams.get('copies') ?? settings.barcodeCopiesPerTube ?? 1,
@@ -141,8 +147,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const showQrAlongside = settings.barcodeSymbology === 'CODE128_WITH_QR';
   const barcodeFormat = (settings.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode;
 
-  const isCompactLabel = heightMm <= 21 || widthMm <= 40;
+  const isTinyHeight = heightMm <= 21;
+  const isCompactLabel = isTinyHeight || widthMm <= 40;
   const isLargeLabel = heightMm >= 34 && widthMm >= 55;
+  const isMediumLabel = !isLargeLabel && heightMm >= 28;
 
   const safeLabName = escapeHtml(settings.labName || 'Labryo LIMS');
   const safeSampleNumber = escapeHtml(sample.sampleNumber);
@@ -161,8 +169,26 @@ export async function GET(request: Request, { params }: { params: { id: string }
     `${String(createdDate.getHours()).padStart(2, '0')}:${String(createdDate.getMinutes()).padStart(2, '0')}`
   );
 
-  const barcodeHeightPx = isLargeLabel ? 38 : isCompactLabel ? 22 : 28;
-  const barcodeHeightMm = isLargeLabel ? 11.5 : isCompactLabel ? 5.8 : 7.4;
+  const barcodeHeightPx = isLargeLabel ? 36 : isTinyHeight ? 18 : isMediumLabel ? 28 : 22;
+  const barcodeHeightMm = isLargeLabel ? 10.5 : isTinyHeight ? 4.5 : isMediumLabel ? 7.2 : isCompactLabel ? 5.5 : 5.8;
+  const basePadTop = isTinyHeight ? 0.6 : isLargeLabel ? 1.3 : isMediumLabel ? 1.0 : 0.85;
+  const basePadBottom = isTinyHeight ? 1.8 : isLargeLabel ? 2.8 : isMediumLabel ? 2.4 : 2.3;
+  const basePadSide = isTinyHeight ? 1.2 : isLargeLabel ? 1.9 : isMediumLabel ? 1.5 : 1.4;
+
+  const maxVerticalCushion = Math.max(1.5, Math.round(heightMm * 0.14 * 100) / 100);
+  const maxHorizontalCushion = Math.round((basePadSide + 2.5) * 100) / 100;
+
+  const clampedPadY = Math.max(-maxVerticalCushion, Math.min(maxVerticalCushion, offsetYMm));
+  const residualY = Math.round((offsetYMm - clampedPadY) * 100) / 100;
+  const effPadTop = Math.max(0.2, Math.round((basePadTop + clampedPadY) * 100) / 100);
+  const effPadBottom = Math.max(0.3, Math.round((basePadBottom - clampedPadY) * 100) / 100);
+
+  const clampedPadX = Math.max(-maxHorizontalCushion, Math.min(maxHorizontalCushion, offsetXMm));
+  const residualX = Math.round((offsetXMm - clampedPadX) * 100) / 100;
+  const effPadLeft = Math.max(0.3, Math.round((basePadSide + clampedPadX) * 100) / 100);
+  const effPadRight = Math.max(0.3, Math.round((basePadSide - clampedPadX) * 100) / 100);
+
+  const innerPadding = `${effPadTop}mm ${effPadRight}mm ${effPadBottom}mm ${effPadLeft}mm`;
 
   // Build expanded list (respecting copies per tube)
   const renderItems: Array<{ tube: SampleTubeDto; copyIndex: number; renderIdx: number }> = [];
@@ -477,6 +503,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       max-height: ${safeHeightInner}mm;
       background: #ffffff;
       color: #000000;
+      font-family: Tahoma, Arial, "Segoe UI", sans-serif;
       overflow: hidden;
       position: relative;
       transform: scale(${previewScale});
@@ -492,8 +519,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: ${isCompactLabel ? '0.6mm 1.1mm' : isLargeLabel ? '1.4mm 2mm' : '0.8mm 1.4mm'};
-      transform: translate(${offsetXMm}mm, ${offsetYMm}mm);
+      padding: ${innerPadding};
+      overflow: hidden;
+      transform: translate(${residualX}mm, ${residualY}mm) scale(${scaleRatio});
+      transform-origin: top center;
     }
 
     .header-row {
@@ -501,13 +530,16 @@ export async function GET(request: Request, { params }: { params: { id: string }
       justify-content: space-between;
       align-items: center;
       border-bottom: 0.45px solid #000000;
-      padding-bottom: 0.2mm;
+      padding-bottom: 0.15mm;
       line-height: 1;
-      gap: 1mm;
+      gap: 0.8mm;
+      min-height: 0;
+      overflow: hidden;
     }
     .lab-title {
-      font-size: ${isCompactLabel ? '5pt' : isLargeLabel ? '7.2pt' : '5.6pt'};
+      font-size: ${isTinyHeight ? '4.4pt' : isCompactLabel ? '4.7pt' : isLargeLabel ? '6.8pt' : isMediumLabel ? '5.5pt' : '5pt'};
       font-weight: 900;
+      line-height: 1.05;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -516,32 +548,36 @@ export async function GET(request: Request, { params }: { params: { id: string }
     .sample-meta-group {
       display: flex;
       align-items: center;
-      gap: 0.7mm;
+      gap: 0.6mm;
       direction: ltr;
       flex-shrink: 0;
+      line-height: 1;
     }
     .sample-num {
-      font-size: ${isCompactLabel ? '6.5pt' : isLargeLabel ? '9pt' : '7.4pt'};
+      font-size: ${isTinyHeight ? '5.5pt' : isCompactLabel ? '5.9pt' : isLargeLabel ? '8.4pt' : isMediumLabel ? '6.9pt' : '6.3pt'};
       font-weight: 900;
       font-family: monospace;
+      line-height: 1;
       color: #000000;
     }
     .tube-seq {
-      font-size: ${isCompactLabel ? '4.8pt' : isLargeLabel ? '6.6pt' : '5.4pt'};
+      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.4pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '5.1pt' : '4.8pt'};
       font-weight: 900;
+      line-height: 1;
       background: #000000;
       color: #ffffff;
-      padding: 0.15mm 0.7mm;
-      border-radius: 0.5mm;
+      padding: 0.12mm 0.6mm;
+      border-radius: 0.4mm;
     }
     .stat-badge, .recollect-badge {
       display: inline-block;
       background: #000000;
       color: #ffffff;
-      font-size: ${isCompactLabel ? '4.5pt' : '5pt'};
+      font-size: ${isTinyHeight ? '4pt' : isCompactLabel ? '4.2pt' : '4.7pt'};
       font-weight: 900;
-      padding: 0.1mm 0.8mm;
-      border-radius: 0.5mm;
+      line-height: 1;
+      padding: 0.1mm 0.6mm;
+      border-radius: 0.4mm;
     }
     .recollect-badge {
       border: 0.4px solid #000000;
@@ -554,20 +590,24 @@ export async function GET(request: Request, { params }: { params: { id: string }
       justify-content: space-between;
       align-items: center;
       line-height: 1.05;
-      gap: 1mm;
-      margin-top: 0.15mm;
+      gap: 0.8mm;
+      min-height: 0;
+      overflow: hidden;
     }
     .patient-name {
-      font-size: ${isCompactLabel ? '5.8pt' : isLargeLabel ? '8.5pt' : '6.8pt'};
+      font-size: ${isTinyHeight ? '5pt' : isCompactLabel ? '5.4pt' : isLargeLabel ? '8pt' : isMediumLabel ? '6.6pt' : '6pt'};
       font-weight: 900;
+      line-height: 1.05;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       color: #000000;
+      min-width: 0;
     }
     .patient-meta {
-      font-size: ${isCompactLabel ? '4.8pt' : isLargeLabel ? '6.8pt' : '5.5pt'};
+      font-size: ${isTinyHeight ? '4.3pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.4pt' : isMediumLabel ? '5.3pt' : '4.9pt'};
       font-weight: 800;
+      line-height: 1;
       direction: ltr;
       font-family: monospace;
       color: #000000;
@@ -579,21 +619,26 @@ export async function GET(request: Request, { params }: { params: { id: string }
       display: flex;
       justify-content: space-between;
       align-items: center;
-      line-height: 1.05;
-      gap: 1mm;
+      line-height: 1;
+      gap: 0.8mm;
+      min-height: 0;
+      overflow: hidden;
     }
     .tube-color-tag {
-      font-size: ${isCompactLabel ? '4.8pt' : isLargeLabel ? '6.8pt' : '5.4pt'};
+      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.3pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
       font-weight: 900;
+      line-height: 1;
       background: #000000;
       color: #ffffff;
-      padding: 0.15mm 0.9mm;
-      border-radius: 0.5mm;
+      padding: 0.12mm 0.75mm;
+      border-radius: 0.4mm;
       white-space: nowrap;
+      flex-shrink: 0;
     }
     .dept-badge {
-      font-size: ${isCompactLabel ? '4.8pt' : isLargeLabel ? '6.6pt' : '5.4pt'};
+      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
       font-weight: 900;
+      line-height: 1;
       color: #000000;
       white-space: nowrap;
       overflow: hidden;
@@ -605,8 +650,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 1.2mm;
+      gap: 1mm;
       width: 100%;
+      min-height: 0;
+      overflow: hidden;
     }
     .barcode-main {
       flex: 1;
@@ -627,16 +674,18 @@ export async function GET(request: Request, { params }: { params: { id: string }
       height: ${barcodeHeightMm}mm !important;
       max-height: ${barcodeHeightMm}mm !important;
       shape-rendering: crispEdges !important;
+      display: block;
     }
     .barcode-text {
-      font-size: ${isCompactLabel ? '4.6pt' : isLargeLabel ? '6.8pt' : '5.3pt'};
+      font-size: ${isTinyHeight ? '4.1pt' : isCompactLabel ? '4.4pt' : isLargeLabel ? '6.4pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
       font-weight: 900;
-      letter-spacing: 0.9px;
+      letter-spacing: 0.7px;
       font-family: monospace;
       line-height: 1;
       direction: ltr;
       color: #000000;
       margin-top: 0.1mm;
+      white-space: nowrap;
     }
     .qr-side {
       flex-shrink: 0;
@@ -648,11 +697,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
     .footer-row {
       display: flex;
       justify-content: space-between;
-      align-items: flex-end;
+      align-items: center;
       border-top: 0.45px solid #000000;
-      padding-top: 0.15mm;
+      padding-top: 0.12mm;
       line-height: 1.05;
-      gap: 1mm;
+      gap: 0.8mm;
+      min-height: 0;
+      overflow: hidden;
     }
     .tests-summary {
       font-weight: 900;
@@ -662,12 +713,12 @@ export async function GET(request: Request, { params }: { params: { id: string }
       overflow: hidden;
       text-overflow: ellipsis;
       max-width: ${Math.round(widthMm * 0.62)}mm;
-      font-size: ${isCompactLabel ? '4.5pt' : isLargeLabel ? '6.5pt' : '5pt'};
+      font-size: ${isTinyHeight ? '4.1pt' : isCompactLabel ? '4.3pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '4.9pt' : '4.6pt'};
       color: #000000;
     }
     .timestamp {
       direction: ltr;
-      font-size: ${isCompactLabel ? '4.2pt' : isLargeLabel ? '5.8pt' : '4.6pt'};
+      font-size: ${isTinyHeight ? '3.9pt' : isCompactLabel ? '4.1pt' : isLargeLabel ? '5.6pt' : isMediumLabel ? '4.5pt' : '4.2pt'};
       color: #000000;
       font-weight: 800;
       white-space: nowrap;
@@ -762,7 +813,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
   <div class="printer-meta-bar no-print">
     <span>المقاس النشط: <strong>${widthMm}mm × ${heightMm}mm</strong> | صيغة الباركود: <strong>${escapeHtml(barcodeFormat)}</strong></span>
-    <span>الإزاحة: <strong>X: ${offsetXMm}mm / Y: ${offsetYMm}mm</strong> | النسخ: <strong>${copies}</strong></span>
+    <span>الإزاحة: <strong>X: ${offsetXMm}mm / Y: ${offsetYMm}mm</strong> | الحجم: <strong>${scalePct}%</strong> | النسخ: <strong>${copies}</strong></span>
   </div>
 
   <div class="preview-stage" id="preview-stage">

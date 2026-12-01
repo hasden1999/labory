@@ -153,6 +153,7 @@ export interface LabProfile {
   tableHeadStyle?: 'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark';
   tableFullGrid?: boolean;
   favoriteTestIds?: string[];
+  hiddenQuickBundles?: string[];
   settingsRevision?: number;
   cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
@@ -171,6 +172,7 @@ export interface LabProfile {
   barcodeCopiesPerTube?: number;
   barcodeOffsetXMm?: number;
   barcodeOffsetYMm?: number;
+  barcodePrintScale?: number;
   barcodeShowLabName?: boolean;
   barcodeShowAgeSex?: boolean;
   barcodeShowTime?: boolean;
@@ -292,6 +294,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   headerStyle: 'suspended_wave_orb',
   tableStyle: 'clean_lines',
   favoriteTestIds: [],
+  hiddenQuickBundles: [],
 };
 
 interface LabContextType {

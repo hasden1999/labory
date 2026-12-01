@@ -23,6 +23,7 @@ import {
   computeDiscountFromNetTotal,
   computeDiscountFromPercent,
 } from '../lib/discountPricing';
+import { resolveQuickBundleTests } from '../lib/quickBundles';
 import { catalogCache } from '../../../lib/catalogCache';
 import { apiRequest } from '../../../lib/api';
 import { useLab } from '../../../components/LabContext';
@@ -47,6 +48,7 @@ import { evaluateQualitativeResult } from '../../../lib/qualitativeResultOptions
 
 const VIEW_MODE_STORAGE_KEY = 'labryo_intake_view_mode';
 const FAVORITE_TESTS_STORAGE_KEY = 'labryo_favorite_test_ids';
+const HIDDEN_QUICK_BUNDLES_STORAGE_KEY = 'labryo_hidden_quick_bundles';
 
 const INITIAL_PATIENT: UnifiedPatientState = {
   id: null,
@@ -66,14 +68,6 @@ const INITIAL_PATIENT: UnifiedPatientState = {
   visitCount: 0,
   outstandingDebt: 0,
   lastTestIds: [],
-};
-
-const BUNDLE_MAP: Record<string, string[]> = {
-  thyroid: ['TSH', 'FT3', 'FT4'],
-  diabetes: ['FBS', 'HBA1C'],
-  liver: ['ALT', 'AST', 'TSB', 'ALP'],
-  kidney: ['UREA', 'CREAT', 'URIC'],
-  lipid: ['CHOL', 'TG', 'HDL', 'LDL'],
 };
 
 let _cachedStaticCountsRef: any[] | null = null;
@@ -321,6 +315,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
   // Laboratory Favorites list (read-through cache + SQLite SoT via atomic favoriteTestOp)
   const [favoriteTestIds, setFavoriteTestIds] = useState<string[]>([]);
+  // Hidden built-in quick bundles (read-through cache + SQLite Settings.extendedJson SoT)
+  const [hiddenQuickBundles, setHiddenQuickBundles] = useState<string[]>([]);
+  const hiddenQuickBundlesRef = useRef<string[]>([]);
+  useEffect(() => {
+    hiddenQuickBundlesRef.current = hiddenQuickBundles;
+  }, [hiddenQuickBundles]);
 
   const favoriteIdsRef = useRef<string[]>(favoriteTestIds);
   const lastConfirmedFavsRef = useRef<string[]>(favoriteTestIds);
@@ -561,8 +561,86 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           }
         }
       } catch {}
+      try {
+        const savedHidden = localStorage.getItem(HIDDEN_QUICK_BUNDLES_STORAGE_KEY);
+        if (savedHidden) {
+          const parsed = JSON.parse(savedHidden);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const cleanHidden = Array.from(new Set(parsed.map((v) => String(v ?? '').trim().toLowerCase()).filter(Boolean)));
+            if (cleanHidden.length > 0 && hiddenQuickBundlesRef.current.length === 0) {
+              hiddenQuickBundlesRef.current = cleanHidden;
+              setHiddenQuickBundles(cleanHidden);
+            }
+          }
+        }
+      } catch {}
     }
   }, []);
+
+  // Synchronize hidden built-in quick bundles from authoritative SQLite server settings
+  useEffect(() => {
+    if (!isServerSynced) return;
+    const remoteHidden = Array.isArray(labProfile?.hiddenQuickBundles)
+      ? Array.from(new Set(labProfile.hiddenQuickBundles.map((v) => String(v ?? '').trim().toLowerCase()).filter(Boolean)))
+      : [];
+    const current = hiddenQuickBundlesRef.current;
+    const isSame =
+      current.length === remoteHidden.length &&
+      current.every((val, idx) => val === remoteHidden[idx]);
+    if (!isSame) {
+      hiddenQuickBundlesRef.current = remoteHidden;
+      setHiddenQuickBundles(remoteHidden);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(HIDDEN_QUICK_BUNDLES_STORAGE_KEY, JSON.stringify(remoteHidden));
+        } catch {}
+      }
+    }
+  }, [isServerSynced, labProfile?.hiddenQuickBundles]);
+
+  const hideQuickBundle = useCallback(
+    async (bundleKey: string): Promise<void> => {
+      const normalizedKey = String(bundleKey || '').trim().toLowerCase();
+      if (!normalizedKey) return;
+      const prev = hiddenQuickBundlesRef.current;
+      const next = prev.includes(normalizedKey) ? prev : [...prev, normalizedKey];
+      hiddenQuickBundlesRef.current = next;
+      setHiddenQuickBundles(next);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(HIDDEN_QUICK_BUNDLES_STORAGE_KEY, JSON.stringify(next));
+        } catch {}
+      }
+      try {
+        const res = await apiRequest('/settings', 'PATCH', { hiddenQuickBundles: next });
+        if (res && typeof res === 'object') {
+          if (Array.isArray(res.hiddenQuickBundles)) {
+            const confirmed = Array.from(
+              new Set(res.hiddenQuickBundles.map((v: any) => String(v ?? '').trim().toLowerCase()).filter(Boolean))
+            ) as string[];
+            hiddenQuickBundlesRef.current = confirmed;
+            setHiddenQuickBundles(confirmed);
+            if (typeof window !== 'undefined') {
+              try {
+                localStorage.setItem(HIDDEN_QUICK_BUNDLES_STORAGE_KEY, JSON.stringify(confirmed));
+              } catch {}
+            }
+          }
+          applyServerSettingsSnapshot(res);
+        }
+      } catch (err) {
+        hiddenQuickBundlesRef.current = prev;
+        setHiddenQuickBundles(prev);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(HIDDEN_QUICK_BUNDLES_STORAGE_KEY, JSON.stringify(prev));
+          } catch {}
+        }
+        throw err;
+      }
+    },
+    [applyServerSettingsSnapshot]
+  );
 
   // Track ephemeral in-session clicks in memory without shadowing SQLite server frequencies or re-sorting mid-selection
   const recordTestUsage = useCallback((testId: string, testCode?: string) => {
@@ -1089,25 +1167,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
   // Apply Quick Bundles (O(1) code map lookups instead of linear catalog scans)
   const applyBundle = useCallback((bundleKey: string) => {
-    const codes = BUNDLE_MAP[bundleKey];
-    if (!codes || !Array.isArray(codes)) return;
-
-    const matchedTests: any[] = [];
-    const seenIds = new Set<string>();
-
-    codes.forEach((code) => {
-      const cleanCode = code.toUpperCase().trim();
-      const target =
-        catalogByCode.get(cleanCode) ||
-        (cleanCode === 'ALT' ? catalogByCode.get('GPT') : undefined) ||
-        (cleanCode === 'AST' ? catalogByCode.get('GOT') : undefined) ||
-        (cleanCode === 'UA' ? catalogByCode.get('URIC') : undefined);
-      if (target && !seenIds.has(String(target.id))) {
-        seenIds.add(String(target.id));
-        matchedTests.push(target);
-      }
-    });
-
+    const matchedTests = resolveQuickBundleTests(bundleKey, catalogByCode);
     if (matchedTests.length === 0) return;
 
     setSelectedTests((prev) => {
@@ -1939,6 +1999,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     isFavoriteTest,
     toggleFavoriteTest,
     applyBundle,
+    hiddenQuickBundles,
+    hideQuickBundle,
     customPanels,
     applyPanel,
     refreshPanels,
@@ -1998,6 +2060,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     isFavoriteTest,
     toggleFavoriteTest,
     applyBundle,
+    hiddenQuickBundles,
+    hideQuickBundle,
     customPanels,
     applyPanel,
     refreshPanels,

@@ -593,12 +593,22 @@ class ElectronPdfRenderer {
           );
         } catch {}
       }
+      if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
+        try {
+          win.webContents.setZoomFactor(1);
+        } catch {}
+      }
 
       try {
         await this._loadTargetIntoWindow(win, {
           url,
           allowOrigin: options.allowOrigin,
         });
+        if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
+          try {
+            win.webContents.setZoomFactor(1);
+          } catch {}
+        }
 
         if (this._isWindowDestroyed(win)) {
           return { success: false, error: 'Print window destroyed unexpectedly' };

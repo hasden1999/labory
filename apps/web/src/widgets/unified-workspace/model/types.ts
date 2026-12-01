@@ -132,6 +132,8 @@ export interface UnifiedWorkspaceReturn {
   isFavoriteTest?: (test: any) => boolean;
   toggleFavoriteTest?: (test: any) => boolean;
   applyBundle: (bundleKey: string) => void;
+  hiddenQuickBundles?: string[];
+  hideQuickBundle?: (bundleKey: string) => Promise<void>;
   customPanels?: any[];
   applyPanel?: (panel: any) => number;
   refreshPanels?: () => Promise<void>;
