@@ -386,10 +386,9 @@ export default function ConnectPage() {
     }
 
     if (activeTab === 'WINDOWS') {
-      // Download official Standalone App-Mode Icon Installer (opens as a native frameless window without browser chrome, 100% offline over Wi-Fi)
+      // Download official native Client App Installer (Install_Labryo_LIMS.exe with embedded official icon, fallback .cmd)
       const a = document.createElement('a');
       a.href = '/api/network/shortcut?format=app';
-      a.download = 'Install_Labryo_App_Icon.cmd';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -835,7 +834,6 @@ export default function ConnectPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <a
                     href="/api/network/shortcut?format=app"
-                    download="Install_Labryo_App_Icon.cmd"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1284,11 +1282,12 @@ export default function ConnectPage() {
             {activeTab === 'WINDOWS' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '13px', lineHeight: '1.7' }}>
                 <p style={{ margin: 0 }}>
-                  تم تحميل مثبّت الأيقونة الرسمية <code>Install_Labryo_App_Icon.cmd</code>!
+                  تم تحميل مثبّت أيقونة التطبيق الرسمي <code>Install_Labryo_LIMS.exe</code> (بشعار Labryo)!
                 </p>
                 <ol style={{ margin: 0, paddingRight: '20px' }}>
-                  <li>افتح الملف الذي تم تنزيله (<code>Install_Labryo_App_Icon.cmd</code>) بنقرة مزدوجة.</li>
-                  <li>سيقوم تلقائياً بتثبيت أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب وفتح النظام كـ <strong>تطبيق مستقل بدون شريط متصفح</strong> (يعمل على شبكة الواي فاي المحلية بدون إنترنت).</li>
+                  <li>افتح الملف الذي تم تنزيله (<code>Install_Labryo_LIMS.exe</code>) بنقرة مزدوجة. إن ظهر تنبيه أمان من المتصفح أو Windows اختر <strong>&quot;الاحتفاظ&quot; (Keep)</strong> ثم <strong>&quot;مزيد من المعلومات&quot; ← &quot;تشغيل على أي حال&quot;</strong>.</li>
+                  <li>سيقوم تلقائياً في ثانية واحدة بتثبيت أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب وفي قائمة ابدأ وفتح النظام مباشرة كـ <strong>تطبيق مستقل بدون شريط متصفح</strong> (يعمل على شبكة الواي فاي المحلية بدون إنترنت).</li>
+                  <li>لتثبيت البرنامج على شريط المهام: انقر بزر الفأرة الأيمن على أيقونة <strong>Labryo LIMS</strong> على سطح المكتب (أو في شريط المهام بالأسفل) واختر <strong>&quot;تثبيت على شريط المهام&quot;</strong> — سيبقى بشعار Labryo الرسمي ولن يتحول لشعار Edge أبداً.</li>
                 </ol>
               </div>
             )}

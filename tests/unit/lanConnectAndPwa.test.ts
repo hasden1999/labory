@@ -206,9 +206,133 @@ async function run() {
     }
 
     const shortcutSrc = fs.readFileSync(path.join(root, 'apps/web/src/app/api/network/shortcut/route.ts'), 'utf8');
+    const builderSrc = fs.readFileSync(path.join(root, 'apps/web/src/app/api/network/shortcut/clientLauncherBuilder.ts'), 'utf8');
     assert.ok(shortcutSrc.includes("format === 'app'") && shortcutSrc.includes('--app='), 'shortcut route must support standalone --app mode');
+    assert.ok(shortcutSrc.includes('buildClientInstallerExe') && shortcutSrc.includes('Install_Labryo_LIMS.exe'), 'shortcut route must serve native Install_Labryo_LIMS.exe on Windows');
     assert.ok(shortcutSrc.includes("format === 'firewall_fix'") && shortcutSrc.includes('remoteip=localsubnet'), 'shortcut route must support safe localsubnet firewall repair tool');
     assert.ok(shortcutSrc.includes('/favicon.ico'), 'standalone app installer must download official favicon.ico from local server');
+    assert.ok(
+      shortcutSrc.includes('SetShortcutAumid') && shortcutSrc.includes('StampWindowAumid') && shortcutSrc.includes("GetFolderPath('Programs')"),
+      'cmd fallback installer must stamp Labryo AppUserModelID on Desktop + Start Menu shortcuts and app window'
+    );
+    assert.ok(!/-Command \^\r?\n\s+"/.test(shortcutSrc), 'installer must not use caret continuations inside quoted PowerShell (cmd cannot parse them)');
+    assert.ok(
+      builderSrc.includes('PidAppUserModelId') &&
+        builderSrc.includes('PidRelaunchCommand') &&
+        builderSrc.includes('PidRelaunchIcon') &&
+        builderSrc.includes('PidRelaunchDisplayName') &&
+        builderSrc.includes('/win32icon:'),
+      'native client EXE builder must embed icon and stamp all 4 AppUserModel properties so taskbar pinning never reverts to Edge'
+    );
+
+    // 9. End-to-end Windows native client EXE compilation & isolated sandbox install test
+    if (process.platform === 'win32') {
+      const http = await import('node:http');
+      const { execFile, execFileSync } = await import('node:child_process');
+      const { promisify } = await import('node:util');
+      const execFileAsync = promisify(execFile);
+      const { buildClientInstallerExe } = await import('../../apps/web/src/app/api/network/shortcut/clientLauncherBuilder.ts');
+
+      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-client-exe-test-'));
+      const fakeClientDir = path.join(sandbox, 'client');
+      const fakeDesktopDir = path.join(sandbox, 'desktop');
+      const fakeProgramsDir = path.join(sandbox, 'programs');
+      fs.mkdirSync(fakeClientDir, { recursive: true });
+      fs.mkdirSync(fakeDesktopDir, { recursive: true });
+      fs.mkdirSync(fakeProgramsDir, { recursive: true });
+
+      const srv = http.createServer((req, res) => {
+        if (req.url === '/ready') {
+          res.writeHead(200);
+          res.end('ok');
+          return;
+        }
+        if (req.url === '/favicon.ico') {
+          res.writeHead(200, { 'Content-Type': 'image/x-icon' });
+          res.end(favBuf);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const addr = srv.address();
+        assert.ok(addr && typeof addr === 'object', 'ephemeral test server must bind a port');
+        const liveFallback = `http://127.0.0.1:${addr.port}`;
+        const deadPrimary = `http://nonexistent-lab-host-xyz:${addr.port}`;
+
+        const exeBuf = buildClientInstallerExe(deadPrimary, liveFallback);
+        assert.ok(exeBuf && exeBuf.length > 45000, 'Install_Labryo_LIMS.exe must compile with embedded official icon (>45 KB)');
+        assert.strictEqual(exeBuf.slice(0, 2).toString('ascii'), 'MZ', 'Install_Labryo_LIMS.exe must be a valid Windows PE binary');
+
+        const exeBufCached = buildClientInstallerExe(deadPrimary, liveFallback);
+        assert.strictEqual(exeBufCached, exeBuf, 'Identical URLs must hit in-memory EXE build cache');
+
+        const installerPath = path.join(sandbox, 'Install_Labryo_LIMS.exe');
+        fs.writeFileSync(installerPath, exeBuf);
+
+        const tStart = Date.now();
+        await execFileAsync(installerPath, ['--silent', '--no-launch'], {
+          env: {
+            ...process.env,
+            LABRYO_CLIENT_DIR: fakeClientDir,
+            LABRYO_DESKTOP_DIR: fakeDesktopDir,
+            LABRYO_PROGRAMS_DIR: fakeProgramsDir,
+          },
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        const elapsedMs = Date.now() - tStart;
+        assert.ok(elapsedMs < 6000, `Parallel server probe + install should finish quickly even with unreachable primary host (took ${elapsedMs}ms)`);
+
+        const installedExe = path.join(fakeClientDir, 'LabryoLIMS.exe');
+        const installedIco = path.join(fakeClientDir, 'labryo.ico');
+        const desktopLnk = path.join(fakeDesktopDir, 'Labryo LIMS.lnk');
+        const programsLnk = path.join(fakeProgramsDir, 'Labryo LIMS.lnk');
+        const serverConf = path.join(fakeClientDir, 'server.conf');
+
+        assert.ok(fs.existsSync(installedExe), 'Installed LabryoLIMS.exe must exist');
+        assert.ok(fs.existsSync(installedIco), 'Downloaded labryo.ico must exist');
+        assert.strictEqual(fs.readFileSync(installedIco).length, favBuf.length, 'Downloaded labryo.ico must match server favicon.ico');
+        assert.ok(fs.existsSync(desktopLnk), 'Desktop Labryo LIMS.lnk must be created');
+        assert.ok(fs.existsSync(programsLnk), 'Start Menu Labryo LIMS.lnk must be created');
+        assert.ok(fs.readFileSync(serverConf, 'utf8').startsWith(liveFallback), 'server.conf must prioritize the reachable LAN server URL');
+
+        // Inspect both .lnk shortcuts via Windows Shell to guarantee TargetPath=LabryoLIMS.exe (NOT msedge.exe) & all 4 AppUserModel props
+        const inspectScript = `
+          $ws = New-Object -ComObject WScript.Shell
+          $sh = New-Object -ComObject Shell.Application
+          foreach ($dir in @($env:T_DESK, $env:T_PROG)) {
+            $lnk = Join-Path $dir 'Labryo LIMS.lnk'
+            $sc = $ws.CreateShortcut($lnk)
+            $it = $sh.NameSpace($dir).ParseName('Labryo LIMS.lnk')
+            Write-Output ("TARGET=" + $sc.TargetPath)
+            Write-Output ("ICON=" + $sc.IconLocation)
+            Write-Output ("AUMID=" + $it.ExtendedProperty('System.AppUserModel.ID'))
+            Write-Output ("RCMD=" + $it.ExtendedProperty('System.AppUserModel.RelaunchCommand'))
+            Write-Output ("RNAME=" + $it.ExtendedProperty('System.AppUserModel.RelaunchDisplayNameResource'))
+            Write-Output ("RICON=" + $it.ExtendedProperty('System.AppUserModel.RelaunchIconResource'))
+          }
+        `;
+        const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', inspectScript], {
+          env: { ...process.env, T_DESK: fakeDesktopDir, T_PROG: fakeProgramsDir },
+          encoding: 'utf8',
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        assert.strictEqual((out.match(/AUMID=Labryo\.LIMS\.Client/g) || []).length, 2, 'Both Desktop and Start Menu shortcuts must have AUMID=Labryo.LIMS.Client');
+        assert.strictEqual((out.match(/RNAME=Labryo LIMS/g) || []).length, 2, 'Both shortcuts must stamp RelaunchDisplayNameResource=Labryo LIMS');
+        assert.ok(!/msedge\.exe/i.test(out), 'Shortcuts must target LabryoLIMS.exe, never msedge.exe directly');
+        assert.ok(out.includes(`TARGET=${installedExe}`), 'Shortcut TargetPath must point to installed LabryoLIMS.exe');
+        assert.ok(out.includes(`ICON=${installedIco},0`), 'Shortcut IconLocation must point to installed labryo.ico,0');
+        assert.ok(out.includes(`RICON=${installedIco},0`), 'Shortcut RelaunchIconResource must point to installed labryo.ico,0');
+      } finally {
+        srv.close();
+        fs.rmSync(sandbox, { recursive: true, force: true });
+      }
+    }
   } finally {
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;
     else process.env.LABRYO_DATA_DIR = prevDataDir;

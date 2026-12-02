@@ -104,12 +104,11 @@ export default function NetworkSettingsPanel({
   const downloadStandaloneAppInstaller = () => {
     const a = document.createElement('a');
     a.href = '/api/network/shortcut?format=app';
-    a.download = 'Install_Labryo_App_Icon.cmd';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     toast.success(
-      'تم تحميل مثبّت الأيقونة الرسمية! شغّله على أي حاسبة فرعية لإنشاء أيقونة Labryo تفتح كتطبيق مستقل بدون متصفح (يعمل بالواي فاي بدون إنترنت).',
+      'تم تحميل مثبّت الأيقونة الرسمية (Install_Labryo_LIMS.exe)! شغّله على أي حاسبة فرعية لإنشاء أيقونة Labryo على سطح المكتب وشريط المهام بشعار البرنامج الرسمي.',
       'أيقونة التطبيق الرسمية'
     );
   };
@@ -148,7 +147,7 @@ export default function NetworkSettingsPanel({
 
   const downloadClientDesktopShortcut = () => {
     const targetUrl = serverInfo?.lanUrl || `http://${serverInfo?.ip || '192.168.1.100'}:${serverInfo?.port || 8080}`;
-    const shortcutContent = `[InternetShortcut]\r\nURL=${targetUrl}\r\nIconIndex=0\r\n`;
+    const shortcutContent = `[InternetShortcut]\r\nURL=${targetUrl}\r\nIconFile=${targetUrl}/favicon.ico\r\nIconIndex=0\r\n`;
     const blob = new Blob([shortcutContent], { type: 'application/internet-shortcut' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
