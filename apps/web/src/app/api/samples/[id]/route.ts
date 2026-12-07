@@ -7,28 +7,51 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac, ROLE_GROUPS } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}`,
+      method: 'GET',
+    });
+    if (!guard.ok) return guard.response;
+
     const sample = await lookupSampleByIdOrNumber(params.id);
     if (!sample) {
       return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
     }
     return NextResponse.json(sample);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل جلب العينة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب العينة', { logTag: 'SampleIdGET' });
   }
 }
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}`,
+      method: 'PATCH',
+    });
+    if (!guard.ok) return guard.response;
+
     const { id } = params;
     const body = await request.json();
+
+    if (String(body?.status || '').trim().toUpperCase() === 'VERIFIED') {
+      const verifyGuard = await enforceApiRbac(request, {
+        routePath: `/api/samples/${params.id}`,
+        method: 'PATCH',
+        allowedRoles: ROLE_GROUPS.OWNER_OR_PATHOLOGIST,
+      });
+      if (!verifyGuard.ok) return verifyGuard.response;
+    }
+
     const sample = await lookupSampleByIdOrNumber(id);
     if (!sample) {
       return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
@@ -61,16 +84,27 @@ export async function PATCH(request: Request, { params }: { params: { id: string
 
     return NextResponse.json(updated);
   } catch (err: any) {
-    return NextResponse.json({ message: err.message || 'فشل تحديث العينة' }, { status: 400 });
+    return safeApiErrorResponse(err, 'فشل تحديث العينة', {
+      status: 400,
+      logTag: 'SampleIdPATCH',
+      allowSafeMessage: true,
+    });
   }
 }
 
-export async function PUT(request: Request, context: { params: { id: string } }) {
+export async function PUT(request: Request, context: { params: Promise<{ id: string }> }) {
   return PATCH(request, context);
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}`,
+      method: 'DELETE',
+    });
+    if (!guard.ok) return guard.response;
+
     const { id } = params;
     const sample = await lookupSampleByIdOrNumber(id);
     if (!sample) {
@@ -88,6 +122,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     return NextResponse.json({ success: true, message: 'تم حذف العينة بنجاح' });
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشل حذف العينة' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل حذف العينة', { logTag: 'SampleIdDELETE' });
   }
 }

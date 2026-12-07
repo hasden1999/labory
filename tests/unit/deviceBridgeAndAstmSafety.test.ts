@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -355,6 +356,83 @@ describe('2. Device Bridge ETB Continuation, DoS Caps, Polling & Local Disk Spoo
     } finally {
       bridge.stop();
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
+
+  it('keeps cleanly idle registered persistent analyzer sockets alive past idle timeout while still closing unregistered or stalled partial-frame sockets', async () => {
+    const bridge = new DeviceBridgeService();
+    bridge.dataDir = path.join(tmpRoot, 'bridge-idle-keepalive');
+    bridge.cachedWebDevices = [
+      { id: 'dev-genex', name: 'GENEX CBC', ipAddress: '192.168.1.102', connectionType: 'TCP_IP', active: true },
+      { id: 'dev-off', name: 'Disabled Analyzer', ipAddress: '192.168.1.105', connectionType: 'TCP_IP', active: false },
+    ];
+    assert.strictEqual(bridge.isRegisteredAnalyzerIp('192.168.1.102'), true);
+    assert.strictEqual(bridge.isRegisteredAnalyzerIp('::ffff:192.168.1.102'), true);
+    assert.strictEqual(bridge.isRegisteredAnalyzerIp('192.168.1.105'), false);
+    assert.strictEqual(bridge.isRegisteredAnalyzerIp('127.0.0.1'), false);
+
+    // Override isRegisteredAnalyzerIp for the real loopback socket test to toggle registered vs unregistered cleanly
+    let treatPeerAsRegistered = true;
+    bridge.isRegisteredAnalyzerIp = () => treatPeerAsRegistered;
+
+    await bridge.start({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: bridge.dataDir,
+      socketIdleTimeoutMs: 120,
+    });
+    // Stop client sync timers so they don't interfere with the unit test
+    if (bridge.initialSyncTimer) clearTimeout(bridge.initialSyncTimer);
+    if (bridge.syncTimer) clearTimeout(bridge.syncTimer);
+
+    try {
+      // 1. Registered persistent analyzer sits cleanly idle well past 120ms -> MUST stay connected
+      const persistentClient = net.createConnection({ host: '127.0.0.1', port: bridge.tcpPort });
+      let persistentClosed = false;
+      persistentClient.on('close', () => {
+        persistentClosed = true;
+      });
+      await new Promise<void>((resolve, reject) => {
+        persistentClient.once('connect', () => resolve());
+        persistentClient.once('error', reject);
+      });
+      await new Promise((r) => setTimeout(r, 320));
+      assert.strictEqual(
+        persistentClosed,
+        false,
+        'Cleanly idle registered persistent analyzer socket must NOT be destroyed on idle timeout'
+      );
+
+      // 2. Same registered analyzer starts a partial HL7 frame without MLLP terminator and stalls -> MUST close on timeout
+      persistentClient.write(Buffer.from('\x0bMSH|^~\\&|GENEX|LAB|partial-unfinished-frame', 'utf8'));
+      await new Promise((r) => setTimeout(r, 320));
+      assert.strictEqual(
+        persistentClosed,
+        true,
+        'Stalled partial-frame socket must still be terminated on timeout'
+      );
+      persistentClient.destroy();
+
+      // 3. Unregistered idle socket -> MUST close on timeout
+      treatPeerAsRegistered = false;
+      const unregClient = net.createConnection({ host: '127.0.0.1', port: bridge.tcpPort });
+      let unregClosed = false;
+      unregClient.on('close', () => {
+        unregClosed = true;
+      });
+      await new Promise<void>((resolve, reject) => {
+        unregClient.once('connect', () => resolve());
+        unregClient.once('error', reject);
+      });
+      await new Promise((r) => setTimeout(r, 320));
+      assert.strictEqual(
+        unregClosed,
+        true,
+        'Unregistered idle socket must still close after socketIdleTimeoutMs'
+      );
+      unregClient.destroy();
+    } finally {
+      bridge.stop();
     }
   });
 });

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { execFileSync } from 'child_process';
 
 declare const __non_webpack_require__: any;
 
@@ -58,9 +59,60 @@ interface PuppeteerPoolState {
 
 const globalForPool = globalThis as unknown as {
   __labryoWebPuppeteerPool?: PuppeteerPoolState;
+  __labryoPuppeteerExitBound?: boolean;
 };
 
+function forceKillBrowserProcess(browser: any): void {
+  if (!browser) return;
+  try {
+    const proc = typeof browser.process === 'function' ? browser.process() : null;
+    if (!proc) return;
+    const pid = proc.pid;
+    const alreadyExited = proc.killed || proc.exitCode !== null || proc.signalCode !== null;
+    if (!alreadyExited) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {}
+      if (process.platform === 'win32' && pid && Number.isInteger(pid) && pid > 0) {
+        try {
+          execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+            timeout: 1500,
+          });
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+function bindProcessCleanupHooks(): void {
+  if (typeof process === 'undefined' || typeof process.once !== 'function') return;
+  if (globalForPool.__labryoPuppeteerExitBound) return;
+  globalForPool.__labryoPuppeteerExitBound = true;
+
+  const killLiveBrowserSync = () => {
+    const pool = globalForPool.__labryoWebPuppeteerPool;
+    if (!pool || !pool.sharedBrowserInstance) return;
+    const browser = pool.sharedBrowserInstance;
+    pool.sharedBrowserInstance = null;
+    pool.launchMutexPromise = null;
+    forceKillBrowserProcess(browser);
+  };
+
+  process.once('SIGINT', () => {
+    killLiveBrowserSync();
+  });
+  process.once('SIGTERM', () => {
+    killLiveBrowserSync();
+  });
+  process.once('exit', () => {
+    killLiveBrowserSync();
+  });
+}
+
 function getPoolState(): PuppeteerPoolState {
+  bindProcessCleanupHooks();
   if (!globalForPool.__labryoWebPuppeteerPool) {
     globalForPool.__labryoWebPuppeteerPool = {
       maxConcurrent: DEFAULT_MAX_CONCURRENT,
@@ -150,11 +202,14 @@ async function launchRawBrowser(pool: PuppeteerPoolState): Promise<any> {
         }
 
         const execPath = getSystemBrowserPath();
+        // AUD-44: Never disable Chromium sandbox on Windows desktops; allow opt-out only on non-Windows
+        // Linux containers or when explicitly forced via LABRYO_PUPPETEER_NO_SANDBOX=1.
+        const needsLinuxNoSandbox =
+          process.platform !== 'win32' || process.env.LABRYO_PUPPETEER_NO_SANDBOX === '1';
         const launchOptions: any = {
           headless: true,
           args: [
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
+            ...(needsLinuxNoSandbox ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
             '--disable-dev-shm-usage',
             '--disable-gpu',
             '--disable-extensions',
@@ -389,8 +444,20 @@ async function openPooledPage(
 ): Promise<{ page: any; release: () => Promise<void> }> {
   const releaseSlot = await acquirePoolSlot(pool);
   try {
-    const rawBrowser = await launchRawBrowser(pool);
-    const page = await rawBrowser.newPage();
+    let rawBrowser = await launchRawBrowser(pool);
+    let page: any;
+    try {
+      page = await rawBrowser.newPage();
+    } catch (firstErr) {
+      // AUD-67/70: Auto-recover once if shared Chromium crashed/disconnected just before newPage()
+      console.warn('[PuppeteerLauncher] newPage() failed on shared browser; resetting and relaunching once:', (firstErr as any)?.message || firstErr);
+      if (pool.sharedBrowserInstance === rawBrowser) {
+        pool.sharedBrowserInstance = null;
+      }
+      forceKillBrowserProcess(rawBrowser);
+      rawBrowser = await launchRawBrowser(pool);
+      page = await rawBrowser.newPage();
+    }
     try {
       if (typeof page.setDefaultTimeout === 'function') {
         page.setDefaultTimeout(timeoutMs);
@@ -531,10 +598,17 @@ export async function configurePuppeteerPool(options: PuppeteerPoolOptions = {})
 }
 
 /**
- * Closes the shared browser singleton instance (waiting briefly for active pages on normal cleanup).
+ * Closes the shared browser singleton instance cleanly, falling back to SIGKILL / taskkill
+ * if graceful close hangs so zero orphaned Chrome/Edge processes survive shutdown (AUD-67).
  */
-export async function closeSharedBrowser(): Promise<void> {
+export async function closeSharedBrowser(options?: {
+  waitForIdleMs?: number;
+  forceKillAfterMs?: number;
+}): Promise<void> {
   const pool = getPoolState();
+  const waitForIdleMs = Math.max(0, options?.waitForIdleMs ?? 400);
+  const forceKillAfterMs = Math.max(100, options?.forceKillAfterMs ?? 1500);
+
   while (pool.waitQueue.length > 0) {
     const waiter = pool.waitQueue.shift();
     if (waiter) {
@@ -542,15 +616,27 @@ export async function closeSharedBrowser(): Promise<void> {
       waiter.reject(new Error('Puppeteer pool closed'));
     }
   }
-  await waitForPoolIdle(pool, 1000);
+  if (waitForIdleMs > 0) {
+    await waitForPoolIdle(pool, waitForIdleMs);
+  }
   const browser = pool.sharedBrowserInstance;
   pool.sharedBrowserInstance = null;
   pool.launchMutexPromise = null;
-  if (browser && typeof browser.close === 'function') {
-    try {
-      await browser.close();
-    } catch {
-      // ignore
+  if (browser) {
+    let closedGracefully = false;
+    if (typeof browser.close === 'function') {
+      try {
+        await withTimeout(Promise.resolve(browser.close()), forceKillAfterMs, 'Puppeteer browser.close');
+        closedGracefully = true;
+      } catch {
+        closedGracefully = false;
+      }
+    }
+    if (!closedGracefully) {
+      forceKillBrowserProcess(browser);
+    } else {
+      // Double-check process really exited even after browser.close() resolved
+      forceKillBrowserProcess(browser);
     }
   }
 }
@@ -563,6 +649,98 @@ export interface RenderReportImageOptions {
   type?: 'jpeg' | 'png';
   baseUrl?: string;
   timeout?: number;
+}
+
+/**
+ * Strict SSRF allowlist for Puppeteer PDF & image rendering (AUD-44).
+ * Permits ONLY `about:blank`, `data:image/*` / `data:font/*`, and local loopback
+ * `http://127.0.0.1:<port>/*` or `http://localhost:<port>/*` (optionally restricted to `allowedOrigins`).
+ * Blocks external hosts, LAN IPs, cloud metadata IPs, `file:///`, `ftp://`, and `javascript:`.
+ */
+export function isAllowedPuppeteerPrintUrl(rawUrl: string, allowedOrigins: string[] = []): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed === 'about:blank') return true;
+
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml)(?:;charset=[^;,]+)?(?:;base64)?,/i.test(trimmed)) {
+    return true;
+  }
+  if (/^data:(?:font\/(?:woff2?|ttf|otf)|application\/(?:font-woff2?|x-font-ttf|octet-stream))(?:;charset=[^;,]+)?;base64,/i.test(trimmed)) {
+    return true;
+  }
+
+  if (trimmed.startsWith('blob:')) {
+    const inner = trimmed.slice('blob:'.length);
+    try {
+      const parsedInner = new URL(inner);
+      if (parsedInner.protocol !== 'http:') return false;
+      if (parsedInner.hostname !== '127.0.0.1' && parsedInner.hostname !== 'localhost') return false;
+      return allowedOrigins.length === 0 || allowedOrigins.includes(parsedInner.origin);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
+    if (allowedOrigins.length > 0 && !allowedOrigins.includes(parsed.origin)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Installs `page.setRequestInterception(true)` with strict loopback/data allowlist (AUD-44).
+ */
+export async function attachStrictPrintSsrfGuard(
+  page: any,
+  allowedOrigins: string[] = []
+): Promise<{ blockedUrls: string[] }> {
+  const blockedUrls: string[] = [];
+  if (!page || typeof page.setRequestInterception !== 'function') {
+    return { blockedUrls };
+  }
+  const normalizedOrigins = allowedOrigins
+    .map((o) => {
+      try {
+        const u = new URL(o);
+        if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+          return u.origin;
+        }
+      } catch {}
+      return '';
+    })
+    .filter(Boolean);
+
+  await page.setRequestInterception(true);
+  page.on('request', (req: any) => {
+    try {
+      const url = typeof req.url === 'function' ? String(req.url()) : String(req?.url || '');
+      if (isAllowedPuppeteerPrintUrl(url, normalizedOrigins)) {
+        if (typeof req.continue === 'function') {
+          void Promise.resolve(req.continue()).catch(() => {});
+        }
+      } else {
+        blockedUrls.push(url);
+        if (typeof req.abort === 'function') {
+          void Promise.resolve(req.abort('blockedbyclient')).catch(() => {});
+        }
+      }
+    } catch {
+      try {
+        if (typeof req.abort === 'function') {
+          void Promise.resolve(req.abort('blockedbyclient')).catch(() => {});
+        }
+      } catch {}
+    }
+  });
+  return { blockedUrls };
 }
 
 /**
@@ -582,6 +760,8 @@ export async function renderReportImage(
     const deviceScaleFactor = options.deviceScaleFactor || 2;
     const type = options.type || 'jpeg';
     const quality = options.quality ?? 92;
+
+    await attachStrictPrintSsrfGuard(page, options.baseUrl ? [options.baseUrl] : []);
 
     await page.setViewport({
       width,

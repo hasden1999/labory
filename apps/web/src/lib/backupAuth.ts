@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { writeFileAtomicDurable } from './atomicFile';
 import {
   createBackupSessionToken,
   verifyBackupSessionToken,
@@ -67,7 +68,7 @@ export function getOrCreateBackupSecret(): string {
     if (!fs.existsSync(secretDir)) {
       fs.mkdirSync(secretDir, { recursive: true });
     }
-    fs.writeFileSync(secretFile, generated, { encoding: 'utf-8', mode: 0o600 });
+    writeFileAtomicDurable(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
   } catch {}
 
   lastAutoSecretFile = secretFile;

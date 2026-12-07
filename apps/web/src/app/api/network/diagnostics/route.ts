@@ -3,31 +3,35 @@ import {
   getDiagnostics,
   broadcastEvent,
   logNetworkEvent,
-  verifyDeviceToken,
 } from '@/lib/networkDeviceManager';
+import { getServerFirewallDiagnostics } from '@/lib/firewallDiagnostics';
+import { requireRole } from '@/lib/authSession';
+import { getVerifiedClientIpSync } from '@/lib/trustedPeerIpNode';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp) return realIp.trim();
-  return (req as any).ip || '127.0.0.1';
-}
-
 export async function GET(req: NextRequest) {
   try {
-    const diag = getDiagnostics();
-    return NextResponse.json({ success: true, ...diag });
+    const auth = await requireRole(req, ['OWNER'], { sensitiveAdmin: true });
+    if (!auth.ok) return auth.response;
+
+    const [diag, firewall] = await Promise.all([
+      Promise.resolve(getDiagnostics()),
+      getServerFirewallDiagnostics(req.nextUrl.searchParams.get('refresh') === '1'),
+    ]);
+    return NextResponse.json({ success: true, ...diag, firewall });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'حدث خطأ غير متوقع في الخادم', { logTag: 'network_diagnostics' });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const clientIp = getClientIp(req);
+    const auth = await requireRole(req, ['OWNER'], { sensitiveAdmin: true });
+    if (!auth.ok) return auth.response;
+
+    const clientIp = getVerifiedClientIpSync(req);
     const body = await req.json().catch(() => ({}));
     const { action, message } = body;
 
@@ -37,13 +41,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'test_broadcast') {
-      const authHeader = req.headers.get('x-device-token');
-      const auth = verifyDeviceToken(authHeader, clientIp);
-
-      if (!auth.isLoopback && auth.device?.role !== 'OPERATOR') {
-        return NextResponse.json({ success: false, error: 'غير مصرح لبث الاختبار' }, { status: 403 });
-      }
-
       const ev = broadcastEvent('SYSTEM', 'PING', `test_${Date.now()}`, {
         message: message || 'اختبار بث الشبكة اللحظي (Test Broadcast)',
         senderIp: clientIp,
@@ -55,6 +52,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, error: 'إجراء غير معروف' }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'حدث خطأ غير متوقع في الخادم', { logTag: 'network_diagnostics' });
   }
 }

@@ -1,0 +1,63 @@
+{
+  "appId": "com.labryo.lims.client.win7",
+  "productName": "Labryo LIMS Client",
+  "executableName": "LabryoClient",
+  "extraMetadata": {
+    "name": "@lab-manager/client",
+    "productName": "Labryo LIMS Client"
+  },
+  "electronVersion": "22.3.27",
+  "nodeGypRebuild": false,
+  "directories": {
+    "output": "dist-client"
+  },
+  "win": {
+    "icon": "assets/app.ico",
+    "executableName": "LabryoClient",
+    "artifactName": "Labryo.LIMS.Client.Win7-${arch}.Setup.${version}.${ext}",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": true,
+    "allowElevation": true,
+    "allowToChangeInstallationDirectory": true,
+    "installerIcon": "assets/app.ico",
+    "uninstallerIcon": "assets/app.ico",
+    "installerHeaderIcon": "assets/app.ico",
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Labryo LIMS",
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false,
+    "include": "installer-lan-client.nsh"
+  },
+  "files": [
+    "main.js",
+    "preload.js",
+    "services/**/*",
+    "assets/**/*"
+  ],
+  "asarUnpack": [
+    "services/**/*"
+  ],
+  "compression": "maximum",
+  "electronLanguages": [
+    "ar",
+    "en-US"
+  ],
+  "extraResources": [
+    {
+      "from": "build-meta/lan-client-mode.json",
+      "to": "lan-client-mode.json"
+    }
+  ],
+  "publish": []
+}

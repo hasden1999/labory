@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { toLocalDayString } from '../../lib/formatters';
 import {
   Play,
   RotateCcw,
@@ -296,7 +297,7 @@ export default function MindrayBc30Simulator({
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setCurrentTime(now.toLocaleTimeString('en-US', { hour12: false }) + ' ' + now.toISOString().slice(0, 10));
+      setCurrentTime(now.toLocaleTimeString('en-US', { hour12: false }) + ' ' + toLocalDayString(now));
     };
     updateTime();
     const interval = setInterval(updateTime, 1000);

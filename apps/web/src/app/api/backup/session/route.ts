@@ -3,6 +3,7 @@ import { getOrCreateBackupSecret, createBackupSessionToken } from '../../../../l
 import { isStrictLoopbackAccessRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
 import { startRetentionScheduler } from '../../../../lib/retention';
 import { requireRole } from '../../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,12 +40,6 @@ export async function GET(request: Request) {
 
     return response;
   } catch (err: any) {
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'فشل إنشاء جلسة النسخ الاحتياطي: ' + (err?.message || ''),
-      },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إنشاء جلسة النسخ الاحتياطي', { logTag: 'BackupSession' });
   }
 }

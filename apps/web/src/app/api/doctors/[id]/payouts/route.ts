@@ -7,13 +7,15 @@ import {
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { requireRole } from '../../../../../lib/authSession';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
   try {
     const authGuard = await requireRole(request, ['OWNER', 'ACCOUNTANT']);
     if (!authGuard.ok) {
@@ -54,8 +56,9 @@ export async function POST(
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
   try {
     const authGuard = await requireRole(request, ['OWNER', 'ACCOUNTANT']);
     if (!authGuard.ok) {
@@ -91,9 +94,6 @@ export async function DELETE(
       ...result,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل إلغاء سند صرف عمولة الطبيب' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إلغاء سند صرف عمولة الطبيب', { logTag: 'doctors_id_payouts' });
   }
 }

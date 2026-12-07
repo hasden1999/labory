@@ -107,8 +107,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Labryo LIMS - Lab Management System Client")]
 [assembly: AssemblyCompany("Labryo Clinical LIMS")]
 [assembly: AssemblyProduct("Labryo LIMS")]
-[assembly: AssemblyVersion("2.5.4.0")]
-[assembly: AssemblyFileVersion("2.5.4.0")]
+[assembly: AssemblyVersion("2.5.5.0")]
+[assembly: AssemblyFileVersion("2.5.5.0")]
 
 namespace LabryoClientApp
 {

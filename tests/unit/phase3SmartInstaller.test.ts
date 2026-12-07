@@ -293,7 +293,52 @@ function testOsMatrixAndOfflineUsbDetection(): void {
     assert.equal(usbTampered.json.offlineHashVerified, false);
     assert.ok(String(usbTampered.json.offlineHashError || '').includes('SHA-256'));
 
-    console.log('   ✓ All 6 OS matrix cases + Offline USB highest-semver & valid/tampered .sha256 checks passed');
+    // 4c. Thin Client installer (`Labryo.LIMS.Client.Setup.*.exe`) MUST NEVER be selected as a Host Server installer!
+    const clientOnlyUsb = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-usb-client-only-'));
+    try {
+      fs.writeFileSync(path.join(clientOnlyUsb, 'Labryo.LIMS.Client.Setup.2.9.9.exe'), 'MOCK-THIN-CLIENT-INSTALLER');
+      for (const ch of [
+        { major: 10, minor: 0, is64: true, expect: 'modern' },
+        { major: 6, minor: 1, is64: true, expect: 'win7x64' },
+        { major: 6, minor: 1, is64: false, expect: 'legacy' },
+      ]) {
+        const res = runSmartInstaller([
+          '--test-decision',
+          `--os-major=${ch.major}`,
+          `--os-minor=${ch.minor}`,
+          `--is64=${ch.is64}`,
+          `--usb-dir=${clientOnlyUsb}`,
+        ]);
+        assert.equal(res.status, 0);
+        assert.equal(res.json.channel, ch.expect);
+        assert.equal(res.json.mode, 'online', `Channel ${ch.expect} must NEVER select Thin Client installer as offline host`);
+        assert.equal(res.json.offlineFile, null);
+      }
+    } finally {
+      fs.rmSync(clientOnlyUsb, { recursive: true, force: true });
+    }
+
+    // 4d. Offline USB without `.sha256` sidecar MUST fail-closed on `--verify-offline` (AUD-08 USB)
+    const noSidecarUsb = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-usb-nosha-'));
+    try {
+      fs.writeFileSync(path.join(noSidecarUsb, 'Labryo.LIMS.Setup.2.5.4.exe'), 'MOCK-NO-SIDECAR-PAYLOAD');
+      const noShaRes = runSmartInstaller([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--is64=true',
+        `--usb-dir=${noSidecarUsb}`,
+        '--verify-offline',
+      ]);
+      assert.equal(noShaRes.status, 2, 'Missing offline .sha256 must fail-closed with exit 2');
+      assert.equal(noShaRes.json.offlineHashVerified, false);
+      assert.equal(noShaRes.json.offlineSha256Missing, true);
+      assert.ok(String(noShaRes.json.offlineHashError || '').includes('.sha256'));
+    } finally {
+      fs.rmSync(noSidecarUsb, { recursive: true, force: true });
+    }
+
+    console.log('   ✓ All 6 OS matrix cases + Offline USB highest-semver, Thin Client exclusion & valid/missing/tampered .sha256 checks passed');
   } finally {
     fs.rmSync(emptyUsb, { recursive: true, force: true });
     fs.rmSync(populatedUsb, { recursive: true, force: true });
@@ -408,6 +453,68 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
       return;
     }
 
+    if (reqUrl === '/latest-global-paused.json') {
+      const manifest = {
+        schemaVersion: 2,
+        version: '2.5.0',
+        modern: {
+          version: '2.5.0',
+          tag: 'v2.5.0',
+          filename: 'Labryo.LIMS.Setup.2.5.0.paused.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Setup.2.5.0.exe`,
+          sha256: modernSha,
+          sizeBytes: modernPayload.length,
+        },
+        rollout: {
+          globalPaused: true,
+          stable: { paused: false, blockedVersions: [] },
+        },
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(manifest));
+      return;
+    }
+
+    if (reqUrl === '/latest-win7-paused-modern-blocked.json') {
+      const manifest = {
+        schemaVersion: 2,
+        version: '2.5.0',
+        modern: {
+          version: '2.5.0',
+          tag: 'v2.5.0',
+          filename: 'Labryo.LIMS.Setup.2.5.0.blocked.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Setup.2.5.0.exe`,
+          sha256: modernSha,
+          sizeBytes: modernPayload.length,
+        },
+        win7x64: {
+          version: '2.5.0',
+          tag: 'v2.5.0',
+          filename: 'Labryo.LIMS.Win7x64.Setup.2.5.0.paused.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Win7x64.Setup.2.5.0.exe`,
+          sha256: win7x64Sha,
+          sizeBytes: win7x64Payload.length,
+        },
+        legacy: {
+          version: '2.4.6',
+          tag: 'v2.4.6',
+          filename: 'Labryo.LIMS.Universal.Setup.2.4.6.exe',
+          url: `${baseUrl}/files/Labryo.LIMS.Universal.Setup.2.4.6.exe`,
+          sha256: legacySha,
+          sizeBytes: legacyPayload.length,
+        },
+        rollout: {
+          globalPaused: false,
+          stable: { paused: false, blockedVersions: ['2.5.0'] },
+          win7x64: { paused: true, blockedVersions: [] },
+          legacy: { paused: false, blockedVersions: [] },
+        },
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(manifest));
+      return;
+    }
+
     if (reqUrl === '/files/Labryo.LIMS.Setup.2.5.0.exe') {
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -478,6 +585,8 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
     assert.equal(modernRes.json.filename, 'Labryo.LIMS.Setup.2.5.0.exe');
     assert.equal(modernRes.json.actualSha256, modernSha);
     assert.equal(modernRes.json.expectedSha256, modernSha);
+    assert.equal(modernRes.json.aclHardened, true, 'Download directory must be NTFS ACL-hardened');
+    assert.equal(modernRes.json.toctouLockVerified, true, 'Verified download must pass FileShare.Read TOCTOU re-hash');
     assert.ok(fs.existsSync(modernRes.json.savedPath), 'Verified modern file must exist in download dir');
 
     // 5b. Valid Win7 64-bit download (`win7x64` channel -> latest v2.5.0)
@@ -610,12 +719,198 @@ async function testLoopbackOnlineDownloadAndSha256Verification(): Promise<void> 
       assert.equal(unreachableCheck.status, 0);
       assert.equal(unreachableCheck.json.mode, 'offline', 'When offline/unreachable, fallback cleanly to local installer');
       assert.equal(unreachableCheck.json.offlineFileName, 'Labryo.LIMS.Setup.2.4.4.exe');
+
+      // Up-to-date local USB without `.sha256` sidecar can verify against matching online official SHA-256!
+      const onlineHashVerifyCheck = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--os-build=19045',
+        '--is64=true',
+        `--usb-dir=${upToDateUsbDir}`,
+        '--check-online',
+        `--manifest-url=${validManifestUrl}`,
+        '--verify-offline',
+      ]);
+      assert.equal(onlineHashVerifyCheck.status, 0, `Local USB matching online version should verify via official online SHA-256: ${onlineHashVerifyCheck.stdout}`);
+      assert.equal(onlineHashVerifyCheck.json.offlineHashVerified, true);
+      assert.equal(onlineHashVerifyCheck.json.actualSha256, modernSha);
+
+      // 5e. AUD-114 Rollout Kill-Switch & blockedVersions enforcement
+      const globalPausedRes = await runSmartInstallerAsync([
+        '--test-verify-download',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-global-paused.json`,
+        '--os-major=10',
+        '--os-minor=0',
+        '--is64=true',
+        `--download-dir=${downloadDir}`,
+        '--no-cache',
+      ]);
+      assert.equal(globalPausedRes.status, 3, `globalPaused must block with exit 3 (got ${globalPausedRes.status})`);
+      assert.equal(globalPausedRes.json.ok, false);
+      assert.equal(globalPausedRes.json.errorCode, 'ROLLOUT_PAUSED');
+      assert.equal(fs.existsSync(path.join(downloadDir, 'Labryo.LIMS.Setup.2.5.0.paused.exe')), false, 'Paused release must never download');
+
+      const blockedVerRes = await runSmartInstallerAsync([
+        '--test-verify-download',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-win7-paused-modern-blocked.json`,
+        '--os-major=10',
+        '--os-minor=0',
+        '--is64=true',
+        `--download-dir=${downloadDir}`,
+        '--no-cache',
+      ]);
+      assert.equal(blockedVerRes.status, 3, `blockedVersions must block with exit 3 (got ${blockedVerRes.status})`);
+      assert.equal(blockedVerRes.json.ok, false);
+      assert.equal(blockedVerRes.json.errorCode, 'VERSION_BLOCKED');
+      assert.equal(fs.existsSync(path.join(downloadDir, 'Labryo.LIMS.Setup.2.5.0.blocked.exe')), false);
+
+      const win7PausedRes = await runSmartInstallerAsync([
+        '--test-verify-download',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-win7-paused-modern-blocked.json`,
+        '--os-major=6',
+        '--os-minor=1',
+        '--is64=true',
+        `--download-dir=${downloadDir}`,
+        '--no-cache',
+      ]);
+      assert.equal(win7PausedRes.status, 3, `win7x64 paused must block with exit 3 (got ${win7PausedRes.status})`);
+      assert.equal(win7PausedRes.json.errorCode, 'ROLLOUT_PAUSED');
+      assert.equal(fs.existsSync(path.join(downloadDir, 'Labryo.LIMS.Win7x64.Setup.2.5.0.paused.exe')), false);
+
+      // Legacy remains unblocked when only modern/win7x64 are blocked/paused
+      const legacyStillAllowed = await runSmartInstallerAsync([
+        '--test-verify-download',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-win7-paused-modern-blocked.json`,
+        '--os-major=6',
+        '--os-minor=1',
+        '--is64=false',
+        `--download-dir=${downloadDir}`,
+        '--no-cache',
+      ]);
+      assert.equal(legacyStillAllowed.status, 0, 'Unblocked legacy channel must still succeed');
+      assert.equal(legacyStillAllowed.json.ok, true);
+
+      // Stale local 2.4.4 must NOT switch to blocked online 2.5.0, and local 2.5.0 must be flagged offlineBlockedByRollout=true
+      const blockedCompareStale = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--is64=true',
+        `--usb-dir=${staleDownloadsDir}`,
+        '--check-online',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-win7-paused-modern-blocked.json`,
+      ]);
+      assert.equal(blockedCompareStale.status, 0);
+      assert.equal(blockedCompareStale.json.mode, 'offline', 'Must not switch offline 2.4.4 to blocked online 2.5.0');
+      assert.equal(blockedCompareStale.json.onlineRolloutBlocked, true);
+      assert.equal(blockedCompareStale.json.offlineBlockedByRollout, false);
+
+      const blockedCompareLocal250 = await runSmartInstallerAsync([
+        '--test-decision',
+        '--os-major=10',
+        '--os-minor=0',
+        '--is64=true',
+        `--usb-dir=${upToDateUsbDir}`,
+        '--check-online',
+        `--manifest-url=http://127.0.0.1:${serverPort}/latest-win7-paused-modern-blocked.json`,
+      ]);
+      assert.equal(blockedCompareLocal250.status, 0);
+      assert.equal(blockedCompareLocal250.json.offlineBlockedByRollout, true, 'Local 2.5.0 must be flagged when listed in blockedVersions');
     } finally {
       fs.rmSync(staleDownloadsDir, { recursive: true, force: true });
       fs.rmSync(upToDateUsbDir, { recursive: true, force: true });
     }
 
-    console.log('   ✓ Loopback HTTP download verified valid modern & legacy hashes, stale-local online override, and tampered payload purge');
+    // 5f. AUD-114 TOCTOU FileShare.Read lock verification on real Windows NTFS
+    const lockTestFile = path.join(downloadDir, 'toctou-test-target.exe');
+    fs.writeFileSync(lockTestFile, modernPayload);
+    const lockOk = runSmartInstaller([
+      '--test-toctou-lock',
+      `--target-file=${lockTestFile}`,
+      `--expected-sha256=${modernSha}`,
+    ]);
+    assert.equal(lockOk.status, 0, `TOCTOU lock verification must succeed: ${lockOk.stdout}`);
+    assert.equal(lockOk.json.ok, true);
+    assert.equal(lockOk.json.verified, true);
+    assert.equal(lockOk.json.writeBlockedWhileLocked, true, 'Concurrent write MUST be blocked while FileShare.Read lock is held');
+    assert.equal(lockOk.json.deleteBlockedWhileLocked, true, 'Concurrent delete MUST be blocked while FileShare.Read lock is held');
+    assert.equal(lockOk.json.concurrentReadAllowed, true, 'Concurrent read (OS loader/NSIS) MUST remain allowed while locked');
+
+    const lockBadHash = runSmartInstaller([
+      '--test-toctou-lock',
+      `--target-file=${lockTestFile}`,
+      `--expected-sha256=${'0'.repeat(64)}`,
+    ]);
+    assert.equal(lockBadHash.status, 2, 'TOCTOU lock with wrong SHA-256 must fail with exit 2');
+    assert.equal(lockBadHash.json.verified, false);
+
+    // 5g. AUD-72 Pre-Upgrade Safety Backup & Live `lab.db.lock` Protection
+    const preBackupRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-prebackup-'));
+    try {
+      const freshDataDir = path.join(preBackupRoot, 'fresh', 'data');
+      const freshRes = runSmartInstaller([
+        '--test-pre-backup',
+        `--data-dir=${freshDataDir}`,
+        '--channel=modern',
+        '--target-version=2.5.5',
+      ]);
+      assert.equal(freshRes.status, 0);
+      assert.equal(freshRes.json.ok, true);
+      assert.equal(freshRes.json.skippedFreshInstall, true, 'Fresh install without lab.db must skip backup cleanly');
+
+      const userDataDir = path.join(preBackupRoot, 'existing');
+      const existingDataDir = path.join(userDataDir, 'data');
+      fs.mkdirSync(existingDataDir, { recursive: true });
+      const dbContent = Buffer.from('SQLite format 3\0MOCK-LAB-DB-CONTENT-' + 'D'.repeat(4096));
+      const lockSnapContent = Buffer.from('{"schemaVersion":2,"settingsRevision":42}');
+      const zoomContent = Buffer.from('{"zoomFactor":0.9}');
+      fs.writeFileSync(path.join(existingDataDir, 'lab.db'), dbContent);
+      fs.writeFileSync(path.join(existingDataDir, 'config_lock_snapshot.json'), lockSnapContent);
+      fs.writeFileSync(path.join(userDataDir, 'display-zoom.json'), zoomContent);
+
+      // Live lock held by currently running test runner PID -> MUST refuse torn backup with exit 4!
+      fs.writeFileSync(path.join(existingDataDir, 'lab.db.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      const liveLockRes = runSmartInstaller([
+        '--test-pre-backup',
+        `--data-dir=${existingDataDir}`,
+        '--channel=modern',
+        '--target-version=2.5.5',
+      ]);
+      assert.equal(liveLockRes.status, 4, `Live lab.db.lock must refuse torn backup with exit 4 (got ${liveLockRes.status})`);
+      assert.equal(liveLockRes.json.ok, false);
+      assert.equal(liveLockRes.json.errorCode, 'DB_LOCK_HELD');
+      assert.equal(liveLockRes.json.lockedPid, process.pid);
+
+      // Stale lock (dead PID) -> MUST succeed and create recoveryService-compatible pre_update_* snapshot + SHA-256 manifest!
+      fs.writeFileSync(path.join(existingDataDir, 'lab.db.lock'), JSON.stringify({ pid: 999999, startedAt: '2020-01-01T00:00:00Z' }));
+      const backupRes = runSmartInstaller([
+        '--test-pre-backup',
+        `--data-dir=${existingDataDir}`,
+        '--channel=modern',
+        '--target-version=2.5.5',
+      ]);
+      assert.equal(backupRes.status, 0, `Pre-upgrade backup with stale lock must succeed: ${backupRes.stdout}`);
+      assert.equal(backupRes.json.ok, true);
+      assert.equal(backupRes.json.skippedFreshInstall, false);
+      assert.equal(backupRes.json.copiedFiles, 3);
+      assert.ok(fs.existsSync(backupRes.json.manifestPath), 'pre_update_*_manifest.json must be written atomically');
+
+      const manifest = JSON.parse(fs.readFileSync(backupRes.json.manifestPath, 'utf8'));
+      assert.equal(manifest.schemaVersion, 1);
+      assert.equal(manifest.source, 'smart-installer');
+      assert.equal(manifest.quiesced, true);
+      assert.equal(manifest.targetVersion, '2.5.5');
+      assert.equal(manifest.files.length, 3);
+      const dbEntry = manifest.files.find((f: any) => f.logicalName === 'lab.db');
+      assert.ok(dbEntry, 'Manifest must include lab.db');
+      assert.equal(dbEntry.sha256, sha256Hex(dbContent), 'Backed-up lab.db SHA-256 must match source byte-for-byte');
+      assert.ok(fs.existsSync(path.join(backupRes.json.backupsDir, dbEntry.fileName)));
+    } finally {
+      fs.rmSync(preBackupRoot, { recursive: true, force: true });
+    }
+
+    console.log('   ✓ Loopback HTTP download verified valid/tampered hashes, rollout kill-switch, TOCTOU FileShare.Read lock, and pre-upgrade DB safety backup');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(downloadDir, { recursive: true, force: true });

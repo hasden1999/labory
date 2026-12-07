@@ -13,6 +13,8 @@ import {
   PairedDevice,
 } from '@/lib/networkDeviceManager';
 import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
+import { enforceApiRbac, ROLE_GROUPS } from '@/lib/rbacPolicy';
+import { safeApiErrorResponse } from '@/lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,9 +88,19 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'غير مصرح للوصول' }, { status: 401 });
     }
 
+    const rbac = await enforceApiRbac(req, {
+      routePath: '/api/network/devices',
+      method: 'GET',
+      allowViewerDevice: true,
+    });
+    if (!rbac.ok) return rbac.response;
+
     // Never leak plaintext device tokens in GET responses
     const paired = getPairedDevices().map(sanitizePairedDevice);
-    const pending = auth.isLoopback || auth.isAdmin ? getPendingRequests() : [];
+    const canSeePending =
+      (auth.isLoopback || auth.isAdmin) &&
+      (rbac.via !== 'SESSION' || rbac.user.role === 'OWNER');
+    const pending = canSeePending ? getPendingRequests() : [];
 
     return NextResponse.json({
       success: true,
@@ -96,7 +108,7 @@ export async function GET(req: NextRequest) {
       pending,
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل جلب قائمة الأجهزة المقترنة', { logTag: 'NetworkDevicesGET' });
   }
 }
 
@@ -112,13 +124,29 @@ export async function POST(req: NextRequest) {
 
     // Ping can be called by any valid active client device or loopback server
     if (action === 'ping') {
+      const pingGuard = await enforceApiRbac(req, {
+        routePath: '/api/network/devices',
+        method: 'POST',
+        allowedRoles: ROLE_GROUPS.ALL_STAFF,
+        sensitiveAdmin: false,
+        allowViewerDevice: true,
+      });
+      if (!pingGuard.ok) return pingGuard.response;
       if (auth.device) {
         recordDevicePing(auth.device.id, latencyMs);
       }
       return NextResponse.json({ success: true, timestamp: Date.now() });
     }
 
-    // Administrative actions strictly require true loopback (Central Server) or an ADMIN device
+    // Administrative actions strictly require OWNER RBAC + true loopback or ADMIN device
+    const adminGuard = await enforceApiRbac(req, {
+      routePath: '/api/network/devices',
+      method: 'POST',
+      allowedRoles: ROLE_GROUPS.OWNER_ONLY,
+      sensitiveAdmin: true,
+    });
+    if (!adminGuard.ok) return adminGuard.response;
+
     if (!auth.isLoopback && !auth.isAdmin) {
       return NextResponse.json({ success: false, error: 'يتطلب صلاحية إدارة السيرفر' }, { status: 403 });
     }
@@ -158,6 +186,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, error: 'إجراء غير معروف' }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'حدث خطأ غير متوقع في الخادم', { logTag: 'network_devices' });
   }
 }

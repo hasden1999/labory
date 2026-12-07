@@ -34,6 +34,32 @@ let lastSavedPanelsSig = '';
 let lastSavedDoctorsSig = '';
 let lastSavedFreqsSig = '';
 
+interface PendingPersistOpts {
+  tests?: boolean;
+  panels?: boolean;
+  doctors?: boolean;
+  frequencies?: boolean;
+  forceTestsWrite?: boolean;
+}
+let pendingPersistOpts: PendingPersistOpts | null = null;
+let pendingPersistHandle: number | ReturnType<typeof setTimeout> | null = null;
+let pendingPersistUsesIdle = false;
+
+function cancelScheduledPersist() {
+  if (pendingPersistHandle !== null) {
+    try {
+      if (pendingPersistUsesIdle && typeof window !== 'undefined' && typeof (window as any).cancelIdleCallback === 'function') {
+        (window as any).cancelIdleCallback(pendingPersistHandle);
+      } else {
+        clearTimeout(pendingPersistHandle as ReturnType<typeof setTimeout>);
+      }
+    } catch {}
+    pendingPersistHandle = null;
+    pendingPersistUsesIdle = false;
+  }
+  pendingPersistOpts = null;
+}
+
 const subscribers = new Set<() => void>();
 
 function notifySubscribers() {
@@ -229,13 +255,7 @@ function ensureHydratedFromStorage() {
   } catch {}
 }
 
-function persistChangedToLocalStorage(opts: {
-  tests?: boolean;
-  panels?: boolean;
-  doctors?: boolean;
-  frequencies?: boolean;
-  forceTestsWrite?: boolean;
-}) {
+function flushPersistToLocalStorageNow(opts: PendingPersistOpts) {
   if (typeof window === 'undefined') return;
   try {
     let wroteAny = false;
@@ -276,6 +296,36 @@ function persistChangedToLocalStorage(opts: {
       lastSavedVersion = CATALOG_CACHE_EPOCH;
     }
   } catch {}
+}
+
+function persistChangedToLocalStorage(opts: PendingPersistOpts) {
+  if (typeof window === 'undefined') return;
+  // Defer synchronous ~1.7 MB JSON.stringify + localStorage.setItem to an idle slice
+  // so clicking, typing, or navigating never stutters on the main thread.
+  pendingPersistOpts = {
+    tests: Boolean(pendingPersistOpts?.tests || opts.tests),
+    panels: Boolean(pendingPersistOpts?.panels || opts.panels),
+    doctors: Boolean(pendingPersistOpts?.doctors || opts.doctors),
+    frequencies: Boolean(pendingPersistOpts?.frequencies || opts.frequencies),
+    forceTestsWrite: Boolean(pendingPersistOpts?.forceTestsWrite || opts.forceTestsWrite),
+  };
+  if (pendingPersistHandle !== null) return;
+  const runFlush = () => {
+    const batch = pendingPersistOpts;
+    pendingPersistHandle = null;
+    pendingPersistUsesIdle = false;
+    pendingPersistOpts = null;
+    if (batch) {
+      flushPersistToLocalStorageNow(batch);
+    }
+  };
+  if (typeof (window as any).requestIdleCallback === 'function') {
+    pendingPersistUsesIdle = true;
+    pendingPersistHandle = (window as any).requestIdleCallback(runFlush, { timeout: 1200 });
+  } else {
+    // Non-browser / headless test environments without requestIdleCallback flush synchronously
+    runFlush();
+  }
 }
 
 // Lazily loads the 673 KB fallback catalog chunk ONLY if /api/tests fails or returns empty
@@ -510,6 +560,7 @@ export const catalogCache = {
     notifySubscribers();
   },
   clear() {
+    cancelScheduledPersist();
     cachedTests = [];
     cachedPanels = [];
     cachedDoctors = [];

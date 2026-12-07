@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   X,
   Check,
@@ -9,21 +9,25 @@ import {
   Bug,
   ShieldAlert,
   Search,
-  FileText,
-  CheckCircle2,
   AlertTriangle,
   FlaskConical,
-  Filter
+  Plus,
+  Trash2,
+  BookmarkCheck,
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useLab } from '../LabContext';
+import { apiRequest } from '../../lib/api';
+import type { AntibioticCategory, CustomAntibioticItem } from '../../lib/labStoreTypes';
 import { toEnglishDigits } from '../../lib/formatters';
 
 export interface AntibioticSensitivityItem {
   antibiotic: string;
   diskContent: string;
-  category?: 'gram_negative' | 'gram_positive' | 'broad_spectrum';
+  category?: AntibioticCategory;
   zoneMm?: number;
   interpretation: 'S' | 'I' | 'R' | '-';
+  isCustom?: boolean;
 }
 
 export interface MicrobiologyData {
@@ -35,43 +39,117 @@ export interface MicrobiologyData {
   notes: string;
 }
 
-export const DEFAULT_ANTIBIOTICS: { name: string; disk: string; category: 'gram_negative' | 'gram_positive' | 'broad_spectrum' }[] = [
+const CUSTOM_ANTIBIOTICS_STORAGE_KEY = 'labryo_custom_antibiotics_v1';
+
+export const DEFAULT_ANTIBIOTICS: { name: string; disk: string; category: AntibioticCategory }[] = [
   { name: 'Amikacin', disk: '30 ug', category: 'gram_negative' },
+  { name: 'Amoxicillin', disk: '25 ug', category: 'broad_spectrum' },
   { name: 'Amoxicillin-Clavulanate', disk: '20/10 ug', category: 'broad_spectrum' },
+  { name: 'Amphotericin B', disk: '20 ug', category: 'antifungal' },
   { name: 'Ampicillin', disk: '10 ug', category: 'broad_spectrum' },
+  { name: 'Ampicillin-Sulbactam', disk: '10/10 ug', category: 'broad_spectrum' },
+  { name: 'Azithromycin', disk: '15 ug', category: 'broad_spectrum' },
+  { name: 'Aztreonam', disk: '30 ug', category: 'gram_negative' },
+  { name: 'Caspofungin', disk: '5 ug', category: 'antifungal' },
+  { name: 'Cefaclor', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Cefazolin', disk: '30 ug', category: 'gram_positive' },
   { name: 'Cefepime', disk: '30 ug', category: 'gram_negative' },
-  { name: 'Ceftriaxone', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Cefixime', disk: '5 ug', category: 'gram_negative' },
+  { name: 'Cefoperazone', disk: '75 ug', category: 'gram_negative' },
+  { name: 'Cefoperazone-Sulbactam', disk: '75/30 ug', category: 'broad_spectrum' },
   { name: 'Cefotaxime', disk: '30 ug', category: 'gram_negative' },
+  { name: 'Cefoxitin', disk: '30 ug', category: 'gram_positive' },
+  { name: 'Cefpodoxime', disk: '10 ug', category: 'gram_negative' },
   { name: 'Ceftazidime', disk: '30 ug', category: 'gram_negative' },
+  { name: 'Ceftazidime-Avibactam', disk: '30/20 ug', category: 'gram_negative' },
+  { name: 'Ceftriaxone', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Cefuroxime', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Cephalexin', disk: '30 ug', category: 'gram_positive' },
+  { name: 'Chloramphenicol', disk: '30 ug', category: 'broad_spectrum' },
   { name: 'Ciprofloxacin', disk: '5 ug', category: 'broad_spectrum' },
+  { name: 'Clarithromycin', disk: '15 ug', category: 'gram_positive' },
+  { name: 'Clindamycin', disk: '2 ug', category: 'gram_positive' },
   { name: 'Colistin', disk: '10 ug', category: 'gram_negative' },
+  { name: 'Doripenem', disk: '10 ug', category: 'broad_spectrum' },
+  { name: 'Doxycycline', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Ertapenem', disk: '10 ug', category: 'gram_negative' },
+  { name: 'Erythromycin', disk: '15 ug', category: 'gram_positive' },
+  { name: 'Fluconazole', disk: '25 ug', category: 'antifungal' },
+  { name: 'Fosfomycin', disk: '200 ug', category: 'gram_negative' },
+  { name: 'Fusidic Acid', disk: '10 ug', category: 'gram_positive' },
   { name: 'Gentamicin', disk: '10 ug', category: 'broad_spectrum' },
   { name: 'Imipenem', disk: '10 ug', category: 'broad_spectrum' },
-  { name: 'Meropenem', disk: '10 ug', category: 'broad_spectrum' },
   { name: 'Levofloxacin', disk: '5 ug', category: 'broad_spectrum' },
+  { name: 'Linezolid', disk: '30 ug', category: 'gram_positive' },
+  { name: 'Meropenem', disk: '10 ug', category: 'broad_spectrum' },
+  { name: 'Metronidazole', disk: '5 ug', category: 'broad_spectrum' },
+  { name: 'Minocycline', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Moxifloxacin', disk: '5 ug', category: 'broad_spectrum' },
+  { name: 'Nalidixic Acid', disk: '30 ug', category: 'gram_negative' },
+  { name: 'Netilmicin', disk: '30 ug', category: 'gram_negative' },
   { name: 'Nitrofurantoin', disk: '300 ug', category: 'gram_negative' },
+  { name: 'Norfloxacin', disk: '10 ug', category: 'gram_negative' },
+  { name: 'Nystatin', disk: '100 U', category: 'antifungal' },
+  { name: 'Ofloxacin', disk: '5 ug', category: 'broad_spectrum' },
+  { name: 'Oxacillin', disk: '1 ug', category: 'gram_positive' },
+  { name: 'Penicillin G', disk: '10 U', category: 'gram_positive' },
+  { name: 'Piperacillin', disk: '100 ug', category: 'gram_negative' },
   { name: 'Piperacillin-Tazobactam', disk: '100/10 ug', category: 'broad_spectrum' },
+  { name: 'Rifampin', disk: '5 ug', category: 'gram_positive' },
+  { name: 'Streptomycin', disk: '10 ug', category: 'broad_spectrum' },
+  { name: 'Teicoplanin', disk: '30 ug', category: 'gram_positive' },
+  { name: 'Tetracycline', disk: '30 ug', category: 'broad_spectrum' },
+  { name: 'Tigecycline', disk: '15 ug', category: 'broad_spectrum' },
+  { name: 'Tobramycin', disk: '10 ug', category: 'gram_negative' },
+  { name: 'Trimethoprim', disk: '5 ug', category: 'broad_spectrum' },
   { name: 'Trimethoprim-Sulfamethoxazole', disk: '1.25/23.75 ug', category: 'broad_spectrum' },
   { name: 'Vancomycin', disk: '30 ug', category: 'gram_positive' },
-  { name: 'Linezolid', disk: '30 ug', category: 'gram_positive' },
-  { name: 'Doxycycline', disk: '30 ug', category: 'broad_spectrum' },
-  { name: 'Azithromycin', disk: '15 ug', category: 'broad_spectrum' },
-  { name: 'Clindamycin', disk: '2 ug', category: 'gram_positive' },
-  { name: 'Erythromycin', disk: '15 ug', category: 'gram_positive' },
+  { name: 'Voriconazole', disk: '1 ug', category: 'antifungal' },
 ];
 
+const DEFAULT_ANTIBIOTIC_NAME_SET = new Set(DEFAULT_ANTIBIOTICS.map(a => a.name.toLowerCase()));
+
+export function buildAntibiogramTemplate(customAntibiotics: CustomAntibioticItem[] = []): AntibioticSensitivityItem[] {
+  const seen = new Set<string>();
+  const list: AntibioticSensitivityItem[] = [];
+
+  for (const a of DEFAULT_ANTIBIOTICS) {
+    seen.add(a.name.toLowerCase());
+    list.push({
+      antibiotic: a.name,
+      diskContent: a.disk,
+      category: a.category,
+      zoneMm: undefined,
+      interpretation: '-',
+      isCustom: false,
+    });
+  }
+
+  for (const c of customAntibiotics) {
+    const cleanName = String(c?.name ?? '').replace(/[\r\n|]+/g, ' ').trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({
+      antibiotic: cleanName,
+      diskContent: String(c?.disk ?? '').replace(/[()|\r\n]+/g, '').trim(),
+      category: c?.category || 'broad_spectrum',
+      zoneMm: undefined,
+      interpretation: '-',
+      isCustom: true,
+    });
+  }
+
+  return list;
+}
+
 export const DEFAULT_MICROBIOLOGY_DATA: MicrobiologyData = {
-  specimen: 'Clean Catch Midstream Urine',
-  gramStain: 'Gram-negative bacilli (GNB), moderate pus cells',
-  colonyCount: '> 100,000 CFU/mL (Significant bacteriuria)',
-  organism: 'Escherichia coli',
-  antibiogram: DEFAULT_ANTIBIOTICS.map(a => ({
-    antibiotic: a.name,
-    diskContent: a.disk,
-    category: a.category,
-    zoneMm: undefined,
-    interpretation: '-'
-  })),
+  specimen: '',
+  gramStain: '',
+  colonyCount: '',
+  organism: '',
+  antibiogram: buildAntibiogramTemplate(),
   notes: ''
 };
 
@@ -139,7 +217,12 @@ export function serializeMicrobiology(data: MicrobiologyData): string {
   const activeAnti = data.antibiogram.filter(a => a.interpretation !== '-');
   if (activeAnti.length > 0) {
     const listStr = activeAnti
-      .map(a => `${a.antibiotic} (${a.diskContent}): ${a.interpretation}${a.zoneMm ? ` [${a.zoneMm}mm]` : ''}`)
+      .map(a => {
+        const cleanName = String(a.antibiotic || '').replace(/[\r\n|]+/g, ' ').trim();
+        const cleanDisk = String(a.diskContent || '').replace(/[()|\r\n]+/g, '').trim();
+        const namePart = cleanDisk ? `${cleanName} (${cleanDisk})` : cleanName;
+        return `${namePart}: ${a.interpretation}${a.zoneMm ? ` [${a.zoneMm}mm]` : ''}`;
+      })
       .join(' | ');
     parts.push(`ANTIBIOGRAM: ${listStr}`);
   } else {
@@ -153,18 +236,21 @@ export function serializeMicrobiology(data: MicrobiologyData): string {
   return parts.join('\n');
 }
 
-export function parseMicrobiology(raw: string): MicrobiologyData {
-  if (!raw || !raw.includes('MICROBIOLOGY')) return { ...DEFAULT_MICROBIOLOGY_DATA };
+export function parseMicrobiology(
+  raw: string,
+  customAntibiotics: CustomAntibioticItem[] = []
+): MicrobiologyData {
+  const baseTemplate = buildAntibiogramTemplate(customAntibiotics);
+  if (!raw || !raw.includes('MICROBIOLOGY')) {
+    return {
+      ...DEFAULT_MICROBIOLOGY_DATA,
+      antibiogram: baseTemplate,
+    };
+  }
 
   const parsed: MicrobiologyData = {
     ...DEFAULT_MICROBIOLOGY_DATA,
-    antibiogram: DEFAULT_ANTIBIOTICS.map(a => ({
-      antibiotic: a.name,
-      diskContent: a.disk,
-      category: a.category,
-      zoneMm: undefined,
-      interpretation: '-'
-    }))
+    antibiogram: baseTemplate,
   };
 
   const lines = raw.split('\n');
@@ -184,15 +270,44 @@ export function parseMicrobiology(raw: string): MicrobiologyData {
         const items = antiStr.split('|');
         items.forEach(item => {
           const cleanItem = toEnglishDigits(item.trim());
-          const match = cleanItem.match(/^(.*?)\s*\((.*?)\):\s*([SIR])(?:\s*\[(\d+)mm\])?/i);
-          if (match) {
-            const name = match[1].trim();
-            const interp = match[3].toUpperCase() as 'S' | 'I' | 'R';
-            const zone = match[4] ? parseInt(match[4], 10) : undefined;
+          if (!cleanItem) return;
+          // AUD-126: Support decimal zone diameters (e.g. 18.5mm), optional disk content, and preserve custom antibiotics
+          const withDiskMatch = cleanItem.match(/^(.*?)\s*\(([^)]*)\)\s*:\s*([SIR])(?:\s*\[(\d+(?:\.\d+)?)mm\])?/i);
+          const plainMatch = !withDiskMatch
+            ? cleanItem.match(/^([^:]+):\s*([SIR])(?:\s*\[(\d+(?:\.\d+)?)mm\])?/i)
+            : null;
+          let name = '';
+          let disk = '';
+          let interp: 'S' | 'I' | 'R' | null = null;
+          let zone: number | undefined;
+
+          if (withDiskMatch) {
+            name = withDiskMatch[1].trim();
+            disk = withDiskMatch[2].trim();
+            interp = withDiskMatch[3].toUpperCase() as 'S' | 'I' | 'R';
+            zone = withDiskMatch[4] ? parseFloat(withDiskMatch[4]) : undefined;
+          } else if (plainMatch) {
+            name = plainMatch[1].trim();
+            disk = '';
+            interp = plainMatch[2].toUpperCase() as 'S' | 'I' | 'R';
+            zone = plainMatch[3] ? parseFloat(plainMatch[3]) : undefined;
+          }
+
+          if (name && interp) {
             const target = parsed.antibiogram.find(a => a.antibiotic.toLowerCase() === name.toLowerCase());
             if (target) {
               target.interpretation = interp;
               target.zoneMm = zone;
+              if (disk) target.diskContent = disk;
+            } else {
+              parsed.antibiogram.push({
+                antibiotic: name,
+                diskContent: disk,
+                category: 'broad_spectrum',
+                zoneMm: zone,
+                interpretation: interp,
+                isCustom: !DEFAULT_ANTIBIOTIC_NAME_SET.has(name.toLowerCase()),
+              });
             }
           }
         });
@@ -203,6 +318,55 @@ export function parseMicrobiology(raw: string): MicrobiologyData {
   }
 
   return parsed;
+}
+
+function readLocalCustomAntibiotics(): CustomAntibioticItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CUSTOM_ANTIBIOTICS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x) => x && typeof x.name === 'string' && x.name.trim())
+      .map((x) => ({
+        name: String(x.name).trim(),
+        disk: String(x.disk ?? '').trim(),
+        category: (x.category || 'broad_spectrum') as AntibioticCategory,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCustomAntibiotics(items: CustomAntibioticItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CUSTOM_ANTIBIOTICS_STORAGE_KEY, JSON.stringify(items));
+  } catch {}
+}
+
+function mergeCustomAntibioticsLists(
+  primary: CustomAntibioticItem[] = [],
+  secondary: CustomAntibioticItem[] = []
+): CustomAntibioticItem[] {
+  const seen = new Set<string>();
+  const out: CustomAntibioticItem[] = [];
+  for (const list of [primary, secondary]) {
+    for (const entry of list) {
+      const name = String(entry?.name ?? '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        name,
+        disk: String(entry?.disk ?? '').trim(),
+        category: (entry?.category || 'broad_spectrum') as AntibioticCategory,
+      });
+    }
+  }
+  return out;
 }
 
 interface MicrobiologyModalProps {
@@ -221,31 +385,214 @@ export default function MicrobiologyModal({
   onSave
 }: MicrobiologyModalProps) {
   const toast = useToast();
+  const { labProfile, isServerSynced, applyServerSettingsSnapshot } = useLab();
   const [data, setData] = useState<MicrobiologyData>(DEFAULT_MICROBIOLOGY_DATA);
   const [saving, setSaving] = useState(false);
-  const [antibioticFilter, setAntibioticFilter] = useState<'ALL' | 'GRAM_NEG' | 'GRAM_POS' | 'ACTIVE_ONLY'>('ALL');
+  const [antibioticFilter, setAntibioticFilter] = useState<
+    'ALL' | 'GRAM_NEG' | 'GRAM_POS' | 'ANTIFUNGAL' | 'CUSTOM_ONLY' | 'ACTIVE_ONLY'
+  >('ALL');
   const [antibioticSearch, setAntibioticSearch] = useState('');
+  const [localFallbackCustom, setLocalFallbackCustom] = useState<CustomAntibioticItem[]>([]);
+
+  // Manual Antibiotic Addition State
+  const [showAddCustomForm, setShowAddCustomForm] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customDisk, setCustomDisk] = useState('');
+  const [customCategory, setCustomCategory] = useState<AntibioticCategory>('broad_spectrum');
+  const [customZone, setCustomZone] = useState('');
+  const [customInterp, setCustomInterp] = useState<'S' | 'I' | 'R' | '-'>('-');
+  const [saveCustomPermanently, setSaveCustomPermanently] = useState(true);
+  const [savingCustom, setSavingCustom] = useState(false);
+
+  // Authoritative list of saved custom antibiotics (SQLite Settings + local fallback for offline/non-owner)
+  const savedCustomAntibiotics = useMemo(() => {
+    const serverList = Array.isArray(labProfile.customAntibiotics) ? labProfile.customAntibiotics : [];
+    return isServerSynced
+      ? mergeCustomAntibioticsLists(serverList, localFallbackCustom)
+      : mergeCustomAntibioticsLists(localFallbackCustom, serverList);
+  }, [labProfile.customAntibiotics, isServerSynced, localFallbackCustom]);
+
+  useEffect(() => {
+    setLocalFallbackCustom(readLocalCustomAntibiotics());
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
+      const localList = readLocalCustomAntibiotics();
+      const serverList = Array.isArray(labProfile.customAntibiotics) ? labProfile.customAntibiotics : [];
+      const mergedCustom = isServerSynced
+        ? mergeCustomAntibioticsLists(serverList, localList)
+        : mergeCustomAntibioticsLists(localList, serverList);
+
       if (initialValue && initialValue.includes('MICROBIOLOGY')) {
-        setData(parseMicrobiology(initialValue));
+        setData(parseMicrobiology(initialValue, mergedCustom));
       } else {
         setData({
           ...DEFAULT_MICROBIOLOGY_DATA,
-          antibiogram: DEFAULT_ANTIBIOTICS.map(a => ({
-            antibiotic: a.name,
-            diskContent: a.disk,
-            category: a.category,
-            zoneMm: undefined,
-            interpretation: '-'
-          }))
+          antibiogram: buildAntibiogramTemplate(mergedCustom),
         });
       }
+      setShowAddCustomForm(false);
+      setCustomName('');
+      setCustomDisk('');
+      setCustomZone('');
+      setCustomInterp('-');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialValue]);
 
-  if (!isOpen) return null;
+  // If server settings sync or another LAN PC adds a custom antibiotic while modal is open, merge seamlessly without resetting entered S/I/R values
+  useEffect(() => {
+    if (!isOpen || savedCustomAntibiotics.length === 0) return;
+    setData(prev => {
+      const existingNames = new Set(prev.antibiogram.map(a => a.antibiotic.toLowerCase()));
+      const additions: AntibioticSensitivityItem[] = [];
+      for (const c of savedCustomAntibiotics) {
+        if (!existingNames.has(c.name.toLowerCase())) {
+          additions.push({
+            antibiotic: c.name,
+            diskContent: c.disk,
+            category: c.category,
+            zoneMm: undefined,
+            interpretation: '-',
+            isCustom: true,
+          });
+        }
+      }
+      if (additions.length === 0) return prev;
+      return {
+        ...prev,
+        antibiogram: [...prev.antibiogram, ...additions],
+      };
+    });
+  }, [isOpen, savedCustomAntibiotics]);
+
+  const handleAddCustomAntibiotic = useCallback(async () => {
+    const cleanName = customName.replace(/[\r\n|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!cleanName) {
+      toast.error('يرجى كتابة اسم المضاد الحيوي أولاً');
+      return;
+    }
+    const cleanDisk = toEnglishDigits(customDisk).replace(/[()|\r\n]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    const cleanZoneStr = toEnglishDigits(customZone).trim();
+    const parsedZone = cleanZoneStr ? parseFloat(cleanZoneStr) : NaN;
+    const finalZone = Number.isFinite(parsedZone) && parsedZone >= 0 ? parsedZone : undefined;
+    const isBuiltIn = DEFAULT_ANTIBIOTIC_NAME_SET.has(cleanName.toLowerCase());
+
+    // 1. Add or update inside current sample antibiogram immediately
+    setData(prev => {
+      const idx = prev.antibiogram.findIndex(a => a.antibiotic.toLowerCase() === cleanName.toLowerCase());
+      if (idx >= 0) {
+        const updated = [...prev.antibiogram];
+        updated[idx] = {
+          ...updated[idx],
+          diskContent: cleanDisk || updated[idx].diskContent,
+          category: customCategory,
+          zoneMm: finalZone !== undefined ? finalZone : updated[idx].zoneMm,
+          interpretation: customInterp !== '-' ? customInterp : updated[idx].interpretation,
+        };
+        return { ...prev, antibiogram: updated };
+      }
+      return {
+        ...prev,
+        antibiogram: [
+          ...prev.antibiogram,
+          {
+            antibiotic: cleanName,
+            diskContent: cleanDisk,
+            category: customCategory,
+            zoneMm: finalZone,
+            interpretation: customInterp,
+            isCustom: !isBuiltIn,
+          },
+        ],
+      };
+    });
+
+    // 2. Persist permanently to SQLite Settings (+ local fallback if offline / non-owner)
+    if (saveCustomPermanently && !isBuiltIn) {
+      const newItem: CustomAntibioticItem = {
+        name: cleanName,
+        disk: cleanDisk,
+        category: customCategory,
+      };
+      setSavingCustom(true);
+      try {
+        const serverSaved = await apiRequest<any>('/settings', 'PATCH', {
+          customAntibioticOp: { action: 'add', item: newItem },
+        });
+        if (serverSaved && typeof serverSaved === 'object') {
+          applyServerSettingsSnapshot(serverSaved);
+        }
+        // Remove from local-only fallback if it previously existed there (now authoritative in SQLite)
+        const prunedLocal = readLocalCustomAntibiotics().filter(
+          a => a.name.toLowerCase() !== cleanName.toLowerCase()
+        );
+        writeLocalCustomAntibiotics(prunedLocal);
+        setLocalFallbackCustom(prunedLocal);
+        toast.success(`تمت إضافة «${cleanName}» وحفظه بشكل دائم في قائمة المختبر`);
+      } catch {
+        const nextLocal = mergeCustomAntibioticsLists([...readLocalCustomAntibiotics(), newItem]);
+        writeLocalCustomAntibiotics(nextLocal);
+        setLocalFallbackCustom(nextLocal);
+        toast.info(`تمت إضافة «${cleanName}» وحفظه محلياً على هذا الجهاز`);
+      } finally {
+        setSavingCustom(false);
+      }
+    } else if (isBuiltIn) {
+      toast.info(`المضاد «${cleanName}» موجود مسبقاً في القائمة الافتراضية وتم تحديث بياناته`);
+    } else {
+      toast.success(`تمت إضافة «${cleanName}» لهذه العينة فقط`);
+    }
+
+    setCustomName('');
+    setCustomDisk('');
+    setCustomZone('');
+    setCustomInterp('-');
+    setAntibioticSearch('');
+    setShowAddCustomForm(false);
+  }, [
+    customName,
+    customDisk,
+    customCategory,
+    customZone,
+    customInterp,
+    saveCustomPermanently,
+    applyServerSettingsSnapshot,
+    toast,
+  ]);
+
+  const handleRemoveCustomAntibiotic = useCallback(
+    async (antibioticName: string) => {
+      const targetKey = antibioticName.trim().toLowerCase();
+      if (!targetKey || DEFAULT_ANTIBIOTIC_NAME_SET.has(targetKey)) return;
+
+      // Remove from current modal state
+      setData(prev => ({
+        ...prev,
+        antibiogram: prev.antibiogram.filter(a => a.antibiotic.toLowerCase() !== targetKey),
+      }));
+
+      // Remove from localStorage fallback
+      const nextLocal = readLocalCustomAntibiotics().filter(a => a.name.toLowerCase() !== targetKey);
+      writeLocalCustomAntibiotics(nextLocal);
+      setLocalFallbackCustom(nextLocal);
+
+      // Remove from SQLite Settings if saved there
+      try {
+        const serverSaved = await apiRequest<any>('/settings', 'PATCH', {
+          customAntibioticOp: { action: 'remove', name: antibioticName },
+        });
+        if (serverSaved && typeof serverSaved === 'object') {
+          applyServerSettingsSnapshot(serverSaved);
+        }
+      } catch {
+        // Local deletion already succeeded
+      }
+      toast.info(`تم حذف المضاد المخصّص «${antibioticName}» من القائمة`);
+    },
+    [applyServerSettingsSnapshot, toast]
+  );
 
   const setInterpretation = (index: number, val: 'S' | 'I' | 'R' | '-') => {
     setData(prev => {
@@ -271,13 +618,7 @@ export default function MicrobiologyModal({
         gramStain: 'No microorganisms seen. Few epithelial cells.',
         colonyCount: 'No growth after 48 hours at 37°C',
         organism: 'No Bacterial Growth (Sterile Culture)',
-        antibiogram: DEFAULT_ANTIBIOTICS.map(a => ({
-          antibiotic: a.name,
-          diskContent: a.disk,
-          category: a.category,
-          zoneMm: undefined,
-          interpretation: '-'
-        })),
+        antibiogram: buildAntibiogramTemplate(savedCustomAntibiotics),
         notes: ''
       });
       toast.success('تم تطبيق نتيجة زراعة سالبة / عقيمة (Sterile / No Growth)');
@@ -385,7 +726,9 @@ export default function MicrobiologyModal({
     toast.info('تم تفريغ مصفوفة المضادات');
   };
 
+  const hasGrowthText = Boolean(data.organism.trim() || data.colonyCount.trim());
   const isAbnormal =
+    hasGrowthText &&
     !data.organism.toLowerCase().includes('no bacterial growth') &&
     !data.colonyCount.toLowerCase().includes('no growth') &&
     !data.organism.toLowerCase().includes('sterile');
@@ -394,16 +737,22 @@ export default function MicrobiologyModal({
     return data.antibiogram.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (antibioticSearch.trim()) {
         const q = antibioticSearch.toLowerCase();
-        if (!item.antibiotic.toLowerCase().includes(q)) return false;
+        const diskStr = (item.diskContent || '').toLowerCase();
+        if (!item.antibiotic.toLowerCase().includes(q) && !diskStr.includes(q)) return false;
       }
       if (antibioticFilter === 'GRAM_NEG') return item.category === 'gram_negative' || item.category === 'broad_spectrum';
       if (antibioticFilter === 'GRAM_POS') return item.category === 'gram_positive' || item.category === 'broad_spectrum';
+      if (antibioticFilter === 'ANTIFUNGAL') return item.category === 'antifungal';
+      if (antibioticFilter === 'CUSTOM_ONLY') return Boolean(item.isCustom);
       if (antibioticFilter === 'ACTIVE_ONLY') return item.interpretation !== '-';
       return true;
     });
   }, [data.antibiogram, antibioticFilter, antibioticSearch]);
 
   const activeAntibioticsCount = data.antibiogram.filter(a => a.interpretation !== '-').length;
+  const customAntibioticsCount = data.antibiogram.filter(a => a.isCustom).length;
+
+  if (!isOpen) return null;
 
   const handleSave = async () => {
     try {
@@ -895,20 +1244,47 @@ export default function MicrobiologyModal({
                 flexWrap: 'wrap',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <Bug size={16} color="var(--accent-teal)" />
                 <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>
                   2. مصفوفة حساسية المضادات الحيوية (Antibiogram Matrix):
                 </strong>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  ({activeAntibioticsCount} مضاد محدد)
+                  ({data.antibiogram.length} مضاد • {activeAntibioticsCount} محدد)
                 </span>
               </div>
 
               {/* Antibiogram Controls */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {/* Add Manual Antibiotic Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddCustomForm(prev => !prev);
+                    if (!showAddCustomForm && antibioticSearch.trim()) {
+                      setCustomName(antibioticSearch.trim());
+                    }
+                  }}
+                  style={{
+                    fontSize: '11px',
+                    padding: '4px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #0f766e',
+                    background: showAddCustomForm ? '#0f766e' : 'rgba(15, 118, 110, 0.12)',
+                    color: showAddCustomForm ? '#ffffff' : '#0f766e',
+                    cursor: 'pointer',
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Plus size={13} />
+                  إضافة مضاد يدوي
+                </button>
+
                 {/* Search */}
-                <div style={{ position: 'relative', width: '150px' }}>
+                <div style={{ position: 'relative', width: '160px' }}>
                   <input
                     type="text"
                     value={antibioticSearch}
@@ -917,7 +1293,7 @@ export default function MicrobiologyModal({
                     style={{
                       width: '100%',
                       height: '28px',
-                      padding: '0 8px 0 24px',
+                      padding: '0 26px 0 8px',
                       borderRadius: '6px',
                       border: '1px solid var(--border-color)',
                       background: 'var(--bg-input)',
@@ -930,8 +1306,8 @@ export default function MicrobiologyModal({
                 </div>
 
                 {/* Filter Pills */}
-                <div style={{ display: 'flex', gap: '4px' }}>
-                  {(['ALL', 'GRAM_NEG', 'GRAM_POS', 'ACTIVE_ONLY'] as const).map(f => (
+                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                  {(['ALL', 'GRAM_NEG', 'GRAM_POS', 'ANTIFUNGAL', 'CUSTOM_ONLY', 'ACTIVE_ONLY'] as const).map(f => (
                     <button
                       key={f}
                       type="button"
@@ -947,7 +1323,17 @@ export default function MicrobiologyModal({
                         fontWeight: 700,
                       }}
                     >
-                      {f === 'ALL' ? 'الكل' : f === 'GRAM_NEG' ? 'Gram -ve' : f === 'GRAM_POS' ? 'Gram +ve' : 'المحددة فقط'}
+                      {f === 'ALL'
+                        ? 'الكل'
+                        : f === 'GRAM_NEG'
+                          ? 'Gram -ve'
+                          : f === 'GRAM_POS'
+                            ? 'Gram +ve'
+                            : f === 'ANTIFUNGAL'
+                              ? 'فطريات'
+                              : f === 'CUSTOM_ONLY'
+                                ? `المخصّصة${customAntibioticsCount > 0 ? ` (${customAntibioticsCount})` : ''}`
+                                : 'المحددة فقط'}
                     </button>
                   ))}
                 </div>
@@ -988,6 +1374,246 @@ export default function MicrobiologyModal({
               </div>
             </div>
 
+            {/* Inline Manual Antibiotic Addition Panel */}
+            {showAddCustomForm && (
+              <div
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1.5px dashed var(--accent-teal)',
+                  borderRadius: '10px',
+                  padding: '12px',
+                  marginBottom: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 800, color: 'var(--accent-teal)' }}>
+                    <BookmarkCheck size={15} />
+                    <span>إضافة مضاد حيوي يدوياً إلى القائمة</span>
+                  </div>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      color: 'var(--text-main)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={saveCustomPermanently}
+                      onChange={e => setSaveCustomPermanently(e.target.checked)}
+                      style={{ width: '15px', height: '15px', accentColor: '#0f766e', cursor: 'pointer' }}
+                    />
+                    <span>حفظ دائم في قائمة المختبر (يبقى محفوظاً لكل الفحوصات القادمة)</span>
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                    gap: '8px',
+                    alignItems: 'end',
+                  }}
+                >
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '3px' }}>
+                      اسم المضاد (Antibiotic Name) *
+                    </label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={e => setCustomName(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddCustomAntibiotic();
+                        }
+                      }}
+                      placeholder="مثال: Ceftolozane-Tazobactam"
+                      style={{
+                        width: '100%',
+                        height: '32px',
+                        padding: '0 8px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-input)',
+                        color: 'var(--text-main)',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '3px' }}>
+                      تركيز القرص — اختياري (Disk)
+                    </label>
+                    <input
+                      type="text"
+                      value={customDisk}
+                      onChange={e => setCustomDisk(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddCustomAntibiotic();
+                        }
+                      }}
+                      placeholder="مثال: 30 ug أو اتركه فارغاً"
+                      style={{
+                        width: '100%',
+                        height: '32px',
+                        padding: '0 8px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-input)',
+                        color: 'var(--text-main)',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '3px' }}>
+                      التصنيف (Category)
+                    </label>
+                    <select
+                      value={customCategory}
+                      onChange={e => setCustomCategory(e.target.value as AntibioticCategory)}
+                      style={{
+                        width: '100%',
+                        height: '32px',
+                        padding: '0 8px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-input)',
+                        color: 'var(--text-main)',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      <option value="broad_spectrum">واسع الطيف (Broad Spectrum)</option>
+                      <option value="gram_negative">سالبة الغرام (Gram -ve)</option>
+                      <option value="gram_positive">موجبة الغرام (Gram +ve)</option>
+                      <option value="antifungal">مضاد فطريات (Antifungal)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '3px' }}>
+                      النتيجة / القطر (اختياري)
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        lang="en"
+                        value={customZone}
+                        onChange={e => setCustomZone(toEnglishDigits(e.target.value))}
+                        placeholder="mm"
+                        style={{
+                          width: '54px',
+                          height: '32px',
+                          padding: '0 4px',
+                          textAlign: 'center',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-input)',
+                          color: 'var(--text-main)',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                      <div style={{ display: 'flex', borderRadius: '6px', overflow: 'hidden', border: '1px solid var(--border-color)', height: '32px' }}>
+                        {(['S', 'I', 'R'] as const).map(val => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setCustomInterp(prev => (prev === val ? '-' : val))}
+                            style={{
+                              padding: '0 10px',
+                              fontSize: '11.5px',
+                              fontWeight: 900,
+                              cursor: 'pointer',
+                              border: 'none',
+                              borderLeft: val === 'I' ? '1px solid var(--border-color)' : 'none',
+                              borderRight: val === 'I' ? '1px solid var(--border-color)' : 'none',
+                              background:
+                                customInterp === val
+                                  ? val === 'S'
+                                    ? '#10b981'
+                                    : val === 'I'
+                                      ? '#f59e0b'
+                                      : '#ef4444'
+                                  : 'var(--bg-input)',
+                              color: customInterp === val ? '#ffffff' : 'var(--text-muted)',
+                            }}
+                          >
+                            {val}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                      type="button"
+                      disabled={savingCustom || !customName.trim()}
+                      onClick={() => void handleAddCustomAntibiotic()}
+                      style={{
+                        flex: 1,
+                        height: '32px',
+                        padding: '0 12px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        background: !customName.trim() ? 'var(--border-color)' : '#0f766e',
+                        color: !customName.trim() ? 'var(--text-muted)' : '#ffffff',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: savingCustom || !customName.trim() ? 'not-allowed' : 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '4px',
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>{savingCustom ? 'جارٍ الحفظ...' : saveCustomPermanently ? 'إضافة وحفظ' : 'إضافة للعينة'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddCustomForm(false)}
+                      style={{
+                        height: '32px',
+                        padding: '0 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-input)',
+                        color: 'var(--text-muted)',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      إغلاق
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Antibiotics Matrix Grid */}
             <div
               style={{
@@ -999,7 +1625,54 @@ export default function MicrobiologyModal({
                 padding: '2px',
               }}
             >
-              {filteredAntibiotics.map(({ item, originalIndex }) => {
+              {filteredAntibiotics.length === 0 ? (
+                <div
+                  style={{
+                    gridColumn: '1 / -1',
+                    padding: '18px',
+                    textAlign: 'center',
+                    borderRadius: '8px',
+                    border: '1px dashed var(--border-color)',
+                    background: 'var(--bg-input)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)' }}>
+                    {antibioticSearch.trim()
+                      ? `لا يوجد مضاد مطابق للبحث «${antibioticSearch.trim()}»`
+                      : 'لا توجد مضادات مطابقة للفلتر المحدد حالياً'}
+                  </span>
+                  {antibioticSearch.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomName(antibioticSearch.trim());
+                        setSaveCustomPermanently(true);
+                        setShowAddCustomForm(true);
+                      }}
+                      style={{
+                        fontSize: '11.5px',
+                        padding: '5px 12px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        background: '#0f766e',
+                        color: '#ffffff',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                      }}
+                    >
+                      <Plus size={13} />
+                      <span>إضافة «{antibioticSearch.trim()}» كمضاد جديد وحفظه</span>
+                    </button>
+                  )}
+                </div>
+              ) : filteredAntibiotics.map(({ item, originalIndex }) => {
                 return (
                   <div
                     key={item.antibiotic}
@@ -1015,23 +1688,75 @@ export default function MicrobiologyModal({
                     }}
                   >
                     <div style={{ flex: 1, minWidth: 0, paddingLeft: '8px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.antibiotic}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <span
+                          title={item.antibiotic}
+                          style={{
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            color: 'var(--text-main)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {item.antibiotic}
+                        </span>
+                        {item.isCustom && (
+                          <span
+                            style={{
+                              fontSize: '9px',
+                              padding: '1px 5px',
+                              borderRadius: '4px',
+                              background: 'rgba(15, 118, 110, 0.14)',
+                              color: '#0f766e',
+                              fontWeight: 800,
+                              flexShrink: 0,
+                            }}
+                          >
+                            مخصّص
+                          </span>
+                        )}
                       </div>
                       <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                        {item.diskContent}
+                        {item.diskContent || (item.category === 'antifungal' ? 'Antifungal' : 'Disk')}
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {item.isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveCustomAntibiotic(item.antibiotic)}
+                          title="حذف هذا المضاد المخصّص من القائمة المحفوظة"
+                          style={{
+                            width: '22px',
+                            height: '22px',
+                            borderRadius: '4px',
+                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                            background: 'rgba(239, 68, 68, 0.08)',
+                            color: '#dc2626',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
                       {/* Zone mm */}
                       <input
                         type="number"
+                        step="0.5"
                         lang="en"
                         value={item.zoneMm ?? ''}
                         onChange={e => {
                           const cleanZone = toEnglishDigits(e.target.value);
-                          setZone(originalIndex, cleanZone ? parseInt(cleanZone, 10) : undefined);
+                          const parsedZone = cleanZone ? parseFloat(cleanZone) : NaN;
+                          setZone(originalIndex, Number.isFinite(parsedZone) && parsedZone >= 0 ? parsedZone : undefined);
                         }}
                         placeholder="mm"
                         style={{

@@ -27,6 +27,19 @@ import {
   normalizeStandardRangeLabelToEnglish,
 } from '@lab-manager/domain';
 import { catalogCache } from '../../lib/catalogCache';
+import { parseMultiSegmentRefRangeText } from '../../lib/refRangeTextParser';
+import {
+  isCbcTest,
+  isAmhTest,
+  isBhcgTest,
+  isGueTest,
+  isSfaTest,
+  detectSpecializedClinicalForm,
+} from '../../lib/testClassifier';
+import {
+  hasSpecializedRangeCustomization,
+  type SpecializedFormRangeKey,
+} from '../../lib/specializedFormRanges';
 import type { ReferenceRangeItem } from './ReferenceRangesEditor';
 
 const ReferenceRangesEditor = dynamicImport(() => import('./ReferenceRangesEditor'), {
@@ -37,6 +50,87 @@ const ReferenceRangesEditor = dynamicImport(() => import('./ReferenceRangesEdito
     </div>
   ),
 });
+
+const SpecializedRangeCustomizerModal = dynamicImport(
+  () => import('../workstations/SpecializedRangeCustomizerModal'),
+  { ssr: false }
+);
+
+interface SpecializedRangeGuidance {
+  kind: 'CBC' | 'CUSTOMIZABLE';
+  formKey?: SpecializedFormRangeKey;
+  titleAr: string;
+  supportsCatalogFallback: boolean;
+}
+
+function detectSpecializedRangeGuidance(test: any): SpecializedRangeGuidance | null {
+  if (!test) return null;
+  if (isCbcTest(test)) {
+    return {
+      kind: 'CBC',
+      titleAr: 'صورة الدم الكاملة (CBC)',
+      supportsCatalogFallback: false,
+    };
+  }
+  if (isAmhTest(test)) {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'amh',
+      titleAr: 'هرمون مخزون المبيض (AMH)',
+      supportsCatalogFallback: true,
+    };
+  }
+  if (isBhcgTest(test)) {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'bhcg',
+      titleAr: 'هرمون الحمل الرقمي (Total β-HCG)',
+      supportsCatalogFallback: true,
+    };
+  }
+  if (isGueTest(test)) {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'gue',
+      titleAr: 'فحص الإدرار العام (G.U.E)',
+      supportsCatalogFallback: false,
+    };
+  }
+  if (isSfaTest(test)) {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'sfa',
+      titleAr: 'فحص السائل المنوي (S.F.A)',
+      supportsCatalogFallback: false,
+    };
+  }
+  const clinicalForm = detectSpecializedClinicalForm(test);
+  if (clinicalForm === 'COAG_PROFILE') {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'coag',
+      titleAr: 'ملف التخثر (Coagulation Profile)',
+      supportsCatalogFallback: false,
+    };
+  }
+  if (clinicalForm === 'OGTT_CURVE') {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'ogtt',
+      titleAr: 'منحنى تحمل السكر (OGTT Curve)',
+      supportsCatalogFallback: false,
+    };
+  }
+  if (clinicalForm === 'HVS_SWAB') {
+    return {
+      kind: 'CUSTOMIZABLE',
+      formKey: 'hvs',
+      titleAr: 'المسحة المهبلية (H.V.Swab)',
+      supportsCatalogFallback: false,
+    };
+  }
+  return null;
+}
 
 export interface CatalogManagerViewProps {
   embedded?: boolean;
@@ -52,6 +146,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
   const autoOpenedRangesRef = useRef<string | null>(null);
   const [showToolsPanel, setShowToolsPanel] = useState(false);
   const [runningCatalogTool, setRunningCatalogTool] = useState<'normalize' | 'ranges' | null>(null);
+  const [specializedCustomizerKey, setSpecializedCustomizerKey] = useState<SpecializedFormRangeKey | null>(null);
 
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
@@ -183,6 +278,9 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
   const handleOpenRangesModal = useCallback((test: any) => {
     setRangesModalTest(test);
     let initialRanges: ReferenceRangeItem[] = [];
+    const fallbackText = String(test.refRangeText || test.referenceRange || test.normalRange || '').trim();
+    const parsedMultiSegments = parseMultiSegmentRefRangeText(fallbackText, test.unit || null);
+
     if (Array.isArray(test.referenceRanges) && test.referenceRanges.length > 0) {
       initialRanges = JSON.parse(JSON.stringify(test.referenceRanges)).map((r: ReferenceRangeItem) => ({
         ...r,
@@ -190,6 +288,8 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
           normalizeStandardRangeLabelToEnglish(r.label) ||
           (r.sex === 'M' ? 'Male' : r.sex === 'F' ? 'Female' : 'General'),
       }));
+    } else if (parsedMultiSegments && parsedMultiSegments.length >= 2) {
+      initialRanges = parsedMultiSegments;
     } else if (
       test.normalMaleLow != null ||
       test.normalMaleHigh != null ||
@@ -242,8 +342,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
         },
       ];
     } else {
-      const fallbackText = test.refRangeText || test.referenceRange || test.normalRange || '';
-      const match = String(fallbackText).trim().match(/^([0-9.]+)\s*-\s*([0-9.]+)$/);
+      const match = fallbackText.match(/^([0-9.]+)\s*-\s*([0-9.]+)$/);
       if (match) {
         initialRanges = [
           {
@@ -2111,6 +2210,86 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
 
             {/* Modal Body: Scrollable ReferenceRangesEditor */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
+              {(() => {
+                const specializedGuidance = detectSpecializedRangeGuidance(rangesModalTest);
+                if (!specializedGuidance) return null;
+                const isAlreadyCustomized =
+                  specializedGuidance.formKey
+                    ? hasSpecializedRangeCustomization(labProfile, specializedGuidance.formKey)
+                    : false;
+                return (
+                  <div
+                    dir="rtl"
+                    style={{
+                      marginBottom: '14px',
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      background: 'rgba(245, 158, 11, 0.1)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: '1 1 360px' }}>
+                      <AlertTriangle size={18} color="#d97706" style={{ flexShrink: 0, marginTop: '2px' }} />
+                      <div style={{ fontSize: '12.5px', lineHeight: 1.6, color: 'var(--text-main)' }}>
+                        <div style={{ fontWeight: 900, color: '#b45309', marginBottom: '2px' }}>
+                          تنبيه: فحص {specializedGuidance.titleAr} يستخدم نموذج طباعة متخصص
+                        </div>
+                        {specializedGuidance.kind === 'CBC' ? (
+                          <div>
+                            يتم التحكم بالنورملات التي تظهر في الطباعة لهذا الفحص من داخل نافذة إدخال نتائج{' '}
+                            <b dir="ltr">CBC</b> عبر زر <b>«تخصيص النورملات»</b> (جدول الشرائح العمرية والجنسية).
+                          </div>
+                        ) : (
+                          <div>
+                            يمكنك التحكم المباشر والكامل بكل النورملات التي تظهر في التقرير المطبوع (مثل{' '}
+                            <b dir="ltr">CBC</b>) عبر زر <b>«تخصيص النورملات»</b> داخل نافذة الفحص أو مباشرة من الزر المقابل.
+                            {specializedGuidance.supportsCatalogFallback && (
+                              <span style={{ display: 'block', marginTop: '3px', color: 'var(--text-muted)', fontSize: '11.5px' }}>
+                                {isAlreadyCustomized
+                                  ? '✓ يوجد حالياً تخصيص محفوظ داخل نافذة «تخصيص النورملات» وهو المعتمد في الطباعة (يتقدم على شرائح الدليل أدناه).'
+                                  : '💡 ملاحظة: أي شرائح تقوم بحفظها هنا في الدليل ستظهر تلقائياً في الطباعة أيضاً ما لم تقم بتفعيل تخصيص منفصل من «تخصيص النورملات».'}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {specializedGuidance.kind === 'CUSTOMIZABLE' && specializedGuidance.formKey && (
+                      <button
+                        type="button"
+                        onClick={() => setSpecializedCustomizerKey(specializedGuidance.formKey!)}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: '8px',
+                          border: '1px solid #d97706',
+                          background: '#f59e0b',
+                          color: '#ffffff',
+                          fontWeight: 800,
+                          fontSize: '12px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          boxShadow: '0 2px 6px rgba(217, 119, 6, 0.25)',
+                        }}
+                      >
+                        <Wrench size={14} />
+                        <span>
+                          {isAlreadyCustomized
+                            ? 'تعديل نورملات الطباعة المخصصة ✓'
+                            : 'تخصيص نورملات الطباعة (مثل CBC)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               <ReferenceRangesEditor
                 testName={formatTestDisplayName(rangesModalTest.name, rangesModalTest.code) || rangesModalTest.code}
                 unit={rangesModalTest.unit || ''}
@@ -2200,6 +2379,14 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
         }}
         onCancel={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
       />
+
+      {specializedCustomizerKey && (
+        <SpecializedRangeCustomizerModal
+          isOpen={Boolean(specializedCustomizerKey)}
+          formKey={specializedCustomizerKey}
+          onClose={() => setSpecializedCustomizerKey(null)}
+        />
+      )}
     </div>
   );
 }

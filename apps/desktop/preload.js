@@ -41,5 +41,20 @@ contextBridge.exposeInMainWorld('electronDesktop', {
   diagnostics: {
     exportBundle: () => ipcRenderer.invoke('diagnostics:export-bundle'),
   },
+  autostart: {
+    getStatus: () => ipcRenderer.invoke('autostart:get-status'),
+    setEnabled: (enabled) => ipcRenderer.invoke('autostart:set-enabled', { enabled: Boolean(enabled) }),
+  },
+  firewall: {
+    getStatus: () => ipcRenderer.invoke('firewall:get-status'),
+    repairNow: () => ipcRenderer.invoke('firewall:repair-now'),
+  },
+  lanClient: {
+    getState: () => ipcRenderer.invoke('lan-client:get-state'),
+    scanServers: (options) => ipcRenderer.invoke('lan-client:scan-servers', options || {}),
+    connectServer: (payload) => ipcRenderer.invoke('lan-client:connect-server', payload || {}),
+    openSetup: () => ipcRenderer.invoke('lan-client:open-setup'),
+    setAutostart: (enabled) => ipcRenderer.invoke('lan-client:set-autostart', { enabled: Boolean(enabled) }),
+  },
 });
 

@@ -2,10 +2,15 @@ import { NextResponse } from 'next/server';
 import { deleteExpenseSql, isSqlitePrimaryEnabled } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/expenses/[id]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const ok = await withAuditActor(request, () => deleteExpenseSql(params.id));
     if (!ok) {
@@ -16,9 +21,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     }
     return NextResponse.json({ success: true });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في حذف المصروف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في حذف المصروف', { logTag: 'expenses_id' });
   }
 }

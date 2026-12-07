@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import { whatsappWebEngine } from '../../../../lib/whatsappWebEngine';
+import { requireRole } from '../../../../lib/authSession';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
+    const auth = await requireRole(request, ['OWNER']);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
     let forceRestart = false;
     try {
       const body = await request.json();

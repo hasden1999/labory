@@ -12,6 +12,69 @@ import {
   runBootUpgradeGuards,
   runScaleSchemaMigrations,
 } from './dbMigration';
+import { assertSufficientSpaceForBackup } from './diskSpaceMonitor';
+import { registerGlobalProcessErrorHandlers } from './processErrorHandlers';
+
+registerGlobalProcessErrorHandlers();
+
+const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
+const WAL_PERIODIC_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
+
+/**
+ * Verifies the 16-byte SQLite v3 file header before opening Prisma against an existing DB (AUD-17).
+ * Returns null if valid or file is brand-new/0-byte; returns a diagnostic reason if corrupted.
+ */
+export function validateSqliteFileHeader(dbPath: string): string | null {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  try {
+    const stat = fs.statSync(dbPath);
+    if (stat.size === 0) return null;
+    if (stat.size < 100) {
+      return `SQLite database file is truncated (${stat.size} bytes < 100 bytes)`;
+    }
+    const header = Buffer.alloc(16);
+    const fd = fs.openSync(dbPath, 'r');
+    try {
+      const read = fs.readSync(fd, header, 0, 16, 0);
+      if (read < 16 || !header.equals(SQLITE_HEADER_MAGIC)) {
+        return 'Invalid SQLite format 3 header (possible disk/power corruption)';
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return null;
+  } catch (err: any) {
+    return `Unable to read SQLite header: ${err?.message || err}`;
+  }
+}
+
+function copyFileDurableFsync(srcPath: string, destPath: string): void {
+  const dir = path.dirname(destPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.copyFileSync(srcPath, tmpPath);
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(tmpPath, 'r+');
+      fs.fsyncSync(fd);
+    } catch {
+      // Best-effort fsync
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
 
 export { acquireDbWriterLock, releaseDbWriterLock, withSqliteRetry };
 
@@ -108,11 +171,16 @@ function resolveDatabaseUrl(): string {
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
   prismaDbPath?: string;
+  readOnlyPrisma?: PrismaClient;
+  readOnlyPrismaDbPath?: string;
+  readOnlyInitialized?: boolean;
+  readOnlyInitPromise?: Promise<PrismaClient> | null;
   walInitialized?: boolean;
   walInitError?: string | null;
   walInitPromise?: Promise<void> | null;
   shutdownPromise?: Promise<void> | null;
   backgroundWorkersStarted?: boolean;
+  walCheckpointTimer?: NodeJS.Timeout | null;
 };
 
 function createLegacyFallbackProxy(): PrismaClient {
@@ -165,6 +233,83 @@ const rawPrisma = initPrismaClient();
 // Legacy 32-bit (ia32) and LAN client mode intentionally use no local SQLite writer.
 export const prisma: PrismaClient = rawPrisma ?? createLegacyFallbackProxy();
 
+/**
+ * Returns a dedicated read-only SQLite PrismaClient (`PRAGMA query_only = ON`, separate connection
+ * from the `connection_limit=1` writer) so heavy dashboard/financial/report queries never block
+ * patient intake or result writes under WAL concurrency (AUD-27, AUD-28).
+ */
+export async function getReadOnlyPrisma(): Promise<PrismaClient> {
+  if (isLegacyOrLanClient() || isBuildPhase()) {
+    return prisma;
+  }
+
+  const dbUrl = resolveDatabaseUrl();
+  const dbPath = resolveDatabaseFilePath(dbUrl);
+
+  if (
+    globalForPrisma.readOnlyPrisma &&
+    globalForPrisma.readOnlyPrismaDbPath === dbPath &&
+    globalForPrisma.readOnlyInitialized
+  ) {
+    return globalForPrisma.readOnlyPrisma;
+  }
+
+  if (globalForPrisma.readOnlyInitPromise && globalForPrisma.readOnlyPrismaDbPath === dbPath) {
+    return globalForPrisma.readOnlyInitPromise;
+  }
+
+  const initReadOnly = async (): Promise<PrismaClient> => {
+    if (
+      globalForPrisma.readOnlyPrisma &&
+      globalForPrisma.readOnlyPrismaDbPath !== dbPath
+    ) {
+      try {
+        await globalForPrisma.readOnlyPrisma.$disconnect();
+      } catch {}
+      globalForPrisma.readOnlyPrisma = undefined;
+      globalForPrisma.readOnlyInitialized = false;
+    }
+
+    const roClient =
+      globalForPrisma.readOnlyPrisma ??
+      new PrismaClient({
+        datasources: {
+          db: {
+            url: dbUrl,
+          },
+        },
+        log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+      });
+
+    globalForPrisma.readOnlyPrisma = roClient;
+    globalForPrisma.readOnlyPrismaDbPath = dbPath;
+
+    const roMmapBytes = process.platform === 'win32' ? 0 : 268435456;
+    await withSqliteRetry(async () => {
+      await roClient.$queryRawUnsafe('PRAGMA query_only = ON;');
+      await roClient.$queryRawUnsafe('PRAGMA busy_timeout = 15000;');
+      await roClient.$queryRawUnsafe('PRAGMA cache_size = -32000;');
+      await roClient.$queryRawUnsafe(`PRAGMA mmap_size = ${roMmapBytes};`);
+      await roClient.$queryRawUnsafe('PRAGMA temp_store = MEMORY;');
+    }, 'readonly-prisma-init');
+
+    globalForPrisma.readOnlyInitialized = true;
+    return roClient;
+  };
+
+  globalForPrisma.readOnlyPrismaDbPath = dbPath;
+  globalForPrisma.readOnlyInitPromise = initReadOnly()
+    .catch((err) => {
+      globalForPrisma.readOnlyInitialized = false;
+      throw err;
+    })
+    .finally(() => {
+      globalForPrisma.readOnlyInitPromise = null;
+    });
+
+  return globalForPrisma.readOnlyInitPromise;
+}
+
 async function ensureSessionTable(client: PrismaClient): Promise<void> {
   try {
     await client.$executeRawUnsafe(`
@@ -201,10 +346,13 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
 
     if (tables.has('Sample')) {
       await client.$executeRawUnsafe(
-        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_idx" ON "Sample"("isDeleted", "createdAt" DESC);'
+        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_id_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC);'
       );
       await client.$executeRawUnsafe(
-        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_doctorId_idx" ON "Sample"("isDeleted", "doctorId");'
+        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_patientId_createdAt_idx" ON "Sample"("isDeleted", "patientId", "createdAt" DESC);'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_urgent_createdAt_idx" ON "Sample"("isDeleted", "isUrgent" DESC, "createdAt" DESC);'
       );
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");'
@@ -212,9 +360,9 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');'
       );
-      await client.$executeRawUnsafe(
-        'DROP INDEX IF EXISTS "Sample_isDeleted_remainingAmount_idx";'
-      );
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "Sample_isDeleted_remainingAmount_idx";');
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "Sample_isDeleted_createdAt_idx";');
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "Sample_isDeleted_doctorId_idx";');
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
       );
@@ -223,18 +371,39 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
     }
     if (tables.has('SampleTest')) {
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "SampleTest_sampleId_idx";');
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "SampleTest_isCritical_sampleId_idx" ON "SampleTest"("isCritical", "sampleId") WHERE "isCritical" = 1;'
       );
     }
     if (tables.has('FinancialTransaction')) {
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "FinancialTransaction_type_createdAt_idx";');
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "FinancialTransaction_paymentMethod_idx";');
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "FinancialTransaction_sampleId_voucherNumber_idx" ON "FinancialTransaction"("sampleId", "voucherNumber");'
       );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_commission_idx" ON "FinancialTransaction"("createdAt" DESC, "doctorId") WHERE "type" = \'DOCTOR_COMMISSION\';'
+      );
     }
     if (tables.has('Patient')) {
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "Patient_name_idx";');
+      await client.$executeRawUnsafe('DROP INDEX IF EXISTS "Patient_isDeleted_createdAt_idx";');
       await client.$executeRawUnsafe(
-        'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_idx" ON "Patient"("isDeleted", "createdAt" DESC);'
+        'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_id_idx" ON "Patient"("isDeleted", "createdAt" DESC, "id" DESC);'
+      );
+    }
+    if (tables.has('InventoryTransaction')) {
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "InventoryTransaction_date_idx" ON "InventoryTransaction"("date" DESC);'
+      );
+    }
+    if (tables.has('OutboxJob')) {
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "OutboxJob_createdAt_idx" ON "OutboxJob"("createdAt" DESC);'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "OutboxJob_status_updatedAt_idx" ON "OutboxJob"("status", "updatedAt");'
       );
     }
     if (tables.has('Expense')) {
@@ -252,6 +421,9 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
     }
     if (tables.has('AuditLog')) {
       await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "AuditLog_entity_createdAt_idx" ON "AuditLog"("entity", "createdAt" DESC);'
+      );
+      await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt" DESC);'
       );
     }
@@ -266,12 +438,28 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
     }
 
+    // Batch 5B (AUD-66): Enable PRAGMA auto_vacuum = INCREMENTAL so deleted/archived pages can be reclaimed incrementally.
+    // On small DBs (<= 25,000 pages ~100MB), apply immediately via VACUUM; on large DBs set flag for next maintenance/archive.
+    try {
+      const avRows: any[] = await client.$queryRawUnsafe('PRAGMA auto_vacuum;');
+      const currentAv = Number(avRows?.[0]?.auto_vacuum ?? 0);
+      if (currentAv !== 2) {
+        const pcRows: any[] = await client.$queryRawUnsafe('PRAGMA page_count;');
+        const pageCount = Number(pcRows?.[0]?.page_count ?? 0);
+        await client.$queryRawUnsafe('PRAGMA auto_vacuum = INCREMENTAL;');
+        if (pageCount > 0 && pageCount <= 25000) {
+          await client.$executeRawUnsafe('VACUUM;');
+        }
+      }
+    } catch (avErr: any) {
+      console.warn('[Prisma SQLite] auto_vacuum setup notice:', avErr?.message);
+    }
+
     // Keep query planner statistics accurate without scanning gigabytes on first upgrade:
-    // PRAGMA analysis_limit bounds ANALYZE to ~1,000 rows per index (<300ms even on 1.4GB DBs)
-    // while populating sqlite_stat1 for every newly created/partial index.
+    // PRAGMA analysis_limit = 400 bounds ANALYZE cleanly per index while keeping sqlite_stat1 accurate (AUD-66, AUD-122).
     if (tables.size > 0) {
       try {
-        await client.$queryRawUnsafe('PRAGMA analysis_limit = 1000;');
+        await client.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
         await client.$executeRawUnsafe(tables.has('sqlite_stat1') ? 'ANALYZE "Sample";' : 'ANALYZE;');
       } finally {
         try {
@@ -297,9 +485,10 @@ async function startBackgroundRuntimeWorkers(): Promise<void> {
 
   globalForPrisma.backgroundWorkersStarted = true;
   try {
-    const [{ startRetentionScheduler }, { startOutboxWorker }] = await Promise.all([
+    const [{ startRetentionScheduler }, { startOutboxWorker }, { startBackupScheduler }] = await Promise.all([
       import('./retention'),
       import('./outboxWorker'),
+      import('./backupScheduler'),
     ]);
 
     if (!isSqlitePrimaryRuntime() || !globalForPrisma.walInitialized || globalForPrisma.shutdownPromise) {
@@ -309,6 +498,16 @@ async function startBackgroundRuntimeWorkers(): Promise<void> {
 
     startRetentionScheduler();
     startOutboxWorker();
+    startBackupScheduler();
+    if (!globalForPrisma.walCheckpointTimer) {
+      globalForPrisma.walCheckpointTimer = setInterval(() => {
+        if (!globalForPrisma.walInitialized || globalForPrisma.shutdownPromise) return;
+        void checkpointDbWAL('PASSIVE').catch(() => {});
+      }, WAL_PERIODIC_CHECKPOINT_INTERVAL_MS);
+      if (typeof globalForPrisma.walCheckpointTimer.unref === 'function') {
+        globalForPrisma.walCheckpointTimer.unref();
+      }
+    }
   } catch (err: any) {
     globalForPrisma.backgroundWorkersStarted = false;
     console.warn('[Prisma SQLite] Background workers startup notice:', err?.message || err);
@@ -316,19 +515,48 @@ async function startBackgroundRuntimeWorkers(): Promise<void> {
 }
 
 async function stopBackgroundRuntimeWorkers(): Promise<void> {
+  if (globalForPrisma.walCheckpointTimer) {
+    clearInterval(globalForPrisma.walCheckpointTimer);
+    globalForPrisma.walCheckpointTimer = null;
+  }
   if (!globalForPrisma.backgroundWorkersStarted) {
     return;
   }
   globalForPrisma.backgroundWorkersStarted = false;
   try {
-    const [{ stopRetentionScheduler }, { stopOutboxWorker }] = await Promise.all([
+    const [{ stopRetentionScheduler }, { stopOutboxWorker }, { stopBackupScheduler }] = await Promise.all([
       import('./retention'),
       import('./outboxWorker'),
+      import('./backupScheduler'),
     ]);
     stopRetentionScheduler();
     stopOutboxWorker();
+    stopBackupScheduler();
   } catch (err: any) {
     console.warn('[Prisma SQLite] Background workers stop notice:', err?.message || err);
+  }
+}
+
+/**
+ * Re-applies essential durability and integrity PRAGMAs on an active PrismaClient connection
+ * (AUD-53 / AUD-95). Uses `mmap_size = 0` on Windows to eliminate NTFS crash/locking hazards.
+ */
+export async function ensureConnectionPragmas(client: PrismaClient = prisma): Promise<void> {
+  if (!isSqlitePrimaryRuntime()) return;
+  const mmapSize = process.platform === 'win32' ? 0 : 268435456;
+  const pragmas = [
+    'PRAGMA journal_mode = WAL;',
+    'PRAGMA synchronous = FULL;',
+    'PRAGMA foreign_keys = ON;',
+    'PRAGMA busy_timeout = 15000;',
+    'PRAGMA cache_size = -64000;',
+    'PRAGMA journal_size_limit = 67108864;',
+    'PRAGMA wal_autocheckpoint = 1000;',
+    `PRAGMA mmap_size = ${mmapSize};`,
+    'PRAGMA temp_store = MEMORY;',
+  ];
+  for (const p of pragmas) {
+    await withSqliteRetry(() => client.$queryRawUnsafe(p), `initDbWAL:${p}`);
   }
 }
 
@@ -349,22 +577,41 @@ export async function initDbWAL(): Promise<void> {
   const runInit = async (): Promise<void> => {
     const dbPath = globalForPrisma.prismaDbPath || resolveDatabaseFilePath(resolveDatabaseUrl());
     globalForPrisma.prismaDbPath = dbPath;
+
+    // Batch 4 (AUD-17 / AUD-54): Fail-closed header check BEFORE acquiring/mutating a corrupted DB
+    const headerErr = validateSqliteFileHeader(dbPath);
+    if (headerErr) {
+      globalForPrisma.walInitError = `DB_CORRUPT: ${headerErr}`;
+      globalForPrisma.walInitialized = false;
+      throw new Error(globalForPrisma.walInitError);
+    }
+
     await acquireDbWriterLockWithWait(dbPath, 2500);
 
     const isBench = process.env.LABRYO_STARTUP_BENCHMARK === '1' || process.env.DEBUG_STARTUP_BENCHMARK === '1';
     const t0Pragmas = isBench ? process.hrtime.bigint() : BigInt(0);
     // Every PRAGMA MUST run via $queryRawUnsafe because SQLite PRAGMAs returning rows crash $executeRawUnsafe in Prisma 5.
-    const pragmas = [
-      'PRAGMA journal_mode = WAL;',
-      'PRAGMA synchronous = FULL;',
-      'PRAGMA foreign_keys = ON;',
-      'PRAGMA busy_timeout = 15000;',
-      'PRAGMA cache_size = -64000;',
-      'PRAGMA mmap_size = 268435456;',
-      'PRAGMA temp_store = MEMORY;',
-    ];
-    for (const p of pragmas) {
-      await withSqliteRetry(() => client.$queryRawUnsafe(p), `initDbWAL:${p}`);
+    try {
+      await ensureConnectionPragmas(client);
+      // Fast startup corruption probe (checks 1 error max — takes milliseconds on healthy DBs)
+      const qcRows: any[] = await withSqliteRetry(
+        () => client.$queryRawUnsafe('PRAGMA quick_check(1);'),
+        'initDbWAL:quick_check(1)'
+      );
+      const qcValues = (Array.isArray(qcRows) ? qcRows : []).map((r) =>
+        String(Object.values(r || {})[0] || '').trim().toLowerCase()
+      );
+      if (qcValues.length === 0 || !qcValues.every((v) => v === 'ok')) {
+        const reason = `DB_CORRUPT: PRAGMA quick_check(1) failed (${qcValues.join('; ') || 'empty'})`;
+        globalForPrisma.walInitError = reason;
+        globalForPrisma.walInitialized = false;
+        throw new Error(reason);
+      }
+    } catch (pragmaErr: any) {
+      const msg = pragmaErr?.message || String(pragmaErr);
+      globalForPrisma.walInitError = msg.startsWith('DB_CORRUPT:') ? msg : `DB_INIT_FAILED: ${msg}`;
+      globalForPrisma.walInitialized = false;
+      throw pragmaErr;
     }
     if (isBench) {
       const ms = Number(process.hrtime.bigint() - t0Pragmas) / 1e6;
@@ -389,6 +636,38 @@ export async function initDbWAL(): Promise<void> {
           console.log(`⏱️ [BENCHMARK] migrations (مكتملة مسبقاً، تخطي فوري): ${ms.toFixed(2)}ms`);
         }
         return;
+      }
+
+      // Automatic pre-migration disk space check & safety backup before upgrading an existing schema version (AUD-18, AUD-19)
+      const liveDbPath = globalForPrisma.prismaDbPath;
+      if (currentV > 0 && liveDbPath && fs.existsSync(liveDbPath)) {
+        const stat = fs.statSync(liveDbPath);
+        if (stat.size > 0) {
+          const bakDir = path.join(path.dirname(liveDbPath), 'backups');
+          assertSufficientSpaceForBackup(bakDir, liveDbPath);
+          await withSqliteRetry(
+            () => client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);'),
+            'pre-migration-wal-checkpoint'
+          ).catch(() => {});
+          fs.mkdirSync(bakDir, { recursive: true });
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+          const bakFile = path.join(
+            bakDir,
+            `pre_schema_v${currentV}_to_v${CURRENT_SCHEMA_VERSION}_${stamp}.db`
+          );
+          copyFileDurableFsync(liveDbPath, bakFile);
+          // Keep at most the 5 newest pre-migration backups to avoid unbounded disk growth
+          const preBackups = fs
+            .readdirSync(bakDir)
+            .filter((f) => f.startsWith('pre_schema_') && f.endsWith('.db'))
+            .map((f) => ({ f, mtime: fs.statSync(path.join(bakDir, f)).mtimeMs }))
+            .sort((a, b) => b.mtime - a.mtime);
+          for (const old of preBackups.slice(5)) {
+            try {
+              fs.unlinkSync(path.join(bakDir, old.f));
+            } catch {}
+          }
+        }
       }
 
       // Session registry and performance indexes run whenever user_version < SCALE_SCHEMA_VERSION.
@@ -479,6 +758,29 @@ export async function initDbWAL(): Promise<void> {
       if (!sampleTestColNames.includes('crystals')) {
         await client.$queryRawUnsafe('ALTER TABLE "SampleTest" ADD COLUMN "crystals" TEXT;');
       }
+      if (!sampleTestColNames.includes('modifiedById')) {
+        await client.$queryRawUnsafe('ALTER TABLE "SampleTest" ADD COLUMN "modifiedById" TEXT;');
+      }
+      if (!sampleTestColNames.includes('modifiedAt')) {
+        await client.$queryRawUnsafe('ALTER TABLE "SampleTest" ADD COLUMN "modifiedAt" DATETIME;');
+      }
+      if (!sampleTestColNames.includes('verifiedById')) {
+        await client.$queryRawUnsafe('ALTER TABLE "SampleTest" ADD COLUMN "verifiedById" TEXT;');
+      }
+      if (!sampleTestColNames.includes('verifiedAt')) {
+        await client.$queryRawUnsafe('ALTER TABLE "SampleTest" ADD COLUMN "verifiedAt" DATETIME;');
+      }
+    }
+
+    if (existingTables.has('AuditLog')) {
+      const auditCols: any = await client.$queryRawUnsafe('PRAGMA table_info(AuditLog);');
+      const auditColNames = Array.isArray(auditCols) ? auditCols.map((c: any) => c.name) : [];
+      if (!auditColNames.includes('prevHash')) {
+        await client.$queryRawUnsafe('ALTER TABLE "AuditLog" ADD COLUMN "prevHash" TEXT;');
+      }
+      if (!auditColNames.includes('rowHash')) {
+        await client.$queryRawUnsafe('ALTER TABLE "AuditLog" ADD COLUMN "rowHash" TEXT;');
+      }
     }
 
     await client.$queryRawUnsafe(`
@@ -502,7 +804,8 @@ export async function initDbWAL(): Promise<void> {
         "sortOrder" INTEGER NOT NULL DEFAULT 0,
         "isActive" BOOLEAN NOT NULL DEFAULT true,
         "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "TestGroup_specialtyId_fkey" FOREIGN KEY ("specialtyId") REFERENCES "Specialty" ("id") ON DELETE CASCADE ON UPDATE CASCADE
       );
     `);
 
@@ -525,7 +828,8 @@ export async function initDbWAL(): Promise<void> {
         "isUserEdited" BOOLEAN NOT NULL DEFAULT false,
         "sortOrder" INTEGER NOT NULL DEFAULT 0,
         "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "ReferenceRange_testId_fkey" FOREIGN KEY ("testId") REFERENCES "TestCatalog" ("id") ON DELETE CASCADE ON UPDATE CASCADE
       );
     `);
 
@@ -535,7 +839,7 @@ export async function initDbWAL(): Promise<void> {
     );
     if (!scaleReport.skippedReason) {
       try {
-        await client.$queryRawUnsafe('PRAGMA analysis_limit = 1000;');
+        await client.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
         await withSqliteRetry(() => client.$executeRawUnsafe('ANALYZE "Sample";'), 'post-migration-analyze');
       } catch (analyzeErr: any) {
         console.warn('[Prisma SQLite] Post-migration ANALYZE notice:', analyzeErr?.message);
@@ -551,7 +855,9 @@ export async function initDbWAL(): Promise<void> {
   } catch (migErr: any) {
     const errMsg = migErr?.message || String(migErr);
     globalForPrisma.walInitError = errMsg;
-    console.error('[Prisma SQLite] Safe auto-migration failed:', errMsg);
+    globalForPrisma.walInitialized = false;
+    console.error('[Prisma SQLite] Safe auto-migration failed (fail-closed):', errMsg);
+    throw migErr;
   } finally {
     if (isBench) {
       const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
@@ -565,6 +871,10 @@ export async function initDbWAL(): Promise<void> {
       if (globalForPrisma.walInitialized) {
         await startBackgroundRuntimeWorkers();
       }
+    })
+    .catch((err) => {
+      releaseDbWriterLock();
+      throw err;
     })
     .finally(() => {
       globalForPrisma.walInitPromise = null;
@@ -599,13 +909,35 @@ export async function shutdownDbCleanly(): Promise<void> {
         const dbExists = dbPath ? fs.existsSync(dbPath) : false;
         if (globalForPrisma.walInitialized || dbExists) {
           try {
+            const { runShutdownBackupIfOverdue } = await import('./backupScheduler');
+            await runShutdownBackupIfOverdue(2500);
+          } catch {}
+          try {
             const { flushConfigLockSnapshot } = await import('./configLockSnapshot');
             await flushConfigLockSnapshot(rawPrisma);
           } catch (snapErr: any) {
             console.warn('[Prisma SQLite] ConfigLock shutdown flush notice:', snapErr?.message || snapErr);
           }
+          try {
+            await withSqliteRetry(() => rawPrisma.$queryRawUnsafe('PRAGMA optimize;'), 'shutdown-pragma-optimize');
+          } catch {}
           await checkpointDbWAL('TRUNCATE');
         }
+        if (globalForPrisma.readOnlyPrisma) {
+          try {
+            await globalForPrisma.readOnlyPrisma.$disconnect();
+          } catch (roErr) {
+            console.error('[Prisma SQLite] Error disconnecting ReadOnly PrismaClient:', roErr);
+          }
+          globalForPrisma.readOnlyPrisma = undefined;
+          globalForPrisma.readOnlyPrismaDbPath = undefined;
+          globalForPrisma.readOnlyInitialized = false;
+          globalForPrisma.readOnlyInitPromise = null;
+        }
+        try {
+          const { closeAllArchiveClients } = await import('./archiveEngine');
+          await closeAllArchiveClients();
+        } catch {}
         try {
           await rawPrisma.$disconnect();
         } catch (err) {

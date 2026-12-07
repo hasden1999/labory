@@ -1,6 +1,8 @@
 import { formatTubeBarcode, resolveBarcodeLabelDimensions, type BarcodeFormatMode } from '@lab-manager/domain';
 import { getSettingsSql } from '../../../../lib/repos';
 import { generateRealCode128Svg } from '../../../../lib/barcodeQr';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +21,10 @@ function clamp(val: unknown, min: number, max: number, fallback: number): number
 }
 
 export async function GET(request: Request) {
-  const url = new URL(request.url);
+  try {
+    const rbacGuard = await enforceApiRbac(request, { routePath: '/api/barcode/test-label', method: 'GET' });
+    if (!rbacGuard.ok) return rbacGuard.response;
+    const url = new URL(request.url);
   const settings = await getSettingsSql();
   const dims = resolveBarcodeLabelDimensions(settings);
 
@@ -265,4 +270,7 @@ export async function GET(request: Request) {
       'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
     },
   });
+  } catch (err: any) {
+    return safeApiErrorResponse(err, 'تعذر توليد ملصق الباركود التجريبي', { logTag: 'BarcodeTestLabelAPI' });
+  }
 }

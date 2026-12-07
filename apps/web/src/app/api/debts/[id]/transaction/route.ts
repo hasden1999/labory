@@ -5,13 +5,17 @@ import {
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/debts/[id]/transaction', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { id } = params;
     const body = await request.json();

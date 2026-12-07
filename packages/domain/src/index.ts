@@ -5,9 +5,12 @@
 
 export const MODULE_NAME = 'domain';
 
+export * from './clinicalNumberParser';
 export * from './clinicalIntelligence';
+export * from './clinicalCalculations';
 export * from './ageUtils';
 export * from './rangeClassification';
+export * from './qualitativeEvaluation';
 export * from './grouping';
 export {
   DETAILED_ENGLISH_SECTIONS,

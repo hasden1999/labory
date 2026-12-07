@@ -4,6 +4,9 @@ import { ensureDbReady, isBuildPhase, isSqlitePrimaryEnabled } from './repos/dbM
 
 export const RETENTION_POLICIES = {
   DEVICE_RAW_LOG_DAYS: 30,
+  DEVICE_RAW_LOG_STUCK_PENDING_DAYS: 90,
+  INCOMING_RESULT_DAYS: 90,
+  SAMPLE_HISTOGRAM_DAYS: 365,
   SESSION_DAYS: 7,
   OUTBOX_JOB_DAYS: 14,
   OUTBOX_DEAD_LETTER_DAYS: 30,
@@ -18,6 +21,8 @@ export interface RetentionPruningOptions {
   client?: PrismaClient;
   now?: Date | number;
   deviceRawLogDays?: number;
+  incomingResultDays?: number;
+  sampleHistogramDays?: number;
   sessionDays?: number;
   outboxJobDays?: number;
   outboxDeadLetterDays?: number;
@@ -31,12 +36,16 @@ export interface RetentionPruningReport {
   durationMs: number;
   deleted: {
     deviceRawLog: number;
+    incomingResult: number;
+    sampleHistogram: number;
     session: number;
     outboxJob: number;
     total: number;
   };
   cutoffs: {
     deviceRawLogBeforeIso: string;
+    incomingResultBeforeIso: string;
+    sampleHistogramBeforeIso: string;
     sessionBeforeIso: string;
     outboxJobBeforeIso: string;
   };
@@ -142,6 +151,14 @@ export async function runRetentionPruning(
     1,
     Math.trunc(options.deviceRawLogDays ?? RETENTION_POLICIES.DEVICE_RAW_LOG_DAYS)
   );
+  const incomingResultDays = Math.max(
+    1,
+    Math.trunc(options.incomingResultDays ?? RETENTION_POLICIES.INCOMING_RESULT_DAYS)
+  );
+  const sampleHistogramDays = Math.max(
+    1,
+    Math.trunc(options.sampleHistogramDays ?? RETENTION_POLICIES.SAMPLE_HISTOGRAM_DAYS)
+  );
   const sessionDays = Math.max(
     1,
     Math.trunc(options.sessionDays ?? RETENTION_POLICIES.SESSION_DAYS)
@@ -160,11 +177,18 @@ export async function runRetentionPruning(
   );
 
   const deviceRawLogCutoffMs = nowMs - deviceRawLogDays * DAY_MS;
+  const deviceRawLogStuckPendingCutoffMs =
+    nowMs - RETENTION_POLICIES.DEVICE_RAW_LOG_STUCK_PENDING_DAYS * DAY_MS;
+  const incomingResultCutoffMs = nowMs - incomingResultDays * DAY_MS;
+  const sampleHistogramCutoffMs = nowMs - sampleHistogramDays * DAY_MS;
   const sessionCutoffMs = nowMs - sessionDays * DAY_MS;
   const outboxJobCutoffMs = nowMs - outboxJobDays * DAY_MS;
   const outboxDeadLetterCutoffMs = nowMs - outboxDeadLetterDays * DAY_MS;
 
   const deviceRawLogCutoffIso = new Date(deviceRawLogCutoffMs).toISOString();
+  const deviceRawLogStuckPendingCutoffIso = new Date(deviceRawLogStuckPendingCutoffMs).toISOString();
+  const incomingResultCutoffIso = new Date(incomingResultCutoffMs).toISOString();
+  const sampleHistogramCutoffIso = new Date(sampleHistogramCutoffMs).toISOString();
   const sessionCutoffIso = new Date(sessionCutoffMs).toISOString();
   const outboxJobCutoffIso = new Date(outboxJobCutoffMs).toISOString();
   const outboxDeadLetterCutoffIso = new Date(outboxDeadLetterCutoffMs).toISOString();
@@ -174,9 +198,11 @@ export async function runRetentionPruning(
     reason,
     ranAt: new Date(nowMs).toISOString(),
     durationMs: 0,
-    deleted: { deviceRawLog: 0, session: 0, outboxJob: 0, total: 0 },
+    deleted: { deviceRawLog: 0, incomingResult: 0, sampleHistogram: 0, session: 0, outboxJob: 0, total: 0 },
     cutoffs: {
       deviceRawLogBeforeIso: deviceRawLogCutoffIso,
+      incomingResultBeforeIso: incomingResultCutoffIso,
+      sampleHistogramBeforeIso: sampleHistogramCutoffIso,
       sessionBeforeIso: sessionCutoffIso,
       outboxJobBeforeIso: outboxJobCutoffIso,
     },
@@ -210,6 +236,66 @@ export async function runRetentionPruning(
         'DeviceRawLog',
         `"status" IN (${drlStatuses}) AND "createdAt" >= '1970-01-01' AND "createdAt" < ?`,
         [deviceRawLogCutoffIso],
+        batchSize
+      );
+      // AUD-66: Prune orphaned/stuck PENDING raw logs strictly older than 90 days (preserves <90d pending logs)
+      deviceRawLogDeleted += await deleteInBatches(
+        client,
+        'DeviceRawLog-stuck-pending-ms',
+        'DeviceRawLog',
+        `"status" = 'PENDING' AND "createdAt" >= ? AND "createdAt" < ?`,
+        [MIN_EPOCH_MS, deviceRawLogStuckPendingCutoffMs],
+        batchSize
+      );
+      deviceRawLogDeleted += await deleteInBatches(
+        client,
+        'DeviceRawLog-stuck-pending-iso',
+        'DeviceRawLog',
+        `"status" = 'PENDING' AND "createdAt" >= '1970-01-01' AND "createdAt" < ?`,
+        [deviceRawLogStuckPendingCutoffIso],
+        batchSize
+      );
+    }
+
+    let incomingResultDeleted = 0;
+    if (tables.has('IncomingResult')) {
+      // AUD-66: Prune resolved IncomingResult rows (APPLIED / DISMISSED) older than 90 days
+      const incStatuses = `'APPLIED', 'DISMISSED'`;
+      incomingResultDeleted += await deleteInBatches(
+        client,
+        'IncomingResult-ms',
+        'IncomingResult',
+        `"status" IN (${incStatuses}) AND "receivedAt" >= ? AND "receivedAt" < ?`,
+        [MIN_EPOCH_MS, incomingResultCutoffMs],
+        batchSize
+      );
+      incomingResultDeleted += await deleteInBatches(
+        client,
+        'IncomingResult-iso',
+        'IncomingResult',
+        `"status" IN (${incStatuses}) AND "receivedAt" >= '1970-01-01' AND "receivedAt" < ?`,
+        [incomingResultCutoffIso],
+        batchSize
+      );
+    }
+
+    let sampleHistogramDeleted = 0;
+    if (tables.has('SampleHistogram')) {
+      // Batch 5B (AUD-66): Prune CBC histogram payloads older than 365 days
+      sampleHistogramDeleted += await deleteInBatches(
+        client,
+        'SampleHistogram-ms',
+        'SampleHistogram',
+        `"createdAt" >= ? AND "createdAt" < ?`,
+        [MIN_EPOCH_MS, sampleHistogramCutoffMs],
+        batchSize
+      );
+      sampleHistogramDeleted += await deleteInBatches(
+        client,
+        'SampleHistogram-iso',
+        'SampleHistogram',
+        `"createdAt" >= '1970-01-01' AND "createdAt" < ?`,
+        [sampleHistogramCutoffIso],
         batchSize
       );
     }
@@ -271,12 +357,13 @@ export async function runRetentionPruning(
         batchSize
       );
 
-      // Prune aged DEAD_LETTER jobs strictly older than 30 days (< cutoffMs)
+      // Prune aged DEAD_LETTER / FAILED / CANCELLED jobs strictly older than 30 days (< cutoffMs) (AUD-66)
+      const terminalOutboxStatuses = `'DEAD_LETTER', 'FAILED', 'CANCELLED'`;
       outboxJobDeleted += await deleteInBatches(
         client,
         'OutboxJob-deadletter-ms',
         'OutboxJob',
-        `"status" = 'DEAD_LETTER' AND (
+        `"status" IN (${terminalOutboxStatuses}) AND (
            ("updatedAt" >= ? AND "updatedAt" < ?)
            OR ("updatedAt" IS NULL AND "createdAt" >= ? AND "createdAt" < ?)
          )`,
@@ -287,7 +374,7 @@ export async function runRetentionPruning(
         client,
         'OutboxJob-deadletter-iso',
         'OutboxJob',
-        `"status" = 'DEAD_LETTER' AND (
+        `"status" IN (${terminalOutboxStatuses}) AND (
            ("updatedAt" >= '1970-01-01' AND "updatedAt" < ?)
            OR ("updatedAt" IS NULL AND "createdAt" >= '1970-01-01' AND "createdAt" < ?)
          )`,
@@ -296,18 +383,37 @@ export async function runRetentionPruning(
       );
     }
 
-    const total = deviceRawLogDeleted + sessionDeleted + outboxJobDeleted;
+    // AUD-66 / AUD-122: Reclaim freed pages incrementally when auto_vacuum=INCREMENTAL and refresh planner stats
+    try {
+      const avRows: any[] = await client.$queryRawUnsafe('PRAGMA auto_vacuum;');
+      if (Number(avRows?.[0]?.auto_vacuum ?? 0) === 2) {
+        await withSqliteRetry(
+          () => client.$queryRawUnsafe('PRAGMA incremental_vacuum(500);'),
+          'retention-incremental-vacuum'
+        );
+      }
+    } catch {}
+    try {
+      await withSqliteRetry(() => client.$queryRawUnsafe('PRAGMA optimize;'), 'retention-pragma-optimize');
+    } catch {}
+
+    const total =
+      deviceRawLogDeleted + incomingResultDeleted + sampleHistogramDeleted + sessionDeleted + outboxJobDeleted;
     const report: RetentionPruningReport = {
       ranAt: new Date(nowMs).toISOString(),
       durationMs: Math.max(0, Date.now() - t0),
       deleted: {
         deviceRawLog: deviceRawLogDeleted,
+        incomingResult: incomingResultDeleted,
+        sampleHistogram: sampleHistogramDeleted,
         session: sessionDeleted,
         outboxJob: outboxJobDeleted,
         total,
       },
       cutoffs: {
         deviceRawLogBeforeIso: deviceRawLogCutoffIso,
+        incomingResultBeforeIso: incomingResultCutoffIso,
+        sampleHistogramBeforeIso: sampleHistogramCutoffIso,
         sessionBeforeIso: sessionCutoffIso,
         outboxJobBeforeIso: outboxJobCutoffIso,
       },
@@ -320,7 +426,7 @@ export async function runRetentionPruning(
 
     if (total > 0) {
       console.log(
-        `🧹 [Retention] Pruned ${total} old rows (DeviceRawLog=${deviceRawLogDeleted}, Session=${sessionDeleted}, OutboxJob=${outboxJobDeleted}) in ${report.durationMs}ms.`
+        `🧹 [Retention] Pruned ${total} old rows (DeviceRawLog=${deviceRawLogDeleted}, IncomingResult=${incomingResultDeleted}, SampleHistogram=${sampleHistogramDeleted}, Session=${sessionDeleted}, OutboxJob=${outboxJobDeleted}) in ${report.durationMs}ms.`
       );
     }
     return report;

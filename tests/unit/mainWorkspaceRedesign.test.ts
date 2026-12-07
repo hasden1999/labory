@@ -92,7 +92,7 @@ assert.ok(resultsSrc.includes('editingUnitTestId') && resultsSrc.includes('updat
 // 8. Regression: ALL selected tests (including `categoryUserEdited: true` directTests like UREA/CREAT/VITD/CRP & custom tests)
 // must render result input rows in ResultsGridPanel and never silently vanish when `sec.groups` is empty
 assert.ok(
-  resultsSrc.includes('buildResultsGridGroupedView(selectedTests)'),
+  resultsSrc.includes('buildResultsGridGroupedView(selectedTests'),
   'ResultsGridPanel must compute grouped sections via buildResultsGridGroupedView'
 );
 assert.ok(

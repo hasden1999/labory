@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
 const { execFile } = require('child_process');
+const { writeFileAtomicDurable, assertSufficientSpaceForBackup } = require('./desktopFsGuard');
 
 const ROLLOUT_MANIFEST_URL = 'https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json';
 const MAX_UPDATER_LOG_BYTES = 5 * 1024 * 1024;
@@ -495,7 +496,7 @@ class UpdateService {
         channel: this.state.channel,
         updateHistory: this.updateHistory,
       };
-      fs.writeFileSync(settingsPath, JSON.stringify(payload, null, 2), 'utf-8');
+      writeFileAtomicDurable(settingsPath, JSON.stringify(payload, null, 2), 'utf8');
     } catch (e) {
       this.log('Error saving updater settings: ' + e.message, 'WARN');
     }
@@ -955,7 +956,7 @@ class UpdateService {
     });
   }
 
-  pruneOldPreUpdateBackups(backupsDir, keepGroups = 5) {
+  pruneOldPreUpdateBackups(backupsDir, keepGroups = 5, protectedStamp = null) {
     try {
       const entries = fs.readdirSync(backupsDir);
       const groups = new Map();
@@ -967,13 +968,39 @@ class UpdateService {
         if (!groups.has(stamp)) groups.set(stamp, []);
         groups.get(stamp).push(name);
       }
-      const sortedStamps = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
+      const sortedStamps = Array.from(groups.keys()).sort((a, b) => {
+        if (protectedStamp) {
+          if (a === protectedStamp && b !== protectedStamp) return -1;
+          if (b === protectedStamp && a !== protectedStamp) return 1;
+        }
+        return b.localeCompare(a);
+      });
       for (const oldStamp of sortedStamps.slice(keepGroups)) {
+        if (protectedStamp && oldStamp === protectedStamp) continue;
         for (const fileName of groups.get(oldStamp) || []) {
           try {
             fs.unlinkSync(path.join(backupsDir, fileName));
           } catch {}
         }
+      }
+
+      // Also prune safety_restore_* artifacts keeping at most 2 newest (AUD-109)
+      const safetyItems = entries
+        .filter((f) => f.toLowerCase().startsWith('safety_restore_'))
+        .map((f) => {
+          const full = path.join(backupsDir, f);
+          try {
+            return { full, mtime: fs.statSync(full).mtimeMs };
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const oldSafety of safetyItems.slice(2)) {
+        try {
+          fs.rmSync(oldSafety.full, { recursive: true, force: true });
+        } catch {}
       }
     } catch {}
   }
@@ -996,18 +1023,37 @@ class UpdateService {
       const primaryDbExisted = fs.existsSync(path.join(baseDir, primaryDbName));
       let primaryDbCopied = false;
 
-      const hashFileAsync = async (filePath) => {
-        const buf = await fs.promises.readFile(filePath);
-        return {
-          sizeBytes: buf.length,
-          sha256: crypto.createHash('sha256').update(buf).digest('hex'),
-        };
-      };
+      // Batch 4 (AUD-11): Streaming 1 MiB chunked SHA-256 prevents V8 2 GiB Buffer OOM on multi-year DBs
+      const hashFileAsync = (filePath) =>
+        new Promise((resolve, reject) => {
+          const hash = crypto.createHash('sha256');
+          let sizeBytes = 0;
+          const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+          stream.on('data', (chunk) => {
+            sizeBytes += chunk.length;
+            hash.update(chunk);
+          });
+          stream.on('error', reject);
+          stream.on('end', () => resolve({ sizeBytes, sha256: hash.digest('hex') }));
+        });
 
       const copyAtomicAsync = async (srcPath, destPath, logicalName) => {
         const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
         try {
           await fs.promises.copyFile(srcPath, tmpPath);
+          let fh = null;
+          try {
+            fh = await fs.promises.open(tmpPath, 'r+');
+            await fh.sync();
+          } catch {
+            // Best-effort fsync
+          } finally {
+            if (fh) {
+              try {
+                await fh.close();
+              } catch {}
+            }
+          }
           await fs.promises.rename(tmpPath, destPath);
           const digest = await hashFileAsync(destPath);
           manifestFiles.push({
@@ -1081,11 +1127,9 @@ class UpdateService {
         files: manifestFiles,
       };
       const manifestPath = path.join(backupsDir, `pre_update_${dateStr}_manifest.json`);
-      const manifestTmp = `${manifestPath}.tmp-${process.pid}-${Date.now()}`;
-      await fs.promises.writeFile(manifestTmp, JSON.stringify(manifestPayload, null, 2), 'utf8');
-      await fs.promises.rename(manifestTmp, manifestPath);
+      writeFileAtomicDurable(manifestPath, JSON.stringify(manifestPayload, null, 2), 'utf8');
 
-      this.pruneOldPreUpdateBackups(backupsDir, 5);
+      this.pruneOldPreUpdateBackups(backupsDir, 5, dateStr);
       this.log(`Pre-update backup completed safely in: ${backupsDir} (${copiedFiles} files + manifest secured).`);
       return true;
     } catch (e) {
@@ -1100,12 +1144,17 @@ class UpdateService {
       if (!fs.existsSync(backupsDir)) {
         fs.mkdirSync(backupsDir, { recursive: true });
       }
+      // Batch 4 (AUD-18): Enforce real free-space threshold (>= 2.2x DB + 200 MiB) instead of 2-byte dummy probe
+      const isIa32 = process.arch === 'ia32' || this.isLegacyProfile();
+      const primaryDbPath = path.join(baseDir, isIa32 ? 'lab_store.json' : 'lab.db');
+      assertSufficientSpaceForBackup(backupsDir, primaryDbPath);
+
       const probePath = path.join(backupsDir, `.write_probe_${process.pid}_${Date.now()}`);
       fs.writeFileSync(probePath, 'ok', 'utf8');
       fs.unlinkSync(probePath);
       return true;
     } catch (e) {
-      this.log(`Pre-flight backup writability check failed: ${e.message}`, 'ERROR');
+      this.log(`Pre-flight backup writability/space check failed: ${e.message}`, 'ERROR');
       return false;
     }
   }

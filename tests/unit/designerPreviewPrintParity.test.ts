@@ -231,6 +231,25 @@ async function run() {
   assert.ok(!xssHtml.includes('<img src=x'), 'Must escape raw HTML img tags in tagline');
   assert.ok(xssHtml.includes('&lt;img src=x'), 'Escaped tagline text must be HTML-entity encoded');
 
+  // 6. Verify compact patient meta box renders Age/Sex once beside Patient Name without repeating on line 2
+  const { renderPatientMetaBox } = await import('../../apps/web/src/app/api/samples/[id]/print/PrintHeader');
+  const compactBoxHtml = renderPatientMetaBox({
+    showPatientBox: true,
+    safePatientName: 'علي حسين جودة',
+    safeDoctorName: 'الطبيب الاستشاري د بشار كمونه',
+    clinicalAge: '55 Y',
+    gender: 'MALE',
+    sampleNumber: 121147,
+    primaryCol: '#0284c7',
+    createdAt: '2026-12-05T13:14:00.000Z',
+    settings: { patientLayout: 'compact', showBarcode: true, barcodePosition: 'PATIENT_BOX' },
+    paperSize: 'A4',
+  });
+  const ageSexMatches = compactBoxHtml.match(/55 Y \/ Male/g) || [];
+  assert.strictEqual(ageSexMatches.length, 1, `Compact patient box must render Age/Sex once beside Patient Name, found ${ageSexMatches.length}`);
+  assert.ok(compactBoxHtml.includes('علي حسين جودة</strong> (55 Y / Male)'), 'Compact patient box must keep Age/Sex next to Patient Name');
+  assert.ok(!compactBoxHtml.includes('Age / Sex:'), 'Compact patient box must not repeat Age / Sex on the second line');
+
   console.log('✅ All Designer Preview/Print Millimeter Parity, 14 Offline Fonts & Legacy Safety Tests PASSED!');
 }
 

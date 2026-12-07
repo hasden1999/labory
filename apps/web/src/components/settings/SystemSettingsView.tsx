@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import dynamicImport from 'next/dynamic';
+import Link from 'next/link';
 import {
   Wifi,
   Database,
@@ -9,17 +10,20 @@ import {
   Download,
   RefreshCw,
   ShieldCheck,
+  ShieldAlert,
   Lock,
   Check,
-  Trash2,
   Server,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { AdminUser, fetchCurrentAuthSession, notifyAuthStateChanged } from '../../lib/adminAuth';
+import { StaffMemberDto, evaluateMultiUserReadiness } from '../../lib/staffRoles';
 import { useToast } from '../Toast';
 import { useLab } from '../LabContext';
 import ConfirmModal from '../ConfirmModal';
 import { formatEnglishDateTime } from '../../lib/formatters';
 import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
+import StaffManagementPanel from './StaffManagementPanel';
 
 const NetworkSettingsPanel = dynamicImport(() => import('../network/NetworkSettingsPanel'), {
   ssr: false,
@@ -32,6 +36,11 @@ const NetworkSettingsPanel = dynamicImport(() => import('../network/NetworkSetti
 
 const DesktopRecoveryAndDiagnosticsPanel = dynamicImport(
   () => import('./DesktopRecoveryAndDiagnosticsPanel'),
+  { ssr: false }
+);
+
+const DeletedArchivePanel = dynamicImport(
+  () => import('./DeletedArchivePanel'),
   { ssr: false }
 );
 
@@ -60,21 +69,40 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     onConfirm: () => {},
   });
 
-  // Staff, Backup, Updater & License State
-  const [staffList, setStaffList] = useState<any[]>([]);
-  const [newStaffName, setNewStaffName] = useState('');
-  const [newStaffRole] = useState('فني مختبر');
+  // Staff, Auth Session, Backup, Updater & License State
+  const [staffList, setStaffList] = useState<StaffMemberDto[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [ownerSetupRequestNonce, setOwnerSetupRequestNonce] = useState(0);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [sessionAuthMode, setSessionAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
+  const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
   const [updaterState, setUpdaterState] = useState<any>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
-  const [backupList, setBackupList] = useState<{ fileName: string; sizeBytes: number; createdAt: string }[]>([]);
+  const [backupList, setBackupList] = useState<{ fileName: string; sizeBytes: number; createdAt: string; encrypted?: boolean; format?: string }[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoringBackupFile, setRestoringBackupFile] = useState<string | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [secondaryBackupDir, setSecondaryBackupDir] = useState('');
+  const [savingSecondaryDir, setSavingSecondaryDir] = useState(false);
+  const [backupHealth, setBackupHealth] = useState<{
+    overdue48h?: boolean;
+    warningMessage?: string | null;
+    lastSuccessAt?: string | null;
+    diskLevel?: string;
+    diskMessage?: string | null;
+  } | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<any>(null);
   const [savingAuthMode, setSavingAuthMode] = useState(false);
 
   const currentAuthMode: 'SINGLE_USER' | 'MULTI_USER' =
     labProfile?.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
+
+  useEffect(() => {
+    if (typeof (labProfile as any)?.secondaryBackupDir === 'string') {
+      setSecondaryBackupDir((labProfile as any).secondaryBackupDir);
+    }
+  }, [labProfile]);
 
   // Honor ?tab=network|backup|staff|license query string
   useEffect(() => {
@@ -100,14 +128,27 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     setLoadingBackups(true);
     try {
       const token = await fetchBackupToken();
-      const res = await fetch('/api/backup/list', {
-        cache: 'no-store',
-        headers: token ? { 'x-backup-token': token } : {},
-      });
+      const headers: Record<string, string> = token ? { 'x-backup-token': token } : {};
+      const [res, statusRes] = await Promise.all([
+        fetch('/api/backup/list', { cache: 'no-store', headers }),
+        fetch('/api/backup/status', { cache: 'no-store', headers }).catch(() => null),
+      ]);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           setBackupList(data);
+        }
+      }
+      if (statusRes && statusRes.ok) {
+        const st = await statusRes.json().catch(() => null);
+        if (st) {
+          setBackupHealth({
+            overdue48h: Boolean(st.autoBackup?.overdue48h),
+            warningMessage: st.autoBackup?.warningMessage || null,
+            lastSuccessAt: st.autoBackup?.lastSuccessAt || null,
+            diskLevel: st.disk?.level || 'OK',
+            diskMessage: st.disk?.message || null,
+          });
         }
       }
     } catch {
@@ -125,14 +166,42 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
   }, [loadBackupSnapshots]);
 
   const loadStaffAndLicense = useCallback(async () => {
+    setLoadingStaff(true);
     try {
-      const [staffRes, licRes] = await Promise.all([
-        apiRequest('/staff').catch(() => []),
+      const [staffRes, licRes, meRes] = await Promise.all([
+        apiRequest('/staff', 'GET', undefined, { forceRevalidate: true }).catch(() => []),
         apiRequest('/license/status').catch(() => null),
+        fetchCurrentAuthSession().catch(() => null),
       ]);
       setStaffList(Array.isArray(staffRes) ? staffRes : []);
       if (licRes) setLicenseStatus(licRes);
+      if (meRes) {
+        setSessionAuthMode(meRes.authMode);
+        setCurrentUser(meRes.authenticated ? meRes.user : null);
+        setAuthChecked(true);
+      }
     } catch {}
+    finally {
+      setLoadingStaff(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const syncAuth = () => {
+      void fetchCurrentAuthSession().then((res) => {
+        if (!active) return;
+        setSessionAuthMode(res.authMode);
+        setCurrentUser(res.authenticated ? res.user : null);
+        setAuthChecked(true);
+      });
+    };
+    syncAuth();
+    window.addEventListener('labryo:auth-changed', syncAuth);
+    return () => {
+      active = false;
+      window.removeEventListener('labryo:auth-changed', syncAuth);
+    };
   }, []);
 
   useEffect(() => {
@@ -143,47 +212,69 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     }
   }, [activeTab, loadBackupAndVersion, loadStaffAndLicense]);
 
+  const applyAuthMode = useCallback(
+    async (nextMode: 'SINGLE_USER' | 'MULTI_USER') => {
+      setSavingAuthMode(true);
+      try {
+        await updateLabProfile({ authMode: nextMode });
+        notifyAuthStateChanged(currentUser);
+        if (nextMode === 'MULTI_USER') {
+          toast.success('تم تفعيل وضع متعدد الموظفين (تسجيل دخول وصلاحيات PIN) ✓');
+        } else {
+          toast.success('تم التبديل إلى وضع المختبر الفردي (دخول سريع تلقائي) ✓');
+        }
+      } catch (err: any) {
+        toast.error(err?.message || 'تعذر حفظ وضع الدخول وصلاحيات الموظفين');
+      } finally {
+        setSavingAuthMode(false);
+      }
+    },
+    [updateLabProfile, currentUser, toast]
+  );
+
   const handleChangeAuthMode = async (nextMode: 'SINGLE_USER' | 'MULTI_USER') => {
     if (nextMode === currentAuthMode || savingAuthMode) return;
-    setSavingAuthMode(true);
-    try {
-      await updateLabProfile({ authMode: nextMode });
-      if (nextMode === 'MULTI_USER') {
-        toast.success('تم تفعيل وضع متعدد الموظفين (تسجيل دخول وصلاحيات PIN) ✓');
-      } else {
-        toast.success('تم التبديل إلى وضع المختبر الفردي (دخول سريع تلقائي) ✓');
+
+    if (nextMode === 'MULTI_USER') {
+      let latestStaff = staffList;
+      try {
+        const fetched = await apiRequest('/staff', 'GET', undefined, { forceRevalidate: true });
+        if (Array.isArray(fetched)) {
+          latestStaff = fetched;
+          setStaffList(fetched);
+        }
+      } catch {}
+
+      const me = await fetchCurrentAuthSession().catch(() => null);
+      const readiness = evaluateMultiUserReadiness(latestStaff, me);
+
+      if (!readiness.hasActiveOwner) {
+        toast.info('يرجى تسجيل حساب المدير العام (OWNER) أولاً قبل تفعيل وضع تعدد الموظفين');
+        setOwnerSetupRequestNonce((n) => n + 1);
+        return;
       }
-    } catch (err: any) {
-      toast.error(err?.message || 'تعذر حفظ وضع الدخول وصلاحيات الموظفين');
-    } finally {
-      setSavingAuthMode(false);
-    }
-  };
 
-  const handleAddStaff = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newStaffName.trim()) return;
-    try {
-      await apiRequest('/staff', 'POST', {
-        name: newStaffName.trim(),
-        role: newStaffRole,
-      });
-      setNewStaffName('');
-      toast.success('تمت إضافة الموظف بنجاح');
-      await loadStaffAndLicense();
-    } catch (err: any) {
-      toast.error(err.message || 'تعذر إضافة الموظف');
+      if (!readiness.isRealOwnerSession) {
+        const ownerNames = readiness.activeOwners.map((o) => o.username).join('، ');
+        setConfirmDialog({
+          isOpen: true,
+          title: 'تأكيد تفعيل وضع متعدد الموظفين',
+          message:
+            `سيتم تفعيل نظام تسجيل الدخول وصلاحيات الموظفين الآن.\n` +
+            `حساب المدير العام المسجّل هو: (${ownerNames}).\n` +
+            `تأكد من معرفتك لكلمة مرور هذا الحساب لأنه سيُطلب منك تسجيل الدخول فور التفعيل.`,
+          confirmText: 'نعم، فعّل متعدد الموظفين',
+          type: 'warning',
+          onConfirm: async () => {
+            setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+            await applyAuthMode('MULTI_USER');
+          },
+        });
+        return;
+      }
     }
-  };
 
-  const handleDeleteStaff = async (id: string) => {
-    try {
-      await apiRequest(`/staff/${id}`, 'DELETE');
-      toast.success('تم حذف الموظف');
-      await loadStaffAndLicense();
-    } catch (err: any) {
-      toast.error(err.message || 'تعذر حذف الموظف');
-    }
+    await applyAuthMode(nextMode);
   };
 
   const formatBackupSize = (bytes: number) => {
@@ -196,25 +287,47 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     setBackingUp(true);
     try {
       const token = await fetchBackupToken();
+      const cleanPass = backupPassphrase.trim() || undefined;
       const res = await fetch('/api/backup', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'x-backup-token': token } : {}),
+          ...(cleanPass ? { 'x-backup-passphrase': cleanPass } : {}),
         },
-        body: JSON.stringify({ label: 'user_manual' }),
+        body: JSON.stringify({
+          label: 'user_manual',
+          encrypt: true,
+          ...(secondaryBackupDir.trim() ? { secondaryBackupDir: secondaryBackupDir.trim() } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.success === false) {
         throw new Error(data?.message || 'تعذر إنشاء النسخة الاحتياطية');
       }
       const sizeStr = formatBackupSize(data?.sizeBytes || data?.backup?.sizeBytes || 0);
-      toast.success(`تم إنشاء النسخة الاحتياطية بنجاح: ${data?.fileName || ''} (${sizeStr})`);
+      toast.success(`تم إنشاء النسخة الاحتياطية المشفّرة بنجاح: ${data?.fileName || ''} (${sizeStr})`);
       await loadBackupSnapshots();
     } catch (err: any) {
       toast.error(err.message || 'تعذر إنشاء النسخة الاحتياطية');
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleSaveSecondaryBackupDir = async () => {
+    setSavingSecondaryDir(true);
+    try {
+      await updateLabProfile({ secondaryBackupDir: secondaryBackupDir.trim() } as any);
+      toast.success(
+        secondaryBackupDir.trim()
+          ? 'تم حفظ مسار النسخ الاحتياطي الثانوي بنجاح ✓'
+          : 'تم مسح مسار النسخ الاحتياطي الثانوي'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ مسار النسخ الاحتياطي الثانوي');
+    } finally {
+      setSavingSecondaryDir(false);
     }
   };
 
@@ -239,21 +352,15 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     setRestoringBackupFile(fileName);
     try {
       const token = await fetchBackupToken();
-      const fileRes = await fetch(`/api/backup?fileName=${encodeURIComponent(fileName)}`, {
-        cache: 'no-store',
-        headers: token ? { 'x-backup-token': token } : {},
-      });
-      if (!fileRes.ok) {
-        throw new Error('تعذر قراءة ملف النسخة الاحتياطية المختارة');
-      }
-      const rawJson = await fileRes.text();
-      const restoreRes = await fetch('/api/backup/restore', {
+      const cleanPass = backupPassphrase.trim() || undefined;
+      const restoreRes = await fetch('/api/backup', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'x-backup-token': token } : {}),
+          ...(cleanPass ? { 'x-backup-passphrase': cleanPass } : {}),
         },
-        body: rawJson,
+        body: JSON.stringify({ action: 'restore', fileName }),
       });
       const restoreData = await restoreRes.json().catch(() => ({}));
       if (!restoreRes.ok || restoreData?.success === false) {
@@ -282,19 +389,42 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     });
   };
 
-  const executeRestoreFromExternalFile = async (file: File) => {
+  const executeRestoreFromExternalFile = async (file: File, passphrase?: string) => {
     setRestoringBackupFile(file.name);
     try {
-      const rawJson = await file.text();
       const token = await fetchBackupToken();
-      const restoreRes = await fetch('/api/backup/restore', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'x-backup-token': token } : {}),
-        },
-        body: rawJson,
-      });
+      const isLabbak = file.name.toLowerCase().endsWith('.labbak');
+      const cleanPass = (passphrase ?? backupPassphrase).trim() || undefined;
+      let restoreRes: Response;
+
+      if (isLabbak) {
+        // Batch 4 (AUD-14): Stream binary .labbak via multipart/form-data without corrupting via file.text()
+        const formData = new FormData();
+        formData.append('file', file);
+        if (cleanPass) {
+          formData.append('passphrase', cleanPass);
+        }
+        restoreRes = await fetch('/api/backup/restore', {
+          method: 'POST',
+          headers: {
+            ...(token ? { 'x-backup-token': token } : {}),
+            ...(cleanPass ? { 'x-backup-passphrase': cleanPass } : {}),
+          },
+          body: formData,
+        });
+      } else {
+        const rawJson = await file.text();
+        restoreRes = await fetch('/api/backup/restore', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'x-backup-token': token } : {}),
+            ...(cleanPass ? { 'x-backup-passphrase': cleanPass } : {}),
+          },
+          body: rawJson,
+        });
+      }
+
       const restoreData = await restoreRes.json().catch(() => ({}));
       if (!restoreRes.ok || restoreData?.success === false) {
         throw new Error(restoreData?.message || 'تعذر استعادة النسخة الاحتياطية من الملف');
@@ -313,15 +443,21 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     e.target.value = '';
     if (!file) return;
 
+    const isLegacyJson = file.name.toLowerCase().endsWith('.json');
     setConfirmDialog({
       isOpen: true,
       title: 'استعادة قاعدة البيانات من ملف خارجي',
-      message: `هل أنت متأكد من استعادة قاعدة البيانات من الملف الخارجي (${file.name})؟\nسيتم أخذ نسخة أمان تلقائية للبيانات الحالية قبل الاستعادة.`,
+      message:
+        `هل أنت متأكد من استعادة قاعدة البيانات من الملف الخارجي (${file.name})؟\n` +
+        (isLegacyJson
+          ? 'تنبيه: ملف JSON هو صيغة استيراد جزئية قديمة (للاستعادة الكاملة يُنصح باستخدام ملف .labbak المشفّر).\n'
+          : '') +
+        'سيتم أخذ نسخة أمان تلقائية للبيانات الحالية قبل الاستعادة.',
       confirmText: 'نعم، استعد البيانات',
       type: 'warning',
       onConfirm: async () => {
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-        await executeRestoreFromExternalFile(file);
+        await executeRestoreFromExternalFile(file, backupPassphrase);
       },
     });
   };
@@ -354,6 +490,57 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     { id: 'BACKUP', label: 'النسخ الاحتياطي والتحديثات', icon: Database },
     { id: 'STAFF_LICENSE', label: 'الكادر والصلاحيات والترخيص', icon: Users },
   ];
+
+  const isOwnerAllowed =
+    sessionAuthMode !== 'MULTI_USER' || currentUser?.role === 'OWNER';
+
+  if (authChecked && !isOwnerAllowed) {
+    return (
+      <div
+        dir="rtl"
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+          backgroundColor: 'var(--bg-primary)',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '460px',
+            width: '100%',
+            padding: '24px',
+            borderRadius: '14px',
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border-color)',
+            textAlign: 'center',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '10px',
+          }}
+        >
+          <ShieldAlert size={36} color="#ef4444" />
+          <h1 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: 'var(--text-main)' }}>
+            صلاحية مقيدة — مخصص لمدير المختبر فقط
+          </h1>
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+            إعدادات الشبكة، النسخ الاحتياطي، وإدارة حسابات الموظفين متاحة فقط لحساب مدير المختبر (OWNER) في وضع تعدد الموظفين.
+          </p>
+          <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+            <Link href="/" className="btn-secondary" style={{ textDecoration: 'none', padding: '8px 16px' }}>
+              العودة للرئيسية
+            </Link>
+            <Link href="/login" className="btn-primary" style={{ textDecoration: 'none', padding: '8px 16px' }}>
+              دخول بحساب المدير
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -550,11 +737,11 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                 >
                   <input
                     type="file"
-                    accept=".json,application/json"
+                    accept=".labbak,.json,application/octet-stream,application/json"
                     onChange={handleRestoreFromExternalFile}
                     style={{ display: 'none' }}
                   />
-                  <span>استعادة من ملف خارجي</span>
+                  <span>استعادة (.labbak / .json)</span>
                 </label>
 
                 <button
@@ -580,6 +767,85 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                   <RefreshCw size={15} />
                   <span>{checkingUpdate ? 'جاري الفحص...' : 'فحص التحديثات'}</span>
                 </button>
+              </div>
+
+              {/* Backup Health Alert (>48h overdue or Low Disk) + Optional Passphrase & Secondary Destination */}
+              {backupHealth?.warningMessage && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(220, 38, 38, 0.35)',
+                    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                    color: '#b91c1c',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                  }}
+                >
+                  ⚠️ {backupHealth.warningMessage}
+                </div>
+              )}
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted)' }}>
+                    كلمة مرور تشفير/استعادة خارجية (اختيارية لملفات .labbak)
+                  </label>
+                  <input
+                    type="password"
+                    value={backupPassphrase}
+                    onChange={(e) => setBackupPassphrase(e.target.value)}
+                    placeholder="اتركه فارغاً لاستخدام مفتاح المختبر التلقائي"
+                    style={{
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: 'var(--text-main)',
+                      fontSize: '12px',
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted)' }}>
+                    مجلد نسخ احتياطي ثانوي (قرص D: أو فلاش USB — اختياري)
+                  </label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={secondaryBackupDir}
+                      onChange={(e) => setSecondaryBackupDir(e.target.value)}
+                      placeholder="D:\Labryo_Backups"
+                      style={{
+                        flex: 1,
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-color)',
+                        backgroundColor: 'var(--bg-input)',
+                        color: 'var(--text-main)',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveSecondaryBackupDir}
+                      disabled={savingSecondaryDir}
+                      style={{
+                        padding: '7px 12px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-color)',
+                        backgroundColor: 'var(--bg-card)',
+                        color: '#0f766e',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {savingSecondaryDir ? '...' : 'حفظ'}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Available Backups List */}
@@ -729,6 +995,9 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
               </div>
             </div>
 
+            {/* OWNER-Only Deleted Archive / Soft-Disabled Recycle Bin & Atomic Restore (AUD-62) */}
+            <DeletedArchivePanel />
+
             {/* Host-Only Pre-Update Atomic Restore, Zero-PHI Diagnostics & Pilot Channel */}
             <DesktopRecoveryAndDiagnosticsPanel />
           </div>
@@ -874,86 +1143,81 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
               </div>
             </div>
 
-            {/* Card 3: Staff Management */}
+            {/* Card 2.5: Post-Print Clinical Report Lock Toggle */}
             <div
+              dir="rtl"
               style={{
                 backgroundColor: 'var(--bg-card)',
-                border: '1px solid var(--border-color)',
+                border:
+                  labProfile?.lockReportsAfterPrint !== false
+                    ? '1.5px solid #d97706'
+                    : '1px solid var(--border-color)',
                 borderRadius: '12px',
                 padding: '16px',
                 display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Users size={17} color="#0284c7" />
-                <span style={{ fontSize: '14px', fontWeight: 900 }}>كادر المختبر والفنيون ({staffList.length})</span>
-              </div>
-
-              <form onSubmit={handleAddStaff} style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="text"
-                  value={newStaffName}
-                  onChange={(e) => setNewStaffName(e.target.value)}
-                  placeholder="اسم الموظف أو الفني..."
-                  style={{
-                    flex: 1,
-                    height: '36px',
-                    padding: '0 10px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-color)',
-                    backgroundColor: 'var(--bg-input)',
-                    fontSize: '12.5px',
-                  }}
-                />
-                <button
-                  type="submit"
-                  style={{
-                    padding: '0 14px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: '#0284c7',
-                    color: '#ffffff',
-                    fontSize: '12.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  + إضافة
-                </button>
-              </form>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {staffList.map((st) => (
-                  <div
-                    key={st.id}
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid var(--border-subtle)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <div>
-                      <span style={{ fontWeight: 800, fontSize: '13px' }}>{st.name}</span>
-                      <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginRight: '8px' }}>
-                        ({st.role || 'فني مختبر'})
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteStaff(st.id)}
-                      style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer' }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+              <div style={{ flex: '1 1 320px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Lock size={17} color={labProfile?.lockReportsAfterPrint !== false ? '#d97706' : '#64748b'} />
+                  <div style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                    قفل التقارير تلقائياً بعد الطباعة (حماية ISO 15189)
                   </div>
-                ))}
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600, marginTop: '4px', lineHeight: 1.6 }}>
+                  {labProfile?.lockReportsAfterPrint !== false
+                    ? 'مفعّل: تُقفل النتائج المطبوعة ضد التعديل العشوائي، مع السماح للمدير/الوضع الفردي بإضافة فحوصات إلحاقية (Add-On) أو إجراء «تعديل رسمي» مع ذكر السبب.'
+                    : 'معطّل: تبقى التقارير قابلة للتعديل وإضافة الفحوصات مباشرة حتى بعد الطباعة دون الحاجة لسبب تعديل رسمي.'}
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={!isOwnerAllowed}
+                onClick={async () => {
+                  const nextLock = labProfile?.lockReportsAfterPrint === false;
+                  try {
+                    await updateLabProfile({ lockReportsAfterPrint: nextLock });
+                    toast.success(
+                      nextLock
+                        ? 'تم تفعيل قفل التقارير التلقائي بعد الطباعة.'
+                        : 'تم إيقاف القفل التلقائي بعد الطباعة — يمكن التعديل وإضافة الفحوصات بحرية.'
+                    );
+                  } catch (err: any) {
+                    toast.error(err?.message || 'تعذر حفظ إعداد قفل التقارير');
+                  }
+                }}
+                style={{
+                  padding: '9px 18px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: labProfile?.lockReportsAfterPrint !== false ? '#d97706' : '#475569',
+                  color: '#ffffff',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: isOwnerAllowed ? 'pointer' : 'not-allowed',
+                  opacity: isOwnerAllowed ? 1 : 0.6,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {labProfile?.lockReportsAfterPrint !== false ? '🔒 مفعل (اضغط للتعطيل)' : '🔓 معطّل (اضغط للتفعيل)'}
+              </button>
             </div>
+
+            {/* Card 3: Full Staff, Roles, Credentials & Owner Setup Panel */}
+            <StaffManagementPanel
+              staffList={staffList}
+              loadingStaff={loadingStaff}
+              currentAuthMode={currentAuthMode}
+              currentUser={currentUser}
+              labName={labProfile?.labName}
+              onRefreshStaff={loadStaffAndLicense}
+              ownerSetupRequestNonce={ownerSetupRequestNonce}
+              onEnableMultiUserAfterOwnerSetup={() => applyAuthMode('MULTI_USER')}
+            />
           </div>
         )}
       </div>

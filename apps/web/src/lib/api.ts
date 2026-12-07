@@ -4,21 +4,27 @@ import {
 } from './versionHandshake';
 
 export function getAuthToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('lab_token');
+  // AUD-05: Session credentials are stored strictly in HttpOnly `labryo_session` cookies, never localStorage.
+  return null;
 }
 
-export function setAuthToken(token: string) {
+export function setAuthToken(_token?: string) {
   if (typeof window !== 'undefined') {
-    localStorage.setItem('lab_token', token);
+    try {
+      localStorage.removeItem('lab_token');
+      localStorage.removeItem('admin_token');
+    } catch {}
     invalidateApiCache();
   }
 }
 
 export function removeAuthToken() {
   if (typeof window !== 'undefined') {
-    localStorage.removeItem('lab_token');
-    localStorage.removeItem('lab_user');
+    try {
+      localStorage.removeItem('lab_token');
+      localStorage.removeItem('admin_token');
+      localStorage.removeItem('lab_user');
+    } catch {}
     invalidateApiCache();
   }
 }
@@ -179,15 +185,10 @@ export async function apiRequest<T = any>(
   body?: any,
   options?: ApiRequestOptions
 ): Promise<T> {
-  const token = getAuthToken();
   const headers: Record<string, string> = {};
 
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
-  }
-
-  if (token) {
-    headers['Authorization'] = 'Bearer ' + token;
   }
 
   if (typeof window !== 'undefined') {
@@ -260,6 +261,7 @@ export async function apiRequest<T = any>(
       let response = await fetch(url, {
         method,
         headers,
+        credentials: 'same-origin',
         cache: method === 'GET' ? 'no-cache' : 'no-store',
         signal: controller.signal,
         body: body ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
@@ -288,6 +290,7 @@ export async function apiRequest<T = any>(
         response = await fetch(url, {
           method,
           headers: retryHeaders,
+          credentials: 'same-origin',
           cache: 'no-store',
           signal: controller.signal,
         });

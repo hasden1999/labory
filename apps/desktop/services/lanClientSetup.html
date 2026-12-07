@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>Labryo LIMS — ربط جهاز المختبر بالخادم الرئيسي</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #090d16;
+      --card: rgba(15, 23, 42, 0.92);
+      --card-soft: rgba(30, 41, 59, 0.55);
+      --border: rgba(148, 163, 184, 0.2);
+      --cyan: #06b6d4;
+      --cyan-light: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    body {
+      background: radial-gradient(circle at top right, rgba(6, 182, 212, 0.14), transparent 42%),
+                  radial-gradient(circle at bottom left, rgba(16, 185, 129, 0.09), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', Tahoma, -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+      padding: 24px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .shell {
+      width: 100%;
+      max-width: 780px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      background: var(--card);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 18px;
+      padding: 20px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      box-shadow: 0 20px 45px -16px rgba(0, 0, 0, 0.65);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand-icon {
+      width: 50px;
+      height: 50px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #0284c7 0%, #06b6d4 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 20px rgba(6, 182, 212, 0.35);
+      flex-shrink: 0;
+    }
+    .brand h1 {
+      font-size: 18px;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 3px;
+    }
+    .brand p {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(6, 182, 212, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--cyan-light);
+    }
+    .badge.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #34d399;
+    }
+    .badge.warn {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fbbf24;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1.3s infinite ease-in-out;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.18); }
+    }
+    .alert {
+      display: none;
+      padding: 13px 16px;
+      border-radius: 13px;
+      font-size: 13px;
+      line-height: 1.65;
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fde68a;
+    }
+    .alert.visible { display: block; }
+    .alert.error {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fecaca;
+    }
+    .alert.success {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.12);
+      color: #a7f3d0;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border-radius: 10px;
+      border: none;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 9px 14px;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7 0%, #06b6d4 100%);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(6, 182, 212, 0.3);
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-success {
+      background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3);
+    }
+    .btn-success:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .server-item {
+      background: var(--card-soft);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .server-item.current {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .server-name {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(6, 182, 212, 0.18);
+      color: var(--cyan-light);
+      font-weight: 700;
+    }
+    .pill.green {
+      background: rgba(16, 185, 129, 0.2);
+      color: #34d399;
+    }
+    .server-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .mono {
+      font-family: Consolas, 'Courier New', monospace;
+      direction: ltr;
+      unicode-bidi: embed;
+      color: var(--cyan-light);
+    }
+    .empty-box {
+      text-align: center;
+      padding: 22px 16px;
+      border-radius: 12px;
+      border: 1px dashed rgba(148, 163, 184, 0.3);
+      background: rgba(2, 6, 23, 0.45);
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.75;
+    }
+    .manual-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 240px;
+      background: rgba(2, 6, 23, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 10px;
+      padding: 11px 14px;
+      color: #fff;
+      font-size: 14px;
+      font-family: Consolas, 'Courier New', monospace;
+      direction: ltr;
+      text-align: left;
+      outline: none;
+      user-select: text;
+    }
+    input[type="text"]:focus {
+      border-color: var(--cyan-light);
+      box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.18);
+    }
+    .footer-bar {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 13px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      color: #e2e8f0;
+      font-weight: 700;
+      font-size: 12.5px;
+    }
+    .toggle-label input {
+      width: 16px;
+      height: 16px;
+      accent-color: #06b6d4;
+      cursor: pointer;
+    }
+    .features-strip {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+    .feature-chip {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.25);
+      color: #6ee7b7;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+        </div>
+        <div>
+          <h1>Labryo LIMS — عميل الشبكة المحلي (Thin Client)</h1>
+          <p>تطبيق مستقل للحواسيب الفرعية بالمختبر بدون متصفح — يتصل مباشرة بالخادم الرئيسي</p>
+          <div class="features-strip">
+            <span class="feature-chip">طباعة باركود وتقارير صامتة</span>
+            <span class="feature-chip">اكتشاف تلقائي عند تغيّر IP</span>
+            <span class="feature-chip">يعمل بدون إنترنت</span>
+          </div>
+        </div>
+      </div>
+      <div id="status-badge" class="badge">
+        <span class="dot"></span>
+        <span id="status-text">جاري البحث عن خادم المختبر...</span>
+      </div>
+    </div>
+
+    <div id="alert-box" class="alert" role="alert"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">1. خوادم Labryo المكتشفة تلقائياً في الشبكة</div>
+          <div class="card-sub">تأكد من تشغيل برنامج <strong>Labryo LIMS</strong> على الحاسبة الرئيسية واتصال الجهازين بنفس الراوتر أو الواي فاي.</div>
+        </div>
+        <div class="actions">
+          <button id="btn-scan-fast" type="button" class="btn-primary">بحث سريع (UDP)</button>
+          <button id="btn-scan-deep" type="button" class="btn-ghost">مسح شامل للشبكة</button>
+        </div>
+      </div>
+
+      <div id="servers-container" class="server-list">
+        <div class="empty-box">جاري فحص الشبكة المحلية بحثاً عن خادم المختبر...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">2. الاتصال اليدوي المباشر (عند حجب البث من الراوتر)</div>
+          <div class="card-sub">أدخل عنوان الـ IP الظاهر في الحاسبة الرئيسية (قسم: الإعدادات ← الشبكة)، مثال: <span class="mono">192.168.1.100</span> أو <span class="mono">http://LAB-PC:8080</span></div>
+        </div>
+      </div>
+      <div class="manual-row">
+        <input id="manual-url" type="text" placeholder="192.168.1.100:8080" autocomplete="off" spellcheck="false" />
+        <button id="btn-connect-manual" type="button" class="btn-success">فحص واتصال فوري</button>
+      </div>
+    </div>
+
+    <div class="footer-bar">
+      <label class="toggle-label">
+        <input id="chk-autostart" type="checkbox" />
+        <span>تشغيل عميل لابريو تلقائياً عند بدء الويندوز</span>
+      </label>
+      <div class="actions">
+        <span id="meta-info">الإصدار: —</span>
+        <button id="btn-retry-last" type="button" class="btn-ghost" style="display:none;">إعادة الاتصال بآخر خادم</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var bridge = window.electronDesktop && window.electronDesktop.lanClient ? window.electronDesktop.lanClient : null;
+      var serversEl = document.getElementById('servers-container');
+      var alertEl = document.getElementById('alert-box');
+      var statusBadge = document.getElementById('status-badge');
+      var statusText = document.getElementById('status-text');
+      var manualInput = document.getElementById('manual-url');
+      var btnFast = document.getElementById('btn-scan-fast');
+      var btnDeep = document.getElementById('btn-scan-deep');
+      var btnConnectManual = document.getElementById('btn-connect-manual');
+      var btnRetryLast = document.getElementById('btn-retry-last');
+      var chkAutostart = document.getElementById('chk-autostart');
+      var metaInfo = document.getElementById('meta-info');
+
+      var lastSavedUrl = '';
+      var busy = false;
+
+      function escapeHtml(val) {
+        return String(val || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function setBadge(kind, text) {
+        statusBadge.className = 'badge' + (kind ? ' ' + kind : '');
+        statusText.textContent = text;
+      }
+
+      function showAlert(kind, msg) {
+        if (!msg) {
+          alertEl.className = 'alert';
+          alertEl.textContent = '';
+          return;
+        }
+        alertEl.className = 'alert visible' + (kind ? ' ' + kind : '');
+        alertEl.textContent = msg;
+      }
+
+      function setButtonsDisabled(disabled) {
+        busy = disabled;
+        btnFast.disabled = disabled;
+        btnDeep.disabled = disabled;
+        btnConnectManual.disabled = disabled;
+        btnRetryLast.disabled = disabled;
+      }
+
+      function renderServers(list) {
+        if (!Array.isArray(list) || list.length === 0) {
+          serversEl.innerHTML =
+            '<div class="empty-box">' +
+            'لم يتم العثور على خادم لابريو تلقائياً حتى الآن.<br/>' +
+            'تأكد من أن الحاسبة الرئيسية قيد التشغيل، أو اضغط <strong>«مسح شامل للشبكة»</strong>، أو أدخل عنوان IP السيرفر يدوياً أدناه.' +
+            '</div>';
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < list.length; i++) {
+          var s = list[i];
+          var srcLabel = s.source === 'udp' ? 'اكتشاف تلقائي UDP'
+            : s.source === 'saved' ? 'آخر خادم محفوظ'
+            : s.source === 'subnet' ? 'مسح الشبكة'
+            : 'اسم الشبكة';
+          var latency = s.latencyMs ? (s.latencyMs + ' ms') : 'متاح';
+          html +=
+            '<div class="server-item' + (s.isCurrent ? ' current' : '') + '">' +
+              '<div>' +
+                '<div class="server-name">' +
+                  '<span>' + escapeHtml(s.labName || 'خادم المختبر المركزي') + '</span>' +
+                  '<span class="pill' + (s.isCurrent ? ' green' : '') + '">' + escapeHtml(s.isCurrent ? 'الخادم السابق' : srcLabel) + '</span>' +
+                '</div>' +
+                '<div class="server-meta">' +
+                  '<span class="mono">' + escapeHtml(s.url) + '</span>' +
+                  (s.hostname ? '<span>الجهاز: <strong class="mono">' + escapeHtml(s.hostname) + '</strong></span>' : '') +
+                  '<span>الاستجابة: <strong>' + escapeHtml(latency) + '</strong></span>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn-success" data-connect-url="' + escapeHtml(s.url) + '">اتصال بهذا الخادم</button>' +
+            '</div>';
+        }
+        serversEl.innerHTML = html;
+
+        var buttons = serversEl.querySelectorAll('button[data-connect-url]');
+        for (var j = 0; j < buttons.length; j++) {
+          buttons[j].addEventListener('click', function () {
+            var target = this.getAttribute('data-connect-url');
+            if (target) connectTo(target);
+          });
+        }
+      }
+
+      async function connectTo(rawUrl) {
+        if (!bridge || busy) return;
+        var clean = String(rawUrl || '').trim();
+        if (!clean) {
+          showAlert('error', 'يرجى إدخال عنوان IP أو رابط الحاسبة الرئيسية أولاً.');
+          manualInput.focus();
+          return;
+        }
+        setButtonsDisabled(true);
+        setBadge('', 'جاري فحص والاتصال بالخادم...');
+        showAlert('', '');
+        try {
+          var res = await bridge.connectServer({ serverUrl: clean });
+          if (res && res.success) {
+            setBadge('ok', 'تم الاتصال — جاري فتح شاشة المختبر...');
+            showAlert('success', 'تم ربط هذا الجهاز بالخادم (' + (res.labName || res.serverUrl) + ') بنجاح! جاري فتح النظام...');
+            return;
+          }
+          setBadge('warn', 'تعذر الاتصال بالخادم');
+          showAlert('error', (res && res.error) || 'تعذر الوصول إلى الخادم بهذا العنوان. تأكد من تشغيل البرنامج على الحاسبة الرئيسية وفتح جدار الحماية.');
+        } catch (err) {
+          setBadge('warn', 'خطأ في الاتصال');
+          showAlert('error', 'حدث خطأ أثناء محاولة الاتصال: ' + (err && err.message ? err.message : String(err)));
+        } finally {
+          setButtonsDisabled(false);
+        }
+      }
+
+      async function runScan(includeSubnetSweep) {
+        if (!bridge || busy) return;
+        setButtonsDisabled(true);
+        setBadge('', includeSubnetSweep ? 'جاري المسح الشامل للشبكة المحلية...' : 'جاري البحث السريع عبر UDP 41234...');
+        showAlert('', '');
+        try {
+          var res = await bridge.scanServers({ includeSubnetSweep: Boolean(includeSubnetSweep) });
+          var list = (res && Array.isArray(res.servers)) ? res.servers : [];
+          renderServers(list);
+          if (list.length > 0) {
+            setBadge('ok', 'تم العثور على ' + list.length + ' خادم نشط في الشبكة');
+          } else {
+            setBadge('warn', 'لم يُعثر على خادم نشط حالياً');
+            if (!includeSubnetSweep) {
+              showAlert('', 'لم يتم التقاط بث UDP التلقائي. يمكنك الضغط على «مسح شامل للشبكة» أو كتابة عنوان IP الحاسبة الرئيسية مباشرة.');
+            }
+          }
+        } catch (err) {
+          setBadge('warn', 'تعذر إكمال البحث');
+          showAlert('error', 'تعذر فحص الشبكة: ' + (err && err.message ? err.message : String(err)));
+        } finally {
+          setButtonsDisabled(false);
+        }
+      }
+
+      async function init() {
+        if (!bridge) {
+          setBadge('warn', 'جسر التطبيق غير متاح');
+          showAlert('error', 'تعذر تحميل واجهة ربط العميل. يرجى إعادة تشغيل التطبيق.');
+          return;
+        }
+        try {
+          var state = await bridge.getState();
+          if (state) {
+            lastSavedUrl = state.serverUrl || '';
+            if (lastSavedUrl) {
+              manualInput.value = lastSavedUrl;
+              btnRetryLast.style.display = 'inline-flex';
+            }
+            if (typeof state.autostartEnabled === 'boolean') {
+              chkAutostart.checked = state.autostartEnabled;
+            }
+            metaInfo.textContent = 'الإصدار v' + (state.appVersion || '—') + (state.isThinClientBuild ? ' (عميل نحيف)' : ' (وضع الشبكة)');
+            if (state.lastError) {
+              showAlert('', state.lastError);
+            }
+            if (Array.isArray(state.initialServers) && state.initialServers.length > 0) {
+              renderServers(state.initialServers);
+              setBadge('ok', 'تم العثور على ' + state.initialServers.length + ' خادم نشط في الشبكة');
+              return;
+            }
+          }
+        } catch {}
+
+        await runScan(false);
+      }
+
+      btnFast.addEventListener('click', function () { runScan(false); });
+      btnDeep.addEventListener('click', function () { runScan(true); });
+      btnConnectManual.addEventListener('click', function () { connectTo(manualInput.value); });
+      btnRetryLast.addEventListener('click', function () {
+        if (lastSavedUrl) connectTo(lastSavedUrl);
+      });
+      manualInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          connectTo(manualInput.value);
+        }
+      });
+      chkAutostart.addEventListener('change', async function () {
+        if (!bridge) return;
+        try {
+          var res = await bridge.setAutostart(chkAutostart.checked);
+          if (!res || !res.success) {
+            chkAutostart.checked = !chkAutostart.checked;
+            showAlert('error', (res && res.error) || 'تعذر حفظ إعداد التشغيل التلقائي.');
+          }
+        } catch {
+          chkAutostart.checked = !chkAutostart.checked;
+        }
+      });
+
+      init();
+    })();
+  </script>
+</body>
+</html>

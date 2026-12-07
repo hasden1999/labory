@@ -65,11 +65,16 @@ function bootstrapIsolatedEnv() {
 
 async function patchSettings(
   body: Record<string, any>,
-  patchHandler: (req: Request) => Promise<Response>
+  patchHandler: (req: Request) => Promise<Response>,
+  cookie?: string
 ) {
   const req = new Request('http://127.0.0.1:3000/api/settings', {
     method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      host: '127.0.0.1:3000',
+      'content-type': 'application/json',
+      ...(cookie ? { cookie } : {}),
+    },
     body: JSON.stringify(body),
   });
   const res = await patchHandler(req);
@@ -87,6 +92,9 @@ async function runTests() {
   const { prisma, initDbWAL, shutdownDbCleanly } = await import('../../apps/web/src/lib/prisma');
   const { GET: settingsGet, PATCH: settingsPatch } = await import(
     '../../apps/web/src/app/api/settings/route'
+  );
+  const { createSessionSql, hashPassword, SESSION_COOKIE_NAME } = await import(
+    '../../apps/web/src/lib/authSession'
   );
   const { getSettingsSql, updateSettingsSql } = await import(
     '../../apps/web/src/lib/repos/settingsLicenseRepo'
@@ -130,13 +138,35 @@ async function runTests() {
     let lastRev = Number(favSave.settingsRevision || 0);
     assert.ok(lastRev >= 1, `Expected positive settingsRevision after PATCH, got ${lastRev}`);
 
-    const getRes1 = await settingsGet();
+    const getRes1 = await settingsGet(
+      new Request('http://127.0.0.1:3000/api/settings', {
+        headers: { host: '127.0.0.1:3000' },
+      })
+    );
     assert.strictEqual(getRes1.status, 200);
     const getBody1 = (await getRes1.json()) as any;
     assert.deepStrictEqual(getBody1.favoriteTestIds, ['t-cbc', 't-fbs', 't-tsh']);
     assert.strictEqual(getBody1.logoUrl, logoDataUri);
     assert.strictEqual(getBody1.settingsRevision, lastRev);
     console.log(`   ✅ favoriteTestIds saved & returned by GET /api/settings (revision=${lastRev})`);
+
+    // Seed an OWNER session so subsequent MULTI_USER PATCH/GET calls stay authenticated (AUD-02)
+    const ownerStaff = await prisma.staff.create({
+      data: {
+        name: 'مدير اختبار المفضلة',
+        username: 'issue7_owner',
+        passwordHash: hashPassword('Issue7Owner!2026'),
+        role: 'OWNER',
+        active: true,
+      },
+    });
+    const ownerSession = await createSessionSql({
+      userId: ownerStaff.id,
+      userName: ownerStaff.name,
+      role: 'OWNER',
+      ipAddress: '127.0.0.1',
+    });
+    const ownerCookie = `${SESSION_COOKIE_NAME}=${ownerSession.signedToken}`;
 
     // 2. Partial PATCH updates to unrelated settings must preserve favoriteTestIds & logoUrl and bump settingsRevision monotonically
     console.log('▶ [2/4] Applying 5 unrelated partial PATCHes (paperSize, currency, authMode, cbcConfig, printerPrefs)...');
@@ -149,7 +179,7 @@ async function runTests() {
     ];
 
     for (const p of partialPatches) {
-      const updated = await patchSettings(p.body, settingsPatch);
+      const updated = await patchSettings(p.body, settingsPatch, ownerCookie);
       const nextRev = Number(updated.settingsRevision || 0);
       assert.ok(
         nextRev > lastRev,
@@ -179,7 +209,8 @@ async function runTests() {
         logoUrl: '',
         __strippedLocalSnapshot: true,
       },
-      settingsPatch
+      settingsPatch,
+      ownerCookie
     );
     assert.ok(
       Number(staleFullSnapRes.settingsRevision) > lastRev,
@@ -192,7 +223,15 @@ async function runTests() {
       'favoriteTestIds must survive stale stripped snapshot'
     );
 
-    const freshGet = (await (await settingsGet()).json()) as any;
+    const freshGet = (
+      await (
+        await settingsGet(
+          new Request('http://127.0.0.1:3000/api/settings', {
+            headers: { host: '127.0.0.1:3000', cookie: ownerCookie },
+          })
+        )
+      ).json()
+    ) as any;
     assert.deepStrictEqual(freshGet.favoriteTestIds, ['t-cbc', 't-fbs', 't-tsh']);
     assert.strictEqual(freshGet.logoUrl, logoDataUri);
     assert.strictEqual(freshGet.paperSize, 'A5');

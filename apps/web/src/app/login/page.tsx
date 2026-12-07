@@ -34,9 +34,8 @@ export default function LoginPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const completeLoginSuccess = (res: any) => {
-    if (res && res.token) {
-      setAuthToken(res.token);
-    }
+    // AUD-05: Session is carried exclusively via HttpOnly `labryo_session` cookie; clear legacy tokens & invalidate cache
+    setAuthToken();
     if (res && res.user) {
       localStorage.setItem('lab_user', JSON.stringify(res.user));
       localStorage.setItem('user_role', res.user.role);

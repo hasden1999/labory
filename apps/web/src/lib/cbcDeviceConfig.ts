@@ -223,7 +223,7 @@ export const CBC_DEVICE_PROFILES: Record<CbcDeviceId, CbcDeviceProfile> = {
       { key: 'plt', name: 'PLT', arabicName: 'العدد الكلي للصفيحات', unit: '10^3/uL', refMin: 150, refMax: 450, section: 'PLATELETS', category: 'COMMON' },
       { key: 'mpv', name: 'MPV', arabicName: 'الحجم الوسطي للصفيحات', unit: 'fL', refMin: 7.0, refMax: 11.0, section: 'PLATELETS', category: 'COMMON' },
       { key: 'pdw', name: 'PDW', arabicName: 'تباين توزيع الصفيحات', unit: 'fL', refMin: 9.0, refMax: 17.0, section: 'PLATELETS', category: 'COMMON' },
-      { key: 'pct', name: 'P-LCR', arabicName: 'نسبة الصفيحات الكبيرة', unit: '%', refMin: 13.0, refMax: 43.0, section: 'PLATELETS', category: 'COMMON' },
+      { key: 'plcr', name: 'P-LCR', arabicName: 'نسبة الصفيحات الكبيرة', unit: '%', refMin: 13.0, refMax: 43.0, section: 'PLATELETS', category: 'COMMON' },
     ]
   },
 

@@ -12,12 +12,30 @@ import {
   MIN_COMPATIBLE_WEB_VERSION,
   LABRYO_VERSION_HEADERS,
 } from './lib/appVersion';
+import {
+  isVerifiedLoopbackRequest,
+  isTrustedProxyEnforced,
+  signTrustedPeerHeaders,
+} from './lib/trustedPeerIp';
 
 function withVersionHeaders(response: NextResponse): NextResponse {
   const version = (process.env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION).trim();
   response.headers.set(LABRYO_VERSION_HEADERS.VERSION, version);
   response.headers.set(LABRYO_VERSION_HEADERS.SCHEMA_VERSION, APP_SCHEMA_VERSION);
   response.headers.set(LABRYO_VERSION_HEADERS.MIN_CLIENT_VERSION, MIN_COMPATIBLE_WEB_VERSION);
+  // AUD-88: Baseline HTTP security headers across all responses
+  if (!response.headers.has('X-Content-Type-Options')) {
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  }
+  if (!response.headers.has('X-Frame-Options')) {
+    response.headers.set('X-Frame-Options', 'SAMEORIGIN');
+  }
+  if (!response.headers.has('Referrer-Policy')) {
+    response.headers.set('Referrer-Policy', 'no-referrer');
+  }
+  if (!response.headers.has('Permissions-Policy')) {
+    response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  }
   return response;
 }
 
@@ -58,7 +76,12 @@ async function verifyDeviceTokenActiveViaLoopback(
     return cached.active;
   }
 
-  const rawPort = request.nextUrl.port || process.env.PORT || '8080';
+  const rawPort =
+    process.env.LABRYO_INTERNAL_PORT ||
+    process.env.LABRYO_PUBLIC_PORT ||
+    request.nextUrl.port ||
+    process.env.PORT ||
+    '8080';
   const port = /^\d{1,5}$/.test(rawPort) ? rawPort : '8080';
   const probeUrl = `http://127.0.0.1:${port}/api/network/devices?checkToken=${encodeURIComponent(token)}`;
   const controller = new AbortController();
@@ -66,11 +89,18 @@ async function verifyDeviceTokenActiveViaLoopback(
 
   try {
     const proof = await signHmacHex(`check:${token}`, secret);
+    const probeHeaders: Record<string, string> = {
+      'x-labryo-internal-check': proof,
+    };
+    if (isTrustedProxyEnforced()) {
+      const signedPeer = await signTrustedPeerHeaders('127.0.0.1');
+      if (signedPeer) {
+        Object.assign(probeHeaders, signedPeer);
+      }
+    }
     const res = await fetch(probeUrl, {
       method: 'GET',
-      headers: {
-        'x-labryo-internal-check': proof,
-      },
+      headers: probeHeaders,
       cache: 'no-store',
       signal: controller.signal,
     });
@@ -95,84 +125,8 @@ async function verifyDeviceTokenActiveViaLoopback(
   }
 }
 
-const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const STRICT_PROXY_HEADER_NAMES = [
-  'x-real-ip',
-  'forwarded',
-  'cf-connecting-ip',
-  'true-client-ip',
-] as const;
-const NEXT_HDR_XFF = 'x-forwarded-for';
-const NEXT_HDR_XFH = 'x-forwarded-host';
-const NEXT_HDR_XFP = 'x-forwarded-port';
-const NEXT_HDR_XFPR = 'x-forwarded-proto';
-
-function hasDisallowedForwardingHeaders(headers: Headers, rawHost: string): boolean {
-  for (const headerName of STRICT_PROXY_HEADER_NAMES) {
-    const val = headers.get(headerName);
-    if (val && val.trim().length > 0) return true;
-  }
-
-  const xff = (headers.get(NEXT_HDR_XFF) || '').trim().toLowerCase();
-  const xfh = (headers.get(NEXT_HDR_XFH) || '').trim().toLowerCase();
-  if (!xff && !xfh) return false;
-
-  // Next.js standalone base-server internally populates all 4 x-forwarded-* headers
-  // when invoking middleware/routes. Reject partial/spoofed proxy headers.
-  const xfp = (headers.get(NEXT_HDR_XFP) || '').trim();
-  const xfpr = (headers.get(NEXT_HDR_XFPR) || '').trim().toLowerCase();
-  if (!xff || !xfh || !xfp || !xfpr) return true;
-  if (!/^\d+$/.test(xfp)) return true;
-  if (xfpr !== 'http' && xfpr !== 'https') return true;
-  if (xfh !== rawHost.trim().toLowerCase()) return true;
-  if (!LOOPBACK_IPS.has(xff)) return true;
-
-  return false;
-}
-
-function extractHostname(rawHost: string): string {
-  const trimmed = rawHost.trim().toLowerCase();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('[')) {
-    const closeIdx = trimmed.indexOf(']');
-    return closeIdx > 0 ? trimmed.slice(0, closeIdx + 1) : trimmed;
-  }
-  return trimmed.split(':')[0];
-}
-
-function isLoopbackOriginUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-function isLoopback(req: NextRequest): boolean {
-  const rawHost = req.headers.get('host') || '';
-  if (hasDisallowedForwardingHeaders(req.headers, rawHost)) {
-    return false;
-  }
-
-  const host = extractHostname(rawHost);
-  if (!LOOPBACK_HOSTNAMES.has(host)) return false;
-
-  const urlHost = (req.nextUrl?.hostname || '').trim().toLowerCase();
-  if (urlHost && !LOOPBACK_HOSTNAMES.has(urlHost) && urlHost !== '0.0.0.0') {
-    return false;
-  }
-
-  const origin = req.headers.get('origin');
-  if (origin && !isLoopbackOriginUrl(origin)) return false;
-
-  const referer = req.headers.get('referer');
-  if (referer && !isLoopbackOriginUrl(referer)) return false;
-
-  const socketIp = ((req as any).ip || (req as any).socket?.remoteAddress || '').trim();
-  if (!socketIp) return true;
-  return socketIp === '127.0.0.1' || socketIp === '::1' || socketIp === '::ffff:127.0.0.1';
+async function isLoopback(req: NextRequest): Promise<boolean> {
+  return isVerifiedLoopbackRequest(req);
 }
 
 export async function middleware(request: NextRequest) {
@@ -181,12 +135,13 @@ export async function middleware(request: NextRequest) {
 
 async function handleMiddlewareRequest(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
+  const loopback = await isLoopback(request);
 
   // 1. Backup endpoints are admin-only and fail closed.
   if (pathname.startsWith('/api/backup')) {
     // Session token generation is strictly restricted to loopback
     if (pathname === '/api/backup/session') {
-      if (!isLoopback(request)) {
+      if (!loopback) {
         return NextResponse.json(
           {
             success: false,
@@ -210,10 +165,10 @@ async function handleMiddlewareRequest(request: NextRequest): Promise<NextRespon
       // Desktop / standalone mode stores the runtime backup secret in <DATA_DIR>/secrets/backup.key,
       // which Edge middleware cannot read directly. Only well-formed `lbs1.` session tokens on a strict
       // local loopback request may pass through to the Node.js route handler for full HMAC verification.
-      if (isLoopback(request) && cleanToken && isValidBackupSessionTokenFormat(cleanToken)) {
+      if (loopback && cleanToken && isValidBackupSessionTokenFormat(cleanToken)) {
         return NextResponse.next();
       }
-      if (!isLoopback(request) && cleanToken) {
+      if (!loopback && cleanToken) {
         return NextResponse.json(
           {
             success: false,
@@ -264,24 +219,23 @@ async function handleMiddlewareRequest(request: NextRequest): Promise<NextRespon
     deviceStatusCache.clear();
   }
 
-  // 2. Allow Central Server (loopback) full access to all pages and APIs
-  if (isLoopback(request)) {
+  // 2. Allow Central Server (verified loopback) full access to all pages and APIs
+  if (loopback) {
     return NextResponse.next();
   }
 
-  // 3. Public paths allowed for all network devices
+  // 3. Public paths allowed for all network devices (AUD-46: /api/settings and /api/network/diagnostics removed)
   const isPublicPath =
     pathname.startsWith('/connect') ||
     pathname.startsWith('/_next') ||
     pathname.startsWith('/fonts') ||
     pathname.startsWith('/verify') ||
     pathname.startsWith('/api/verify') ||
+    pathname.startsWith('/api/public/branding') ||
     pathname.startsWith('/api/network/pair') ||
     pathname.startsWith('/api/network/status') ||
     pathname.startsWith('/api/network/shortcut') ||
-    pathname.startsWith('/api/network/diagnostics') ||
     pathname.startsWith('/api/version') ||
-    (pathname.startsWith('/api/settings') && request.method === 'GET') ||
     pathname === '/ready' ||
     pathname === '/health' ||
     pathname === '/favicon.ico' ||

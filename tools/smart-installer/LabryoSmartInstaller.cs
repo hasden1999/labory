@@ -8,7 +8,9 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -19,15 +21,15 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Labryo Clinical LIMS")]
 [assembly: AssemblyProduct("Labryo LIMS Smart Installer")]
 [assembly: AssemblyCopyright("Copyright (c) Labryo Clinical LIMS")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace Labryo.SmartInstaller
 {
     internal static class Constants
     {
         public const string DefaultManifestUrl = "https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json";
-        public const string UserAgent = "Labryo-LIMS-Smart-Installer/1.0";
+        public const string UserAgent = "Labryo-LIMS-Smart-Installer/1.1";
         public const string ChannelModern = "modern";
         public const string ChannelWin7X64 = "win7x64";
         public const string ChannelLegacy = "legacy";
@@ -39,6 +41,7 @@ namespace Labryo.SmartInstaller
         public const string OfflineFoundMessageAr = "تم العثور على ملف التثبيت المحلي (وضع بدون إنترنت)";
         public const string TempSubfolder = "LabryoSmartInstaller";
         public const long RecommendedMinFreeDiskBytes = 1024L * 1024L * 1024L; // 1 GB
+        public const long MinPreBackupMarginBytes = 50L * 1024L * 1024L; // 50 MB safety margin
     }
 
     internal static class NativeWin32
@@ -193,7 +196,13 @@ namespace Labryo.SmartInstaller
 
         public string OnlineVersion;
         public string OnlineFilename;
+        public string OnlineSha256;
         public bool OnlinePreferredOverOffline;
+        public bool OnlineRolloutBlocked;
+        public string OnlineRolloutErrorCode;
+        public string OnlineRolloutReason;
+        public bool OfflineBlockedByRollout;
+        public string OfflineRolloutReason;
     }
 
     internal static class SystemInspector
@@ -586,9 +595,15 @@ namespace Labryo.SmartInstaller
 
         private static int MatchPriority(string fileName, string channel)
         {
+            // Never select the Thin Client LAN installer as a Host Server installer on any channel
+            if (ContainsIgnoreCase(fileName, "Client"))
+            {
+                return 0;
+            }
+
             if (channel == Constants.ChannelModern)
             {
-                // Must NOT match Win7x64/Universal/Legacy/Portable installers
+                // Must NOT match Win7x64/Universal/Legacy/Portable/Client installers
                 if (ContainsIgnoreCase(fileName, "Win7x64") ||
                     ContainsIgnoreCase(fileName, "Win7-x64") ||
                     ContainsIgnoreCase(fileName, "Win7_x64") ||
@@ -737,9 +752,20 @@ namespace Labryo.SmartInstaller
     internal sealed class HashVerifyResult
     {
         public bool Verified;
+        public bool MissingSidecar;
         public string ExpectedSha256;
         public string ActualSha256;
         public string ErrorMessage;
+        public FileStream VerifiedFileLock;
+
+        public void DisposeLock()
+        {
+            if (VerifiedFileLock != null)
+            {
+                try { VerifiedFileLock.Dispose(); } catch { }
+                VerifiedFileLock = null;
+            }
+        }
     }
 
     internal static class IntegrityVerifier
@@ -753,18 +779,23 @@ namespace Labryo.SmartInstaller
             return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
         }
 
-        public static string ComputeFileSha256(string filePath, Action<int> progressPercentCallback, Func<bool> isCancelled)
+        public static string ComputeStreamSha256(Stream stream, Action<int> progressPercentCallback, Func<bool> isCancelled)
         {
-            using (SHA256 sha256 = SHA256.Create())
-            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (stream.CanSeek)
             {
-                long total = fs.Length;
+                stream.Position = 0;
+            }
+
+            using (SHA256 sha256 = SHA256.Create())
+            {
+                long total = stream.CanSeek ? stream.Length : 0;
                 long processed = 0;
                 byte[] buffer = new byte[65536];
                 int read;
                 int lastPct = -1;
 
-                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     if (isCancelled != null && isCancelled())
                     {
@@ -784,13 +815,70 @@ namespace Labryo.SmartInstaller
                 }
 
                 sha256.TransformFinalBlock(new byte[0], 0, 0);
+                if (stream.CanSeek)
+                {
+                    stream.Position = 0;
+                }
                 return BytesToHex(sha256.Hash);
             }
+        }
+
+        public static string ComputeFileSha256(string filePath, Action<int> progressPercentCallback, Func<bool> isCancelled)
+        {
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+            {
+                return ComputeStreamSha256(fs, progressPercentCallback, isCancelled);
+            }
+        }
+
+        public static HashVerifyResult VerifyFileWithExpectedHash(string exePath, string expectedSha256, Action<int> progressCallback, Func<bool> isCancelled)
+        {
+            HashVerifyResult res = new HashVerifyResult();
+            string normalized = ExtractSha256Hex(expectedSha256);
+            if (string.IsNullOrEmpty(normalized))
+            {
+                res.Verified = false;
+                res.ErrorMessage = "بصمة التحقق الأمني SHA-256 غير صالحة أو فارغة.";
+                return res;
+            }
+
+            res.ExpectedSha256 = normalized;
+            string actual;
+            string lockErr;
+            FileStream lockHandle = SecureStorageGuard.AcquireVerifiedReadLock(
+                exePath,
+                normalized,
+                progressCallback,
+                isCancelled,
+                out actual,
+                out lockErr);
+
+            res.ActualSha256 = actual;
+            if (lockHandle == null)
+            {
+                res.Verified = false;
+                res.ErrorMessage = !string.IsNullOrEmpty(lockErr)
+                    ? lockErr
+                    : "فشل التحقق من سلامة ملف التثبيت المحلي (تضارب بصمة SHA-256). تم حظر التشغيل لحماية جهازك.";
+                return res;
+            }
+
+            res.Verified = true;
+            res.VerifiedFileLock = lockHandle;
+            return res;
         }
 
         public static HashVerifyResult VerifyFileWithSidecar(string exePath, string sidecarPath, Action<int> progressCallback, Func<bool> isCancelled)
         {
             HashVerifyResult res = new HashVerifyResult();
+            if (string.IsNullOrEmpty(sidecarPath) || !File.Exists(sidecarPath))
+            {
+                res.Verified = false;
+                res.MissingSidecar = true;
+                res.ErrorMessage = "ملف التحقق الأمني (.sha256) غير موجود بجانب ملف التثبيت المحلي. تم إيقاف التشغيل التلقائي لحماية جهازك.";
+                return res;
+            }
+
             string raw;
             try
             {
@@ -811,14 +899,7 @@ namespace Labryo.SmartInstaller
                 return res;
             }
 
-            res.ExpectedSha256 = expected;
-            res.ActualSha256 = ComputeFileSha256(exePath, progressCallback, isCancelled);
-            res.Verified = string.Equals(res.ExpectedSha256, res.ActualSha256, StringComparison.OrdinalIgnoreCase);
-            if (!res.Verified)
-            {
-                res.ErrorMessage = "فشل التحقق من سلامة ملف التثبيت المحلي (تضارب بصمة SHA-256). تم حظر التشغيل لحماية جهازك.";
-            }
-            return res;
+            return VerifyFileWithExpectedHash(exePath, expected, progressCallback, isCancelled);
         }
 
         public static string BytesToHex(byte[] bytes)
@@ -833,6 +914,746 @@ namespace Labryo.SmartInstaller
         }
     }
 
+    /// <summary>
+    /// Closes TOCTOU race windows (AUD-114) by isolating verified downloads into a user-private
+    /// NTFS ACL-hardened directory and holding an active FileShare.Read handle continuously from
+    /// SHA-256 verification across Process.Start execution.
+    /// </summary>
+    internal static class SecureStorageGuard
+    {
+        public static bool IsReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                FileAttributes attrs = File.GetAttributes(path);
+                return (attrs & FileAttributes.ReparsePoint) != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string ResolveSecureDownloadDir(string downloadDirOverride, out bool aclHardened)
+        {
+            aclHardened = false;
+            string targetDir;
+            if (!string.IsNullOrEmpty(downloadDirOverride))
+            {
+                targetDir = Path.GetFullPath(downloadDirOverride);
+            }
+            else
+            {
+                string localAppData = string.Empty;
+                try
+                {
+                    localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) ?? string.Empty;
+                }
+                catch
+                {
+                    localAppData = string.Empty;
+                }
+
+                if (!string.IsNullOrEmpty(localAppData))
+                {
+                    targetDir = Path.Combine(Path.Combine(localAppData, Constants.TempSubfolder), "Verified");
+                }
+                else
+                {
+                    targetDir = Path.Combine(Path.GetTempPath(), Constants.TempSubfolder);
+                }
+            }
+
+            if (Directory.Exists(targetDir) && IsReparsePoint(targetDir))
+            {
+                throw new InvalidOperationException("مجلد التحميل رابط رمزي غير موثوق (ReparsePoint). تم حظر التنزيل لحماية جهازك.");
+            }
+
+            if (!Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            if (IsReparsePoint(targetDir))
+            {
+                throw new InvalidOperationException("مجلد التحميل رابط رمزي غير موثوق (ReparsePoint). تم حظر التنزيل لحماية جهازك.");
+            }
+
+            aclHardened = TryHardenDirectoryAcl(targetDir);
+            return targetDir;
+        }
+
+        public static bool TryHardenDirectoryAcl(string dirPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath)) return false;
+
+                DirectorySecurity ds = new DirectorySecurity();
+                ds.SetAccessRuleProtection(true, false);
+
+                SecurityIdentifier systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                SecurityIdentifier adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier currentUserSid = null;
+                try
+                {
+                    WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                    if (identity != null)
+                    {
+                        currentUserSid = identity.User;
+                    }
+                }
+                catch
+                {
+                    currentUserSid = null;
+                }
+
+                InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                ds.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                ds.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                if (currentUserSid != null)
+                {
+                    ds.AddAccessRule(new FileSystemAccessRule(currentUserSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                }
+
+                Directory.SetAccessControl(dirPath, ds);
+                return true;
+            }
+            catch
+            {
+                // Non-NTFS volumes (FAT32/exFAT) or restricted environments cannot apply NTFS ACLs
+                return false;
+            }
+        }
+
+        public static FileStream AcquireVerifiedReadLock(
+            string filePath,
+            string expectedSha256,
+            Action<int> progressCallback,
+            Func<bool> isCancelled,
+            out string actualSha256,
+            out string errorMessage)
+        {
+            actualSha256 = null;
+            errorMessage = null;
+
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            {
+                errorMessage = "ملف التثبيت غير موجود للتحقق منه.";
+                return null;
+            }
+
+            if (IsReparsePoint(filePath))
+            {
+                errorMessage = "ملف التثبيت عبارة عن رابط رمزي غير موثوق (ReparsePoint). تم حظر التشغيل لحماية جهازك.";
+                return null;
+            }
+
+            FileStream fs = null;
+            try
+            {
+                // FileShare.Read ONLY (denies FileShare.Write and FileShare.Delete) closes the TOCTOU window:
+                // Windows CreateProcess/ShellExecuteEx can execute the image, while no process can overwrite or swap it.
+                fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
+                actualSha256 = IntegrityVerifier.ComputeStreamSha256(fs, progressCallback, isCancelled);
+
+                if (!string.IsNullOrEmpty(expectedSha256) &&
+                    !string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    fs.Dispose();
+                    fs = null;
+                    errorMessage = "فشل التحقق الأمني (تضارب بصمة SHA-256)! تم حظر التشغيل لحماية جهازك.";
+                    return null;
+                }
+
+                if (fs.CanSeek)
+                {
+                    fs.Position = 0;
+                }
+                return fs;
+            }
+            catch (OperationCanceledException)
+            {
+                if (fs != null) { try { fs.Dispose(); } catch { } }
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (fs != null) { try { fs.Dispose(); } catch { } }
+                errorMessage = "تعذر قفل والتحقق من ملف التثبيت: " + ex.Message;
+                return null;
+            }
+        }
+
+        public static FileStream AcquireReadLockOnly(string filePath, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            {
+                errorMessage = "ملف التثبيت غير موجود.";
+                return null;
+            }
+            if (IsReparsePoint(filePath))
+            {
+                errorMessage = "ملف التثبيت رابط رمزي غير موثوق (ReparsePoint). تم حظر التشغيل لحماية جهازك.";
+                return null;
+            }
+            try
+            {
+                return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "تعذر قفل ملف التثبيت للقراءة: " + ex.Message;
+                return null;
+            }
+        }
+    }
+
+    internal sealed class DbLockStatus
+    {
+        public bool Held;
+        public int Pid;
+        public string LockFilePath;
+    }
+
+    internal sealed class PreBackupResult
+    {
+        public bool Ok;
+        public bool SkippedFreshInstall;
+        public string ErrorCode;
+        public string ErrorMessage;
+        public int LockedPid;
+        public string SnapshotId;
+        public string BackupsDir;
+        public string ManifestPath;
+        public int CopiedFiles;
+        public long TotalBytes;
+    }
+
+    /// <summary>
+    /// Protects existing Labryo SQLite databases prior to launching NSIS upgrades (AUD-72):
+    /// detects running Labryo desktop host processes and live `lab.db.lock`, requests graceful close
+    /// instead of blind `taskkill /F`, refuses torn backups if lock remains live, and creates an
+    /// atomic SHA-256 `pre_update_*` snapshot compatible with `recoveryService.js`.
+    /// </summary>
+    internal static class PreUpgradeSafetyManager
+    {
+        private static readonly string[] DataFilesToBackup = new string[]
+        {
+            "lab.db",
+            "lab.db-wal",
+            "lab.db-shm",
+            "lab.db-journal",
+            "lab_store.json",
+            "lab_store.json.bak",
+            "config_lock_snapshot.json"
+        };
+
+        public static string ResolveLabryoDataDir(string dataDirOverride)
+        {
+            if (!string.IsNullOrEmpty(dataDirOverride))
+            {
+                return Path.GetFullPath(dataDirOverride);
+            }
+            string appData = string.Empty;
+            try
+            {
+                appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) ?? string.Empty;
+            }
+            catch
+            {
+                appData = string.Empty;
+            }
+            if (string.IsNullOrEmpty(appData)) return string.Empty;
+            return Path.Combine(Path.Combine(Path.Combine(appData, "@lab-manager"), "desktop"), "data");
+        }
+
+        public static DbLockStatus CheckLiveDbLock(string dataDir)
+        {
+            DbLockStatus status = new DbLockStatus();
+            if (string.IsNullOrEmpty(dataDir)) return status;
+
+            string lockPath = Path.Combine(dataDir, "lab.db.lock");
+            status.LockFilePath = lockPath;
+            if (!File.Exists(lockPath)) return status;
+
+            try
+            {
+                string raw = File.ReadAllText(lockPath, Encoding.UTF8);
+                object parsed = MiniJson.Parse(raw);
+                Dictionary<string, object> dict = parsed as Dictionary<string, object>;
+                if (dict == null) return status;
+
+                object pidObj;
+                if (!dict.TryGetValue("pid", out pidObj) || pidObj == null) return status;
+
+                int pid;
+                if (!int.TryParse(Convert.ToString(pidObj, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out pid) || pid <= 0)
+                {
+                    return status;
+                }
+
+                status.Pid = pid;
+                status.Held = IsProcessAlive(pid);
+                return status;
+            }
+            catch
+            {
+                return status;
+            }
+        }
+
+        public static bool IsProcessAlive(int pid)
+        {
+            if (pid <= 0) return false;
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return !p.HasExited;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Process with this PID is not running (stale lock)
+                return false;
+            }
+            catch
+            {
+                // Access denied / Win32Exception implies an active process (possibly elevated) -> fail-safe true
+                return true;
+            }
+        }
+
+        public static List<Process> FindRunningLabryoHostProcesses()
+        {
+            List<Process> matches = new List<Process>();
+            int myPid = 0;
+            try { myPid = Process.GetCurrentProcess().Id; } catch { }
+
+            Process[] all;
+            try
+            {
+                all = Process.GetProcesses();
+            }
+            catch
+            {
+                return matches;
+            }
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Process p = all[i];
+                bool keep = false;
+                try
+                {
+                    if (p.Id != myPid && !p.HasExited)
+                    {
+                        string name = (p.ProcessName ?? string.Empty).Trim();
+                        if (!string.IsNullOrEmpty(name) &&
+                            name.IndexOf("Smart-Installer", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            name.IndexOf("SmartInstaller", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            name.IndexOf("Client", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            if (name.StartsWith("Labryo LIMS", StringComparison.OrdinalIgnoreCase) ||
+                                name.StartsWith("مختبر الرضا", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(name, "LabryoLIMS", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(name, "Labryo", StringComparison.OrdinalIgnoreCase))
+                            {
+                                keep = true;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    keep = false;
+                }
+
+                if (keep)
+                {
+                    matches.Add(p);
+                }
+                else
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+
+            return matches;
+        }
+
+        public static bool HasExistingDatabase(string dataDir)
+        {
+            if (string.IsNullOrEmpty(dataDir) || !Directory.Exists(dataDir)) return false;
+            return File.Exists(Path.Combine(dataDir, "lab.db")) ||
+                   File.Exists(Path.Combine(dataDir, "lab_store.json"));
+        }
+
+        public static bool TryRequestGracefulClose(string dataDir, int waitMs, Action<string> onStatus, Func<bool> isCancelled)
+        {
+            List<Process> procs = FindRunningLabryoHostProcesses();
+            DbLockStatus lockStatus = CheckLiveDbLock(dataDir);
+            if (procs.Count == 0 && !lockStatus.Held)
+            {
+                return true;
+            }
+
+            if (onStatus != null)
+            {
+                onStatus("تم اكتشاف تشغيل Labryo LIMS — جاري طلب الإغلاق النظيف قبل النسخ الاحتياطي...");
+            }
+
+            for (int i = 0; i < procs.Count; i++)
+            {
+                try
+                {
+                    procs[i].CloseMainWindow();
+                }
+                catch { }
+                try { procs[i].Dispose(); } catch { }
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            int effectiveWait = waitMs > 0 ? waitMs : 4500;
+            while (sw.ElapsedMilliseconds < effectiveWait)
+            {
+                if (isCancelled != null && isCancelled())
+                {
+                    throw new OperationCanceledException("تم إلغاء العملية بواسطة المستخدم.");
+                }
+
+                List<Process> remaining = FindRunningLabryoHostProcesses();
+                int remCount = remaining.Count;
+                for (int i = 0; i < remaining.Count; i++)
+                {
+                    try { remaining[i].Dispose(); } catch { }
+                }
+
+                DbLockStatus curLock = CheckLiveDbLock(dataDir);
+                if (remCount == 0 && !curLock.Held)
+                {
+                    return true;
+                }
+
+                Thread.Sleep(250);
+            }
+
+            List<Process> finalProcs = FindRunningLabryoHostProcesses();
+            int finalCount = finalProcs.Count;
+            for (int i = 0; i < finalProcs.Count; i++)
+            {
+                try { finalProcs[i].Dispose(); } catch { }
+            }
+            return finalCount == 0 && !CheckLiveDbLock(dataDir).Held;
+        }
+
+        public static PreBackupResult CreatePreUpgradeSafetyBackup(
+            string dataDir,
+            string channel,
+            string targetVersion,
+            Action<string> onStatus,
+            Func<bool> isCancelled)
+        {
+            PreBackupResult result = new PreBackupResult();
+
+            if (!HasExistingDatabase(dataDir))
+            {
+                result.Ok = true;
+                result.SkippedFreshInstall = true;
+                return result;
+            }
+
+            DbLockStatus liveLock = CheckLiveDbLock(dataDir);
+            if (liveLock.Held)
+            {
+                result.Ok = false;
+                result.ErrorCode = "DB_LOCK_HELD";
+                result.LockedPid = liveLock.Pid;
+                result.ErrorMessage = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "قاعدة بيانات المختبر ما زالت قيد الاستخدام (PID {0}). يرجى إغلاق Labryo LIMS بشكل كامل من شريط المهام ثم إعادة المحاولة.",
+                    liveLock.Pid);
+                return result;
+            }
+
+            string backupsDir = Path.Combine(dataDir, "backups");
+            result.BackupsDir = backupsDir;
+
+            try
+            {
+                if (!Directory.Exists(backupsDir))
+                {
+                    Directory.CreateDirectory(backupsDir);
+                }
+
+                // Collect existing files and calculate required disk space
+                List<KeyValuePair<string, string>> filesToCopy = new List<KeyValuePair<string, string>>();
+                long totalSize = 0;
+                for (int i = 0; i < DataFilesToBackup.Length; i++)
+                {
+                    string logical = DataFilesToBackup[i];
+                    string src = Path.Combine(dataDir, logical);
+                    if (File.Exists(src))
+                    {
+                        filesToCopy.Add(new KeyValuePair<string, string>(logical, src));
+                        totalSize += new FileInfo(src).Length;
+                    }
+                }
+
+                try
+                {
+                    DirectoryInfo parent = Directory.GetParent(dataDir);
+                    if (parent != null)
+                    {
+                        string zoomPath = Path.Combine(parent.FullName, "display-zoom.json");
+                        if (File.Exists(zoomPath))
+                        {
+                            filesToCopy.Add(new KeyValuePair<string, string>("display-zoom.json", zoomPath));
+                            totalSize += new FileInfo(zoomPath).Length;
+                        }
+                    }
+                }
+                catch { }
+
+                if (filesToCopy.Count == 0)
+                {
+                    result.Ok = true;
+                    result.SkippedFreshInstall = true;
+                    return result;
+                }
+
+                long freeBytes = GetFreeDiskBytesForPath(backupsDir);
+                long requiredBytes = (totalSize * 2L) + Constants.MinPreBackupMarginBytes;
+                if (freeBytes >= 0 && freeBytes < requiredBytes)
+                {
+                    result.Ok = false;
+                    result.ErrorCode = "INSUFFICIENT_DISK_SPACE";
+                    result.ErrorMessage = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "المساحة الحرة على القرص غير كافية لأخذ نسخة أمان لقاعدة البيانات قبل الترقية (المطلوب {0:0.0} MB، المتاح {1:0.0} MB).",
+                        requiredBytes / (1024.0 * 1024.0),
+                        freeBytes / (1024.0 * 1024.0));
+                    return result;
+                }
+
+                if (onStatus != null)
+                {
+                    onStatus("جاري أخذ نسخة أمان تلقائية لقاعدة بيانات المختبر قبل الترقية...");
+                }
+
+                string dateStr = DateTime.UtcNow.ToString("yyyy-MM-ddTHH-mm-ss-fffZ", CultureInfo.InvariantCulture);
+                result.SnapshotId = dateStr;
+
+                List<object> manifestFiles = new List<object>();
+                long copiedBytesTotal = 0;
+
+                for (int i = 0; i < filesToCopy.Count; i++)
+                {
+                    if (isCancelled != null && isCancelled())
+                    {
+                        throw new OperationCanceledException("تم إلغاء العملية بواسطة المستخدم.");
+                    }
+
+                    string logical = filesToCopy[i].Key;
+                    string srcPath = filesToCopy[i].Value;
+                    string destName = "pre_update_" + dateStr + "_" + logical;
+                    string destPath = Path.Combine(backupsDir, destName);
+
+                    long copiedSize;
+                    string sha256 = CopyFileAtomicallyWithSha256(srcPath, destPath, isCancelled, out copiedSize);
+                    copiedBytesTotal += copiedSize;
+
+                    Dictionary<string, object> entry = new Dictionary<string, object>();
+                    entry["logicalName"] = logical;
+                    entry["fileName"] = destName;
+                    entry["sizeBytes"] = copiedSize;
+                    entry["sha256"] = sha256;
+                    manifestFiles.Add(entry);
+                }
+
+                Dictionary<string, object> manifest = new Dictionary<string, object>();
+                manifest["schemaVersion"] = 1;
+                manifest["snapshotId"] = dateStr;
+                manifest["createdAt"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+                manifest["fromVersion"] = "smart-installer-pre-upgrade";
+                manifest["targetVersion"] = string.IsNullOrEmpty(targetVersion) ? null : targetVersion;
+                manifest["channel"] = string.IsNullOrEmpty(channel) ? Constants.ChannelModern : channel;
+                manifest["arch"] = (channel == Constants.ChannelLegacy) ? "ia32" : "x64";
+                manifest["source"] = "smart-installer";
+                manifest["quiesced"] = true;
+                manifest["files"] = manifestFiles;
+
+                string manifestPath = Path.Combine(backupsDir, "pre_update_" + dateStr + "_manifest.json");
+                WriteUtf8FileAtomically(manifestPath, MiniJson.Stringify(manifest));
+
+                PruneOldPreUpdateSnapshots(backupsDir, 5, dateStr);
+
+                result.Ok = true;
+                result.CopiedFiles = manifestFiles.Count;
+                result.TotalBytes = copiedBytesTotal;
+                result.ManifestPath = manifestPath;
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result.Ok = false;
+                result.ErrorCode = "BACKUP_ERROR";
+                result.ErrorMessage = "فشل إنشاء نسخة أمان لقاعدة البيانات قبل الترقية: " + ex.Message;
+                return result;
+            }
+        }
+
+        private static long GetFreeDiskBytesForPath(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(path));
+                if (string.IsNullOrEmpty(root)) return -1;
+                DriveInfo drive = new DriveInfo(root);
+                return drive.IsReady ? drive.AvailableFreeSpace : -1;
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private static string CopyFileAtomicallyWithSha256(string srcPath, string destPath, Func<bool> isCancelled, out long sizeBytes)
+        {
+            string tmpPath = destPath + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+            sizeBytes = 0;
+            try
+            {
+                string computedHash;
+                using (SHA256 sha256 = SHA256.Create())
+                using (FileStream src = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536))
+                using (FileStream dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                {
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (isCancelled != null && isCancelled())
+                        {
+                            throw new OperationCanceledException("تم إلغاء العملية بواسطة المستخدم.");
+                        }
+                        dst.Write(buffer, 0, read);
+                        sha256.TransformBlock(buffer, 0, read, null, 0);
+                        sizeBytes += read;
+                    }
+                    dst.Flush(true);
+                    sha256.TransformFinalBlock(new byte[0], 0, 0);
+                    computedHash = IntegrityVerifier.BytesToHex(sha256.Hash);
+                }
+
+                if (File.Exists(destPath))
+                {
+                    File.Delete(destPath);
+                }
+                File.Move(tmpPath, destPath);
+                return computedHash;
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
+            }
+        }
+
+        private static void WriteUtf8FileAtomically(string destPath, string content)
+        {
+            string tmpPath = destPath + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(content);
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+                if (File.Exists(destPath))
+                {
+                    File.Delete(destPath);
+                }
+                File.Move(tmpPath, destPath);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
+            }
+        }
+
+        private static void PruneOldPreUpdateSnapshots(string backupsDir, int maxKeep, string keepSnapshotId)
+        {
+            try
+            {
+                string[] files = Directory.GetFiles(backupsDir, "pre_update_*", SearchOption.TopDirectoryOnly);
+                Regex snapRegex = new Regex(@"^pre_update_(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3})?Z)_", RegexOptions.IgnoreCase);
+                Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string name = Path.GetFileName(files[i]);
+                    if (string.IsNullOrEmpty(name)) continue;
+                    Match m = snapRegex.Match(name);
+                    if (!m.Success) continue;
+                    string snapId = m.Groups[1].Value;
+                    List<string> list;
+                    if (!groups.TryGetValue(snapId, out list))
+                    {
+                        list = new List<string>();
+                        groups[snapId] = list;
+                    }
+                    list.Add(files[i]);
+                }
+
+                if (groups.Count <= maxKeep) return;
+
+                List<string> orderedIds = new List<string>(groups.Keys);
+                orderedIds.Sort(delegate(string a, string b)
+                {
+                    return string.Compare(b, a, StringComparison.OrdinalIgnoreCase);
+                });
+
+                int kept = 0;
+                for (int i = 0; i < orderedIds.Count; i++)
+                {
+                    string id = orderedIds[i];
+                    if (string.Equals(id, keepSnapshotId, StringComparison.OrdinalIgnoreCase) || kept < maxKeep)
+                    {
+                        kept++;
+                        continue;
+                    }
+                    List<string> toDelete = groups[id];
+                    for (int j = 0; j < toDelete.Count; j++)
+                    {
+                        try { File.Delete(toDelete[j]); } catch { }
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort pruning
+            }
+        }
+    }
+
+    internal sealed class RolloutDecision
+    {
+        public bool Blocked;
+        public string ErrorCode;
+        public string Reason;
+    }
+
     internal sealed class ChannelReleaseInfo
     {
         public string Channel;
@@ -842,6 +1663,10 @@ namespace Labryo.SmartInstaller
         public string Url;
         public string Sha256;
         public long SizeBytes;
+        public bool RolloutBlocked;
+        public string RolloutErrorCode;
+        public string RolloutReason;
+        public Dictionary<string, object> RolloutRoot;
     }
 
     internal sealed class DownloadOutcome
@@ -849,6 +1674,8 @@ namespace Labryo.SmartInstaller
         public bool Ok;
         public bool Verified;
         public bool UsedCache;
+        public bool AclHardened;
+        public bool ToctouLockVerified;
         public string ErrorCode;
         public string ErrorMessage;
         public string Channel;
@@ -859,6 +1686,16 @@ namespace Labryo.SmartInstaller
         public string ExpectedSha256;
         public string ActualSha256;
         public long SizeBytes;
+        public FileStream VerifiedFileLock;
+
+        public void DisposeLock()
+        {
+            if (VerifiedFileLock != null)
+            {
+                try { VerifiedFileLock.Dispose(); } catch { }
+                VerifiedFileLock = null;
+            }
+        }
     }
 
     internal delegate void DownloadProgressHandler(long downloadedBytes, long totalBytes, int percent, double bytesPerSec);
@@ -882,6 +1719,101 @@ namespace Labryo.SmartInstaller
                 return host == "127.0.0.1" || host == "localhost" || host == "::1";
             }
             return false;
+        }
+
+        public static string NormalizeVersionToken(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return string.Empty;
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed.Substring(1).Trim();
+            }
+            return trimmed;
+        }
+
+        public static RolloutDecision EvaluateRolloutPolicy(
+            Dictionary<string, object> rolloutRoot,
+            string effectiveChannel,
+            string version,
+            string tag)
+        {
+            RolloutDecision decision = new RolloutDecision();
+            if (rolloutRoot == null)
+            {
+                return decision;
+            }
+
+            if (GetBool(rolloutRoot, "globalPaused"))
+            {
+                decision.Blocked = true;
+                decision.ErrorCode = "ROLLOUT_PAUSED";
+                decision.Reason = "تم إيقاف التثبيت والتحديثات مؤقتاً من قِبل الإدارة للصيانة أو المراجعة الأمنية. يرجى المحاولة لاحقاً.";
+                return decision;
+            }
+
+            List<string> policyKeys = new List<string>();
+            if (string.Equals(effectiveChannel, Constants.ChannelModern, StringComparison.OrdinalIgnoreCase))
+            {
+                policyKeys.Add("stable");
+                policyKeys.Add("modern");
+            }
+            else if (string.Equals(effectiveChannel, Constants.ChannelWin7X64, StringComparison.OrdinalIgnoreCase))
+            {
+                policyKeys.Add("win7x64");
+            }
+            else if (string.Equals(effectiveChannel, Constants.ChannelLegacy, StringComparison.OrdinalIgnoreCase))
+            {
+                policyKeys.Add("legacy");
+            }
+            else if (!string.IsNullOrEmpty(effectiveChannel))
+            {
+                policyKeys.Add(effectiveChannel);
+            }
+
+            string normVer = NormalizeVersionToken(version);
+            string normTag = NormalizeVersionToken(tag);
+
+            for (int k = 0; k < policyKeys.Count; k++)
+            {
+                Dictionary<string, object> chPolicy = GetDict(rolloutRoot, policyKeys[k]);
+                if (chPolicy == null) continue;
+
+                if (GetBool(chPolicy, "paused"))
+                {
+                    decision.Blocked = true;
+                    decision.ErrorCode = "ROLLOUT_PAUSED";
+                    decision.Reason = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "تم إيقاف تثبيت قناة ({0}) مؤقتاً بقرار إداري. يرجى المحاولة لاحقاً.",
+                        effectiveChannel);
+                    return decision;
+                }
+
+                List<object> blockedList = GetList(chPolicy, "blockedVersions");
+                if (blockedList != null)
+                {
+                    for (int i = 0; i < blockedList.Count; i++)
+                    {
+                        string blockedItem = NormalizeVersionToken(Convert.ToString(blockedList[i], CultureInfo.InvariantCulture));
+                        if (string.IsNullOrEmpty(blockedItem)) continue;
+
+                        if ((!string.IsNullOrEmpty(normVer) && string.Equals(blockedItem, normVer, StringComparison.OrdinalIgnoreCase)) ||
+                            (!string.IsNullOrEmpty(normTag) && string.Equals(blockedItem, normTag, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            decision.Blocked = true;
+                            decision.ErrorCode = "VERSION_BLOCKED";
+                            decision.Reason = string.Format(
+                                CultureInfo.InvariantCulture,
+                                "الإصدار (v{0}) محجوب مؤقتاً من التثبيت بقرار إداري لحماية بيانات المختبر. يرجى انتظار الإصدار البديل.",
+                                !string.IsNullOrEmpty(normVer) ? normVer : blockedItem);
+                            return decision;
+                        }
+                    }
+                }
+            }
+
+            return decision;
         }
 
         public static ChannelReleaseInfo FetchChannelFromManifest(string manifestUrl, string channel)
@@ -910,10 +1842,37 @@ namespace Labryo.SmartInstaller
 
             profile.OnlineVersion = onlineRelease.Version;
             profile.OnlineFilename = onlineRelease.Filename;
+            profile.OnlineSha256 = onlineRelease.Sha256;
             profile.OnlinePreferredOverOffline = false;
+            profile.OnlineRolloutBlocked = onlineRelease.RolloutBlocked;
+            profile.OnlineRolloutErrorCode = onlineRelease.RolloutErrorCode;
+            profile.OnlineRolloutReason = onlineRelease.RolloutReason;
+            profile.OfflineBlockedByRollout = false;
+            profile.OfflineRolloutReason = null;
 
             if (profile.Mode == "offline" && !string.IsNullOrEmpty(profile.OfflineFileName))
             {
+                // Check if the local USB installer's own version is explicitly blocked by online rollout policy
+                if (onlineRelease.RolloutRoot != null)
+                {
+                    RolloutDecision offlineDecision = EvaluateRolloutPolicy(
+                        onlineRelease.RolloutRoot,
+                        profile.Channel,
+                        profile.OfflineVersion,
+                        profile.OfflineVersion);
+                    if (offlineDecision.Blocked)
+                    {
+                        profile.OfflineBlockedByRollout = true;
+                        profile.OfflineRolloutReason = offlineDecision.Reason;
+                    }
+                }
+
+                // Never switch from local installer to an online release that is currently paused/blocked
+                if (onlineRelease.RolloutBlocked)
+                {
+                    return false;
+                }
+
                 Version onlineVer = OfflineInstallerScanner.ExtractVersion(onlineRelease.Version);
                 Version offlineVer = !string.IsNullOrEmpty(profile.OfflineVersion)
                     ? OfflineInstallerScanner.ExtractVersion(profile.OfflineVersion)
@@ -1037,6 +1996,14 @@ namespace Labryo.SmartInstaller
             info.Url = url;
             info.Sha256 = sha256;
             info.SizeBytes = sizeBytes;
+
+            // AUD-114: Enforce emergency rollout kill-switch and blockedVersions from latest.json
+            Dictionary<string, object> rolloutRoot = GetDict(root, "rollout");
+            info.RolloutRoot = rolloutRoot;
+            RolloutDecision rollout = EvaluateRolloutPolicy(rolloutRoot, effectiveChannel, info.Version, info.Tag);
+            info.RolloutBlocked = rollout.Blocked;
+            info.RolloutErrorCode = rollout.ErrorCode;
+            info.RolloutReason = rollout.Reason;
             return info;
         }
 
@@ -1063,38 +2030,56 @@ namespace Labryo.SmartInstaller
                 outcome.DownloadUrl = release.Url;
                 outcome.ExpectedSha256 = release.Sha256;
 
-                string targetDir = string.IsNullOrEmpty(downloadDirOverride)
-                    ? Path.Combine(Path.GetTempPath(), Constants.TempSubfolder)
-                    : Path.GetFullPath(downloadDirOverride);
-
-                if (!Directory.Exists(targetDir))
+                // AUD-114: Refuse download/execution immediately if rollout kill-switch or blockedVersions blocks this release
+                if (release.RolloutBlocked)
                 {
-                    Directory.CreateDirectory(targetDir);
+                    outcome.Ok = false;
+                    outcome.Verified = false;
+                    outcome.ErrorCode = !string.IsNullOrEmpty(release.RolloutErrorCode) ? release.RolloutErrorCode : "ROLLOUT_PAUSED";
+                    outcome.ErrorMessage = !string.IsNullOrEmpty(release.RolloutReason)
+                        ? release.RolloutReason
+                        : "تم إيقاف تثبيت هذا الإصدار مؤقتاً من قِبل الإدارة.";
+                    return outcome;
                 }
+
+                bool aclHardened;
+                string targetDir = SecureStorageGuard.ResolveSecureDownloadDir(downloadDirOverride, out aclHardened);
+                outcome.AclHardened = aclHardened;
 
                 string finalPath = Path.Combine(targetDir, release.Filename);
                 string partPath = finalPath + ".part." + Guid.NewGuid().ToString("N").Substring(0, 8);
                 outcome.SavedPath = finalPath;
 
-                // Reuse already downloaded verified installer in %TEMP% when allowed
+                // Reuse already downloaded verified installer in ACL-protected dir when allowed,
+                // verifying directly under an active FileShare.Read TOCTOU lock
                 if (allowCache && File.Exists(finalPath))
                 {
                     if (onStatus != null) onStatus("تم العثور على نسخة محمّلة مسبقاً، جاري التحقق من بصمة SHA-256...");
-                    string existingHash = IntegrityVerifier.ComputeFileSha256(finalPath, null, isCancelled);
-                    if (string.Equals(existingHash, release.Sha256, StringComparison.OrdinalIgnoreCase))
+                    string existingHash;
+                    string lockErr;
+                    FileStream cachedLock = SecureStorageGuard.AcquireVerifiedReadLock(
+                        finalPath,
+                        release.Sha256,
+                        null,
+                        isCancelled,
+                        out existingHash,
+                        out lockErr);
+                    if (cachedLock != null)
                     {
-                        FileInfo fi = new FileInfo(finalPath);
+                        long len = cachedLock.Length;
                         outcome.Ok = true;
                         outcome.Verified = true;
                         outcome.UsedCache = true;
+                        outcome.ToctouLockVerified = true;
                         outcome.ActualSha256 = existingHash;
-                        outcome.SizeBytes = fi.Length;
-                        if (onProgress != null) onProgress(fi.Length, fi.Length, 100, 0);
+                        outcome.SizeBytes = len;
+                        outcome.VerifiedFileLock = cachedLock;
+                        if (onProgress != null) onProgress(len, len, 100, 0);
                         return outcome;
                     }
                     else
                     {
-                        try { File.Delete(finalPath); } catch { }
+                        SafeDeleteFile(finalPath);
                     }
                 }
 
@@ -1151,7 +2136,7 @@ namespace Labryo.SmartInstaller
                             }
                         }
 
-                        fs.Flush();
+                        fs.Flush(true);
                         sha256.TransformFinalBlock(new byte[0], 0, 0);
                         computedHash = IntegrityVerifier.BytesToHex(sha256.Hash);
                     }
@@ -1165,7 +2150,7 @@ namespace Labryo.SmartInstaller
                 outcome.ActualSha256 = computedHash;
                 outcome.SizeBytes = downloaded;
 
-                if (onStatus != null) onStatus("جاري التحقق الأمني من تطابق بصمة SHA-256...");
+                if (onStatus != null) onStatus("جاري التحقق الأمني من تطابق بصمة SHA-256 وقفل الملف...");
 
                 if (!string.Equals(computedHash, release.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
@@ -1185,12 +2170,41 @@ namespace Labryo.SmartInstaller
                 }
                 File.Move(partPath, finalPath);
 
+                // AUD-114: Re-verify SHA-256 directly through a held FileShare.Read lock handle so no process
+                // can tamper with or swap `finalPath` between verification and UAC execution.
+                string lockedActualHash;
+                string lockError;
+                FileStream verifiedLock = SecureStorageGuard.AcquireVerifiedReadLock(
+                    finalPath,
+                    release.Sha256,
+                    null,
+                    isCancelled,
+                    out lockedActualHash,
+                    out lockError);
+
+                if (verifiedLock == null)
+                {
+                    SafeDeleteFile(finalPath);
+                    outcome.Ok = false;
+                    outcome.Verified = false;
+                    outcome.ActualSha256 = lockedActualHash;
+                    outcome.ErrorCode = "SHA256_MISMATCH";
+                    outcome.ErrorMessage = !string.IsNullOrEmpty(lockError)
+                        ? lockError
+                        : "فشل التحقق النهائي من سلامة الملف بعد القفل الأمني (TOCTOU). تم حظر التشغيل وحذف الملف.";
+                    return outcome;
+                }
+
                 outcome.Ok = true;
                 outcome.Verified = true;
+                outcome.ToctouLockVerified = true;
+                outcome.ActualSha256 = lockedActualHash;
+                outcome.VerifiedFileLock = verifiedLock;
                 return outcome;
             }
             catch (OperationCanceledException ex)
             {
+                outcome.DisposeLock();
                 outcome.Ok = false;
                 outcome.Verified = false;
                 outcome.ErrorCode = "CANCELLED";
@@ -1199,6 +2213,7 @@ namespace Labryo.SmartInstaller
             }
             catch (WebException ex)
             {
+                outcome.DisposeLock();
                 outcome.Ok = false;
                 outcome.Verified = false;
                 outcome.ErrorCode = "NETWORK_ERROR";
@@ -1207,6 +2222,7 @@ namespace Labryo.SmartInstaller
             }
             catch (Exception ex)
             {
+                outcome.DisposeLock();
                 outcome.Ok = false;
                 outcome.Verified = false;
                 outcome.ErrorCode = "ERROR";
@@ -1255,6 +2271,28 @@ namespace Labryo.SmartInstaller
                 return val as Dictionary<string, object>;
             }
             return null;
+        }
+
+        private static List<object> GetList(Dictionary<string, object> parent, string key)
+        {
+            object val;
+            if (parent != null && parent.TryGetValue(key, out val))
+            {
+                return val as List<object>;
+            }
+            return null;
+        }
+
+        private static bool GetBool(Dictionary<string, object> dict, string key)
+        {
+            object val;
+            if (dict != null && dict.TryGetValue(key, out val) && val != null)
+            {
+                if (val is bool) return (bool)val;
+                string s = Convert.ToString(val, CultureInfo.InvariantCulture).Trim();
+                return string.Equals(s, "true", StringComparison.OrdinalIgnoreCase) || s == "1";
+            }
+            return false;
         }
 
         private static string GetString(Dictionary<string, object> dict, string key)
@@ -1585,6 +2623,7 @@ namespace Labryo.SmartInstaller
         private volatile bool _cancelRequested;
         private Thread _workerThread;
         private Thread _onlineCheckThread;
+        private FileStream _activeVerifiedFileLock;
 
         public SmartInstallerForm(SystemProfile profile, string manifestUrl)
         {
@@ -1850,7 +2889,17 @@ namespace Labryo.SmartInstaller
                     }
                     if (_isBusy) return;
 
-                    if (switchedToOnline)
+                    if (_profile.Mode == "offline" && _profile.OfflineBlockedByRollout)
+                    {
+                        _lblStatus.Text = _profile.OfflineRolloutReason ?? "تم إيقاف تثبيت هذا الإصدار مؤقتاً من قِبل الإدارة.";
+                        _lblStatus.ForeColor = Color.FromArgb(185, 28, 28);
+                    }
+                    else if (_profile.Mode == "online" && _profile.OnlineRolloutBlocked)
+                    {
+                        _lblStatus.Text = _profile.OnlineRolloutReason ?? "تم إيقاف تثبيت هذا الإصدار مؤقتاً من قِبل الإدارة.";
+                        _lblStatus.ForeColor = Color.FromArgb(185, 28, 28);
+                    }
+                    else if (switchedToOnline)
                     {
                         _lblStatus.Text = string.Format(
                             CultureInfo.InvariantCulture,
@@ -1963,12 +3012,126 @@ namespace Labryo.SmartInstaller
             {
                 _cancelRequested = true;
             }
+            ReleaseVerifiedFileLock();
+        }
+
+        private void ReleaseVerifiedFileLock()
+        {
+            FileStream lockHandle = _activeVerifiedFileLock;
+            _activeVerifiedFileLock = null;
+            if (lockHandle != null)
+            {
+                try { lockHandle.Dispose(); } catch { }
+            }
+        }
+
+        private DialogResult ShowRtlMessageBoxSafe(
+            string message,
+            string caption,
+            MessageBoxButtons buttons,
+            MessageBoxIcon icon,
+            MessageBoxDefaultButton defaultButton)
+        {
+            if (IsDisposed || !IsHandleCreated) return DialogResult.Cancel;
+            DialogResult result = DialogResult.Cancel;
+            try
+            {
+                Invoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed) return;
+                    result = MessageBox.Show(
+                        this,
+                        message,
+                        caption,
+                        buttons,
+                        icon,
+                        defaultButton,
+                        MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+                });
+            }
+            catch
+            {
+                result = DialogResult.Cancel;
+            }
+            return result;
+        }
+
+        private bool PrepareForSafeUpgrade(string channel, string targetVersion)
+        {
+            string dataDir = PreUpgradeSafetyManager.ResolveLabryoDataDir(null);
+            if (!PreUpgradeSafetyManager.HasExistingDatabase(dataDir))
+            {
+                return true;
+            }
+
+            // AUD-72: Never let NSIS blindly kill an active Labryo SQLite server without a graceful close & safety backup
+            while (true)
+            {
+                if (_cancelRequested)
+                {
+                    FailWorkflow("تم إلغاء التثبيت بواسطة المستخدم.", string.Empty);
+                    return false;
+                }
+
+                bool quiesced = PreUpgradeSafetyManager.TryRequestGracefulClose(
+                    dataDir,
+                    4500,
+                    delegate(string statusText)
+                    {
+                        UpdateUiSafe(statusText, "يتم انتظار إغلاق قاعدة البيانات بأمان...", 90, Color.FromArgb(13, 76, 92));
+                    },
+                    delegate { return _cancelRequested; });
+
+                if (quiesced)
+                {
+                    break;
+                }
+
+                DialogResult choice = ShowRtlMessageBoxSafe(
+                    "نظام Labryo LIMS ما زال يعمل حالياً وقاعدة البيانات قيد الاستخدام.\n\n" +
+                    "لحماية بيانات المختبر من التلف، يرجى إغلاق Labryo LIMS بشكل كامل من أيقونة شريط المهام (بجانب الساعة ◄ إغلاق كامل) ثم الضغط على «إعادة المحاولة».",
+                    "إغلاق Labryo LIMS مطلوب قبل الترقية",
+                    MessageBoxButtons.RetryCancel,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button1);
+
+                if (choice != DialogResult.Retry)
+                {
+                    FailWorkflow(
+                        "تم إيقاف الترقية لأن نظام Labryo LIMS ما زال قيد التشغيل.",
+                        "أغلق النظام بشكل كامل من شريط المهام ثم أعد المحاولة لحماية قاعدة البيانات.");
+                    return false;
+                }
+            }
+
+            PreBackupResult backup = PreUpgradeSafetyManager.CreatePreUpgradeSafetyBackup(
+                dataDir,
+                channel,
+                targetVersion,
+                delegate(string statusText)
+                {
+                    UpdateUiSafe(statusText, "يتم حفظ نسخة أمان في مجلد backups\\pre_update_*...", 95, Color.FromArgb(13, 76, 92));
+                },
+                delegate { return _cancelRequested; });
+
+            if (!backup.Ok)
+            {
+                FailWorkflow(
+                    backup.ErrorMessage ?? "تعذر إنشاء نسخة أمان لقاعدة البيانات قبل الترقية.",
+                    "تم إيقاف التثبيت لحماية بيانات المختبر. تحقق من إغلاق البرنامج وتوفر مساحة كافية ثم أعد المحاولة.");
+                return false;
+            }
+
+            return true;
         }
 
         private void RunInstallWorkflow()
         {
+            FileStream pendingLock = null;
             try
             {
+                ReleaseVerifiedFileLock();
+
                 if (!_onlineCheckDone.WaitOne(0))
                 {
                     UpdateUiSafe("جاري التحقق من توفر إصدار أحدث على الإنترنت...", string.Empty, 5, Color.FromArgb(13, 76, 92));
@@ -1977,11 +3140,20 @@ namespace Labryo.SmartInstaller
 
                 if (_profile.Mode == "offline" && !string.IsNullOrEmpty(_profile.OfflineFile) && File.Exists(_profile.OfflineFile))
                 {
+                    // AUD-114: Block installing a locally cached version that was explicitly pulled in online rollout policy
+                    if (_profile.OfflineBlockedByRollout)
+                    {
+                        FailWorkflow(
+                            _profile.OfflineRolloutReason ?? "تم إيقاف تثبيت هذا الإصدار مؤقتاً من قِبل الإدارة.",
+                            "الإيقاف صادر من إدارة النظام لحماية بيانات المختبر.");
+                        return;
+                    }
+
                     UpdateUiSafe(Constants.OfflineFoundMessageAr, _profile.OfflineFileName, 15, Color.FromArgb(13, 76, 92));
 
                     if (!string.IsNullOrEmpty(_profile.OfflineSha256File) && File.Exists(_profile.OfflineSha256File))
                     {
-                        UpdateUiSafe("جاري التحقق من سلامة ملف التثبيت المحلي (SHA-256)...", _profile.OfflineFileName, 20, Color.FromArgb(13, 76, 92));
+                        UpdateUiSafe("جاري التحقق من سلامة ملف التثبيت المحلي وقفل الملف (SHA-256)...", _profile.OfflineFileName, 20, Color.FromArgb(13, 76, 92));
                         HashVerifyResult verify = IntegrityVerifier.VerifyFileWithSidecar(
                             _profile.OfflineFile,
                             _profile.OfflineSha256File,
@@ -1994,16 +3166,81 @@ namespace Labryo.SmartInstaller
 
                         if (!verify.Verified)
                         {
+                            verify.DisposeLock();
                             FailWorkflow(verify.ErrorMessage, "تم حظر التشغيل بسبب عدم تطابق بصمة التحقق الرقمية.");
+                            return;
+                        }
+                        pendingLock = verify.VerifiedFileLock;
+                    }
+                    else if (!string.IsNullOrEmpty(_profile.OnlineSha256) &&
+                             !string.IsNullOrEmpty(_profile.OfflineVersion) &&
+                             string.Equals(_profile.OfflineVersion, _profile.OnlineVersion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Sidecar missing on USB, but official SHA-256 for this exact version is available from latest.json
+                        UpdateUiSafe("جاري التحقق من الملف المحلي عبر البصمة الرسمية SHA-256...", _profile.OfflineFileName, 20, Color.FromArgb(13, 76, 92));
+                        HashVerifyResult verify = IntegrityVerifier.VerifyFileWithExpectedHash(
+                            _profile.OfflineFile,
+                            _profile.OnlineSha256,
+                            delegate(int pct)
+                            {
+                                UpdateUiSafe("جاري التحقق من بصمة SHA-256 الرسمية للملف المحلي...",
+                                    string.Format(CultureInfo.InvariantCulture, "{0}%", pct), pct, Color.FromArgb(13, 76, 92));
+                            },
+                            delegate { return _cancelRequested; });
+
+                        if (!verify.Verified)
+                        {
+                            verify.DisposeLock();
+                            FailWorkflow(verify.ErrorMessage, "تم حظر التشغيل بسبب عدم تطابق الملف المحلي مع البصمة الرسمية.");
+                            return;
+                        }
+                        pendingLock = verify.VerifiedFileLock;
+                    }
+                    else
+                    {
+                        // AUD-08 (USB): Never silently skip integrity verification when `.sha256` is missing
+                        DialogResult warnChoice = ShowRtlMessageBoxSafe(
+                            "تحذير أمني مهم:\n\n" +
+                            "لم يتم العثور على ملف التحقق الرقمي (.sha256) بجانب ملف التثبيت المحلي:\n" +
+                            _profile.OfflineFileName + "\n\n" +
+                            "لا يُنصح بمتابعة التثبيت بدون التحقق من سلامة الملف.\n" +
+                            "لتثبيت آمن بالكامل، انسخ ملف (.sha256) المرافق إلى نفس الفلاشة أو اتصل بالإنترنت.\n\n" +
+                            "هل تثق بهذا المصدر وتريد المتابعة على مسؤوليتك؟",
+                            "تحذير أمني — غياب ملف التحقق (.sha256)",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button2);
+
+                        if (warnChoice != DialogResult.Yes)
+                        {
+                            FailWorkflow(
+                                "تم إيقاف التشغيل لعدم توفر ملف التحقق الرقمي (.sha256).",
+                                "انسخ ملف (.sha256) المرافق مع المثبّت أو اتصل بالإنترنت للتحقق الآمن.");
+                            return;
+                        }
+
+                        string lockErr;
+                        pendingLock = SecureStorageGuard.AcquireReadLockOnly(_profile.OfflineFile, out lockErr);
+                        if (pendingLock == null)
+                        {
+                            FailWorkflow(lockErr ?? "تعذر قفل ملف التثبيت المحلي.", "تأكد من عدم فتح الملف ببرنامج آخر ثم أعد المحاولة.");
                             return;
                         }
                     }
 
-                    LaunchVerifiedInstaller(_profile.OfflineFile);
+                    if (!PrepareForSafeUpgrade(_profile.Channel, _profile.OfflineVersion))
+                    {
+                        if (pendingLock != null) { try { pendingLock.Dispose(); } catch { } }
+                        return;
+                    }
+
+                    FileStream lockToHandOff = pendingLock;
+                    pendingLock = null;
+                    LaunchVerifiedInstaller(_profile.OfflineFile, lockToHandOff);
                     return;
                 }
 
-                // Online Mode (GitHub Releases with TLS 1.2 + SHA-256 Verification)
+                // Online Mode (GitHub Releases with TLS 1.2 + Rollout Policy + SHA-256 + TOCTOU Lock)
                 DownloadOutcome dl = OnlineReleaseClient.DownloadAndVerify(
                     _manifestUrl,
                     _profile.Channel,
@@ -2027,21 +3264,44 @@ namespace Labryo.SmartInstaller
 
                 if (!dl.Ok || !dl.Verified)
                 {
-                    FailWorkflow(dl.ErrorMessage ?? "فشل تحميل ملف التثبيت.", "يمكنك الضغط على «إعادة المحاولة» أو استخدام نسخة USB بدون إنترنت.");
+                    dl.DisposeLock();
+                    string detailHint = (dl.ErrorCode == "ROLLOUT_PAUSED" || dl.ErrorCode == "VERSION_BLOCKED")
+                        ? "الإيقاف صادر من إدارة النظام عبر latest.json. حاول لاحقاً عند إتاحة الإصدار."
+                        : "يمكنك الضغط على «إعادة المحاولة» أو استخدام نسخة USB بدون إنترنت.";
+                    FailWorkflow(dl.ErrorMessage ?? "فشل تحميل ملف التثبيت.", detailHint);
                     return;
                 }
 
-                LaunchVerifiedInstaller(dl.SavedPath);
+                pendingLock = dl.VerifiedFileLock;
+                dl.VerifiedFileLock = null;
+
+                if (!PrepareForSafeUpgrade(dl.Channel, dl.Version))
+                {
+                    if (pendingLock != null) { try { pendingLock.Dispose(); } catch { } }
+                    return;
+                }
+
+                FileStream onlineLockToHandOff = pendingLock;
+                pendingLock = null;
+                LaunchVerifiedInstaller(dl.SavedPath, onlineLockToHandOff);
+            }
+            catch (OperationCanceledException ex)
+            {
+                if (pendingLock != null) { try { pendingLock.Dispose(); } catch { } }
+                FailWorkflow(ex.Message, "تم إلغاء العملية.");
             }
             catch (Exception ex)
             {
+                if (pendingLock != null) { try { pendingLock.Dispose(); } catch { } }
                 FailWorkflow("حدث خطأ غير متوقع: " + ex.Message, "اضغط على «إعادة المحاولة» للمتابعة.");
             }
         }
 
-        private void LaunchVerifiedInstaller(string exePath)
+        private void LaunchVerifiedInstaller(string exePath, FileStream verifiedLock)
         {
             UpdateUiSafe("تم التحقق بنجاح! جاري تشغيل معالج التثبيت الرسمي...", Path.GetFileName(exePath), 100, Color.FromArgb(22, 101, 52));
+            ReleaseVerifiedFileLock();
+            _activeVerifiedFileLock = verifiedLock;
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo();
@@ -2054,6 +3314,7 @@ namespace Labryo.SmartInstaller
             }
             catch (Exception ex)
             {
+                ReleaseVerifiedFileLock();
                 FailWorkflow("تعذر تشغيل ملف التثبيت: " + ex.Message, "تأكد من الموافقة على صلاحيات المسؤول (UAC) ثم أعد المحاولة.");
             }
         }
@@ -2126,6 +3387,8 @@ namespace Labryo.SmartInstaller
             bool isInspect = flags.ContainsKey("inspect-json");
             bool isTestDecision = flags.ContainsKey("test-decision");
             bool isTestVerifyDownload = flags.ContainsKey("test-verify-download");
+            bool isTestToctouLock = flags.ContainsKey("test-toctou-lock");
+            bool isTestPreBackup = flags.ContainsKey("test-pre-backup");
             bool isHelp = flags.ContainsKey("help") || flags.ContainsKey("h");
 
             string manifestUrl = flags.ContainsKey("manifest-url") && !string.IsNullOrEmpty(flags["manifest-url"])
@@ -2134,7 +3397,7 @@ namespace Labryo.SmartInstaller
             string usbDir = flags.ContainsKey("usb-dir") ? flags["usb-dir"] : null;
             string downloadDir = flags.ContainsKey("download-dir") ? flags["download-dir"] : null;
 
-            if (isHelp || isInspect || isTestDecision || isTestVerifyDownload)
+            if (isHelp || isInspect || isTestDecision || isTestVerifyDownload || isTestToctouLock || isTestPreBackup)
             {
                 NativeWin32.EnsureConsoleAttachedForCli();
             }
@@ -2145,11 +3408,123 @@ namespace Labryo.SmartInstaller
                     "Labryo LIMS Smart Installer CLI Options:\n" +
                     "  --inspect-json [--usb-dir=<dir>] [--manifest-url=<url>] [--check-online]\n" +
                     "  --test-decision --os-major=<N> --os-minor=<N> [--os-build=<N>] --is64=<true|false> [--usb-dir=<dir>] [--verify-offline] [--check-online --manifest-url=<url>]\n" +
-                    "  --test-verify-download --manifest-url=<url> [--os-major=<N> --os-minor=<N> --is64=<true|false>] [--download-dir=<dir>] [--no-cache]\n");
+                    "  --test-verify-download --manifest-url=<url> [--os-major=<N> --os-minor=<N> --is64=<true|false>] [--download-dir=<dir>] [--no-cache]\n" +
+                    "  --test-toctou-lock --target-file=<path> --expected-sha256=<hex>\n" +
+                    "  --test-pre-backup --data-dir=<dir> [--channel=<modern|win7x64|legacy>] [--target-version=<ver>]\n");
                 return 0;
             }
 
             bool checkOnline = flags.ContainsKey("check-online");
+
+            if (isTestToctouLock)
+            {
+                string targetFile = flags.ContainsKey("target-file") ? flags["target-file"] : string.Empty;
+                string expectedSha = flags.ContainsKey("expected-sha256") ? flags["expected-sha256"] : string.Empty;
+                string actualSha;
+                string lockErr;
+                bool writeBlocked = false;
+                bool deleteBlocked = false;
+                bool readAllowed = false;
+
+                FileStream heldLock = SecureStorageGuard.AcquireVerifiedReadLock(
+                    targetFile,
+                    expectedSha,
+                    null,
+                    null,
+                    out actualSha,
+                    out lockErr);
+
+                try
+                {
+                    if (heldLock != null)
+                    {
+                        try
+                        {
+                            using (FileStream writer = new FileStream(targetFile, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                            {
+                                writeBlocked = false;
+                            }
+                        }
+                        catch (IOException)
+                        {
+                            writeBlocked = true;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            writeBlocked = true;
+                        }
+
+                        try
+                        {
+                            File.Delete(targetFile);
+                            deleteBlocked = false;
+                        }
+                        catch (IOException)
+                        {
+                            deleteBlocked = true;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            deleteBlocked = true;
+                        }
+
+                        try
+                        {
+                            using (FileStream reader = new FileStream(targetFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            {
+                                readAllowed = reader.Length >= 0;
+                            }
+                        }
+                        catch
+                        {
+                            readAllowed = false;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (heldLock != null)
+                    {
+                        try { heldLock.Dispose(); } catch { }
+                    }
+                }
+
+                bool allOk = (heldLock != null) && writeBlocked && deleteBlocked && readAllowed;
+                Dictionary<string, object> lockPayload = new Dictionary<string, object>();
+                lockPayload["ok"] = allOk;
+                lockPayload["verified"] = (heldLock != null);
+                lockPayload["actualSha256"] = actualSha;
+                lockPayload["expectedSha256"] = expectedSha;
+                lockPayload["writeBlockedWhileLocked"] = writeBlocked;
+                lockPayload["deleteBlockedWhileLocked"] = deleteBlocked;
+                lockPayload["concurrentReadAllowed"] = readAllowed;
+                lockPayload["error"] = lockErr;
+                WriteUtf8Stdout(MiniJson.Stringify(lockPayload) + "\n");
+                return allOk ? 0 : 2;
+            }
+
+            if (isTestPreBackup)
+            {
+                string dataDir = PreUpgradeSafetyManager.ResolveLabryoDataDir(flags.ContainsKey("data-dir") ? flags["data-dir"] : null);
+                string ch = flags.ContainsKey("channel") && !string.IsNullOrEmpty(flags["channel"]) ? flags["channel"] : Constants.ChannelModern;
+                string targetVer = flags.ContainsKey("target-version") ? flags["target-version"] : "2.5.5";
+
+                PreBackupResult bres = PreUpgradeSafetyManager.CreatePreUpgradeSafetyBackup(dataDir, ch, targetVer, null, null);
+                Dictionary<string, object> bPayload = new Dictionary<string, object>();
+                bPayload["ok"] = bres.Ok;
+                bPayload["skippedFreshInstall"] = bres.SkippedFreshInstall;
+                bPayload["errorCode"] = bres.ErrorCode;
+                bPayload["error"] = bres.ErrorMessage;
+                bPayload["lockedPid"] = bres.LockedPid;
+                bPayload["snapshotId"] = bres.SnapshotId;
+                bPayload["backupsDir"] = bres.BackupsDir;
+                bPayload["manifestPath"] = bres.ManifestPath;
+                bPayload["copiedFiles"] = bres.CopiedFiles;
+                bPayload["totalBytes"] = bres.TotalBytes;
+                WriteUtf8Stdout(MiniJson.Stringify(bPayload) + "\n");
+                if (bres.Ok) return 0;
+                return bres.ErrorCode == "DB_LOCK_HELD" ? 4 : 1;
+            }
 
             if (isInspect)
             {
@@ -2179,10 +3554,28 @@ namespace Labryo.SmartInstaller
                 }
                 Dictionary<string, object> payload = ProfileToDictionary(sim, manifestUrl, tls12Enabled);
 
-                if (flags.ContainsKey("verify-offline") && !string.IsNullOrEmpty(sim.OfflineFile) && !string.IsNullOrEmpty(sim.OfflineSha256File))
+                if (flags.ContainsKey("verify-offline") && !string.IsNullOrEmpty(sim.OfflineFile))
                 {
-                    HashVerifyResult vr = IntegrityVerifier.VerifyFileWithSidecar(sim.OfflineFile, sim.OfflineSha256File, null, null);
+                    HashVerifyResult vr;
+                    if (!string.IsNullOrEmpty(sim.OfflineSha256File) && File.Exists(sim.OfflineSha256File))
+                    {
+                        vr = IntegrityVerifier.VerifyFileWithSidecar(sim.OfflineFile, sim.OfflineSha256File, null, null);
+                    }
+                    else if (!string.IsNullOrEmpty(sim.OnlineSha256) &&
+                             !string.IsNullOrEmpty(sim.OfflineVersion) &&
+                             string.Equals(sim.OfflineVersion, sim.OnlineVersion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        vr = IntegrityVerifier.VerifyFileWithExpectedHash(sim.OfflineFile, sim.OnlineSha256, null, null);
+                    }
+                    else
+                    {
+                        // AUD-08 (USB): Fail-closed when verifying offline installer without `.sha256` sidecar
+                        vr = IntegrityVerifier.VerifyFileWithSidecar(sim.OfflineFile, null, null, null);
+                    }
+
+                    vr.DisposeLock();
                     payload["offlineHashVerified"] = vr.Verified;
+                    payload["offlineSha256Missing"] = vr.MissingSidecar;
                     payload["expectedSha256"] = vr.ExpectedSha256;
                     payload["actualSha256"] = vr.ActualSha256;
                     payload["offlineHashError"] = vr.ErrorMessage;
@@ -2221,11 +3614,14 @@ namespace Labryo.SmartInstaller
                     null,
                     null,
                     null);
+                outcome.DisposeLock();
 
                 Dictionary<string, object> result = new Dictionary<string, object>();
                 result["ok"] = outcome.Ok;
                 result["verified"] = outcome.Verified;
                 result["usedCache"] = outcome.UsedCache;
+                result["aclHardened"] = outcome.AclHardened;
+                result["toctouLockVerified"] = outcome.ToctouLockVerified;
                 result["errorCode"] = outcome.ErrorCode;
                 result["error"] = outcome.ErrorMessage;
                 result["channel"] = outcome.Channel;
@@ -2240,7 +3636,9 @@ namespace Labryo.SmartInstaller
 
                 WriteUtf8Stdout(MiniJson.Stringify(result) + "\n");
                 if (outcome.Ok && outcome.Verified) return 0;
-                return outcome.ErrorCode == "SHA256_MISMATCH" ? 2 : 1;
+                if (outcome.ErrorCode == "SHA256_MISMATCH") return 2;
+                if (outcome.ErrorCode == "ROLLOUT_PAUSED" || outcome.ErrorCode == "VERSION_BLOCKED") return 3;
+                return 1;
             }
 
             // Default: Launch Arabic RTL WinForms GUI
@@ -2297,6 +3695,11 @@ namespace Labryo.SmartInstaller
             dict["onlineVersion"] = p.OnlineVersion;
             dict["onlineFilename"] = p.OnlineFilename;
             dict["onlinePreferredOverOffline"] = p.OnlinePreferredOverOffline;
+            dict["onlineRolloutBlocked"] = p.OnlineRolloutBlocked;
+            dict["onlineRolloutErrorCode"] = p.OnlineRolloutErrorCode;
+            dict["onlineRolloutReason"] = p.OnlineRolloutReason;
+            dict["offlineBlockedByRollout"] = p.OfflineBlockedByRollout;
+            dict["offlineRolloutReason"] = p.OfflineRolloutReason;
             dict["manifestUrl"] = manifestUrl;
             dict["tls12Enabled"] = tls12Enabled;
             return dict;

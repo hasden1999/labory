@@ -2,8 +2,12 @@ import { NextResponse } from 'next/server';
 import { isSqlitePrimaryEnabled, resetAllTestPricesToDefaultSql } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tests/reset-prices', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const result = await withAuditActor(request, () => resetAllTestPricesToDefaultSql());
     if (isSqlitePrimaryEnabled()) {
@@ -17,9 +21,6 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[API] Error resetting test prices:', err);
-    return NextResponse.json(
-      { message: err.message || 'فشل استعادة أسعار الفحوصات الافتراضية' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل استعادة أسعار الفحوصات الافتراضية', { logTag: 'tests_reset_prices' });
   }
 }

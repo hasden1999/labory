@@ -3,11 +3,21 @@ import {
   getSettingsSql,
   isSqlitePrimaryEnabled,
   lookupSampleByIdOrNumber,
-  updateSampleSql,
+  markSampleDeliveredSql,
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
-import { isCbcTest, isGueTest, isGseTest, isSfaTest, isAmhTest, isBhcgTest, isCultureTest, isGeneralTest } from '../../../../lib/testClassifier';
+import {
+  isCbcTest,
+  isGueTest,
+  isGseTest,
+  isSfaTest,
+  isAmhTest,
+  isBhcgTest,
+  isCultureTest,
+  isGeneralTest,
+  detectSpecializedClinicalForm,
+} from '../../../../lib/testClassifier';
 import { generatePuppeteerPdf } from '../../../../lib/puppeteerPdfGenerator';
 import { generateReportImages } from '../../../../lib/puppeteerImageGenerator';
 import { whatsappWebEngine } from '../../../../lib/whatsappWebEngine';
@@ -18,8 +28,9 @@ import {
 } from '../../../../lib/outboxWorker';
 import { buildArabicWhatsAppClinicalMessage, WaTestLine } from '../../../../lib/orderHelpers';
 import { classifyResultRange } from '@lab-manager/domain';
-import { formatEnglishDate } from '../../../../lib/formatters';
+import { formatEnglishDate, evaluateClinicalResult } from '../../../../lib/formatters';
 import { requireRole } from '../../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export async function POST(request: Request) {
   try {
@@ -70,7 +81,16 @@ export async function POST(request: Request) {
       testCount: number;
     }[] = [];
 
-    const tests = sample.tests || [];
+    const allSampleTests = sample.tests || [];
+    const requestedIdSet = requestedTestIds.length > 0 ? new Set(requestedTestIds) : null;
+    const tests = requestedIdSet
+      ? allSampleTests.filter(
+          (t: any) =>
+            requestedIdSet.has(String(t.id || '')) ||
+            requestedIdSet.has(String(t.testId || '')) ||
+            requestedIdSet.has(String(t.test?.id || ''))
+        )
+      : allSampleTests;
     const cbcCount = tests.filter(isCbcTest).length;
     const gueCount = tests.filter(isGueTest).length;
     const gseCount = tests.filter(isGseTest).length;
@@ -78,7 +98,8 @@ export async function POST(request: Request) {
     const amhCount = tests.filter(isAmhTest).length;
     const bhcgCount = tests.filter(isBhcgTest).length;
     const cultureCount = tests.filter(isCultureTest).length;
-    const generalCount = tests.filter(isGeneralTest).length;
+    const specializedTests = tests.filter((t: any) => Boolean(detectSpecializedClinicalForm(t.test || t)));
+    const generalCount = tests.filter((t: any) => isGeneralTest(t) && !detectSpecializedClinicalForm(t.test || t)).length;
 
     if (generalCount > 0) {
       activeForms.push({
@@ -168,28 +189,78 @@ export async function POST(request: Request) {
       });
     }
 
+    if (specializedTests.length > 0) {
+      activeForms.push({
+        section: 'specialized',
+        titleArabic: 'التقارير السريرية التخصصية',
+        titleEnglish: 'Specialized Clinical Reports',
+        imageUrl: `/api/samples/${sample.id}/image?section=specialized`,
+        printUrl: `/api/samples/${sample.id}/print?section=specialized`,
+        testCount: specializedTests.length,
+      });
+    }
+
     const totalForms = activeForms.length;
 
     // Patient Context for range / flag classification
     const patientContext = {
       gender: patient.gender,
       age: patient.age,
+      ageYears: (patient as any).ageYears,
+      ageMonths: (patient as any).ageMonths,
+      ageDays: (patient as any).ageDays,
       birthDate: patient.birthDate,
       targetDate: sample.createdAt,
     };
 
-    // Build Clinical Results Summary Lines
+    const sanitizeValueForWhatsAppSummary = (rawVal: string, testObj: any): string => {
+      const trimmed = rawVal.trim();
+      const isStructuredPayload =
+        trimmed.startsWith('{') ||
+        trimmed.startsWith('[CBC') ||
+        trimmed.startsWith('[GUE') ||
+        trimmed.startsWith('[G.U.E') ||
+        trimmed.startsWith('[GSE') ||
+        trimmed.startsWith('[G.S.E') ||
+        trimmed.startsWith('[SEMEN') ||
+        trimmed.startsWith('[S.F.A') ||
+        trimmed.startsWith('[ANTI-MULLERIAN') ||
+        trimmed.startsWith('[TOTAL BETA-HCG') ||
+        trimmed.startsWith('[CULTURE') ||
+        trimmed.startsWith('[MICROBIOLOGY') ||
+        trimmed.includes('\n') ||
+        Boolean(detectSpecializedClinicalForm(testObj));
+      if (!isStructuredPayload) return trimmed;
+      return 'التفاصيل الكاملة مرفقة في التقرير المصوّر أدناه';
+    };
+
+    // Build Clinical Results Summary Lines (respecting requestedTestIds, hidePrevious & includePrevious)
     const clinicalLines: WaTestLine[] = [];
-    (sample.tests || []).forEach((t: any) => {
+    tests.forEach((t: any) => {
       const valStr = t.resultValue != null ? String(t.resultValue).trim() : '';
       if (!valStr) return;
 
-      const evalResult = classifyResultRange(valStr, t.test || t, patientContext);
+      const displaySummaryVal = sanitizeValueForWhatsAppSummary(valStr, t.test || t);
+      const isStructuredSummary = displaySummaryVal !== valStr;
+      const evalNum = isStructuredSummary ? null : classifyResultRange(valStr, t.test || t, patientContext);
+      const evalClinical = isStructuredSummary ? null : evaluateClinicalResult(valStr, t.test || t, patientContext);
+      const effectiveFlag =
+        evalNum?.isAbnormal
+          ? evalNum.flag
+          : evalClinical?.isAbnormal
+            ? (evalClinical.status === 'LOW' ? 'LOW' : 'HIGH')
+            : undefined;
       const testName = t.test?.name || t.name || t.testCode || 'Test';
-      const testUnit = t.test?.unit || t.unit || '';
+      const testUnit = isStructuredSummary ? '' : (t.test?.unit || t.unit || '');
 
       let previous: { value: string; date: string } | undefined = undefined;
-      if (t.previousValue && String(t.previousValue).trim() !== '') {
+      const allowPrevious =
+        !hidePrevious &&
+        t.includePrevious !== false &&
+        !isStructuredSummary &&
+        t.previousValue &&
+        String(t.previousValue).trim() !== '';
+      if (allowPrevious) {
         previous = {
           value: String(t.previousValue),
           date: t.previousDate ? formatEnglishDate(t.previousDate) : '',
@@ -198,9 +269,9 @@ export async function POST(request: Request) {
 
       clinicalLines.push({
         name: testName,
-        value: valStr,
+        value: displaySummaryVal,
         unit: testUnit,
-        flag: evalResult?.flag,
+        flag: effectiveFlag,
         previous,
       });
     });
@@ -417,7 +488,9 @@ export async function POST(request: Request) {
           });
 
           if (outcome.delivered) {
-            await withAuditActor(request, () => updateSampleSql(sample.id, { status: 'DELIVERED' }));
+            await withAuditActor(request, () =>
+              markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
+            );
             broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
 
             const deliveredCount = outcome.imagesSentCount ?? imagesSentCount;
@@ -498,7 +571,9 @@ export async function POST(request: Request) {
         }
 
         // Mark sample as delivered in store
-        await withAuditActor(request, () => updateSampleSql(sample.id, { status: 'DELIVERED' }));
+        await withAuditActor(request, () =>
+          markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
+        );
 
         const successMsg = imagesSentCount > 1
           ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
@@ -546,6 +621,6 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[WhatsAppDispatch] Error:', err);
-    return NextResponse.json({ message: err?.message || 'فشل تجهيز إرسال الواتساب' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تجهيز إرسال الواتساب', { logTag: 'whatsapp_send_result' });
   }
 }

@@ -103,6 +103,8 @@ export default function UnifiedActionBar({
   const lastSavedResultsFpRef = useRef<string | null>(null);
   const lastSavedSampleFpRef = useRef<string | null>(null);
   const knownPatientIdRef = useRef<string | null>(null);
+  const resetWorkspaceAfterPrintRef = useRef<boolean>(false);
+  const printingSampleNumberRef = useRef<string | number | null>(null);
 
   const { patient, selectedTests, results, invoice, doctors } = workspace;
 
@@ -461,7 +463,9 @@ export default function UnifiedActionBar({
               isAbnormal: enteredValue
                 ? entered!.status === 'HIGH' || entered!.status === 'LOW' || entered!.status === 'PANIC'
                 : false,
-              interpretation: enteredValue ? entered!.status || 'Normal' : 'Normal',
+              interpretation: enteredValue ? entered!.interpretation || entered!.status || 'Normal' : 'Normal',
+              ...(entered?.isDirectOverride !== undefined ? { isDirectOverride: Boolean(entered.isDirectOverride) } : {}),
+              ...(entered?.technicianNotes !== undefined ? { technicianNotes: entered.technicianNotes } : {}),
             };
           })
           .filter(Boolean);
@@ -508,8 +512,9 @@ export default function UnifiedActionBar({
 
   // Save Order (F9) or Auto-Save Sample Creation
   const executeCreateNewSample = useCallback(
-    async (options?: { silent?: boolean; throwOnError?: boolean }) => {
+    async (options?: { silent?: boolean; throwOnError?: boolean; suppressSuccessToast?: boolean }) => {
       const silent = Boolean(options?.silent);
+      const suppressSuccessToast = Boolean(options?.suppressSuccessToast);
       setIsProcessing(true);
       workspace.setIsSaving(true);
 
@@ -586,7 +591,9 @@ export default function UnifiedActionBar({
               isAbnormal: entered
                 ? entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC'
                 : false,
-              interpretation: entered ? entered.status : 'Normal',
+              interpretation: entered ? entered.interpretation || entered.status : 'Normal',
+              ...(entered?.isDirectOverride !== undefined ? { isDirectOverride: Boolean(entered.isDirectOverride) } : {}),
+              ...(entered?.technicianNotes !== undefined ? { technicianNotes: entered.technicianNotes } : {}),
               previousValue: prevVal,
               previousDate: prevDate,
               includePrevious: Boolean(prevVal),
@@ -634,7 +641,9 @@ export default function UnifiedActionBar({
         if (onSavedSample) onSavedSample(finalSample);
 
         if (!silent) {
-          toast.success(`تم حفظ الطلب #${result.sampleNumber || result.id} بنجاح (F9)`);
+          if (!suppressSuccessToast) {
+            toast.success(`تم حفظ الطلب #${result.sampleNumber || result.id} بنجاح (F9)`);
+          }
           if (labProfile?.autoPrintBarcodeOnSave && finalSample?.id) {
             void printSampleBarcodeLabels({
               sampleId: String(finalSample.id),
@@ -945,7 +954,9 @@ export default function UnifiedActionBar({
                   resultValue: entered.value,
                   isAbnormal:
                     entered.status === 'HIGH' || entered.status === 'LOW' || entered.status === 'PANIC',
-                  interpretation: entered.status || 'Normal',
+                  interpretation: entered.interpretation || entered.status || 'Normal',
+                  ...(entered.isDirectOverride !== undefined ? { isDirectOverride: Boolean(entered.isDirectOverride) } : {}),
+                  ...(entered.technicianNotes !== undefined ? { technicianNotes: entered.technicianNotes } : {}),
                 };
               })
               .filter(Boolean);
@@ -977,6 +988,58 @@ export default function UnifiedActionBar({
     };
   }, [flushCurrentPatient]);
 
+  // Execute safe reset for starting a fresh patient
+  const executeNewPatientReset = useCallback(
+    (customToast?: { type: 'success' | 'info'; message: string }) => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      knownPatientIdRef.current = null;
+      lastSavedPatientFpRef.current = null;
+      lastSavedResultsFpRef.current = null;
+      lastSavedSampleFpRef.current = null;
+      latestRef.current.savedSample = null;
+      resetWorkspaceAfterPrintRef.current = false;
+      printingSampleNumberRef.current = null;
+      setAutoSavedPatientId(null);
+
+      workspace.resetPatient();
+      workspace.setActiveSampleId?.(null);
+      workspace.setActiveSampleNumber?.(null);
+      setSavedSample(null);
+      setPreviewUrl(null);
+      setIsEditingNetPrice(false);
+      setNetPriceDraft('');
+      netPriceBeforeEditRef.current = null;
+      setIsEditingPaidAmount(false);
+      setPaidAmountDraft('');
+      paidAmountBeforeEditRef.current = null;
+      setIsProcessing(false);
+      workspace.setIsSaving(false);
+
+      // Focus patient name input
+      setTimeout(() => {
+        const nameInput = document.querySelector('input[name="patientName"]') as HTMLInputElement | null;
+        if (nameInput) {
+          nameInput.focus();
+          nameInput.select();
+        }
+      }, 60);
+
+      if (customToast) {
+        if (customToast.type === 'success') {
+          toast.success(customToast.message);
+        } else {
+          toast.info(customToast.message);
+        }
+      } else {
+        toast.info('جاهز لإدخال مريض جديد (F1)');
+      }
+    },
+    [workspace, toast]
+  );
+
   const handleSave = useCallback(async () => {
     if (!canSave) {
       if (!hasName) toast.warning('اسم المريض مطلوب');
@@ -998,7 +1061,8 @@ export default function UnifiedActionBar({
 
     const activeSample = latestRef.current.savedSample;
 
-    // If this session already saved a sample, update it instead of creating a duplicate visit/patient
+    // If this session already saved a sample, update it instead of creating a duplicate visit/patient,
+    // then automatically reset workspace for the next patient.
     if (activeSample?.id) {
       setIsProcessing(true);
       workspace.setIsSaving(true);
@@ -1008,7 +1072,10 @@ export default function UnifiedActionBar({
         });
         if (synced?.id) {
           recordLastSavedSampleId(synced.id);
-          toast.success(`تم تحديث العينة #${synced.sampleNumber || synced.id} بنجاح بدون تكرار`);
+          executeNewPatientReset({
+            type: 'success',
+            message: `تم حفظ العينة #${synced.sampleNumber || synced.id} بنجاح — جاهز لمريض جديد`,
+          });
         }
         return synced;
       } catch (err: any) {
@@ -1027,7 +1094,14 @@ export default function UnifiedActionBar({
       return null;
     }
 
-    return await executeCreateNewSample();
+    const created = await executeCreateNewSample({ suppressSuccessToast: true });
+    if (created?.id) {
+      executeNewPatientReset({
+        type: 'success',
+        message: `تم حفظ الطلب #${created.sampleNumber || created.id} بنجاح — جاهز لمريض جديد`,
+      });
+    }
+    return created;
   }, [
     canSave,
     hasName,
@@ -1037,6 +1111,7 @@ export default function UnifiedActionBar({
     syncIntoExistingSample,
     findSameDayExistingVisit,
     executeCreateNewSample,
+    executeNewPatientReset,
     toast,
     workspace,
   ]);
@@ -1052,7 +1127,10 @@ export default function UnifiedActionBar({
       const merged = await syncIntoExistingSample(candidate.sampleId, existing?.tests || []);
       if (merged?.id) {
         recordLastSavedSampleId(merged.id);
-        toast.success(`تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح ✓`);
+        executeNewPatientReset({
+          type: 'success',
+          message: `تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح — جاهز لمريض جديد`,
+        });
       }
     } catch (err: any) {
       toast.error(err?.message || 'تعذر دمج الفحوصات في زيارة اليوم');
@@ -1060,9 +1138,10 @@ export default function UnifiedActionBar({
       setIsProcessing(false);
       workspace.setIsSaving(false);
     }
-  }, [sameDayVisitCandidate, syncIntoExistingSample, toast, workspace]);
+  }, [sameDayVisitCandidate, syncIntoExistingSample, executeNewPatientReset, toast, workspace]);
 
-  // Print Report (F10) - Strictly blocks empty reports; prints only completed tests
+  // Print Report (F10) - Strictly blocks empty reports; prints only completed tests,
+  // then resets workspace for the next patient after confirmed printing.
   const handlePrint = useCallback(async () => {
     if (previewUrl) {
       window.dispatchEvent(new CustomEvent('labryo-preview-print'));
@@ -1111,6 +1190,8 @@ export default function UnifiedActionBar({
       qs.set('testIds', completedTestIds.join(','));
     }
     const printUrl = `/api/samples/${target.id}/print?${qs.toString()}`;
+    resetWorkspaceAfterPrintRef.current = true;
+    printingSampleNumberRef.current = target.sampleNumber || target.id;
     setPreviewUrl(printUrl);
   }, [
     previewUrl,
@@ -1207,6 +1288,8 @@ export default function UnifiedActionBar({
     }
     const currentSize = labProfile?.paperSize || 'A5';
     const receiptUrl = `/api/samples/${target.id}/receipt?force=true&paperSize=${currentSize}&_t=${Date.now()}`;
+    resetWorkspaceAfterPrintRef.current = false;
+    printingSampleNumberRef.current = null;
     setPreviewUrl(receiptUrl);
   }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, syncIntoExistingSample, labProfile?.paperSize, toast]);
 
@@ -1346,55 +1429,6 @@ export default function UnifiedActionBar({
     toast,
   ]);
 
-  // Execute safe reset for starting a fresh patient
-  const executeNewPatientReset = useCallback(
-    (customToast?: { type: 'success' | 'info'; message: string }) => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      knownPatientIdRef.current = null;
-      lastSavedPatientFpRef.current = null;
-      lastSavedResultsFpRef.current = null;
-      lastSavedSampleFpRef.current = null;
-      latestRef.current.savedSample = null;
-      setAutoSavedPatientId(null);
-
-      workspace.resetPatient();
-      workspace.setActiveSampleId?.(null);
-      setSavedSample(null);
-      setPreviewUrl(null);
-      setIsEditingNetPrice(false);
-      setNetPriceDraft('');
-      netPriceBeforeEditRef.current = null;
-      setIsEditingPaidAmount(false);
-      setPaidAmountDraft('');
-      paidAmountBeforeEditRef.current = null;
-      setIsProcessing(false);
-      workspace.setIsSaving(false);
-
-      // Focus patient name input
-      setTimeout(() => {
-        const nameInput = document.querySelector('input[name="patientName"]') as HTMLInputElement | null;
-        if (nameInput) {
-          nameInput.focus();
-          nameInput.select();
-        }
-      }, 60);
-
-      if (customToast) {
-        if (customToast.type === 'success') {
-          toast.success(customToast.message);
-        } else {
-          toast.info(customToast.message);
-        }
-      } else {
-        toast.info('جاهز لإدخال مريض جديد (F1)');
-      }
-    },
-    [workspace, toast]
-  );
-
   // New Patient (F1): automatically saves current patient/order before starting a fresh patient
   const handleNewPatient = useCallback(async () => {
     const patientNameBeforeSave = latestRef.current.patient.name.trim();
@@ -1519,6 +1553,8 @@ export default function UnifiedActionBar({
             testIds: completedIds.join(','),
             _t: String(Date.now()),
           });
+          resetWorkspaceAfterPrintRef.current = true;
+          printingSampleNumberRef.current = sample.sampleNumber || sample.id;
           setPreviewUrl(`/api/samples/${encodeURIComponent(sample.id)}/print?${qs.toString()}`);
         } else if (mode === 'WHATSAPP') {
           const phone = normalizeIraqiPhone(sample.patient?.phone || '');
@@ -2298,9 +2334,15 @@ export default function UnifiedActionBar({
           confirmText="نعم، إضافة لنفس زيارة اليوم"
           cancelText="لا، فتح زيارة جديدة"
           onConfirm={handleMergeIntoSameDayVisit}
-          onCancel={() => {
+          onCancel={async () => {
             setSameDayVisitCandidate(null);
-            executeCreateNewSample();
+            const created = await executeCreateNewSample({ suppressSuccessToast: true });
+            if (created?.id) {
+              executeNewPatientReset({
+                type: 'success',
+                message: `تم حفظ الطلب #${created.sampleNumber || created.id} بنجاح — جاهز لمريض جديد`,
+              });
+            }
           }}
         />
       )}
@@ -2309,7 +2351,22 @@ export default function UnifiedActionBar({
       {previewUrl && (
         <PrintPreviewModal
           previewUrl={previewUrl}
-          onClose={() => setPreviewUrl(null)}
+          onClose={() => {
+            resetWorkspaceAfterPrintRef.current = false;
+            printingSampleNumberRef.current = null;
+            setPreviewUrl(null);
+          }}
+          onAfterPrint={(info) => {
+            if (resetWorkspaceAfterPrintRef.current && !info.isReceipt && !info.isBarcode && !info.isBlank) {
+              const num = printingSampleNumberRef.current;
+              executeNewPatientReset({
+                type: info.mode === 'electron-silent' ? 'info' : 'success',
+                message: num
+                  ? `تم حفظ وطباعة التقرير #${num} بنجاح — جاهز لمريض جديد`
+                  : 'تم حفظ وطباعة التقرير بنجاح — جاهز لمريض جديد',
+              });
+            }
+          }}
           onChangeUrl={setPreviewUrl}
           defaultPaperSize={labProfile?.paperSize || 'A4'}
         />

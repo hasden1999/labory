@@ -1,13 +1,16 @@
 import crypto from 'crypto';
 import {
-  recomputeDailyFinancialSummaries,
+  recomputeDailyFinancialSummariesInTx,
   toLocalDayString,
 } from '../dbMigration';
-import { withSqliteRetry } from '../sqliteLock';
-import { recordAuditLogSql } from './auditRepo';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { recordAuditLogInTx } from './auditRepo';
 import {
   bumpFinancialCacheVersion,
   ensureDbReady,
+  ensureReadOnlyDbReady,
+  getFinancialCacheVersion,
+  getSampleRepoCacheVersion,
   toIsoString,
 } from './dbMode';
 import { allocateNextVoucherInTx } from './sampleRepo';
@@ -56,10 +59,37 @@ export interface DoctorsCommissionListResult {
   doctors: DoctorCommissionSummaryRow[];
 }
 
+interface DoctorAllTimeCacheEntry {
+  allTimeSampleRows: Array<{
+    doctorId: string;
+    sampleCount: number | bigint;
+    netRevenue: number | null;
+    commissionTotal: number | null;
+    lastMs: number | string | null;
+  }>;
+  allTimePayoutRows: Array<{
+    doctorId: string;
+    payoutTotal: number | null;
+    lastMs: number | string | null;
+  }>;
+  expiresAt: number;
+}
+
+const globalForDocCommCache = globalThis as unknown as {
+  __labryoDoctorAllTimeCache?: Map<string, DoctorAllTimeCacheEntry>;
+};
+
+function getDoctorAllTimeCache(): Map<string, DoctorAllTimeCacheEntry> {
+  if (!globalForDocCommCache.__labryoDoctorAllTimeCache) {
+    globalForDocCommCache.__labryoDoctorAllTimeCache = new Map();
+  }
+  return globalForDocCommCache.__labryoDoctorAllTimeCache;
+}
+
 export async function getDoctorsCommissionSummarySql(
   options: DoctorsCommissionListOptions = {}
 ): Promise<DoctorsCommissionListResult> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const period = resolveDoctorReportPeriod(options);
   const hasRange = period.startMs !== null && period.endMs !== null;
 
@@ -72,6 +102,12 @@ export async function getDoctorsCommissionSummarySql(
     ? 'AND ft."createdAt" >= ? AND ft."createdAt" <= ?'
     : '';
   const ftPeriodParams = hasRange ? [period.startMs!, period.endMs!] : [];
+
+  // Cache all-time aggregates for 60s keyed by DB + mutation versions (AUD-74)
+  const allTimeCacheKey = `${process.env.DATABASE_URL || ''}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+  const allTimeCache = getDoctorAllTimeCache();
+  const cachedAllTime = allTimeCache.get(allTimeCacheKey);
+  const hasValidAllTimeCache = Boolean(cachedAllTime && Date.now() < cachedAllTime.expiresAt);
 
   const [doctorRows, periodSampleRows, allTimeSampleRows, periodPayoutRows, allTimePayoutRows] =
     await withSqliteRetry(
@@ -107,27 +143,29 @@ export async function getDoctorsCommissionSummarySql(
              GROUP BY s."doctorId";`,
             ...samplePeriodParams
           ),
-          client.$queryRawUnsafe<
-            Array<{
-              doctorId: string;
-              sampleCount: number | bigint;
-              netRevenue: number | null;
-              commissionTotal: number | null;
-              lastMs: number | string | null;
-            }>
-          >(
-            `SELECT
-               s."doctorId" AS doctorId,
-               COUNT(*) AS sampleCount,
-               COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
-               COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal,
-               MAX(${sqlEpochMs('s."createdAt"')}) AS lastMs
-             FROM "Sample" s
-             WHERE s."isDeleted" = 0
-               AND s."status" != 'REJECTED'
-               AND s."doctorId" IS NOT NULL
-             GROUP BY s."doctorId";`
-          ),
+          hasValidAllTimeCache
+            ? Promise.resolve(cachedAllTime!.allTimeSampleRows)
+            : client.$queryRawUnsafe<
+                Array<{
+                  doctorId: string;
+                  sampleCount: number | bigint;
+                  netRevenue: number | null;
+                  commissionTotal: number | null;
+                  lastMs: number | string | null;
+                }>
+              >(
+                `SELECT
+                   s."doctorId" AS doctorId,
+                   COUNT(*) AS sampleCount,
+                   COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
+                   COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal,
+                   MAX(${sqlEpochMs('s."createdAt"')}) AS lastMs
+                 FROM "Sample" s
+                 WHERE s."isDeleted" = 0
+                   AND s."status" != 'REJECTED'
+                   AND s."doctorId" IS NOT NULL
+                 GROUP BY s."doctorId";`
+              ),
           client.$queryRawUnsafe<
             Array<{
               doctorId: string;
@@ -136,33 +174,47 @@ export async function getDoctorsCommissionSummarySql(
           >(
             `SELECT
                ft."doctorId" AS doctorId,
-               COALESCE(SUM(COALESCE(ft."amount", 0)), 0) AS payoutTotal
+               COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal
              FROM "FinancialTransaction" ft
              WHERE ft."doctorId" IS NOT NULL
-               AND UPPER(TRIM(ft."type")) = 'DOCTOR_COMMISSION'
+               AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
                ${ftPeriodWhere}
              GROUP BY ft."doctorId";`,
             ...ftPeriodParams
           ),
-          client.$queryRawUnsafe<
-            Array<{
-              doctorId: string;
-              payoutTotal: number | null;
-              lastMs: number | string | null;
-            }>
-          >(
-            `SELECT
-               ft."doctorId" AS doctorId,
-               COALESCE(SUM(COALESCE(ft."amount", 0)), 0) AS payoutTotal,
-               MAX(${sqlEpochMs('ft."createdAt"')}) AS lastMs
-             FROM "FinancialTransaction" ft
-             WHERE ft."doctorId" IS NOT NULL
-               AND UPPER(TRIM(ft."type")) = 'DOCTOR_COMMISSION'
-             GROUP BY ft."doctorId";`
-          ),
+          hasValidAllTimeCache
+            ? Promise.resolve(cachedAllTime!.allTimePayoutRows)
+            : client.$queryRawUnsafe<
+                Array<{
+                  doctorId: string;
+                  payoutTotal: number | null;
+                  lastMs: number | string | null;
+                }>
+              >(
+                `SELECT
+                   ft."doctorId" AS doctorId,
+                   COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal,
+                   MAX(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN ${sqlEpochMs('ft."createdAt"')} ELSE NULL END) AS lastMs
+                 FROM "FinancialTransaction" ft
+                 WHERE ft."doctorId" IS NOT NULL
+                   AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
+                 GROUP BY ft."doctorId";`
+              ),
         ]),
       'doctors-commission-summary'
     );
+
+  if (!hasValidAllTimeCache) {
+    if (allTimeCache.size >= 8) {
+      const oldest = allTimeCache.keys().next().value;
+      if (oldest !== undefined) allTimeCache.delete(oldest);
+    }
+    allTimeCache.set(allTimeCacheKey, {
+      allTimeSampleRows: allTimeSampleRows || [],
+      allTimePayoutRows: allTimePayoutRows || [],
+      expiresAt: Date.now() + 60_000,
+    });
+  }
 
   const periodSampleMap = new Map(
     (periodSampleRows || []).map((r) => [
@@ -332,7 +384,7 @@ export async function getDoctorCommissionReportSql(
 ): Promise<DoctorCommissionReportData | null> {
   if (!doctorId) return null;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const docRow = await withSqliteRetry(
     () => client.referringDoctor.findUnique({ where: { id: String(doctorId) } }),
     'doctor-commission-report-doctor'
@@ -361,7 +413,7 @@ export async function getDoctorCommissionReportSql(
 
   const payoutPeriodWhere: Record<string, any> = {
     doctorId: docRow.id,
-    type: 'DOCTOR_COMMISSION',
+    type: { in: ['DOCTOR_COMMISSION', 'COMMISSION_VOID'] },
   };
   if (hasRange) {
     payoutPeriodWhere.createdAt = {
@@ -376,6 +428,7 @@ export async function getDoctorCommissionReportSql(
     allTimeSampleAgg,
     periodPayoutRows,
     allTimePayoutAgg,
+    allTimeVoidRows,
     settings,
   ] = await withSqliteRetry(
     () =>
@@ -433,6 +486,13 @@ export async function getDoctorCommissionReportSql(
           },
           _sum: { amount: true },
         }),
+        client.financialTransaction.findMany({
+          where: {
+            doctorId: docRow.id,
+            type: 'COMMISSION_VOID',
+          },
+          select: { id: true, amount: true, notes: true },
+        }),
         getSettingsSql(),
       ]),
     'doctor-commission-report-data'
@@ -476,21 +536,43 @@ export async function getDoctorCommissionReportSql(
     };
   });
 
-  const payouts: DoctorCommissionPayoutItem[] = periodPayoutRows.map((ft) => ({
-    id: ft.id,
-    voucherNumber: ft.voucherNumber != null ? Number(ft.voucherNumber) : null,
-    amount: Number(ft.amount || 0),
-    paymentMethod: String(ft.paymentMethod || 'نقداً'),
-    description: String(ft.description || ''),
-    notes: ft.notes ?? null,
-    createdAt: toIsoString(ft.createdAt) || new Date().toISOString(),
-  }));
+  const voidedOrigIds = new Set<string>();
+  let allTimeVoidTotal = 0;
+  for (const v of allTimeVoidRows || []) {
+    allTimeVoidTotal += Math.abs(Number(v.amount || 0));
+    if (String(v.id || '').startsWith('ft-void-comm-')) {
+      voidedOrigIds.add(String(v.id).slice('ft-void-comm-'.length));
+    }
+    const voidNoteMatch = String(v.notes || '').match(/^VOID_OF:([^|\s]+)/);
+    if (voidNoteMatch?.[1]) {
+      voidedOrigIds.add(voidNoteMatch[1]);
+    }
+  }
+
+  const payouts: DoctorCommissionPayoutItem[] = periodPayoutRows
+    .filter((ft) => ft.type === 'DOCTOR_COMMISSION' && !voidedOrigIds.has(ft.id))
+    .map((ft) => ({
+      id: ft.id,
+      voucherNumber: ft.voucherNumber != null ? Number(ft.voucherNumber) : null,
+      amount: Number(ft.amount || 0),
+      paymentMethod: String(ft.paymentMethod || 'نقداً'),
+      description: String(ft.description || ''),
+      notes: ft.notes ?? null,
+      createdAt: toIsoString(ft.createdAt) || new Date().toISOString(),
+    }));
 
   const periodGross = Number(periodSampleAgg._sum.priceTotal || 0);
   const periodDiscount = Number(periodSampleAgg._sum.discount || 0);
   const periodNetRevenue = Math.max(0, periodGross - periodDiscount);
   const periodCommission = Number(periodSampleAgg._sum.doctorCommission || 0);
-  const periodPayoutTotal = payouts.reduce((acc, p) => acc + p.amount, 0);
+  const periodPayoutTotal = periodPayoutRows.reduce(
+    (acc, ft) =>
+      acc +
+      (ft.type === 'COMMISSION_VOID'
+        ? -Math.abs(Number(ft.amount || 0))
+        : Number(ft.amount || 0)),
+    0
+  );
 
   const periodSummary: DoctorCommissionPeriodTotals = {
     sampleCount: Number(periodSampleAgg._count._all || 0),
@@ -507,7 +589,10 @@ export async function getDoctorCommissionReportSql(
   const allTimeGross = Number(allTimeSampleAgg._sum.priceTotal || 0);
   const allTimeDiscount = Number(allTimeSampleAgg._sum.discount || 0);
   const allTimeCommission = Number(allTimeSampleAgg._sum.doctorCommission || 0);
-  const allTimePayoutTotal = Number(allTimePayoutAgg._sum.amount || 0);
+  const allTimePayoutTotal = Math.max(
+    0,
+    Number(allTimePayoutAgg._sum.amount || 0) - allTimeVoidTotal
+  );
   const signedBalance = allTimeCommission - allTimePayoutTotal;
 
   const allTimeSummary: DoctorCommissionAllTimeTotals = {
@@ -611,7 +696,7 @@ export async function recordDoctorCommissionPayoutSql(
           },
         });
 
-        const [sampleAgg, payoutAgg] = await Promise.all([
+        const [sampleAgg, payoutAgg, voidAgg] = await Promise.all([
           tx.sample.aggregate({
             where: { doctorId: doc.id, isDeleted: false, status: { not: 'REJECTED' } },
             _count: { _all: true },
@@ -621,11 +706,27 @@ export async function recordDoctorCommissionPayoutSql(
             where: { doctorId: doc.id, type: 'DOCTOR_COMMISSION' },
             _sum: { amount: true },
           }),
+          tx.financialTransaction.aggregate({
+            where: { doctorId: doc.id, type: 'COMMISSION_VOID' },
+            _sum: { amount: true },
+          }),
         ]);
 
         const allTimeCommission = Number(sampleAgg._sum.doctorCommission || 0);
-        const allTimePayoutTotal = Number(payoutAgg._sum.amount || 0);
+        const allTimePayoutTotal = Math.max(
+          0,
+          Number(payoutAgg._sum.amount || 0) - Math.abs(Number(voidAgg._sum.amount || 0))
+        );
         const signedBalance = allTimeCommission - allTimePayoutTotal;
+
+        await recomputeDailyFinancialSummariesInTx(tx, [toLocalDayString(paidDate)]);
+
+        await recordAuditLogInTx(tx, {
+          action: 'PAYMENT',
+          entity: 'DOCTOR_COMMISSION',
+          entityId: doc.id,
+          details: `صرف نسبة الطبيب ${formatDoctorDisplayName(doc.name)} بمبلغ ${amount} (${paymentMethod}) - سند #${created.voucherNumber}`,
+        });
 
         return {
           doc,
@@ -642,19 +743,11 @@ export async function recordDoctorCommissionPayoutSql(
             signedBalance,
           } as DoctorCommissionAllTimeTotals,
         };
-      }),
+      }, SQLITE_TX_OPTIONS),
     'doctor-commission-payout-create'
   );
 
-  await recomputeDailyFinancialSummaries(client, [toLocalDayString(paidDate)]);
   bumpFinancialCacheVersion();
-
-  await recordAuditLogSql({
-    action: 'PAYMENT',
-    entity: 'DOCTOR_COMMISSION',
-    entityId: txResult.doc.id,
-    details: `صرف نسبة الطبيب ${formatDoctorDisplayName(txResult.doc.name)} بمبلغ ${amount} (${paymentMethod}) - سند #${txResult.created.voucherNumber}`,
-  });
 
   return {
     payout: {
@@ -672,21 +765,23 @@ export async function recordDoctorCommissionPayoutSql(
   };
 }
 
+/**
+ * AUD-20 / AUD-56 / AUD-103: Voids a doctor commission payout via an immutable offsetting
+ * `COMMISSION_VOID` FinancialTransaction with a new monotonic voucherNumber instead of deleting
+ * the original FinancialTransaction row.
+ */
 export async function deleteDoctorCommissionPayoutSql(
   doctorId: string,
   transactionId: string
-): Promise<{ deleted: boolean; voucherNumber: number | null; amount: number }> {
+): Promise<{ deleted: boolean; voucherNumber: number | null; reversalVoucherNumber?: number | null; amount: number }> {
   if (!doctorId || !transactionId) {
     return { deleted: false, voucherNumber: null, amount: 0 };
   }
 
   const client = await ensureDbReady();
-  let affectedDay = '';
-  let deletedAmount = 0;
-  let deletedVoucher: number | null = null;
-  let deletedDesc = '';
+  const now = new Date();
 
-  const removed = await withSqliteRetry(
+  const outcome = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
         const existing = await tx.financialTransaction.findFirst({
@@ -696,32 +791,66 @@ export async function deleteDoctorCommissionPayoutSql(
             type: 'DOCTOR_COMMISSION',
           },
         });
-        if (!existing) return false;
-        affectedDay = toLocalDayString(existing.createdAt);
-        deletedAmount = Number(existing.amount || 0);
-        deletedVoucher = existing.voucherNumber ?? null;
-        deletedDesc = existing.description || '';
-        await tx.financialTransaction.delete({ where: { id: existing.id } });
-        return true;
-      }),
-    'doctor-commission-payout-delete'
+        if (!existing) return null;
+
+        const voidId = `ft-void-comm-${existing.id}`;
+        const alreadyVoided = await tx.financialTransaction.findUnique({
+          where: { id: voidId },
+          select: { id: true },
+        });
+        if (alreadyVoided) return null;
+
+        const reversalVoucher = await allocateNextVoucherInTx(tx);
+        const amount = Math.abs(Number(existing.amount || 0));
+        const affectedDays = Array.from(
+          new Set([toLocalDayString(existing.createdAt), toLocalDayString(now)])
+        );
+
+        await tx.financialTransaction.create({
+          data: {
+            id: voidId,
+            voucherNumber: reversalVoucher,
+            type: 'COMMISSION_VOID',
+            category: 'إلغاء صرف نسبة طبيب',
+            amount,
+            paymentMethod: existing.paymentMethod || 'نقداً',
+            doctorId: existing.doctorId,
+            sampleId: null,
+            createdById: existing.createdById || 'single_operator',
+            description: `إلغاء/عكس سند صرف عمولة #${existing.voucherNumber ?? existing.id}`,
+            notes: `VOID_OF:${existing.id}${existing.notes ? ` | ${existing.notes}` : ''}`,
+            createdAt: now,
+          },
+        });
+
+        await recomputeDailyFinancialSummariesInTx(tx, affectedDays);
+
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'DOCTOR_COMMISSION',
+          entityId: String(doctorId),
+          details: `إلغاء سند صرف عمولة الطبيب #${existing.voucherNumber ?? transactionId} بقيد عكسي #${reversalVoucher} بمبلغ ${amount} (${existing.description || ''})`,
+        });
+
+        return {
+          voucherNumber: existing.voucherNumber ?? null,
+          reversalVoucherNumber: reversalVoucher,
+          amount,
+        };
+      }, SQLITE_TX_OPTIONS),
+    'doctor-commission-payout-void'
   );
 
-  if (!removed) {
+  if (!outcome) {
     return { deleted: false, voucherNumber: null, amount: 0 };
   }
 
-  if (affectedDay) {
-    await recomputeDailyFinancialSummaries(client, [affectedDay]);
-  }
   bumpFinancialCacheVersion();
 
-  await recordAuditLogSql({
-    action: 'DELETE',
-    entity: 'DOCTOR_COMMISSION',
-    entityId: String(doctorId),
-    details: `إلغاء سند صرف عمولة الطبيب #${deletedVoucher ?? transactionId} بمبلغ ${deletedAmount} (${deletedDesc})`,
-  });
-
-  return { deleted: true, voucherNumber: deletedVoucher, amount: deletedAmount };
+  return {
+    deleted: true,
+    voucherNumber: outcome.voucherNumber,
+    reversalVoucherNumber: outcome.reversalVoucherNumber,
+    amount: outcome.amount,
+  };
 }

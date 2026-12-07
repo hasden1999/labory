@@ -10,6 +10,7 @@ import {
 import { withSqliteRetry } from './prisma';
 import { whatsappWebEngine, SendMediaResult } from './whatsappWebEngine';
 import { broadcastEvent } from './networkDeviceManager';
+import { writeFileAtomicDurable } from './atomicFile';
 
 export type OutboxChannel = 'WHATSAPP_RESULT' | 'WHATSAPP_MEDIA';
 export type OutboxStatus =
@@ -139,7 +140,9 @@ export type OutboxMediaDispatcher = (params: {
 }) => Promise<SendMediaResult>;
 
 export const OUTBOX_MEDIA_SUBDIR = 'outbox_media';
-export const OUTBOX_MEDIA_ORPHAN_MAX_AGE_DAYS = 30;
+// AUD-91: Bounded PHI retention for unreferenced media (48h) and failed/dead-letter media (7 days)
+export const OUTBOX_MEDIA_ORPHAN_MAX_AGE_DAYS = 2;
+export const OUTBOX_FAILED_MEDIA_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ORPHAN_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -385,20 +388,7 @@ function writeOutboxMediaAtomically(
     throw new Error('تعذر إنشاء مسار آمن لحفظ وسائط الصادر.');
   }
 
-  const tmpName = `.${safeId}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  const tmpPath = path.join(mediaDir, tmpName);
-
-  try {
-    fs.writeFileSync(tmpPath, buffer);
-    fs.renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-    } catch {}
-    throw err;
-  }
+  writeFileAtomicDurable(targetPath, buffer);
 
   return { mediaFilePath: relPath, absolutePath: targetPath };
 }
@@ -528,9 +518,11 @@ export async function pruneOrphanedOutboxMediaFiles(options?: {
     Math.trunc(options?.maxAgeDays ?? OUTBOX_MEDIA_ORPHAN_MAX_AGE_DAYS)
   );
   const cutoffMs = nowMs - maxAgeDays * DAY_MS;
+  const failedMediaCutoffMs = nowMs - OUTBOX_FAILED_MEDIA_TTL_DAYS * DAY_MS;
   const tmpCutoffMs = nowMs - DAY_MS;
 
   const activeFileNames = new Set<string>();
+  const expiredFailedFileNames = new Set<string>();
   if (isSqlitePrimaryEnabled()) {
     try {
       const client = await ensureDbReady();
@@ -540,19 +532,27 @@ export async function pruneOrphanedOutboxMediaFiles(options?: {
             where: {
               status: { in: ['PENDING', 'PROCESSING', 'FAILED', 'DEAD_LETTER'] },
             },
-            select: { payloadJson: true },
+            select: { status: true, updatedAt: true, payloadJson: true },
           }),
         'outbox-orphan-prune-active-scan'
       );
       for (const row of activeRows) {
         try {
           const parsed = JSON.parse(row.payloadJson) as WhatsAppOutboxPayload;
+          const isFailedOrDead = row.status === 'FAILED' || row.status === 'DEAD_LETTER';
+          const rowUpdatedMs = row.updatedAt ? new Date(row.updatedAt).getTime() : nowMs;
+          const isExpiredFailed = isFailedOrDead && Number.isFinite(rowUpdatedMs) && rowUpdatedMs < failedMediaCutoffMs;
           if (Array.isArray(parsed?.items)) {
             for (const it of parsed.items) {
               if (it?.mediaFilePath) {
                 const safeAbs = resolveSafeOutboxMediaPath(it.mediaFilePath);
                 if (safeAbs) {
-                  activeFileNames.add(path.basename(safeAbs).toLowerCase());
+                  const base = path.basename(safeAbs).toLowerCase();
+                  if (isExpiredFailed) {
+                    expiredFailedFileNames.add(base);
+                  } else {
+                    activeFileNames.add(base);
+                  }
                 }
               }
             }
@@ -599,12 +599,14 @@ export async function pruneOrphanedOutboxMediaFiles(options?: {
       continue;
     }
 
-    if (activeFileNames.has(entry.name.toLowerCase())) {
+    const lowerName = entry.name.toLowerCase();
+    if (activeFileNames.has(lowerName)) {
       skippedActive += 1;
       continue;
     }
 
-    if (stat.mtimeMs < cutoffMs) {
+    // AUD-91: Delete expired FAILED/DEAD_LETTER media (> 7 days) OR unreferenced orphans (> 48h)
+    if (expiredFailedFileNames.has(lowerName) || stat.mtimeMs < cutoffMs) {
       try {
         fs.unlinkSync(fullPath);
         deleted += 1;

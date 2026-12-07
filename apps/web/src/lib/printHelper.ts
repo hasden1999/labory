@@ -47,6 +47,37 @@ export interface DirectPrintResult {
 }
 
 /**
+ * Extracts sampleId from `/api/samples/<id>/print` URLs (ignoring barcode/receipt endpoints).
+ */
+export function extractSampleIdFromPrintPath(pathname: string): string | null {
+  const m = /^\/api\/samples\/([^/]+)\/print\/?$/i.exec(String(pathname || '').trim());
+  if (!m || !m[1]) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+/**
+ * Best-effort notification to stamp printedAt / increment printCount & freeze demographic snapshots (AUD-31 / AUD-123).
+ */
+function notifySampleMarkedPrinted(
+  sampleId: string | null,
+  meta: { source: string; section?: string; paperSize?: string; customReportDate?: string }
+): void {
+  if (!sampleId || typeof fetch !== 'function') return;
+  try {
+    void fetch(`/api/samples/${encodeURIComponent(sampleId)}/mark-printed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(meta),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+/**
  * Direct printing utility.
  * - Inside Electron desktop: sends a silent print job directly to the selected
  *   (or Windows default) printer with the exact requested paper size (A4/A5),
@@ -64,6 +95,7 @@ export async function printUrlDirectly(
   try {
     const urlObj = new URL(rawUrl, window.location.origin);
     const isBarcode = Boolean(options.isBarcode || urlObj.pathname.includes('/barcode'));
+    const reportSampleId = isBarcode ? null : extractSampleIdFromPrintPath(urlObj.pathname);
 
     urlObj.searchParams.delete('autoprint');
     urlObj.searchParams.delete('embed');
@@ -89,8 +121,15 @@ export async function printUrlDirectly(
       urlObj.searchParams.set('heightMm', String(options.pageSizeMm.height));
     }
 
+    // Prevent double-counting printCount when we explicitly call /mark-printed after confirmed dispatch
+    if (reportSampleId) {
+      urlObj.searchParams.set('skipMarkPrinted', '1');
+    }
+
     urlObj.searchParams.set('_t', String(Date.now()));
     const finalPath = urlObj.pathname + urlObj.search;
+    const printSection = urlObj.searchParams.get('section') || 'all';
+    const customReportDate = urlObj.searchParams.get('reportDate')?.trim() || undefined;
 
     const desktop = (window as any).electronDesktop;
     if (desktop && typeof desktop.printDocument === 'function') {
@@ -102,6 +141,12 @@ export async function printUrlDirectly(
         deviceName: options.deviceName || '',
       });
       if (res && res.success) {
+        notifySampleMarkedPrinted(reportSampleId, {
+          source: 'electron-silent',
+          section: printSection,
+          paperSize: resolvedPaperSize || 'A4',
+          ...(customReportDate ? { customReportDate } : {}),
+        });
         return { success: true, mode: 'electron-silent' };
       }
       return {
@@ -137,6 +182,12 @@ export async function printUrlDirectly(
       try {
         const cw = iframe.contentWindow;
         if (cw) {
+          notifySampleMarkedPrinted(reportSampleId, {
+            source: 'browser-iframe',
+            section: printSection,
+            paperSize: resolvedPaperSize || 'A4',
+            ...(customReportDate ? { customReportDate } : {}),
+          });
           cw.focus();
           cw.print();
         }

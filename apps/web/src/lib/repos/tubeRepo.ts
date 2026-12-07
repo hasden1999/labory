@@ -14,7 +14,7 @@ import { withSqliteRetry, SQLITE_TX_OPTIONS } from '../sqliteLock';
 import { getAuditActor } from '../auditContext';
 import { recordAuditLogInTx } from './auditRepo';
 import { listCatalogTestsSql } from './catalogRepo';
-import { ensureDbReady, parseJsonSafe, toIsoString } from './dbMode';
+import { ensureDbReady, ensureReadOnlyDbReady, parseJsonSafe, toIsoString } from './dbMode';
 import { getSettingsSql } from './settingsLicenseRepo';
 
 export interface SampleTubeTestRef {
@@ -210,6 +210,212 @@ async function allocateUniqueBarcodeInTx(
     seq,
     barcode: `${formatTubeBarcode(sampleNumber, seq, format)}-${Date.now().toString(36).slice(-3).toUpperCase()}`,
   };
+}
+
+/**
+ * Materializes the initial CLSI-ordered SampleTube rows inside an existing Prisma transaction
+ * (called atomically during `createSampleSql` so `GET /api/tubes/queue` never performs N+1 writes: AUD-77, AUD-98).
+ */
+export async function materializeInitialSampleTubesInTx(
+  tx: any,
+  params: {
+    sampleId: string;
+    sampleNumber: number;
+    sampleTests: any[];
+    catalogById: Map<string, any>;
+    settings?: {
+      splitHormonesTube?: boolean;
+      separateEsrTube?: boolean;
+      barcodeMaxTestsPerTube?: number;
+      barcodeFormat?: string;
+    } | null;
+  }
+): Promise<SampleTubeDto[]> {
+  const existing = await tx.sampleTube.findMany({
+    where: { sampleId: params.sampleId },
+    orderBy: { tubeSequence: 'asc' },
+  });
+  const barcodeFormat = params.settings?.barcodeFormat;
+  if (existing.length > 0) {
+    return existing.map((r: any) => formatTubeRow(r, params.sampleNumber, barcodeFormat));
+  }
+
+  const inputs = buildClassifiableInputs(params.sampleTests || [], params.catalogById);
+  const planned = partitionSampleTestsToTubes(inputs, {
+    splitHormonesTube: params.settings?.splitHormonesTube !== false,
+    separateEsrTube: params.settings?.separateEsrTube === true,
+    maxTestsPerTube: Number(params.settings?.barcodeMaxTestsPerTube || 10),
+  });
+  if (planned.length === 0) return [];
+
+  const dbFormat = getEffectiveDbBarcodeFormat(barcodeFormat);
+  const out: any[] = [];
+  let nextSeq = 1;
+  for (const plan of planned) {
+    const alloc = await allocateUniqueBarcodeInTx(tx, params.sampleNumber, nextSeq, dbFormat);
+    nextSeq = alloc.seq + 1;
+    const row = await tx.sampleTube.create({
+      data: {
+        sampleId: params.sampleId,
+        tubeSequence: alloc.seq,
+        barcode: alloc.barcode,
+        tubeCode: plan.tubeCode,
+        tubeLabel: plan.tubeLabel,
+        departmentName: plan.departmentName,
+        colorHex: plan.colorHex,
+        testIdsJson: JSON.stringify(plan.tests),
+        status: 'PENDING_DRAW',
+        isRecollection: false,
+        printCount: 0,
+      },
+    });
+    out.push(row);
+  }
+  return out.map((r: any) => formatTubeRow(r, params.sampleNumber, barcodeFormat));
+}
+
+/**
+ * AUD-98: Synchronizes SampleTube rows for newly-added or removed SampleTests INSIDE an active
+ * Prisma transaction (called atomically from `addSampleTestsSql` and `removeSampleTestSql`).
+ */
+export async function syncSampleTubesInTx(
+  tx: any,
+  params: {
+    sampleId: string;
+    sampleNumber: number;
+    sampleTests: any[];
+    catalogById: Map<string, any>;
+    settings?: {
+      splitHormonesTube?: boolean;
+      separateEsrTube?: boolean;
+      barcodeMaxTestsPerTube?: number;
+      barcodeFormat?: string;
+    } | null;
+  }
+): Promise<SampleTubeDto[]> {
+  const splitHormonesTube = params.settings?.splitHormonesTube !== false;
+  const separateEsrTube = params.settings?.separateEsrTube === true;
+  const maxTestsPerTube = Number(params.settings?.barcodeMaxTestsPerTube || 10);
+  const barcodeFormat = params.settings?.barcodeFormat;
+  const dbFormat = getEffectiveDbBarcodeFormat(barcodeFormat);
+
+  const activeTests = (params.sampleTests || []).filter(
+    (st: any) => String(st?.status || '').toUpperCase() !== 'CANCELLED'
+  );
+  const currentRows = await tx.sampleTube.findMany({
+    where: { sampleId: params.sampleId },
+    orderBy: { tubeSequence: 'asc' },
+  });
+
+  if (currentRows.length === 0) {
+    return materializeInitialSampleTubesInTx(tx, {
+      ...params,
+      sampleTests: activeTests,
+    });
+  }
+
+  // 1. Prune removed/cancelled tests from uncollected (PENDING_DRAW) tubes
+  const activeSampleTestIds = new Set(activeTests.map((st: any) => String(st.id || '')).filter(Boolean));
+  const activeTestIds = new Set(
+    activeTests.map((st: any) => String(st.testId || st.test?.id || '')).filter(Boolean)
+  );
+  for (let i = 0; i < currentRows.length; i++) {
+    const tb = currentRows[i];
+    if (tb.status !== 'PENDING_DRAW') continue;
+    const refs = parseJsonSafe<SampleTubeTestRef[]>(tb.testIdsJson, []);
+    if (!Array.isArray(refs) || refs.length === 0) continue;
+    const kept = refs.filter((ref) => {
+      if (ref.sampleTestId && activeSampleTestIds.has(String(ref.sampleTestId))) return true;
+      if (!ref.sampleTestId && ref.testId && activeTestIds.has(String(ref.testId))) return true;
+      return false;
+    });
+    if (kept.length !== refs.length) {
+      const updated = await tx.sampleTube.update({
+        where: { id: tb.id },
+        data: { testIdsJson: JSON.stringify(kept) },
+      });
+      currentRows[i] = updated;
+    }
+  }
+
+  // 2. Append any newly-added uncovered tests into compatible PENDING_DRAW tubes or new tubes
+  const coveredTestIds = new Set<string>();
+  const coveredSampleTestIds = new Set<string>();
+  for (const tb of currentRows) {
+    if (tb.status === 'REJECTED') continue;
+    const refs = parseJsonSafe<SampleTubeTestRef[]>(tb.testIdsJson, []);
+    if (Array.isArray(refs)) {
+      for (const ref of refs) {
+        if (ref.sampleTestId) coveredSampleTestIds.add(String(ref.sampleTestId));
+        if (ref.testId) coveredTestIds.add(String(ref.testId));
+      }
+    }
+  }
+
+  const uncovered = activeTests.filter((st: any) => {
+    const stId = String(st.id || '');
+    const tId = String(st.testId || st.test?.id || '');
+    return !coveredSampleTestIds.has(stId) && !coveredTestIds.has(tId);
+  });
+
+  if (uncovered.length > 0) {
+    const inputs = buildClassifiableInputs(uncovered, params.catalogById);
+    const plannedDelta = partitionSampleTestsToTubes(inputs, {
+      splitHormonesTube,
+      separateEsrTube,
+      maxTestsPerTube,
+    });
+    let maxSeq = currentRows.reduce(
+      (acc: number, r: any) => Math.max(acc, Number(r.tubeSequence || 0)),
+      0
+    );
+
+    for (const plan of plannedDelta) {
+      const mergeTarget = currentRows.find((r: any) => {
+        if (r.status !== 'PENDING_DRAW' || r.tubeCode !== plan.tubeCode || r.isRecollection) {
+          return false;
+        }
+        const refs = parseJsonSafe<SampleTubeTestRef[]>(r.testIdsJson, []);
+        return Array.isArray(refs) && refs.length + plan.tests.length <= maxTestsPerTube;
+      });
+
+      if (mergeTarget) {
+        const prevRefs = parseJsonSafe<SampleTubeTestRef[]>(mergeTarget.testIdsJson, []);
+        const merged = [...(Array.isArray(prevRefs) ? prevRefs : []), ...plan.tests];
+        const updated = await tx.sampleTube.update({
+          where: { id: mergeTarget.id },
+          data: { testIdsJson: JSON.stringify(merged) },
+        });
+        const idx = currentRows.findIndex((r: any) => r.id === mergeTarget.id);
+        if (idx >= 0) currentRows[idx] = updated;
+      } else {
+        const alloc = await allocateUniqueBarcodeInTx(tx, params.sampleNumber, maxSeq + 1, dbFormat);
+        maxSeq = alloc.seq;
+        const created = await tx.sampleTube.create({
+          data: {
+            sampleId: params.sampleId,
+            tubeSequence: alloc.seq,
+            barcode: alloc.barcode,
+            tubeCode: plan.tubeCode,
+            tubeLabel: plan.tubeLabel,
+            departmentName: plan.departmentName,
+            colorHex: plan.colorHex,
+            testIdsJson: JSON.stringify(plan.tests),
+            status: 'PENDING_DRAW',
+            isRecollection: false,
+            printCount: 0,
+          },
+        });
+        currentRows.push(created);
+      }
+    }
+  }
+
+  const refreshed = await tx.sampleTube.findMany({
+    where: { sampleId: params.sampleId },
+    orderBy: { tubeSequence: 'asc' },
+  });
+  return refreshed.map((r: any) => formatTubeRow(r, params.sampleNumber, barcodeFormat));
 }
 
 /**
@@ -707,17 +913,15 @@ export async function markTubesPrintedSql(tubeIds: string[]): Promise<void> {
 
   await withSqliteRetry(
     () =>
-      client.$transaction(
-        cleanIds.map((id) =>
-          client.sampleTube.update({
-            where: { id },
-            data: {
-              printCount: { increment: 1 },
-              lastPrintedAt: now,
-            },
-          })
-        )
-      ),
+      client.$transaction(async (tx: any) => {
+        await tx.sampleTube.updateMany({
+          where: { id: { in: cleanIds } },
+          data: {
+            printCount: { increment: 1 },
+            lastPrintedAt: now,
+          },
+        });
+      }, SQLITE_TX_OPTIONS),
     'tube-mark-printed'
   );
 }
@@ -859,49 +1063,153 @@ export async function listPhlebotomyQueueSql(options: {
     urgentPendingSamples: number;
   };
 }> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const limit = Math.max(10, Math.min(200, Math.trunc(options.limit || 80)));
   const dateFilter = options.dateFilter || 'today';
   const statusFilter = options.status || 'ALL';
-  const q = String(options.query || '').trim().toLowerCase();
+  const qRaw = String(options.query || '').trim();
+  const q = qRaw.toLowerCase();
 
-  const where: any = { isDeleted: false };
+  let dateStart: Date | null = null;
   if (dateFilter === 'today') {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    where.createdAt = { gte: start };
+    dateStart = new Date();
+    dateStart.setHours(0, 0, 0, 0);
   } else if (dateFilter === 'week') {
-    const start = new Date();
-    start.setDate(start.getDate() - 7);
-    start.setHours(0, 0, 0, 0);
-    where.createdAt = { gte: start };
+    dateStart = new Date();
+    dateStart.setDate(dateStart.getDate() - 7);
+    dateStart.setHours(0, 0, 0, 0);
   }
 
-  const samples = await withSqliteRetry(
-    () =>
-      client.sample.findMany({
-        where,
-        include: {
-          patient: true,
-          tests: { include: { test: true } },
-          tubes: { orderBy: { tubeSequence: 'asc' } },
-        },
-        orderBy: [{ isUrgent: 'desc' }, { createdAt: 'desc' }],
-        take: limit,
-      }),
-    'phlebotomy-list-samples'
-  );
+  // AUD-77: Push BOTH statusFilter and query INTO SQL before LIMIT, and NEVER write inside GET.
+  const andClauses: any[] = [{ isDeleted: false }];
+  if (dateStart) {
+    andClauses.push({ createdAt: { gte: dateStart } });
+  }
+  if (statusFilter === 'PENDING') {
+    andClauses.push({
+      OR: [{ tubes: { some: { status: 'PENDING_DRAW' } } }, { tubes: { none: {} } }],
+    });
+  } else if (statusFilter === 'COLLECTED') {
+    andClauses.push({ tubes: { some: {} } });
+    andClauses.push({ tubes: { none: { status: 'PENDING_DRAW' } } });
+  }
+  if (qRaw) {
+    const numQ = /^\d+$/.test(qRaw) ? parseInt(qRaw, 10) : null;
+    andClauses.push({
+      OR: [
+        { patient: { name: { contains: qRaw } } },
+        { patient: { phone: { contains: qRaw } } },
+        { tubes: { some: { barcode: { contains: qRaw } } } },
+        ...(numQ !== null ? [{ sampleNumber: numQ }] : []),
+      ],
+    });
+  }
 
-  const settings = await getSettingsSql();
+  const statsDateClauseS = dateStart ? 'AND s."createdAt" >= ?' : '';
+  const statsDateClausePs = dateStart ? 'AND ps."createdAt" >= ?' : '';
+  const statsDateParams = dateStart ? [dateStart.getTime(), dateStart.getTime()] : [];
+
+  const [samples, statsRows, settings] = await Promise.all([
+    withSqliteRetry(
+      () =>
+        client.sample.findMany({
+          where: { AND: andClauses },
+          include: {
+            patient: true,
+            tests: { include: { test: true } },
+            tubes: { orderBy: { tubeSequence: 'asc' } },
+          },
+          orderBy: [{ isUrgent: 'desc' }, { createdAt: 'desc' }],
+          take: limit,
+        }),
+      'phlebotomy-list-samples'
+    ),
+    withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<
+          Array<{
+            totalSamples: number | bigint;
+            pendingSamples: number | bigint;
+            collectedSamples: number | bigint;
+            urgentPendingSamples: number | bigint;
+            totalPendingTubes: number | bigint;
+          }>
+        >(
+          `SELECT
+             COUNT(*) AS totalSamples,
+             COALESCE(SUM(CASE
+               WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+                 OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+               THEN 1 ELSE 0 END), 0) AS pendingSamples,
+             COALESCE(SUM(CASE
+               WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+                 AND NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+               THEN 1 ELSE 0 END), 0) AS collectedSamples,
+             COALESCE(SUM(CASE
+               WHEN s."isUrgent" = 1 AND (
+                 EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+                 OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+               )
+               THEN 1 ELSE 0 END), 0) AS urgentPendingSamples,
+             COALESCE((
+               SELECT COUNT(*)
+               FROM "SampleTube" pt
+               JOIN "Sample" ps ON ps."id" = pt."sampleId"
+               WHERE ps."isDeleted" = 0
+                 AND pt."status" = 'PENDING_DRAW'
+                 ${statsDateClausePs}
+             ), 0) AS totalPendingTubes
+           FROM "Sample" s
+           WHERE s."isDeleted" = 0
+             ${statsDateClauseS};`,
+          ...statsDateParams
+        ),
+      'phlebotomy-queue-stats'
+    ),
+    getSettingsSql(),
+  ]);
+
   const items: Array<any> = [];
 
   for (const s of samples) {
     let tubes: SampleTubeDto[];
-    if (!s.tubes || s.tubes.length === 0) {
-      const ensured = await ensureSampleTubesSql(s.id, { syncNewTests: false });
-      tubes = ensured ? ensured.tubes : [];
-    } else {
+    if (s.tubes && s.tubes.length > 0) {
       tubes = s.tubes.map((t: any) => formatTubeRow(t, s.sampleNumber, settings.barcodeFormat));
+    } else {
+      // Read-only virtual fallback for any legacy/raw-seeded sample missing SampleTube rows (zero writes on GET)
+      const localCatalog = new Map<string, any>();
+      for (const st of s.tests || []) {
+        if (st?.test?.id) localCatalog.set(String(st.test.id), st.test);
+      }
+      const inputs = buildClassifiableInputs(s.tests || [], localCatalog);
+      const planned = partitionSampleTestsToTubes(inputs, {
+        splitHormonesTube: settings.splitHormonesTube !== false,
+        separateEsrTube: settings.separateEsrTube === true,
+        maxTestsPerTube: Number(settings.barcodeMaxTestsPerTube || 10),
+      });
+      const dbFormat = getEffectiveDbBarcodeFormat(settings.barcodeFormat);
+      tubes = planned.map((plan, idx) =>
+        formatTubeRow(
+          {
+            id: `virtual-${s.id}-${idx + 1}`,
+            sampleId: s.id,
+            tubeSequence: idx + 1,
+            barcode: formatTubeBarcode(s.sampleNumber, idx + 1, dbFormat),
+            tubeCode: plan.tubeCode,
+            tubeLabel: plan.tubeLabel,
+            departmentName: plan.departmentName,
+            colorHex: plan.colorHex,
+            testIdsJson: JSON.stringify(plan.tests),
+            status: 'PENDING_DRAW',
+            isRecollection: false,
+            printCount: 0,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt,
+          },
+          s.sampleNumber,
+          settings.barcodeFormat
+        )
+      );
     }
 
     const pendingCount = tubes.filter((t) => t.status === 'PENDING_DRAW').length;
@@ -942,17 +1250,26 @@ export async function listPhlebotomyQueueSql(options: {
     });
   }
 
-  const stats = {
-    totalSamples: items.length,
-    pendingSamples: items.filter((i) => i.pendingCount > 0).length,
-    collectedSamples: items.filter((i) => i.pendingCount === 0 && i.tubes.length > 0).length,
-    totalPendingTubes: items.reduce((acc, i) => acc + i.pendingCount, 0),
-    urgentPendingSamples: items.filter((i) => i.isUrgent && i.pendingCount > 0).length,
-  };
+  const statRow = statsRows?.[0];
+  const stats = statRow
+    ? {
+        totalSamples: Number(statRow.totalSamples || 0),
+        pendingSamples: Number(statRow.pendingSamples || 0),
+        collectedSamples: Number(statRow.collectedSamples || 0),
+        totalPendingTubes: Number(statRow.totalPendingTubes || 0),
+        urgentPendingSamples: Number(statRow.urgentPendingSamples || 0),
+      }
+    : {
+        totalSamples: items.length,
+        pendingSamples: items.filter((i) => i.pendingCount > 0).length,
+        collectedSamples: items.filter((i) => i.pendingCount === 0 && i.tubes.length > 0).length,
+        totalPendingTubes: items.reduce((acc, i) => acc + i.pendingCount, 0),
+        urgentPendingSamples: items.filter((i) => i.isUrgent && i.pendingCount > 0).length,
+      };
 
   const filteredItems = items.filter((item) => {
     if (statusFilter === 'PENDING') return item.pendingCount > 0;
-    if (statusFilter === 'COLLECTED') return item.pendingCount === 0;
+    if (statusFilter === 'COLLECTED') return item.pendingCount === 0 && item.tubes.length > 0;
     return true;
   });
 

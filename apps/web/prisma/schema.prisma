@@ -58,13 +58,13 @@ model Patient {
   updatedAt           DateTime?        @updatedAt
   samples             Sample[]
   financialTransactions FinancialTransaction[]
+  archivedVisits      PatientArchiveIndex[]
 
-  @@index([name])
   @@index([phone])
   @@index([referringDoctorId])
   @@index([isDeleted, normalizedName])
   @@index([isDeleted, normalizedPhone])
-  @@index([isDeleted, createdAt(sort: Desc)])
+  @@index([isDeleted, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 model Sample {
@@ -103,12 +103,23 @@ model Sample {
   tubes                SampleTube[]
   debtRecords          DebtRecord[]
   financialTransactions FinancialTransaction[]
+  histogram            SampleHistogram?
+  printedAt            DateTime?
+  printCount           Int               @default(0)
+  verifiedAt           DateTime?
+  verifiedById         String?
+  reportVersion        Int               @default(1)
+  lastAmendmentReason  String?
+  patientAgeSnapshot   String?
+  patientGenderSnapshot String?
+  amendments           SampleAmendment[]
 
   @@index([patientId, createdAt(sort: Desc)])
+  @@index([isDeleted, patientId, createdAt(sort: Desc)])
+  @@index([isDeleted, isUrgent(sort: Desc), createdAt(sort: Desc)])
   @@index([isDeleted, status, isUrgent, createdAt(sort: Desc)])
   @@index([isDeleted, createdAt(sort: Desc), id(sort: Desc)])
   @@index([isDeleted, sampleNumber(sort: Desc)])
-  @@index([isDeleted, remainingAmount])
   @@index([createdAt(sort: Desc)])
 }
 
@@ -195,11 +206,14 @@ model SampleTest {
   importedAt      DateTime?
   enteredById     String?
   enteredAt       DateTime?
+  modifiedById    String?
+  modifiedAt      DateTime?
+  verifiedById    String?
+  verifiedAt      DateTime?
   createdAt       DateTime    @default(now())
 
   @@unique([sampleId, testId])
   @@index([testId, resultValue])
-  @@index([sampleId])
 }
 
 model SampleTube {
@@ -379,12 +393,10 @@ model FinancialTransaction {
   notes         String?
   createdAt     DateTime         @default(now())
 
-  @@index([type, createdAt(sort: Desc)])
   @@index([type, createdAt, amount, paymentMethod])
   @@index([patientId, createdAt(sort: Desc)])
   @@index([debtorId, createdAt(sort: Desc)])
   @@index([doctorId, createdAt(sort: Desc)])
-  @@index([paymentMethod])
   @@index([createdAt(sort: Desc)])
 }
 
@@ -487,6 +499,7 @@ model InventoryTransaction {
   date                DateTime      @default(now())
 
   @@index([itemId, date(sort: Desc)])
+  @@index([date(sort: Desc)])
   @@index([relatedSampleTestId, type])
   @@index([sampleId])
 }
@@ -568,10 +581,14 @@ model AuditLog {
   userId    String?
   userName  String?
   ipAddress String?
+  prevHash  String?  // SHA-256 of previous AuditLog row (or "GENESIS" for first chained entry)
+  rowHash   String?  // SHA-256 tamper-evident hash chaining this row to prevHash
   createdAt DateTime @default(now())
 
   @@index([entity, entityId, createdAt(sort: Desc)])
+  @@index([entity, createdAt(sort: Desc)])
   @@index([action, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
 }
 
 // Server-side session registry. The JWT carries only the session id (`sid`);
@@ -666,6 +683,8 @@ model OutboxJob {
   updatedAt      DateTime @default(now()) @updatedAt
 
   @@index([status, nextRetryAt])
+  @@index([status, updatedAt])
+  @@index([createdAt(sort: Desc)])
   @@index([sampleId])
 }
 
@@ -673,5 +692,62 @@ model SystemKV {
   key       String   @id
   valueJson String
   updatedAt DateTime @default(now()) @updatedAt
+}
+
+// Batch 5B (AUD-28): Pre-aggregated daily test profitability summary (keeps 10-year reports <5ms even after archiving)
+model DailyTestUsageSummary {
+  day          String   // YYYY-MM-DD local day
+  testId       String
+  count        Int      @default(0)
+  totalRevenue Float    @default(0)
+  totalCost    Float    @default(0)
+  updatedAt    DateTime @default(now()) @updatedAt
+
+  @@id([day, testId])
+  @@index([testId, day(sort: Desc)])
+}
+
+// Batch 5B (AUD-66): Dedicated CBC histogram payload table migrated out of SystemKV (pruned after 365 days)
+model SampleHistogram {
+  sampleId    String   @id
+  sample      Sample   @relation(fields: [sampleId], references: [id], onDelete: Cascade)
+  payloadJson String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([createdAt(sort: Desc)])
+}
+
+// Batch 5B (Smart Tiered Annual Archiving): Lightweight live index of archived patient visits in archives/archive_YYYY.db
+model PatientArchiveIndex {
+  id             String   @id @default(cuid())
+  patientId      String
+  patient        Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  sampleId       String   @unique
+  sampleNumber   Int
+  archiveYear    Int
+  sampleDate     DateTime
+  testsCount     Int      @default(0)
+  summaryPreview String?  // Non-PHI test code preview (e.g. "CBC, FBS, HbA1c")
+  archivedAt     DateTime @default(now())
+
+  @@index([patientId, sampleDate(sort: Desc)])
+  @@index([archiveYear])
+}
+
+// Batch 7B (AUD-31 / AUD-123): Forensic revision history for amended post-print/verified medical reports
+model SampleAmendment {
+  id                   String   @id @default(cuid())
+  sampleId             String
+  sample               Sample   @relation(fields: [sampleId], references: [id], onDelete: Cascade)
+  version              Int
+  reason               String
+  previousSnapshotJson String
+  changesJson          String
+  amendedById          String?
+  amendedByName        String?
+  createdAt            DateTime @default(now())
+
+  @@index([sampleId, version(sort: Desc)])
 }
 

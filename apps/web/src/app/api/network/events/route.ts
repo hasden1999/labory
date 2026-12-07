@@ -10,6 +10,7 @@ import {
 } from '@/lib/networkDeviceManager';
 import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
 import { APP_RUNTIME_VERSION } from '@/lib/appVersion';
+import { enforceApiRbac } from '@/lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,11 +64,21 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  // AUD-02: In MULTI_USER mode, SSE stream also requires an authenticated staff session
+  const rbac = await enforceApiRbac(req, {
+    routePath: '/api/network/events',
+    method: 'GET',
+    allowViewerDevice: true,
+  });
+  if (!rbac.ok) return rbac.response;
+
   const clientId = `${activeDevice ? activeDevice.id : 'loopback'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const lastEventIdHeader = req.headers.get('Last-Event-ID') || req.nextUrl.searchParams.get('lastEventId');
   const lastEventId = lastEventIdHeader ? parseInt(lastEventIdHeader, 10) : 0;
 
   const encoder = new TextEncoder();
+
+  let closeStreamRef: (() => void) | null = null;
 
   const stream = new ReadableStream({
     start(controller) {
@@ -91,6 +102,7 @@ export async function GET(req: NextRequest) {
           controller.close();
         } catch {}
       };
+      closeStreamRef = closeStream;
 
       // 1. Helper to push SSE message
       const pushEvent = (event: NetworkEvent) => {
@@ -148,11 +160,20 @@ export async function GET(req: NextRequest) {
           closeStream();
         }
       }, 15000);
+      if (typeof (heartbeatInterval as any)?.unref === 'function') {
+        (heartbeatInterval as any).unref();
+      }
 
       // 6. Handle abort/close
       req.signal.addEventListener('abort', () => {
         closeStream();
       });
+    },
+    cancel() {
+      // AUD-107: Ensure heartbeat timer & SSE maps are cleaned when consumer cancels stream
+      if (closeStreamRef) {
+        closeStreamRef();
+      }
     },
   });
 

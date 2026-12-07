@@ -1,6 +1,6 @@
 {
   "name": "@lab-manager/desktop",
-  "version": "2.5.4",
+  "version": "2.5.5-beta.1",
   "description": "نظام إدارة المختبرات الطبية المتكامل - النسخة المكتبية الرسمية",
   "author": "Lab Manager Team",
   "main": "main.js",
@@ -11,13 +11,13 @@
     "dist": "npx electron-builder --win"
   },
   "devDependencies": {
-    "electron": "30.0.1",
-    "electron-builder": "^24.13.3"
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.labryo.lims",
     "productName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية",
-    "electronVersion": "30.0.1",
+    "electronVersion": "45.6.1",
     "nodeGypRebuild": false,
     "directories": {
       "output": "dist"
@@ -45,8 +45,10 @@
       "services/**/*",
       "assets/**/*"
     ],
+    "asar": true,
     "asarUnpack": [
-      "services/**/*"
+      "services/**/*",
+      "assets/**/*"
     ],
     "compression": "maximum",
     "electronLanguages": [

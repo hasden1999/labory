@@ -6,10 +6,14 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tubes/lookup', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const barcode = String(searchParams.get('barcode') || searchParams.get('q') || '').trim();
@@ -50,14 +54,13 @@ export async function GET(request: Request) {
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'تعذر البحث عن الباركود' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'تعذر البحث عن الباركود', { logTag: 'tubes_lookup' });
   }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tubes/lookup', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json().catch(() => ({}));
     const barcode = String(body?.barcode || '').trim();
@@ -111,9 +114,6 @@ export async function POST(request: Request) {
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل معالجة مسح الباركود' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل معالجة مسح الباركود', { logTag: 'tubes_lookup' });
   }
 }

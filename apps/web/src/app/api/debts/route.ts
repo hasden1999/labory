@@ -6,52 +6,54 @@ import {
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent } from '../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/debts', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || undefined;
     const status = searchParams.get('status') || undefined;
     const query = searchParams.get('query') || undefined;
+    const pageParam = searchParams.get('page');
+    const pageSizeParam = searchParams.get('pageSize') || searchParams.get('limit');
+    const pagination =
+      pageParam !== null || pageSizeParam !== null
+        ? {
+            page: pageParam ? Number(pageParam) : 1,
+            pageSize: pageSizeParam ? Number(pageSizeParam) : 50,
+          }
+        : undefined;
 
-    const repoStatus = status === 'ACTIVE' ? 'UNPAID' : status === 'SETTLED' ? undefined : status;
-    const data = await getDebtorsSummarySql(type, repoStatus, query);
-    const allDebtors = data.debtors || [];
-    const debtors =
-      status === 'SETTLED'
-        ? allDebtors.filter((d: any) => Number(d.remainingBalance || 0) <= 0)
-        : allDebtors;
-
-    const patientDebtsTotal = allDebtors
-      .filter((d: any) => d.type === 'PATIENT')
-      .reduce((acc: number, d: any) => acc + Number(d.remainingBalance || 0), 0);
-    const supplierDebtsTotal = allDebtors
-      .filter((d: any) => d.type === 'SUPPLIER')
-      .reduce((acc: number, d: any) => acc + Number(d.remainingBalance || 0), 0);
+    const repoStatus = status === 'ACTIVE' ? 'UNPAID' : status;
+    const data = await getDebtorsSummarySql(type, repoStatus, query, pagination);
+    const debtors = data.debtors || [];
 
     return NextResponse.json({
       debtors,
       summary: data.summary,
+      pagination: data.pagination,
       totals: {
         totalReceivables: data.summary?.totalReceivables || 0,
         totalPayables: data.summary?.totalPayables || 0,
-        patientDebtsTotal,
-        supplierDebtsTotal,
-        totalAccounts: allDebtors.length,
+        patientDebtsTotal: data.summary?.patientDebtsTotal || 0,
+        supplierDebtsTotal: data.summary?.supplierDebtsTotal || 0,
+        totalAccounts: data.summary?.totalAccounts ?? data.pagination?.total ?? debtors.length,
         activeAccounts: data.summary?.activeDebtorsCount || 0,
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'فشل تحميل سجل الديون والذمم' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تحميل سجل الديون والذمم', { logTag: 'debts' });
   }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/debts', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     if (!body?.name?.trim()) {
@@ -79,9 +81,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json(debtor, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'فشل فتح حساب الذمة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل فتح حساب الذمة', { logTag: 'debts' });
   }
 }

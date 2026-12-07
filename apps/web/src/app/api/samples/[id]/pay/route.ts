@@ -6,15 +6,16 @@ import {
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
 async function handlePay(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await context.params;
     const body = await request.json();
 
     const sample = await lookupSampleByIdOrNumber(id);
@@ -54,14 +55,18 @@ async function handlePay(
 
 export async function POST(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/pay', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   return handlePay(request, context);
 }
 
 export async function PATCH(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/pay', method: 'PATCH' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   return handlePay(request, context);
 }

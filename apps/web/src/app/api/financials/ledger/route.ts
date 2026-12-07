@@ -9,6 +9,8 @@ import {
   listLedgerSql,
 } from '../../../../lib/repos';
 import { getServerBootId } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,6 +42,8 @@ function getLocalTodayKey(): string {
 }
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/financials/ledger', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const page = clampPage(searchParams.get('page'), 1);
@@ -140,9 +144,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json(result);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل تحميل سجل الحركات المالية' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تحميل سجل الحركات المالية', { logTag: 'financials_ledger' });
   }
 }

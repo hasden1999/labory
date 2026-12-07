@@ -66,11 +66,15 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'Patient',
     'Sample',
     'SampleTest',
+    'SampleTube',
+    'SampleAmendment',
+    'SampleHistogram',
     'FinancialTransaction',
     'DebtRecord',
     'Debtor',
     'Expense',
     'CashDrawerShift',
+    'InventoryLot',
     'InventoryTransaction',
     'IncomingResult',
     'DeviceRawLog',
@@ -82,10 +86,24 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'Session',
     'OutboxJob',
     'DailyFinancialSummary',
+    'DailyTestUsageSummary',
+    'PatientArchiveIndex',
   ];
 
+  let savedAuditTriggers = [];
   try {
     db.exec('PRAGMA foreign_keys = OFF;');
+
+    // Temporarily disarm AuditLog immutability triggers so seed DB sanitization can purge dev rows,
+    // then immediately re-arm them verbatim before VACUUM.
+    savedAuditTriggers = db
+      .prepare(
+        `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'AuditLog' AND name IN ('audit_log_no_update', 'audit_log_no_delete')`
+      )
+      .all();
+    for (const trg of savedAuditTriggers) {
+      db.exec(`DROP TRIGGER IF EXISTS "${trg.name}";`);
+    }
 
     const cleanedTables = [];
     for (const tbl of operationalTables) {
@@ -95,11 +113,23 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
       }
     }
 
+    for (const trg of savedAuditTriggers) {
+      if (trg.sql) db.exec(trg.sql);
+    }
+
+    if (sqliteTableExists(db, 'patient_fts')) {
+      try {
+        db.exec(`INSERT INTO "patient_fts"("patient_fts") VALUES('rebuild');`);
+      } catch {}
+    }
+
     if (sqliteTableExists(db, 'SystemKV')) {
       db.exec(`
         DELETE FROM "SystemKV"
         WHERE "key" LIKE 'license:%'
            OR "key" LIKE 'counter:%'
+           OR "key" LIKE 'auth:lockout:%'
+           OR "key" LIKE 'staff:pin:%'
             OR "key" IN (
               'catalog:rangesSyncVersion',
               'catalog:appendSyncVersion',
@@ -415,7 +445,9 @@ function pruneEngineContents(rootDir, targetStandalone) {
 
   // 4b. Ensure puppeteer & headless browser FULL transitive dependencies (including proxy-agent)
   // are bundled as standalone fallback outside Electron GUI (e.g. headless Windows Service).
-  const puppeteerRoots = ['puppeteer', 'puppeteer-core', '@puppeteer/browsers'];
+  // Note: puppeteer@26 nests puppeteer-core and @puppeteer/browsers under puppeteer/node_modules/,
+  // so traversing from ['puppeteer'] copies and verifies their full transitive closure accurately.
+  const puppeteerRoots = ['puppeteer'];
   const puppeteerRes = copyWhatsAppRuntime({
     rootDir,
     targetStandalone,
@@ -590,7 +622,7 @@ async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopD
     JSON.stringify({
       pid: 9999999,
       startedAt: '2026-01-01T00:00:00.000Z',
-      hostname: os.hostname(),
+      hostname: (() => { try { return os.hostname(); } catch { return process.env.COMPUTERNAME || 'localhost'; } })(),
       arch: process.arch,
       executable: path.basename(runtime.runtimeExe),
     }),
@@ -601,7 +633,23 @@ async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopD
   const normalizedDbUrl =
     'file:' + tempDb.replace(/\\/g, '/') + '?connection_limit=1&socket_timeout=10000&busy_timeout=5000';
 
-  console.log(`[Smoke Gate] بدء إقلاع خادم الفحص الآلي على المنفذ ${port} باستخدام ${runtime.label} (${runtime.runtimeExe})...`);
+  // Route Smoke Gate through the REAL TrustedSocketProxy (AUD-01 fail-closed loopback parity)
+  const {
+    TrustedSocketProxy,
+    allocateInternalLoopbackPort,
+  } = require(path.join(desktopDir, 'services', 'trustedSocketProxy'));
+  const internalPort = await allocateInternalLoopbackPort();
+  const peerHmacKey = crypto.randomBytes(32).toString('hex');
+  const smokeProxy = new TrustedSocketProxy({
+    listenHost: '127.0.0.1',
+    listenPort: port,
+    targetHost: '127.0.0.1',
+    targetPort: internalPort,
+    hmacKey: peerHmacKey,
+  });
+  await smokeProxy.start();
+
+  console.log(`[Smoke Gate] بدء إقلاع خادم الفحص الآلي على المنفذ ${port} (عبر TrustedSocketProxy -> 127.0.0.1:${internalPort}) باستخدام ${runtime.label} (${runtime.runtimeExe})...`);
   const serverProc = spawn(runtime.runtimeExe, [serverJs], {
     cwd: path.join(targetStandalone, 'apps', 'web'),
     shell: false,
@@ -609,8 +657,13 @@ async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopD
     env: {
       ...process.env,
       ...(runtime.useElectronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-      PORT: String(port),
-      HOSTNAME: '0.0.0.0',
+      PORT: String(internalPort),
+      HOSTNAME: '127.0.0.1',
+      LABRYO_TRUSTED_PROXY_ACTIVE: '1',
+      LABRYO_PEER_HMAC_KEY: peerHmacKey,
+      LABRYO_PUBLIC_PORT: String(port),
+      WEB_PORT: String(port),
+      LABRYO_INTERNAL_PORT: String(internalPort),
       NODE_ENV: 'production',
       LABRYO_DATA_DIR: tempDir,
       DATABASE_URL: normalizedDbUrl,
@@ -775,8 +828,11 @@ async function runSmokeTestGate({ engineDir, targetStandalone, rootDir, desktopD
     await new Promise((r) => setTimeout(r, 400));
   }
 
-  // Clean termination of the smoke test process
+  // Clean termination of the smoke test process and proxy
   console.log('[Smoke Gate] إنهاء عملية الفحص وتحرير المنفذ...');
+  try {
+    await smokeProxy.stop(1500);
+  } catch (e) {}
   try {
     if (process.platform === 'win32') {
       execSync(`taskkill /pid ${serverProc.pid} /T /F`, { stdio: 'ignore' });
@@ -1365,6 +1421,21 @@ async function run() {
           }
         } catch (e) {}
       }
+    }
+  }
+
+  // يتم توزيع مثبّتات عميل الشبكة النحيف (Thin Client) بشكل مستقل عبر GitHub Releases
+  // لتقليص حجم مثبّت السيرفر الرئيسي (~131.5 MB بدلاً من ~240 MB) مع بقاء دعم النسخة المحلية الاختيارية في client-installers
+  const clientInstallersDir = path.join(desktopDir, 'client-installers');
+  if (fs.existsSync(clientInstallersDir)) {
+    const staleClientExes = fs
+      .readdirSync(clientInstallersDir)
+      .filter((f) => /^Labryo\.LIMS\.Client\..*\.exe$/i.test(f));
+    for (const staleExe of staleClientExes) {
+      try {
+        fs.unlinkSync(path.join(clientInstallersDir, staleExe));
+        console.log(`  🧹 تمت إزالة نسخة العميل المدمجة القديمة لتقليص حجم السيرفر: ${staleExe}`);
+      } catch {}
     }
   }
 

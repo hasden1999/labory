@@ -22,6 +22,7 @@ const desktopDir = path.join(rootDir, 'apps', 'desktop');
 const distDir = path.join(desktopDir, 'dist');
 const distWin7X64Dir = path.join(desktopDir, 'dist-win7-x64');
 const distLegacyDir = path.join(desktopDir, 'dist-legacy');
+const distClientDir = path.join(desktopDir, 'dist-client');
 const desktopPkg = require(path.join(desktopDir, 'package.json'));
 
 const OWNER = 'hasden1999';
@@ -498,6 +499,7 @@ function buildDualChannelManifest({
   rolloutOverrides = {},
   env = process.env,
   smartInstaller = null,
+  thinClient = null,
 } = {}) {
   const modern = resolveModernChannel({ mode, freshModern, existingManifest });
   const win7x64 = resolveWin7X64Channel({ mode, freshWin7X64, existingManifest });
@@ -551,6 +553,29 @@ function buildDualChannelManifest({
     manifest.smartInstaller = existingManifest.smartInstaller;
   }
 
+  const resolvedThinModern =
+    (thinClient && thinClient.modern && isValidChannelEntry(thinClient.modern) && thinClient.modern) ||
+    (existingManifest &&
+      existingManifest.thinClient &&
+      existingManifest.thinClient.modern &&
+      isValidChannelEntry(existingManifest.thinClient.modern) &&
+      existingManifest.thinClient.modern) ||
+    null;
+  const resolvedThinWin7 =
+    (thinClient && thinClient.win7 && isValidChannelEntry(thinClient.win7) && thinClient.win7) ||
+    (existingManifest &&
+      existingManifest.thinClient &&
+      existingManifest.thinClient.win7 &&
+      isValidChannelEntry(existingManifest.thinClient.win7) &&
+      existingManifest.thinClient.win7) ||
+    null;
+  if (resolvedThinModern || resolvedThinWin7) {
+    manifest.thinClient = {
+      ...(resolvedThinModern ? { modern: resolvedThinModern } : {}),
+      ...(resolvedThinWin7 ? { win7: resolvedThinWin7 } : {}),
+    };
+  }
+
   return manifest;
 }
 
@@ -569,6 +594,7 @@ function collectUploadPlan({
   win7x64Artifacts = null,
   legacyArtifacts = null,
   smartInstallerArtifacts = null,
+  thinClientArtifacts = [],
 }) {
   const items = [];
   const isBeta = String(channel || 'stable').toLowerCase() === 'beta';
@@ -673,6 +699,16 @@ function collectUploadPlan({
         localFile: smartInstallerArtifacts.sha256Path,
         remoteName: `${smartInstallerArtifacts.remoteName}.sha256`,
       });
+    }
+  }
+
+  if (!isBeta && Array.isArray(thinClientArtifacts) && thinClientArtifacts.length > 0) {
+    for (const tc of thinClientArtifacts) {
+      if (!tc || !tc.exePath || !fs.existsSync(tc.exePath) || !tc.remoteName) continue;
+      items.push({ localFile: tc.exePath, remoteName: tc.remoteName });
+      if (tc.sha256Path && fs.existsSync(tc.sha256Path)) {
+        items.push({ localFile: tc.sha256Path, remoteName: `${tc.remoteName}.sha256` });
+      }
     }
   }
 
@@ -941,6 +977,60 @@ function inspectSmartInstaller(tag) {
   };
 }
 
+function inspectThinClientBuilds(expectedVersion, tag = `v${expectedVersion}`) {
+  if (!fs.existsSync(distClientDir)) {
+    return null;
+  }
+  const candidates = [
+    {
+      key: 'modern',
+      remoteName: `Labryo.LIMS.Client.Setup.${expectedVersion}.exe`,
+      arch: 'x64',
+      minOs: 'Windows 10 / 11 (64-bit)',
+    },
+    {
+      key: 'win7',
+      remoteName: `Labryo.LIMS.Client.Win7-x64.Setup.${expectedVersion}.exe`,
+      arch: 'x64',
+      minOs: 'Windows 7 SP1 / 8 / 8.1 (64-bit)',
+    },
+  ];
+  const meta = {};
+  const artifacts = [];
+  for (const cand of candidates) {
+    const exePath = path.join(distClientDir, cand.remoteName);
+    if (!fs.existsSync(exePath)) continue;
+    const stats = fs.statSync(exePath);
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
+    const sha256Path = `${exePath}.sha256`;
+    fs.writeFileSync(sha256Path, `${sha256} *${cand.remoteName}\n`, 'utf8');
+    const downloadUrl = `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${cand.remoteName}`;
+    meta[cand.key] = {
+      version: expectedVersion,
+      tag,
+      filename: cand.remoteName,
+      url: downloadUrl,
+      downloadUrl,
+      sha256,
+      sizeBytes: stats.size,
+      arch: cand.arch,
+      minOs: cand.minOs,
+      releaseDate: new Date().toISOString(),
+    };
+    artifacts.push({
+      key: cand.key,
+      exePath,
+      remoteName: cand.remoteName,
+      sha256Path,
+      sha256,
+      sizeBytes: stats.size,
+      downloadUrl,
+    });
+  }
+  if (artifacts.length === 0) return null;
+  return { meta, artifacts };
+}
+
 async function runCli() {
   const parsedArgs = parsePublishArgs(process.argv.slice(2));
   const VERSION = desktopPkg.version || '1.0.2';
@@ -1072,6 +1162,9 @@ async function runCli() {
   }
 
   const smartInstallerResult = inspectSmartInstaller(releaseTag);
+  const thinClientResult = !parsedArgs.isBetaChannel
+    ? inspectThinClientBuilds(releaseVersion, releaseTag)
+    : null;
 
   // 2. توليد بيان التحديث متعدد القنوات latest.json (يُستخدم للقناة المستقرة stable فقط؛ beta لا يكتب فوق الإنتاج)
   const manifest = buildDualChannelManifest({
@@ -1089,6 +1182,7 @@ async function runCli() {
     rolloutOverrides: parsedArgs.rolloutOverrides,
     env: process.env,
     smartInstaller: smartInstallerResult ? smartInstallerResult.meta : null,
+    thinClient: thinClientResult ? thinClientResult.meta : null,
   });
 
   if (!parsedArgs.isBetaChannel) {
@@ -1330,6 +1424,7 @@ releaseDate: '${modernResult.artifacts.releaseDate}'
     win7x64Artifacts: win7x64Result ? win7x64Result.artifacts : null,
     legacyArtifacts: legacyResult ? legacyResult.artifacts : null,
     smartInstallerArtifacts: parsedArgs.isBetaChannel ? null : (smartInstallerResult ? smartInstallerResult.artifacts : null),
+    thinClientArtifacts: parsedArgs.isBetaChannel ? [] : (thinClientResult ? thinClientResult.artifacts : []),
   });
 
   for (const item of itemsToUpload) {
@@ -1404,6 +1499,7 @@ module.exports = {
   resolveWin7X64Channel,
   resolveRolloutPolicy,
   inspectWin7X64Build,
+  inspectThinClientBuilds,
   buildDualChannelManifest,
   collectUploadPlan,
 };

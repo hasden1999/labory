@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
+import { enforceApiRbac } from '@/lib/rbacPolicy';
 
 const ALLOWED_TEXT_FIELDS = ['event', 'stage', 'status', 'errorCode'] as const;
 
@@ -10,6 +11,11 @@ export async function POST(req: NextRequest) {
       { status: 403, headers: { 'Cache-Control': 'no-store' } }
     );
   }
+  const guard = await enforceApiRbac(req, {
+    routePath: '/api/whatsapp/diagnostic-log',
+    method: 'POST',
+  });
+  if (!guard.ok) return guard.response;
 
   try {
     const data = (await req.json()) as Record<string, unknown> | null;

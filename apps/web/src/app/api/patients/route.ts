@@ -11,12 +11,22 @@ import {
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent } from '../../../lib/networkDeviceManager';
 import { withSqliteRetry } from '../../../lib/sqliteLock';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import {
+  PayloadValidationError,
+  validatePayload,
+  validationErrorResponse,
+} from '../../../lib/inputValidation';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(request: Request) {
   try {
+    const guard = await enforceApiRbac(request, { routePath: '/api/patients', method: 'GET' });
+    if (!guard.ok) return guard.response;
+
     const url = new URL(request.url);
     const pageParam = url.searchParams.get('page');
     const limitParam = url.searchParams.get('limit');
@@ -52,16 +62,32 @@ export async function GET(request: Request) {
 
     return NextResponse.json(result.patients, { headers });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل جلب قائمة المرضى' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب قائمة المرضى', { logTag: 'PatientsGET' });
   }
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const guard = await enforceApiRbac(request, { routePath: '/api/patients', method: 'POST' });
+    if (!guard.ok) return guard.response;
+
+    const rawBody = await request.json();
+    const body = validatePayload(rawBody, {
+      name: { type: 'string', required: true, maxLength: 200 },
+      phone: { type: 'string', maxLength: 40 },
+      age: { type: 'number', min: 0, max: 150 },
+      ageMonths: { type: 'number', min: 0, max: 1200 },
+      ageDays: { type: 'number', min: 0, max: 36500 },
+      gender: { type: 'string', maxLength: 32 },
+      birthDate: { type: 'string', maxLength: 64 },
+      birthDateEstimated: { type: 'boolean' },
+      referringDoctorId: { type: 'string', maxLength: 100 },
+      referringDoctorName: { type: 'string', maxLength: 200 },
+      companyName: { type: 'string', maxLength: 200 },
+      address: { type: 'string', maxLength: 300 },
+      notes: { type: 'string', maxLength: 2000 },
+      forceDuplicate: { type: 'boolean' },
+    });
     if (!body?.name?.trim()) {
       return NextResponse.json({ message: 'يرجى إدخال اسم المريض' }, { status: 400 });
     }
@@ -144,14 +170,15 @@ export async function POST(request: Request) {
     );
 
     if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('PATIENT', 'CREATE', newPatient.id, { name: newPatient.name });
+      // AUD-92: Never include PHI (patient name/phone) in SSE event broadcasts
+      broadcastEvent('PATIENT', 'CREATE', newPatient.id, { id: newPatient.id });
     }
 
     return NextResponse.json(newPatient, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'فشل حفظ بيانات المريض' },
-      { status: 500 }
-    );
+    if (err instanceof PayloadValidationError) {
+      return validationErrorResponse(err);
+    }
+    return safeApiErrorResponse(err, 'فشل حفظ بيانات المريض', { logTag: 'PatientsPOST' });
   }
 }

@@ -1,15 +1,18 @@
 import crypto from 'crypto';
 import {
-  recomputeDailyFinancialSummaries,
+  recomputeDailyFinancialSummariesInTx,
   toLocalDayString,
 } from '../dbMigration';
-import { withSqliteRetry } from '../sqliteLock';
-import { recordAuditLogSql } from './auditRepo';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { recordAuditLogInTx } from './auditRepo';
 import {
   bumpFinancialCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
+  ensureReadOnlyDbReady,
+  getFinancialCacheVersion,
+  getSampleRepoCacheVersion,
   toIsoString,
 } from './dbMode';
 import { getInventoryAlertsSql } from './inventoryStaffRepo';
@@ -69,7 +72,7 @@ function parseDateBounds(params: { timeframe?: string; startDate?: string; endDa
 export async function getNextVoucherNumberSql(): Promise<number> {
   const client = await ensureDbReady();
   return withSqliteRetry(
-    () => client.$transaction((tx) => allocateNextVoucherInTx(tx)),
+    () => client.$transaction((tx) => allocateNextVoucherInTx(tx), SQLITE_TX_OPTIONS),
     'voucher-next-number'
   );
 }
@@ -269,22 +272,24 @@ export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
           ),
           client.$queryRawUnsafe<Array<{ extraIncome: number | null; cashExtra: number | null; elecExtra: number | null }>>(
             `SELECT
-               COALESCE(SUM(COALESCE("amount", 0)), 0) AS extraIncome,
-               COALESCE(SUM(CASE WHEN NOT ${sqlElectronicPredicate('"paymentMethod"')} THEN COALESCE("amount", 0) ELSE 0 END), 0) AS cashExtra,
-               COALESCE(SUM(CASE WHEN ${sqlElectronicPredicate('"paymentMethod"')} THEN COALESCE("amount", 0) ELSE 0 END), 0) AS elecExtra
+               COALESCE(SUM(CASE WHEN UPPER(TRIM("type")) IN ('INCOME', 'INCOME_SAMPLE', 'DEBT_PAYMENT', 'PAYMENT') THEN COALESCE("amount", 0) WHEN UPPER(TRIM("type")) IN ('REFUND', 'REVENUE_VOID', 'VOID') THEN -ABS(COALESCE("amount", 0)) ELSE 0 END), 0) AS extraIncome,
+               COALESCE(SUM(CASE WHEN NOT ${sqlElectronicPredicate('"paymentMethod"')} THEN CASE WHEN UPPER(TRIM("type")) IN ('INCOME', 'INCOME_SAMPLE', 'DEBT_PAYMENT', 'PAYMENT') THEN COALESCE("amount", 0) WHEN UPPER(TRIM("type")) IN ('REFUND', 'REVENUE_VOID', 'VOID') THEN -ABS(COALESCE("amount", 0)) ELSE 0 END ELSE 0 END), 0) AS cashExtra,
+               COALESCE(SUM(CASE WHEN ${sqlElectronicPredicate('"paymentMethod"')} THEN CASE WHEN UPPER(TRIM("type")) IN ('INCOME', 'INCOME_SAMPLE', 'DEBT_PAYMENT', 'PAYMENT') THEN COALESCE("amount", 0) WHEN UPPER(TRIM("type")) IN ('REFUND', 'REVENUE_VOID', 'VOID') THEN -ABS(COALESCE("amount", 0)) ELSE 0 END ELSE 0 END), 0) AS elecExtra
              FROM "FinancialTransaction"
              WHERE "sampleId" IS NULL
                AND "id" NOT LIKE 'ft-exp-%'
-               AND UPPER(TRIM("type")) IN ('INCOME', 'INCOME_SAMPLE', 'DEBT_PAYMENT', 'PAYMENT')
+               AND "id" NOT LIKE 'ft-void-exp-%'
+               AND UPPER(TRIM("type")) IN ('INCOME', 'INCOME_SAMPLE', 'DEBT_PAYMENT', 'PAYMENT', 'REFUND', 'REVENUE_VOID', 'VOID')
                ${ftDirectDateFilter};`,
             ...sampleDateParams
           ),
           client.$queryRawUnsafe<Array<{ extraExp: number | null }>>(
-            `SELECT COALESCE(SUM(COALESCE("amount", 0)), 0) AS extraExp
+            `SELECT COALESCE(SUM(CASE WHEN UPPER(TRIM("type")) IN ('EXPENSE', 'SUPPLIER_PAYMENT', 'DOCTOR_COMMISSION') THEN COALESCE("amount", 0) WHEN UPPER(TRIM("type")) IN ('COMMISSION_VOID') THEN -ABS(COALESCE("amount", 0)) ELSE 0 END), 0) AS extraExp
              FROM "FinancialTransaction"
              WHERE "sampleId" IS NULL
                AND "id" NOT LIKE 'ft-exp-%'
-               AND UPPER(TRIM("type")) IN ('EXPENSE', 'SUPPLIER_PAYMENT', 'DOCTOR_COMMISSION')
+               AND "id" NOT LIKE 'ft-void-exp-%'
+               AND UPPER(TRIM("type")) IN ('EXPENSE', 'SUPPLIER_PAYMENT', 'DOCTOR_COMMISSION', 'COMMISSION_VOID')
                ${ftDirectDateFilter};`,
             ...sampleDateParams
           ),
@@ -371,7 +376,7 @@ export async function listLedgerSql(filter: {
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const bounds = parseDateBounds(filter);
   const typeFilter = filter.type && filter.type !== 'ALL' ? String(filter.type).toUpperCase() : null;
   const paymentMethodFilter =
@@ -423,7 +428,10 @@ export async function listLedgerSql(filter: {
       if (mode === 'agg') {
         const joinSql = hasSearch ? 'LEFT JOIN "Patient" p ON p."id" = s."patientId"' : '';
         branches.push(`
-          SELECT 'INCOME' AS "type", CAST(s."paidAmount" AS REAL) AS "amount"
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(CAST(s."paidAmount" AS REAL)), 0) AS totalIncome,
+            0.0 AS totalExpense
           FROM "Sample" s
           ${joinSql}
           WHERE ${sWhere.join(' AND ')}
@@ -482,7 +490,10 @@ export async function listLedgerSql(filter: {
 
       if (mode === 'agg') {
         branches.push(`
-          SELECT 'EXPENSE' AS "type", CAST(e."amount" AS REAL) AS "amount"
+          SELECT
+            COUNT(*) AS cnt,
+            0.0 AS totalIncome,
+            COALESCE(SUM(CAST(e."amount" AS REAL)), 0) AS totalExpense
           FROM "Expense" e
           WHERE ${eWhere.join(' AND ')}
         `);
@@ -518,13 +529,15 @@ export async function listLedgerSql(filter: {
       const ftWhere: string[] = [
         'ft."sampleId" IS NULL',
         `ft."id" NOT LIKE 'ft-exp-%'`,
+        `ft."id" NOT LIKE 'ft-void-exp-%'`,
+        `UPPER(TRIM(ft."type")) NOT IN ('EXPENSE_VOID', 'VOID_EXPENSE')`,
         'ft."amount" > 0',
       ];
       const ftParams: any[] = [];
       if (typeFilter === 'INCOME') {
-        ftWhere.push(`UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT')`);
+        ftWhere.push(`UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT', 'REFUND', 'REVENUE_VOID', 'VOID')`);
       } else if (typeFilter === 'EXPENSE') {
-        ftWhere.push(`UPPER(TRIM(ft."type")) NOT IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT')`);
+        ftWhere.push(`UPPER(TRIM(ft."type")) NOT IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT', 'REFUND', 'REVENUE_VOID', 'VOID')`);
       }
       if (bounds) {
         ftWhere.push('ft."createdAt" >= ? AND ft."createdAt" <= ?');
@@ -550,11 +563,21 @@ export async function listLedgerSql(filter: {
         const joinSql = hasSearch ? 'LEFT JOIN "Patient" p ON p."id" = ft."patientId"' : '';
         branches.push(`
           SELECT
-            CASE
-              WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN 'INCOME'
-              ELSE 'EXPENSE'
-            END AS "type",
-            CAST(ft."amount" AS REAL) AS "amount"
+            COUNT(*) AS cnt,
+            COALESCE(SUM(
+              CASE
+                WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN CAST(ft."amount" AS REAL)
+                WHEN UPPER(TRIM(ft."type")) IN ('REFUND', 'REVENUE_VOID', 'VOID') THEN -ABS(CAST(ft."amount" AS REAL))
+                ELSE 0
+              END
+            ), 0) AS totalIncome,
+            COALESCE(SUM(
+              CASE
+                WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT', 'REFUND', 'REVENUE_VOID', 'VOID') THEN 0
+                WHEN UPPER(TRIM(ft."type")) IN ('COMMISSION_VOID') THEN -ABS(CAST(ft."amount" AS REAL))
+                ELSE CAST(ft."amount" AS REAL)
+              END
+            ), 0) AS totalExpense
           FROM "FinancialTransaction" ft
           ${joinSql}
           WHERE ${ftWhere.join(' AND ')}
@@ -567,11 +590,14 @@ export async function listLedgerSql(filter: {
               ft."id" AS "id",
               'TRANSACTION' AS "source",
               CASE
-                WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT') THEN 'INCOME'
+                WHEN UPPER(TRIM(ft."type")) IN ('INCOME_SAMPLE', 'INCOME', 'DEBT_PAYMENT', 'PAYMENT', 'REFUND', 'REVENUE_VOID', 'VOID') THEN 'INCOME'
                 ELSE 'EXPENSE'
               END AS "type",
               COALESCE(ft."category", ft."type") AS "category",
-              CAST(ft."amount" AS REAL) AS "amount",
+              CASE
+                WHEN UPPER(TRIM(ft."type")) IN ('REFUND', 'REVENUE_VOID', 'VOID', 'COMMISSION_VOID') THEN -ABS(CAST(ft."amount" AS REAL))
+                ELSE CAST(ft."amount" AS REAL)
+              END AS "amount",
               COALESCE(ft."paymentMethod", 'نقداً') AS "paymentMethod",
               COALESCE(ft."description", ft."notes", ft."type") AS "description",
               ft."sampleId" AS "sampleId",
@@ -599,9 +625,9 @@ export async function listLedgerSql(filter: {
   const aggSql = `
     WITH unified AS (${aggQuery.sql})
     SELECT
-      COUNT(*) AS total,
-      COALESCE(SUM(CASE WHEN u."type" = 'INCOME' THEN u."amount" ELSE 0 END), 0) AS totalIncome,
-      COALESCE(SUM(CASE WHEN u."type" = 'EXPENSE' THEN u."amount" ELSE 0 END), 0) AS totalExpense
+      COALESCE(SUM(u.cnt), 0) AS total,
+      COALESCE(SUM(u.totalIncome), 0) AS totalIncome,
+      COALESCE(SUM(u.totalExpense), 0) AS totalExpense
     FROM unified u;
   `;
 
@@ -626,12 +652,27 @@ export async function listLedgerSql(filter: {
     FROM paged p;
   `;
 
+  // Cache non-search ledger totals for 30s keyed by DB + filters + mutation versions (AUD-118)
+  const aggCacheKey = !hasSearch
+    ? `${process.env.DATABASE_URL || ''}:${typeFilter || 'ALL'}:${paymentMethodFilter || 'ALL'}:${bounds ? `${bounds.startMs}-${bounds.endMs}` : 'ALL'}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`
+    : null;
+  const cachedAgg = aggCacheKey ? getLedgerAggCache().get(aggCacheKey) : undefined;
+  const hasValidAggCache = Boolean(cachedAgg && Date.now() < cachedAgg.expiresAt);
+
   const [aggRows, pageRows] = await withSqliteRetry(
     () =>
       Promise.all([
-        client.$queryRawUnsafe<
-          Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
-        >(aggSql, ...aggQuery.params),
+        hasValidAggCache
+          ? Promise.resolve([
+              {
+                total: cachedAgg!.total,
+                totalIncome: cachedAgg!.totalIncome,
+                totalExpense: cachedAgg!.totalExpense,
+              },
+            ])
+          : client.$queryRawUnsafe<
+              Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
+            >(aggSql, ...aggQuery.params),
         client.$queryRawUnsafe<Array<any>>(pageSql, ...pageQuery.params, limit, offset),
       ]),
     'financial-ledger-query'
@@ -640,6 +681,20 @@ export async function listLedgerSql(filter: {
   const total = Number(aggRows?.[0]?.total || 0);
   const totalIncome = Number(aggRows?.[0]?.totalIncome || 0);
   const totalExpense = Number(aggRows?.[0]?.totalExpense || 0);
+
+  if (aggCacheKey && !hasValidAggCache) {
+    const cache = getLedgerAggCache();
+    if (cache.size >= 32) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(aggCacheKey, {
+      total,
+      totalIncome,
+      totalExpense,
+      expiresAt: Date.now() + 30_000,
+    });
+  }
 
   const items = (pageRows || []).map((r) => ({
     id: String(r.id),
@@ -782,19 +837,20 @@ export async function createExpenseSql(data: {
           },
         });
 
+        await recomputeDailyFinancialSummariesInTx(tx, [toLocalDayString(dateObj)]);
+        await recordAuditLogInTx(tx, {
+          action: 'CREATE',
+          entity: 'EXPENSE',
+          entityId: exp.id,
+          details: `تسجيل مصروف: ${exp.description} (${exp.amount}) - سند #${voucherNumber}`,
+        });
+
         return exp;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'expense-create'
   );
 
-  await recomputeDailyFinancialSummaries(client, [toLocalDayString(dateObj)]);
   bumpFinancialCacheVersion();
-  await recordAuditLogSql({
-    action: 'CREATE',
-    entity: 'EXPENSE',
-    entityId: created.id,
-    details: `تسجيل مصروف: ${created.description} (${created.amount})`,
-  });
 
   return {
     id: created.id,
@@ -810,34 +866,68 @@ export async function createExpenseSql(data: {
   };
 }
 
+/**
+ * AUD-20 / AUD-56 / AUD-103: Removes the active Expense row while preserving the original
+ * FinancialTransaction immutable and appending a sequential `EXPENSE_VOID` reversal entry,
+ * updating DailyFinancialSummary and AuditLog atomically inside ONE transaction.
+ */
 export async function deleteExpenseSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
-  let expDay = '';
-  let desc = '';
+  const now = new Date();
 
   const deleted = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
         const existing = await tx.expense.findUnique({ where: { id: String(id) } });
         if (!existing) return false;
-        expDay = toLocalDayString(existing.date ?? existing.createdAt);
-        desc = existing.description;
-        await tx.financialTransaction.deleteMany({ where: { id: `ft-exp-${existing.id}` } });
+
+        const expDay = toLocalDayString(existing.date ?? existing.createdAt);
+        const voidDay = toLocalDayString(now);
+        const amount = Math.abs(Number(existing.amount || 0));
+        const voidId = `ft-void-exp-${existing.id}`;
+        const existingVoid = await tx.financialTransaction.findUnique({
+          where: { id: voidId },
+          select: { id: true },
+        });
+        let reversalVoucher: number | null = null;
+        if (!existingVoid && amount > 0) {
+          reversalVoucher = await allocateNextVoucherInTx(tx);
+          await tx.financialTransaction.create({
+            data: {
+              id: voidId,
+              voucherNumber: reversalVoucher,
+              type: 'EXPENSE_VOID',
+              category: existing.category || 'إلغاء مصروف',
+              amount,
+              paymentMethod: existing.paymentMethod || 'نقداً',
+              description: `إلغاء/عكس مصروف: ${existing.description}`,
+              notes: `VOID_OF:ft-exp-${existing.id} (سند أصلي #${existing.voucherNumber ?? '—'})`,
+              createdAt: now,
+            },
+          });
+        }
+
         await tx.expense.delete({ where: { id: existing.id } });
+
+        const touchedDays = Array.from(new Set([expDay, voidDay].filter(Boolean)));
+        if (touchedDays.length > 0) {
+          await recomputeDailyFinancialSummariesInTx(tx, touchedDays);
+        }
+
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'EXPENSE',
+          entityId: existing.id,
+          details: `إلغاء مصروف: ${existing.description} (${amount})${reversalVoucher ? ` - قيد عكسي #${reversalVoucher}` : ''}`,
+        });
+
         return true;
-      }),
-    'expense-delete'
+      }, SQLITE_TX_OPTIONS),
+    'expense-void-delete'
   );
 
   if (!deleted) return false;
-  if (expDay) await recomputeDailyFinancialSummaries(client, [expDay]);
   bumpFinancialCacheVersion();
-  await recordAuditLogSql({
-    action: 'DELETE',
-    entity: 'EXPENSE',
-    entityId: String(id),
-    details: `حذف مصروف: ${desc}`,
-  });
 
   return true;
 }
@@ -846,11 +936,12 @@ export async function deleteExpenseSql(id: string): Promise<boolean> {
  * Fast lightweight doctor listing directly from `ReferringDoctor` with ZERO join to `Sample`.
  * Used by `GET /api/doctors?lite=1` for intake dropdowns and catalog cache refreshes.
  */
-export async function getDoctorsLiteSql(): Promise<any[]> {
+export async function getDoctorsLiteSql(options: { includeInactive?: boolean } = {}): Promise<any[]> {
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
       client.referringDoctor.findMany({
+        ...(options.includeInactive ? {} : { where: { isActive: true } }),
         orderBy: { name: 'asc' },
       }),
     'doctors-lite'
@@ -869,8 +960,9 @@ export async function getDoctorsLiteSql(): Promise<any[]> {
   }));
 }
 
-export async function getDoctorsWithStatsSql(): Promise<any[]> {
-  const client = await ensureDbReady();
+export async function getDoctorsWithStatsSql(options: { includeInactive?: boolean } = {}): Promise<any[]> {
+  const client = await ensureReadOnlyDbReady();
+  const activeFilterSql = options.includeInactive ? '' : 'WHERE d."isActive" = 1';
   const rows = await withSqliteRetry(
     () =>
       client.$queryRawUnsafe<Array<any>>(`
@@ -885,6 +977,7 @@ export async function getDoctorsWithStatsSql(): Promise<any[]> {
           ON s."doctorId" = d."id"
          AND s."isDeleted" = 0
          AND s."status" != 'REJECTED'
+        ${activeFilterSql}
         GROUP BY d."id"
         ORDER BY d."name" ASC;
       `),
@@ -1069,22 +1162,34 @@ export async function updateDoctorSql(id: string, data: Record<string, any>): Pr
     : null;
 }
 
+/**
+ * AUD-20 / AUD-56 / AUD-99: Soft-disables a referring doctor (`isActive = false`) inside an atomic
+ * transaction instead of hard-deleting it or clearing `Sample.doctorId` / `Patient.referringDoctorId`,
+ * preserving 100% of historical commission & referral records.
+ */
 export async function deleteDoctorSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
   const deleted = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
-        const existing = await tx.referringDoctor.findUnique({ where: { id: String(id) } });
-        if (!existing) return false;
-        await tx.sample.updateMany({ where: { doctorId: existing.id }, data: { doctorId: null } });
-        await tx.patient.updateMany({
-          where: { referringDoctorId: existing.id },
-          data: { referringDoctorId: null },
+        const existing = await tx.referringDoctor.findFirst({
+          where: { id: String(id), isActive: true },
+          select: { id: true, name: true },
         });
-        await tx.referringDoctor.delete({ where: { id: existing.id } });
+        if (!existing) return false;
+        await tx.referringDoctor.update({
+          where: { id: existing.id },
+          data: { isActive: false },
+        });
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'DOCTOR',
+          entityId: existing.id,
+          details: `تعطيل/أرشفة الطبيب المحيل: ${existing.name}`,
+        });
         return true;
-      }),
-    'doctor-delete'
+      }, SQLITE_TX_OPTIONS),
+    'doctor-soft-disable'
   );
   if (deleted) {
     bumpFinancialCacheVersion();
@@ -1205,49 +1310,150 @@ export async function getDashboardReportSql(): Promise<any> {
   };
 }
 
-export async function getTestProfitabilitySql(timeframe = 'all'): Promise<any[]> {
-  const client = await ensureDbReady();
-  const range = resolveFinancialTimeframeRange(timeframe);
-  const dateClause = range
-    ? `AND s."createdAt" >= ? AND s."createdAt" <= ?`
-    : '';
-  const params = range ? [range.startMs, range.endMs] : [];
+interface LedgerAggCacheEntry {
+  total: number;
+  totalIncome: number;
+  totalExpense: number;
+  expiresAt: number;
+}
 
-  const rows = await withSqliteRetry(
-    () =>
-      client.$queryRawUnsafe<
-        Array<{
-          testId: string;
-          code: string | null;
-          name: string;
-          category: string;
-          count: number | bigint;
-          totalRevenue: number | null;
-          totalCost: number | null;
-        }>
-      >(
-        `SELECT
-           st."testId" AS testId,
-           tc."code" AS code,
-           tc."name" AS name,
-           COALESCE(tc."category", 'عام') AS category,
-           COUNT(*) AS count,
-           COALESCE(SUM(COALESCE(st."priceAtTime", tc."price", 0)), 0) AS totalRevenue,
-           COALESCE(SUM(COALESCE(st."costAtTime", tc."costEstimate", 0)), 0) AS totalCost
-         FROM "Sample" s
-         JOIN "SampleTest" st ON st."sampleId" = s."id"
-         JOIN "TestCatalog" tc ON tc."id" = st."testId"
-         WHERE s."isDeleted" = 0
-           AND s."status" != 'REJECTED'
-           ${dateClause}
-         GROUP BY st."testId", tc."code", tc."name", tc."category"
-         ORDER BY totalRevenue DESC;`,
-        ...params
-      ),
-    'financial-test-profitability'
-  );
+interface ProfitabilityCacheEntry {
+  rows: any[];
+  expiresAt: number;
+}
 
-  return (rows || []).map((r) => {
+const globalForFinancialPerfCaches = globalThis as unknown as {
+  __labryoLedgerAggCache?: Map<string, LedgerAggCacheEntry>;
+  __labryoProfitabilityCache?: Map<string, ProfitabilityCacheEntry>;
+};
+
+function getLedgerAggCache(): Map<string, LedgerAggCacheEntry> {
+  if (!globalForFinancialPerfCaches.__labryoLedgerAggCache) {
+    globalForFinancialPerfCaches.__labryoLedgerAggCache = new Map();
+  }
+  return globalForFinancialPerfCaches.__labryoLedgerAggCache;
+}
+
+function getProfitabilityCache(): Map<string, ProfitabilityCacheEntry> {
+  if (!globalForFinancialPerfCaches.__labryoProfitabilityCache) {
+    globalForFinancialPerfCaches.__labryoProfitabilityCache = new Map();
+  }
+  return globalForFinancialPerfCaches.__labryoProfitabilityCache;
+}
+
+export async function getTestProfitabilitySql(timeframe = 'month'): Promise<any[]> {
+  const normalizedTimeframe = String(timeframe || 'month').trim().toLowerCase();
+  const cacheKey = `${process.env.DATABASE_URL || ''}:${normalizedTimeframe}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+  const cache = getProfitabilityCache();
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() < hit.expiresAt) {
+    return hit.rows;
+  }
+
+  const client = await ensureReadOnlyDbReady();
+  const range = resolveFinancialTimeframeRange(normalizedTimeframe);
+  const startDay = range ? toLocalDayString(range.startMs) : null;
+  const endDay = range ? toLocalDayString(range.endMs) : null;
+
+  // Batch 5B (AUD-28): Fast path via DailyTestUsageSummary (<5ms even across 10 years + archived samples)
+  let rows: Array<{
+    testId: string;
+    code: string | null;
+    name: string;
+    category: string;
+    count: number | bigint;
+    totalRevenue: number | null;
+    totalCost: number | null;
+  }> | null = null;
+
+  try {
+    const popCheck = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
+          'SELECT COUNT(*) AS cnt FROM "DailyTestUsageSummary" LIMIT 1;'
+        ),
+      'financial-profitability-summary-check'
+    );
+    if (Number(popCheck?.[0]?.cnt || 0) > 0) {
+      const summaryDayClause =
+        startDay && endDay ? 'WHERE d."day" >= ? AND d."day" <= ?' : '';
+      const summaryParams = startDay && endDay ? [startDay, endDay] : [];
+      rows = await withSqliteRetry(
+        () =>
+          client.$queryRawUnsafe<
+            Array<{
+              testId: string;
+              code: string | null;
+              name: string;
+              category: string;
+              count: number | bigint;
+              totalRevenue: number | null;
+              totalCost: number | null;
+            }>
+          >(
+            `SELECT
+               d."testId" AS testId,
+               tc."code" AS code,
+               COALESCE(tc."name", d."testId") AS name,
+               COALESCE(tc."category", 'عام') AS category,
+               COALESCE(SUM(d."count"), 0) AS count,
+               COALESCE(SUM(d."totalRevenue"), 0) AS totalRevenue,
+               COALESCE(SUM(d."totalCost"), 0) AS totalCost
+             FROM "DailyTestUsageSummary" d
+             LEFT JOIN "TestCatalog" tc ON tc."id" = d."testId"
+             ${summaryDayClause}
+             GROUP BY d."testId", tc."code", COALESCE(tc."name", d."testId"), COALESCE(tc."category", 'عام')
+             HAVING COALESCE(SUM(d."count"), 0) > 0
+             ORDER BY totalRevenue DESC;`,
+            ...summaryParams
+          ),
+        'financial-test-profitability-fastpath'
+      );
+    }
+  } catch {
+    rows = null;
+  }
+
+  if (rows === null) {
+    const dateClause = range ? `AND s."createdAt" >= ? AND s."createdAt" <= ?` : '';
+    const params = range ? [range.startMs, range.endMs] : [];
+
+    rows = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<
+          Array<{
+            testId: string;
+            code: string | null;
+            name: string;
+            category: string;
+            count: number | bigint;
+            totalRevenue: number | null;
+            totalCost: number | null;
+          }>
+        >(
+          `SELECT
+             st."testId" AS testId,
+             tc."code" AS code,
+             tc."name" AS name,
+             COALESCE(tc."category", 'عام') AS category,
+             COUNT(*) AS count,
+             COALESCE(SUM(COALESCE(st."priceAtTime", tc."price", 0)), 0) AS totalRevenue,
+             COALESCE(SUM(COALESCE(st."costAtTime", tc."costEstimate", 0)), 0) AS totalCost
+           FROM "Sample" s
+           JOIN "SampleTest" st ON st."sampleId" = s."id"
+           JOIN "TestCatalog" tc ON tc."id" = st."testId"
+           WHERE s."isDeleted" = 0
+             AND s."status" != 'REJECTED'
+             ${dateClause}
+           GROUP BY st."testId", tc."code", tc."name", tc."category"
+           ORDER BY totalRevenue DESC;`,
+          ...params
+        ),
+      'financial-test-profitability'
+    );
+  }
+
+  const formatted = (rows || []).map((r) => {
     const totalRevenue = Number(r.totalRevenue || 0);
     const totalCost = Number(r.totalCost || 0);
     const netProfit = totalRevenue - totalCost;
@@ -1264,6 +1470,17 @@ export async function getTestProfitabilitySql(timeframe = 'all'): Promise<any[]>
       marginPercent,
     };
   });
+
+  if (cache.size >= 16) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(cacheKey, {
+    rows: formatted,
+    expiresAt: Date.now() + 60_000,
+  });
+
+  return formatted;
 }
 
 export async function syncPatientDebtorsSql(): Promise<number> {
@@ -1296,7 +1513,7 @@ export async function syncPatientDebtorsSql(): Promise<number> {
           created += 1;
         }
         return created;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'debtors-sync-patients'
   );
 }
@@ -1304,7 +1521,8 @@ export async function syncPatientDebtorsSql(): Promise<number> {
 export async function getDebtorsSummarySql(
   type?: string,
   status?: string,
-  query?: string
+  query?: string,
+  pagination?: { page?: number; pageSize?: number }
 ): Promise<{
   debtors: any[];
   summary: {
@@ -1312,24 +1530,41 @@ export async function getDebtorsSummarySql(
     totalPayables: number;
     netBalance: number;
     activeDebtorsCount: number;
+    patientDebtsTotal: number;
+    supplierDebtsTotal: number;
+    totalAccounts: number;
+  };
+  pagination: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
   };
 }> {
-  await syncPatientDebtorsSql();
-  const client = await ensureDbReady();
+  // AUD-29: Strict read-only query on dedicated read connection (no syncPatientDebtorsSql write on GET).
+  // Uses partial index Sample_unpaid_debt_idx and a single merged DebtRecord aggregation.
+  const client = await ensureReadOnlyDbReady();
 
-  const [debtorRows, sampleAggRows, standaloneRecRows, lastRecRows] = await withSqliteRetry(
+  const [debtorRows, unpaidSampleRows, debtRecRows] = await withSqliteRetry(
     () =>
       Promise.all([
         client.debtor.findMany({ orderBy: { createdAt: 'desc' } }),
         client.$queryRawUnsafe<
-          Array<{ patientId: string; totalBilled: number | null; totalPaid: number | null }>
+          Array<{
+            patientId: string;
+            unpaidBilled: number | null;
+            unpaidPaid: number | null;
+            sampleRemaining: number | null;
+          }>
         >(`
           SELECT
             "patientId" AS patientId,
-            COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS totalBilled,
-            COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS totalPaid
+            COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS unpaidBilled,
+            COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS unpaidPaid,
+            COALESCE(SUM(MAX(0, COALESCE("remainingAmount", 0))), 0) AS sampleRemaining
           FROM "Sample"
           WHERE "isDeleted" = 0
+            AND "remainingAmount" > 0
             AND "status" != 'REJECTED'
             AND "patientId" IS NOT NULL
           GROUP BY "patientId";
@@ -1342,6 +1577,7 @@ export async function getDebtorsSummarySql(
             allDebt: number | null;
             allPay: number | null;
             txCount: number | bigint;
+            lastMs: number | string | null;
           }>
         >(`
           SELECT
@@ -1350,12 +1586,8 @@ export async function getDebtorsSummarySql(
             COALESCE(SUM(CASE WHEN "sampleId" IS NULL AND "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS sampleIdNullPay,
             COALESCE(SUM(CASE WHEN "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS allDebt,
             COALESCE(SUM(CASE WHEN "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS allPay,
-            COUNT(*) AS txCount
-          FROM "DebtRecord"
-          GROUP BY "debtorId";
-        `),
-        client.$queryRawUnsafe<Array<{ debtorId: string; lastMs: number | string | null }>>(`
-          SELECT "debtorId" AS debtorId, MAX(${sqlEpochMs('"createdAt"')}) AS lastMs
+            COUNT(*) AS txCount,
+            MAX(${sqlEpochMs('"createdAt"')}) AS lastMs
           FROM "DebtRecord"
           GROUP BY "debtorId";
         `),
@@ -1363,59 +1595,121 @@ export async function getDebtorsSummarySql(
     'debtors-summary-query'
   );
 
-  const sampleMap = new Map<string, { billed: number; paid: number }>();
-  for (const s of sampleAggRows || []) {
-    sampleMap.set(String(s.patientId), {
-      billed: Number(s.totalBilled || 0),
-      paid: Number(s.totalPaid || 0),
+  const unpaidMap = new Map<
+    string,
+    { unpaidBilled: number; unpaidPaid: number; sampleRemaining: number }
+  >();
+  for (const s of unpaidSampleRows || []) {
+    unpaidMap.set(String(s.patientId), {
+      unpaidBilled: Number(s.unpaidBilled || 0),
+      unpaidPaid: Number(s.unpaidPaid || 0),
+      sampleRemaining: Number(s.sampleRemaining || 0),
     });
+  }
+
+  const existingDebtorPatientIds = new Set<string>();
+  for (const d of debtorRows) {
+    if (d.patientId) existingDebtorPatientIds.add(String(d.patientId));
+  }
+
+  // Synthesize read-only rows for any legacy/direct-seeded unpaid patient missing a Debtor row (zero writes)
+  const orphanPatientIds: string[] = [];
+  for (const pid of Array.from(unpaidMap.keys())) {
+    if (!existingDebtorPatientIds.has(pid)) {
+      orphanPatientIds.push(pid);
+    }
+  }
+  const virtualDebtorRows: Array<any> = [];
+  if (orphanPatientIds.length > 0) {
+    const orphanPatients = await withSqliteRetry(
+      () =>
+        client.patient.findMany({
+          where: { id: { in: orphanPatientIds.slice(0, 500) } },
+          select: { id: true, name: true, phone: true, createdAt: true },
+        }),
+      'debtors-orphan-patients-readonly'
+    );
+    for (const p of orphanPatients || []) {
+      virtualDebtorRows.push({
+        id: `debtor-pat-${p.id}`,
+        name: p.name,
+        phone: p.phone ?? null,
+        notes: null,
+        type: 'PATIENT',
+        patientId: p.id,
+        createdAt: p.createdAt,
+      });
+    }
   }
 
   const recMap = new Map<
     string,
-    { nullDebt: number; nullPay: number; allDebt: number; allPay: number; txCount: number }
+    {
+      nullDebt: number;
+      nullPay: number;
+      allDebt: number;
+      allPay: number;
+      txCount: number;
+      lastTransactionIso: string | null;
+    }
   >();
-  for (const r of standaloneRecRows || []) {
+  for (const r of debtRecRows || []) {
+    const ms = Number(r.lastMs);
     recMap.set(String(r.debtorId), {
       nullDebt: Number(r.sampleIdNullDebt || 0),
       nullPay: Number(r.sampleIdNullPay || 0),
       allDebt: Number(r.allDebt || 0),
       allPay: Number(r.allPay || 0),
       txCount: Number(r.txCount || 0),
+      lastTransactionIso: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null,
     });
-  }
-
-  const lastMap = new Map<string, string>();
-  for (const l of lastRecRows || []) {
-    const ms = Number(l.lastMs);
-    if (Number.isFinite(ms) && ms > 0) lastMap.set(String(l.debtorId), new Date(ms).toISOString());
   }
 
   let totalReceivables = 0;
   let totalPayables = 0;
+  let patientDebtsTotal = 0;
+  let supplierDebtsTotal = 0;
   let activeDebtorsCount = 0;
 
-  let enriched = debtorRows.map((d) => {
-    const rec = recMap.get(d.id) || { nullDebt: 0, nullPay: 0, allDebt: 0, allPay: 0, txCount: 0 };
+  const allDebtorRows = [...debtorRows, ...virtualDebtorRows];
+  let enriched = allDebtorRows.map((d) => {
+    const rec = recMap.get(d.id) || {
+      nullDebt: 0,
+      nullPay: 0,
+      allDebt: 0,
+      allPay: 0,
+      txCount: 0,
+      lastTransactionIso: null,
+    };
     let totalDebt = 0;
     let totalPaid = 0;
+    let remainingBalance = 0;
 
     if (d.patientId) {
-      const sa = sampleMap.get(d.patientId) || { billed: 0, paid: 0 };
-      totalDebt = sa.billed + rec.nullDebt;
-      totalPaid = sa.paid + rec.nullPay;
+      const unpaid = unpaidMap.get(d.patientId) || {
+        unpaidBilled: 0,
+        unpaidPaid: 0,
+        sampleRemaining: 0,
+      };
+      totalDebt = unpaid.unpaidBilled + rec.nullDebt;
+      totalPaid = unpaid.unpaidPaid + rec.nullPay;
+      remainingBalance = Math.max(0, unpaid.sampleRemaining + rec.nullDebt - rec.nullPay);
     } else {
       totalDebt = rec.allDebt;
       totalPaid = rec.allPay;
+      remainingBalance = Math.max(0, totalDebt - totalPaid);
     }
 
-    const remainingBalance = Math.max(0, totalDebt - totalPaid);
     const derivedStatus = remainingBalance <= 0 ? 'PAID' : totalPaid > 0 ? 'PARTIAL' : 'PENDING';
 
     if (d.type === 'SUPPLIER') {
       totalPayables += remainingBalance;
+      supplierDebtsTotal += remainingBalance;
     } else {
       totalReceivables += remainingBalance;
+      if (d.type === 'PATIENT') {
+        patientDebtsTotal += remainingBalance;
+      }
     }
     if (remainingBalance > 0) activeDebtorsCount += 1;
 
@@ -1432,7 +1726,9 @@ export async function getDebtorsSummarySql(
       remainingBalance,
       status: derivedStatus,
       transactionCount: rec.txCount,
-      lastTransactionAt: lastMap.get(d.id) ?? toIsoString(d.createdAt),
+      lastTransactionAt: rec.lastTransactionIso ?? toIsoString(d.createdAt),
+      _nullDebt: rec.nullDebt,
+      _nullPay: rec.nullPay,
     };
   });
 
@@ -1440,6 +1736,8 @@ export async function getDebtorsSummarySql(
   if (status && status !== 'ALL') {
     if (status === 'UNPAID' || status === 'PENDING_ONLY') {
       enriched = enriched.filter((d) => d.remainingBalance > 0);
+    } else if (status === 'SETTLED') {
+      enriched = enriched.filter((d) => d.remainingBalance <= 0);
     } else {
       enriched = enriched.filter((d) => d.status === status);
     }
@@ -1456,13 +1754,79 @@ export async function getDebtorsSummarySql(
 
   enriched.sort((a, b) => b.remainingBalance - a.remainingBalance);
 
+  const totalFiltered = enriched.length;
+  const hasExplicitPagination =
+    pagination?.page !== undefined || pagination?.pageSize !== undefined;
+  const page = hasExplicitPagination ? clampPage(pagination?.page, 1) : 1;
+  const pageSize = hasExplicitPagination
+    ? clampLimit(pagination?.pageSize, 50, 200)
+    : Math.max(50, Math.min(500, totalFiltered || 50));
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const pagedSlice = hasExplicitPagination
+    ? enriched.slice((page - 1) * pageSize, page * pageSize)
+    : enriched.slice(0, pageSize);
+
+  // Hydrate lifetime billed/paid totals ONLY for the bounded returned patient slice (uses Sample_patientId_createdAt_idx)
+  const slicePatientIds = pagedSlice
+    .map((d) => d.patientId)
+    .filter((pid): pid is string => Boolean(pid));
+
+  if (slicePatientIds.length > 0 && slicePatientIds.length <= 250) {
+    const placeholders = slicePatientIds.map(() => '?').join(', ');
+    const lifetimeRows = await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe<
+          Array<{ patientId: string; totalBilled: number | null; totalPaid: number | null }>
+        >(
+          `SELECT
+             "patientId" AS patientId,
+             COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS totalBilled,
+             COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS totalPaid
+           FROM "Sample"
+           WHERE "isDeleted" = 0
+             AND "status" != 'REJECTED'
+             AND "patientId" IN (${placeholders})
+           GROUP BY "patientId";`,
+          ...slicePatientIds
+        ),
+      'debtors-paged-lifetime-hydrate'
+    );
+    const lifetimeMap = new Map<string, { billed: number; paid: number }>();
+    for (const r of lifetimeRows || []) {
+      lifetimeMap.set(String(r.patientId), {
+        billed: Number(r.totalBilled || 0),
+        paid: Number(r.totalPaid || 0),
+      });
+    }
+    for (const item of pagedSlice) {
+      if (!item.patientId) continue;
+      const lt = lifetimeMap.get(item.patientId);
+      if (!lt) continue;
+      item.totalDebt = lt.billed + item._nullDebt;
+      item.totalPaid = lt.paid + item._nullPay;
+      item.status =
+        item.remainingBalance <= 0 ? 'PAID' : item.totalPaid > 0 ? 'PARTIAL' : 'PENDING';
+    }
+  }
+
+  const finalDebtors = pagedSlice.map(({ _nullDebt, _nullPay, ...rest }) => rest);
+
   return {
-    debtors: enriched,
+    debtors: finalDebtors,
     summary: {
       totalReceivables,
       totalPayables,
       netBalance: totalReceivables - totalPayables,
       activeDebtorsCount,
+      patientDebtsTotal,
+      supplierDebtsTotal,
+      totalAccounts: allDebtorRows.length,
+    },
+    pagination: {
+      page,
+      pageSize,
+      total: totalFiltered,
+      totalPages,
     },
   };
 }
@@ -1510,7 +1874,7 @@ export async function createDebtorSql(data: {
           });
         }
         return debtor;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'debtor-create'
   );
 
@@ -1644,6 +2008,7 @@ export async function recordDebtTransactionSql(
         const voucherNumber = await allocateNextVoucherInTx(tx);
         const paymentMethod = String(params.paymentMethod || 'نقداً');
         let remainingToDistribute = amount;
+        const createdRecords: any[] = [];
 
         if (params.type === 'PAYMENT' && debtor.patientId) {
           if (params.sampleId) {
@@ -1665,6 +2030,20 @@ export async function recordDebtTransactionSql(
                   paymentStatus: nextRem <= 0 ? 'PAID' : 'PARTIAL',
                 },
               });
+              createdRecords.push(
+                await tx.debtRecord.create({
+                  data: {
+                    debtorId: debtor.id,
+                    sampleId: smp.id,
+                    type: 'PAYMENT',
+                    amount,
+                    paymentMethod,
+                    voucherNumber,
+                    notes: params.notes || 'استلام دفعة مالية',
+                    createdAt: now,
+                  },
+                })
+              );
               remainingToDistribute = 0;
             }
           } else {
@@ -1672,6 +2051,7 @@ export async function recordDebtTransactionSql(
               where: {
                 patientId: debtor.patientId,
                 isDeleted: false,
+                status: { not: 'REJECTED' },
                 remainingAmount: { gt: 0 },
               },
               orderBy: { createdAt: 'asc' },
@@ -1679,6 +2059,7 @@ export async function recordDebtTransactionSql(
             for (const s of unpaid) {
               if (remainingToDistribute <= 0) break;
               const toPay = Math.min(Number(s.remainingAmount || 0), remainingToDistribute);
+              if (toPay <= 0) continue;
               touchedDays.add(toLocalDayString(s.createdAt));
               const nextPaid = Number(s.paidAmount || 0) + toPay;
               const nextRem = Math.max(
@@ -1693,23 +2074,46 @@ export async function recordDebtTransactionSql(
                   paymentStatus: nextRem <= 0 ? 'PAID' : 'PARTIAL',
                 },
               });
+              createdRecords.push(
+                await tx.debtRecord.create({
+                  data: {
+                    debtorId: debtor.id,
+                    sampleId: s.id,
+                    type: 'PAYMENT',
+                    amount: toPay,
+                    paymentMethod,
+                    voucherNumber,
+                    notes: params.notes || `استلام دفعة للعينة #${s.sampleNumber}`,
+                    createdAt: now,
+                  },
+                })
+              );
               remainingToDistribute -= toPay;
             }
           }
         }
 
-        const record = await tx.debtRecord.create({
-          data: {
-            debtorId: debtor.id,
-            sampleId: params.sampleId ?? null,
-            type: params.type,
-            amount,
-            paymentMethod,
-            voucherNumber,
-            notes: params.notes || (params.type === 'PAYMENT' ? 'استلام دفعة مالية' : 'إضافة دَيْن مالي'),
-            createdAt: now,
-          },
-        });
+        // Record standalone DebtRecord for DEBT entries, non-patient debtors, or leftover unallocated balance
+        if (params.type === 'DEBT' || createdRecords.length === 0 || remainingToDistribute > 0) {
+          const standaloneAmount =
+            params.type === 'DEBT' || createdRecords.length === 0 ? amount : remainingToDistribute;
+          createdRecords.push(
+            await tx.debtRecord.create({
+              data: {
+                debtorId: debtor.id,
+                sampleId: params.type === 'DEBT' ? (params.sampleId ?? null) : null,
+                type: params.type,
+                amount: standaloneAmount,
+                paymentMethod,
+                voucherNumber,
+                notes:
+                  params.notes ||
+                  (params.type === 'PAYMENT' ? 'استلام دفعة مالية' : 'إضافة دَيْن مالي'),
+                createdAt: now,
+              },
+            })
+          );
+        }
 
         // Create a FinancialTransaction when collecting cash or paying a supplier
         if (params.type === 'PAYMENT') {
@@ -1731,19 +2135,21 @@ export async function recordDebtTransactionSql(
           });
         }
 
-        return { record, voucherNumber, amount };
-      }),
+        await recomputeDailyFinancialSummariesInTx(tx, Array.from(touchedDays));
+        await recordAuditLogInTx(tx, {
+          action: 'PAYMENT',
+          entity: 'DEBT',
+          entityId: String(debtorId),
+          details: `${params.type === 'PAYMENT' ? 'تحصيل دفعة' : 'تسجيل دين'} (${amount}) - سند #${voucherNumber}`,
+        });
+
+        return { record: createdRecords[0], voucherNumber, amount };
+      }, SQLITE_TX_OPTIONS),
     'debtor-record-tx'
   );
 
-  await recomputeDailyFinancialSummaries(client, Array.from(touchedDays));
+  bumpFinancialCacheVersion();
   invalidateSampleQueueStatsCache();
-  await recordAuditLogSql({
-    action: 'PAYMENT',
-    entity: 'DEBT',
-    entityId: String(debtorId),
-    details: `${params.type === 'PAYMENT' ? 'تحصيل دفعة' : 'تسجيل دين'} (${amount}) - سند #${result.voucherNumber}`,
-  });
 
   return {
     transaction: { ...result.record, createdAt: toIsoString(result.record.createdAt) },
@@ -1752,33 +2158,192 @@ export async function recordDebtTransactionSql(
   };
 }
 
+/**
+ * AUD-59 / AUD-56 / AUD-99: Atomically computes the debtor's true remaining balance, distributes
+ * payment across unpaid samples, creates DebtRecord & FinancialTransaction, updates
+ * DailyFinancialSummary, and records AuditLog inside ONE serialized SQLite transaction —
+ * eliminating the TOCTOU double-settlement race condition under concurrent requests.
+ */
 export async function settleAllDebtorSql(
   debtorId: string,
   params: { amount?: number; paymentMethod?: string; notes?: string } = {}
 ): Promise<{ success: boolean; voucherNumber: number; paidAmount: number; newBalance: number }> {
-  const statement = await getDebtorStatementSql(debtorId);
-  const currentRemaining = Number(statement.summary.remainingBalance || 0);
-  if (currentRemaining <= 0) {
-    throw new Error('هذا الحساب مسدد بالكامل ولا يوجد عليه رصيد متبقي');
-  }
+  const client = await ensureDbReady();
+  const now = new Date();
+  const paymentMethod = String(params.paymentMethod || 'نقداً');
 
-  const payAmount =
-    params.amount && Number(params.amount) > 0
-      ? Math.min(Number(params.amount), currentRemaining)
-      : currentRemaining;
+  const outcome = await withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        // Immediately acquire SQLite RESERVED write lock before reading balance to serialize concurrent settlements
+        await tx.$executeRawUnsafe(
+          'UPDATE "Debtor" SET "notes" = "notes" WHERE "id" = ?;',
+          String(debtorId)
+        );
 
-  const res = await recordDebtTransactionSql(debtorId, {
-    type: 'PAYMENT',
-    amount: payAmount,
-    paymentMethod: params.paymentMethod || 'نقداً',
-    notes: params.notes || `تسوية وتصفير حساب (${statement.debtor.name})`,
-  });
+        const debtor = await tx.debtor.findUnique({ where: { id: String(debtorId) } });
+        if (!debtor) throw new Error('الحساب غير موجود');
+
+        let currentRemaining = 0;
+        if (debtor.patientId) {
+          const [aggRows, extraTxs] = await Promise.all([
+            tx.$queryRawUnsafe<Array<{ totalBilled: number | null; totalPaid: number | null }>>(
+              `SELECT
+                 COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS totalBilled,
+                 COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS totalPaid
+               FROM "Sample"
+               WHERE "isDeleted" = 0
+                 AND "status" != 'REJECTED'
+                 AND "patientId" = ?;`,
+              debtor.patientId
+            ),
+            tx.$queryRawUnsafe<Array<{ debt: number | null; pay: number | null }>>(
+              `SELECT
+                 COALESCE(SUM(CASE WHEN "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS debt,
+                 COALESCE(SUM(CASE WHEN "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS pay
+               FROM "DebtRecord"
+               WHERE "debtorId" = ? AND "sampleId" IS NULL;`,
+              debtor.id
+            ),
+          ]);
+          const totalDebt = Number(aggRows?.[0]?.totalBilled || 0) + Number(extraTxs?.[0]?.debt || 0);
+          const totalPaid = Number(aggRows?.[0]?.totalPaid || 0) + Number(extraTxs?.[0]?.pay || 0);
+          currentRemaining = Math.max(0, totalDebt - totalPaid);
+        } else {
+          const sumRows = await tx.$queryRawUnsafe<Array<{ debt: number | null; pay: number | null }>>(
+            `SELECT
+               COALESCE(SUM(CASE WHEN "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS debt,
+               COALESCE(SUM(CASE WHEN "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS pay
+             FROM "DebtRecord"
+             WHERE "debtorId" = ?;`,
+            debtor.id
+          );
+          currentRemaining = Math.max(
+            0,
+            Number(sumRows?.[0]?.debt || 0) - Number(sumRows?.[0]?.pay || 0)
+          );
+        }
+
+        if (currentRemaining <= 0) {
+          throw new Error('هذا الحساب مسدد بالكامل ولا يوجد عليه رصيد متبقي');
+        }
+
+        const payAmount =
+          params.amount && Number(params.amount) > 0
+            ? Math.min(Number(params.amount), currentRemaining)
+            : currentRemaining;
+        if (!Number.isFinite(payAmount) || payAmount <= 0) {
+          throw new Error('المبلغ يجب أن يكون أكبر من صفر');
+        }
+
+        const voucherNumber = await allocateNextVoucherInTx(tx);
+        const notes = params.notes || `تسوية وتصفير حساب (${debtor.name})`;
+        const touchedDays = new Set<string>([toLocalDayString(now)]);
+        let remainingToDistribute = payAmount;
+        let allocatedToSamples = 0;
+
+        if (debtor.patientId) {
+          const unpaid = await tx.sample.findMany({
+            where: {
+              patientId: debtor.patientId,
+              isDeleted: false,
+              status: { not: 'REJECTED' },
+              remainingAmount: { gt: 0 },
+            },
+            orderBy: { createdAt: 'asc' },
+          });
+          for (const s of unpaid) {
+            if (remainingToDistribute <= 0) break;
+            const toPay = Math.min(Number(s.remainingAmount || 0), remainingToDistribute);
+            if (toPay <= 0) continue;
+            touchedDays.add(toLocalDayString(s.createdAt));
+            const nextPaid = Number(s.paidAmount || 0) + toPay;
+            const nextRem = Math.max(
+              0,
+              Number(s.priceTotal || 0) - Number(s.discount || 0) - nextPaid
+            );
+            await tx.sample.update({
+              where: { id: s.id },
+              data: {
+                paidAmount: nextPaid,
+                remainingAmount: nextRem,
+                paymentStatus: nextRem <= 0 ? 'PAID' : 'PARTIAL',
+              },
+            });
+            await tx.debtRecord.create({
+              data: {
+                debtorId: debtor.id,
+                sampleId: s.id,
+                type: 'PAYMENT',
+                amount: toPay,
+                paymentMethod,
+                voucherNumber,
+                notes,
+                createdAt: now,
+              },
+            });
+            remainingToDistribute -= toPay;
+            allocatedToSamples += toPay;
+          }
+        }
+
+        if (allocatedToSamples === 0 || remainingToDistribute > 0) {
+          await tx.debtRecord.create({
+            data: {
+              debtorId: debtor.id,
+              sampleId: null,
+              type: 'PAYMENT',
+              amount: allocatedToSamples === 0 ? payAmount : remainingToDistribute,
+              paymentMethod,
+              voucherNumber,
+              notes,
+              createdAt: now,
+            },
+          });
+        }
+
+        const isSupplier = debtor.type === 'SUPPLIER';
+        await tx.financialTransaction.create({
+          data: {
+            voucherNumber,
+            type: isSupplier ? 'SUPPLIER_PAYMENT' : 'DEBT_PAYMENT',
+            category: isSupplier ? 'مدفوعات موردين' : 'سداد دين',
+            amount: payAmount,
+            paymentMethod,
+            patientId: debtor.patientId ?? null,
+            sampleId: null,
+            debtorId: debtor.id,
+            description: `${isSupplier ? 'تسوية مورد' : 'تسوية ذمة'}: ${debtor.name}`,
+            notes: `${notes} - سند #${voucherNumber}`,
+            createdAt: now,
+          },
+        });
+
+        await recomputeDailyFinancialSummariesInTx(tx, Array.from(touchedDays));
+        await recordAuditLogInTx(tx, {
+          action: 'PAYMENT',
+          entity: 'DEBT',
+          entityId: debtor.id,
+          details: `تسوية حساب (${debtor.name}) بمبلغ ${payAmount} - سند #${voucherNumber}`,
+        });
+
+        return {
+          voucherNumber,
+          paidAmount: payAmount,
+          newBalance: Math.max(0, currentRemaining - payAmount),
+        };
+      }, SQLITE_TX_OPTIONS),
+    'debtor-settle-all'
+  );
+
+  bumpFinancialCacheVersion();
+  invalidateSampleQueueStatsCache();
 
   return {
     success: true,
-    voucherNumber: res.voucherNumber,
-    paidAmount: payAmount,
-    newBalance: Math.max(0, currentRemaining - payAmount),
+    voucherNumber: outcome.voucherNumber,
+    paidAmount: outcome.paidAmount,
+    newBalance: outcome.newBalance,
   };
 }
 
@@ -1876,19 +2441,21 @@ export async function paySampleRemainingSql(
           });
         }
 
+        await recomputeDailyFinancialSummariesInTx(tx, Array.from(touchedDays));
+        await recordAuditLogInTx(tx, {
+          action: 'PAYMENT',
+          entity: 'SAMPLE',
+          entityId: String(sampleId),
+          details: `تحصيل دفعة ${payAmount} للعينة #${updatedSample.sampleNumber} (سند #${voucherNumber})`,
+        });
+
         return { updatedSample, voucherNumber, payAmount, nextRemaining };
-      }),
+      }, SQLITE_TX_OPTIONS),
     'sample-pay-remaining'
   );
 
-  await recomputeDailyFinancialSummaries(client, Array.from(touchedDays));
+  bumpFinancialCacheVersion();
   invalidateSampleQueueStatsCache();
-  await recordAuditLogSql({
-    action: 'PAYMENT',
-    entity: 'SAMPLE',
-    entityId: String(sampleId),
-    details: `تحصيل دفعة ${result.payAmount} للعينة #${result.updatedSample.sampleNumber} (سند #${result.voucherNumber})`,
-  });
 
   return {
     success: true,
@@ -2027,7 +2594,7 @@ export async function openShiftSql(data: {
         );
         const shiftNumber = Number(maxRows?.[0]?.maxN || 0) + 1;
 
-        return tx.cashDrawerShift.create({
+        const opened = await tx.cashDrawerShift.create({
           data: {
             id: `shift-${crypto.randomUUID()}`,
             shiftNumber,
@@ -2038,16 +2605,16 @@ export async function openShiftSql(data: {
             notes: data.notes ?? null,
           },
         });
-      }),
+        await recordAuditLogInTx(tx, {
+          action: 'CREATE',
+          entity: 'SHIFT',
+          entityId: opened.id,
+          details: `فتح وردية صندوق #${opened.shiftNumber} برصيد افتتاحي ${opened.startingCash}`,
+        });
+        return opened;
+      }, SQLITE_TX_OPTIONS),
     'shift-open'
   );
-
-  await recordAuditLogSql({
-    action: 'CREATE',
-    entity: 'SHIFT',
-    entityId: created.id,
-    details: `فتح وردية صندوق #${created.shiftNumber} برصيد افتتاحي ${created.startingCash}`,
-  });
 
   return {
     ...created,
@@ -2084,7 +2651,7 @@ export async function closeShiftSql(data: {
         const expectedCash = Number(shift.startingCash || 0) + totals.cashSales - totals.expenses;
         const discrepancy = actualCash - expectedCash;
 
-        return tx.cashDrawerShift.update({
+        const closed = await tx.cashDrawerShift.update({
           where: { id: shift.id },
           data: {
             status: 'CLOSED',
@@ -2096,16 +2663,16 @@ export async function closeShiftSql(data: {
             notes: data.notes !== undefined ? data.notes : shift.notes,
           },
         });
-      }),
+        await recordAuditLogInTx(tx, {
+          action: 'UPDATE',
+          entity: 'SHIFT',
+          entityId: closed.id,
+          details: `إغلاق وردية #${closed.shiftNumber} (المتوقع: ${closed.expectedCash}، الفعلي: ${closed.actualCash}، الفرق: ${closed.discrepancy})`,
+        });
+        return closed;
+      }, SQLITE_TX_OPTIONS),
     'shift-close'
   );
-
-  await recordAuditLogSql({
-    action: 'UPDATE',
-    entity: 'SHIFT',
-    entityId: updated.id,
-    details: `إغلاق وردية #${updated.shiftNumber} (المتوقع: ${updated.expectedCash}، الفعلي: ${updated.actualCash}، الفرق: ${updated.discrepancy})`,
-  });
 
   return {
     ...updated,

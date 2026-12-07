@@ -193,6 +193,7 @@ export interface BuildReportQrPayloadParams {
   tests?: any[];
   settings?: any;
   baseUrl?: string;
+  verifyToken?: string;
   isBlank?: boolean;
 }
 
@@ -200,7 +201,7 @@ export interface BuildReportQrPayloadParams {
  * Builds the scannable QR payload for reports according to the selected mode:
  * - OFFLINE_CARD (default): readable Lab + Patient + Key Results + Integrity Code card (works 100% offline).
  * - WHATSAPP_LINK: opens WhatsApp inquiry pre-filled with sample verification details.
- * - VERIFY_URL: links directly to the laboratory's verify endpoint.
+ * - VERIFY_URL: links directly to the laboratory's verify endpoint (with HMAC `?t=` token when provided).
  */
 export function buildReportQrPayload({
   mode,
@@ -209,6 +210,7 @@ export function buildReportQrPayload({
   tests,
   settings,
   baseUrl,
+  verifyToken,
   isBlank = false,
 }: BuildReportQrPayloadParams): string {
   const labName = String(settings?.labName || 'Medical Laboratory').trim();
@@ -233,7 +235,11 @@ export function buildReportQrPayload({
 
   if (resolvedMode === 'VERIFY_URL') {
     const cleanBase = String(baseUrl || settings?.serverBaseUrl || 'http://127.0.0.1:8080').replace(/\/+$/, '');
-    return `${cleanBase}/verify/${sampleId || sampleNumber}`;
+    const tokenSuffix =
+      typeof verifyToken === 'string' && verifyToken.trim()
+        ? `?t=${encodeURIComponent(verifyToken.trim())}`
+        : '';
+    return `${cleanBase}/verify/${sampleId || sampleNumber}${tokenSuffix}`;
   }
 
   if (resolvedMode === 'WHATSAPP_LINK') {

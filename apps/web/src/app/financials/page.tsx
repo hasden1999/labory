@@ -27,7 +27,7 @@ import {
   TrendingUp,
   Download,
 } from 'lucide-react';
-import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime } from '../../lib/formatters';
+import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, toLocalDayString } from '../../lib/formatters';
 import { downloadArabicCsv } from '../../lib/csvExport';
 import { formatDoctorDisplayName } from '../../lib/doctorCommissionReport';
 
@@ -455,7 +455,7 @@ function UnifiedFinancialsView({
         description: expDesc.trim(),
         amount: amt,
         category: expCategory,
-        date: new Date().toISOString().slice(0, 10),
+        date: toLocalDayString(),
       });
       toast.success('تم تسجيل المصروف بنجاح');
       setShowExpenseModal(false);

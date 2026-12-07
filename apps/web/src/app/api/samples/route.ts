@@ -9,6 +9,14 @@ import {
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
+import { enforceApiRbac, ROLE_GROUPS } from '../../../lib/rbacPolicy';
+import {
+  assertPlainObject,
+  PayloadValidationError,
+  validationErrorResponse,
+} from '../../../lib/inputValidation';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
+import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -20,6 +28,7 @@ interface SamplesPayloadCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
+  gzipBody: Buffer | null;
 }
 
 const SAMPLES_PAYLOAD_CACHE_TTL_MS = 60 * 1000;
@@ -43,6 +52,9 @@ function getLocalTodayKey(): string {
 
 export async function GET(request: Request) {
   try {
+    const guard = await enforceApiRbac(request, { routePath: '/api/samples', method: 'GET' });
+    if (!guard.ok) return guard.response;
+
     const { searchParams } = new URL(request.url);
     const patientId = searchParams.get('patientId') || undefined;
     const dateFilter = searchParams.get('dateFilter') || undefined;
@@ -53,8 +65,11 @@ export async function GET(request: Request) {
     const urgentOnly = searchParams.get('urgentOnly') === 'true' || searchParams.get('urgent') === 'true';
     const query = searchParams.get('query') || searchParams.get('search') || undefined;
     const doctorId = searchParams.get('doctorId') || undefined;
-    const includeDeltaCheck = searchParams.get('includeDeltaCheck') !== 'false';
+    // AUD-78: Default includeDeltaCheck to false on list queries (enabled explicitly via ?includeDeltaCheck=true, single-sample lookup, and print)
+    const includeDeltaCheck = searchParams.get('includeDeltaCheck') === 'true';
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
+    const summaryTests =
+      !lite && (searchParams.get('summaryTests') === '1' || searchParams.get('summaryTests') === 'true');
     const pageParam = searchParams.get('page');
     const limitParam = searchParams.get('limit');
 
@@ -82,16 +97,14 @@ export async function GET(request: Request) {
             headers: {
               ETag: hit.etag,
               'Cache-Control': 'private, max-age=0, must-revalidate',
+              Vary: 'Accept-Encoding',
             },
           });
         }
-        return new NextResponse(hit.jsonBody, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            ETag: hit.etag,
-            'Cache-Control': 'private, max-age=0, must-revalidate',
-          },
+        return buildCachedJsonResponse(request, {
+          jsonBody: hit.jsonBody,
+          gzipBody: hit.gzipBody,
+          etag: hit.etag,
         });
       }
     }
@@ -108,6 +121,7 @@ export async function GET(request: Request) {
       doctorId,
       includeDeltaCheck,
       lite,
+      summaryTests,
       page: hasPagination ? Number(pageParam || 1) : 1,
       limit: hasPagination ? Number(limitParam || 50) : 200,
     });
@@ -125,6 +139,7 @@ export async function GET(request: Request) {
 
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
+      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
       const etag = `W/"samples-${getServerBootId()}-${cacheVersion}-${hash}"`;
       if (cache.size >= SAMPLES_PAYLOAD_CACHE_MAX) {
@@ -138,6 +153,7 @@ export async function GET(request: Request) {
         expiresAt: Date.now() + SAMPLES_PAYLOAD_CACHE_TTL_MS,
         etag,
         jsonBody,
+        gzipBody,
       });
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
@@ -145,35 +161,58 @@ export async function GET(request: Request) {
           headers: {
             ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
+            Vary: 'Accept-Encoding',
           },
         });
       }
-      return new NextResponse(jsonBody, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          ETag: etag,
-          'Cache-Control': 'private, max-age=0, must-revalidate',
-        },
+      return buildCachedJsonResponse(request, {
+        jsonBody,
+        gzipBody,
+        etag,
       });
     }
 
     return NextResponse.json(payload);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل جلب العينات' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب العينات', { logTag: 'SamplesGET' });
   }
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const guard = await enforceApiRbac(request, { routePath: '/api/samples', method: 'POST' });
+    if (!guard.ok) return guard.response;
+
+    const rawBody = await request.json();
+    const body = assertPlainObject(rawBody, 'صيغة بيانات العينة غير صالحة');
+
+    // AUD-02: Large discounts (> 50%) require OWNER privileges
+    const reqDiscountPct = Number(body.discountPercent || 0);
+    const reqDiscount = Number(body.discount || 0);
+    const reqPriceTotal = Number(body.priceTotal || 0);
+    if (
+      (Number.isFinite(reqDiscountPct) && reqDiscountPct > 50) ||
+      (Number.isFinite(reqDiscount) &&
+        Number.isFinite(reqPriceTotal) &&
+        reqPriceTotal > 0 &&
+        reqDiscount > reqPriceTotal * 0.5)
+    ) {
+      const ownerGuard = await enforceApiRbac(request, {
+        routePath: '/api/samples',
+        method: 'POST',
+        allowedRoles: ROLE_GROUPS.OWNER_ONLY,
+      });
+      if (!ownerGuard.ok) return ownerGuard.response;
+    }
+
     const newSample = await withAuditActor(request, () => createSampleSql(body));
 
-    // Lazily materialize CLSI-ordered SampleTube records for immediate barcode printing & phlebotomy queue
-    if (newSample?.id && isSqlitePrimaryEnabled()) {
+    // SampleTubes are now materialized atomically inside createSampleSql (AUD-77/AUD-98); fallback only if absent
+    if (
+      newSample?.id &&
+      isSqlitePrimaryEnabled() &&
+      (!Array.isArray((newSample as any).tubes) || (newSample as any).tubes.length === 0)
+    ) {
       try {
         const ensured = await ensureSampleTubesSql(String(newSample.id), { syncNewTests: false });
         if (ensured?.tubes) {
@@ -193,6 +232,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json(newSample, { status: 201 });
   } catch (err: any) {
+    if (err instanceof PayloadValidationError) {
+      return validationErrorResponse(err);
+    }
     if (err?.code === 'DUPLICATE_ENTRY' || err?.code === 'DUPLICATE_SAMPLE') {
       return NextResponse.json(
         {
@@ -203,9 +245,9 @@ export async function POST(request: Request) {
         { status: 409 }
       );
     }
-    return NextResponse.json(
-      { message: err.message || 'فشل إضافة العينة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إضافة العينة', {
+      logTag: 'SamplesPOST',
+      allowSafeMessage: true,
+    });
   }
 }

@@ -35,6 +35,8 @@ export interface AddSampleTestsModalProps {
   patientName: string;
   existingTestIds: string[];
   currency?: string;
+  isSampleLocked?: boolean;
+  canAddOnAfterPrint?: boolean;
   onSuccess: (updatedSample: any, addedTestsCount: number, paymentMode: AddSampleTestsPaymentMode) => void;
 }
 
@@ -46,6 +48,8 @@ export function AddSampleTestsModal({
   patientName,
   existingTestIds,
   currency = 'د.ع',
+  isSampleLocked = false,
+  canAddOnAfterPrint = false,
   onSuccess,
 }: AddSampleTestsModalProps) {
   const [catalogTests, setCatalogTests] = useState<CatalogTestItem[]>(() => getCachedCatalogTestsSync());
@@ -239,6 +243,7 @@ export function AddSampleTestsModal({
         testIds: selectedTestIds,
         paymentMode,
         priceOverrides: effectivePriceOverrides,
+        allowAddOnAfterPrint: Boolean(isSampleLocked && canAddOnAfterPrint),
       });
       onSuccess(updatedSample, selectedTestIds.length, paymentMode);
       onClose();
@@ -335,6 +340,32 @@ export function AddSampleTestsModal({
             <X size={20} />
           </button>
         </div>
+
+        {isSampleLocked && (
+          <div
+            style={{
+              padding: '10px 18px',
+              backgroundColor: canAddOnAfterPrint ? 'rgba(217, 119, 6, 0.1)' : 'rgba(220, 38, 38, 0.1)',
+              borderBottom: canAddOnAfterPrint
+                ? '1px solid rgba(217, 119, 6, 0.3)'
+                : '1px solid rgba(220, 38, 38, 0.3)',
+              color: canAddOnAfterPrint ? '#92400e' : '#991b1b',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              flexShrink: 0,
+            }}
+          >
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+            <span>
+              {canAddOnAfterPrint
+                ? 'هذه العينة مطبوعة ومقفلة؛ ستتم إضافة الفحوصات كإضافة إلحاقية رسمية (Add-On) مع توثيقها في سجل التدقيق دون تعديل النتائج السابقة، ويمكنك إدخال نتائج الفحوصات الجديدة مباشرة.'
+                : 'هذه العينة مطبوعة ومقفلة؛ إضافة فحوصات إلحاقية (Add-On) بعد الطباعة تتطلب صلاحية المدير أو اختصاصي المختبر.'}
+            </span>
+          </div>
+        )}
 
         {/* Search & Category Filter */}
         <div

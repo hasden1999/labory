@@ -8,11 +8,18 @@ import {
   type ParsedAnalyzerMessage,
 } from '../deviceEngine';
 import { DEVICE_PRESETS } from '../devicePresets';
-import { recomputeDailyFinancialSummaries, toLocalDayString } from '../dbMigration';
-import { withSqliteRetry } from '../sqliteLock';
+import { recomputeDailyFinancialSummariesInTx, toLocalDayString } from '../dbMigration';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import {
+  getAuditActor,
+  hasActiveAuditActorScope,
+  requireClinicalAuditInTx,
+} from '../auditContext';
+import { recordAuditLogInTx } from './auditRepo';
 import {
   clampLimit,
   ensureDbReady,
+  ensureReadOnlyDbReady,
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
@@ -44,15 +51,22 @@ async function saveSampleCbcHistogramsInTx(
     updatedAt: meta?.receivedAt || new Date().toISOString(),
   };
 
-  await tx.systemKV.upsert({
-    where: { key: getCbcHistogramKvKey(safeSampleId) },
+  const payloadJson = JSON.stringify(payload);
+
+  // Batch 5B (AUD-66): Persist CBC histograms in dedicated SampleHistogram table (instead of bloating SystemKV)
+  await tx.sampleHistogram.upsert({
+    where: { sampleId: safeSampleId },
     create: {
-      key: getCbcHistogramKvKey(safeSampleId),
-      valueJson: JSON.stringify(payload),
+      sampleId: safeSampleId,
+      payloadJson,
     },
     update: {
-      valueJson: JSON.stringify(payload),
+      payloadJson,
     },
+  });
+  // Clean up any legacy SystemKV key for this sample so it never duplicates
+  await tx.systemKV.deleteMany({
+    where: { key: getCbcHistogramKvKey(safeSampleId) },
   });
 
   return clean;
@@ -71,7 +85,10 @@ export async function saveSampleCbcHistogramsSql(
   const client = await ensureDbReady();
   return withSqliteRetry(
     () =>
-      client.$transaction((tx) => saveSampleCbcHistogramsInTx(tx, safeSampleId, clean, meta)),
+      client.$transaction(
+        (tx) => saveSampleCbcHistogramsInTx(tx, safeSampleId, clean, meta),
+        SQLITE_TX_OPTIONS
+      ),
     'device-save-cbc-histograms'
   );
 }
@@ -82,17 +99,30 @@ export async function getSampleCbcHistogramsSql(
   const safeSampleId = String(sampleId || '').trim();
   if (!safeSampleId) return null;
 
-  const client = await ensureDbReady();
-  const row = await withSqliteRetry(
+  const client = await ensureReadOnlyDbReady();
+  const histRow = await withSqliteRetry(
+    () =>
+      client.sampleHistogram.findUnique({
+        where: { sampleId: safeSampleId },
+      }),
+    'device-get-cbc-histograms-table'
+  );
+  if (histRow?.payloadJson) {
+    const parsed = parseJsonSafe<Record<string, any> | null>(histRow.payloadJson, null);
+    return sanitizeHistograms(parsed as CbcHistogramData | null);
+  }
+
+  // Backward-compatible fallback for any unmigrated legacy SystemKV entry
+  const legacyRow = await withSqliteRetry(
     () =>
       client.systemKV.findUnique({
         where: { key: getCbcHistogramKvKey(safeSampleId) },
       }),
-    'device-get-cbc-histograms'
+    'device-get-cbc-histograms-legacy-kv'
   );
-  if (!row?.valueJson) return null;
+  if (!legacyRow?.valueJson) return null;
 
-  const parsed = parseJsonSafe<Record<string, any> | null>(row.valueJson, null);
+  const parsed = parseJsonSafe<Record<string, any> | null>(legacyRow.valueJson, null);
   return sanitizeHistograms(parsed as CbcHistogramData | null);
 }
 
@@ -330,17 +360,38 @@ export async function dismissIncomingResultSql(
             },
             data: { status: 'IGNORED' },
           });
+          const dismissedCount = res.count > 0 ? res.count : 1;
           if (res.count === 0) {
             await tx.incomingResult.update({
               where: { id: inc.id },
               data: { status: 'IGNORED' },
             });
-            return { success: true, dismissedCount: 1, message: 'تم تجاهل النتيجة بنجاح' };
           }
+          await requireClinicalAuditInTx(tx, {
+            action: 'DEVICE_RESULT_DISMISSED',
+            entity: 'DEVICE',
+            entityId: inc.deviceId,
+            details: {
+              summary:
+                dismissedCount > 1
+                  ? `تجاهل (${dismissedCount}) قراءة واردة من جهاز ${inc.deviceName || inc.deviceId}`
+                  : `تجاهل قراءة واردة (${inc.testCode}: ${inc.resultValue}) من جهاز ${inc.deviceName || inc.deviceId}`,
+              incomingResultId: inc.id,
+              deviceId: inc.deviceId,
+              deviceName: inc.deviceName || null,
+              sampleNumber: inc.sampleNumber ?? null,
+              testCode: inc.testCode,
+              resultValue: inc.resultValue,
+              dismissedCount,
+            },
+          });
           return {
             success: true,
-            dismissedCount: res.count,
-            message: `تم تجاهل (${res.count}) قراءة من هذه الحزمة بنجاح`,
+            dismissedCount,
+            message:
+              dismissedCount > 1
+                ? `تم تجاهل (${dismissedCount}) قراءة من هذه الحزمة بنجاح`
+                : 'تم تجاهل النتيجة بنجاح',
           };
         }
 
@@ -348,17 +399,33 @@ export async function dismissIncomingResultSql(
           where: { id: inc.id },
           data: { status: 'IGNORED' },
         });
+        await requireClinicalAuditInTx(tx, {
+          action: 'DEVICE_RESULT_DISMISSED',
+          entity: 'DEVICE',
+          entityId: inc.deviceId,
+          details: {
+            summary: `تجاهل قراءة واردة (${inc.testCode}: ${inc.resultValue}) من جهاز ${inc.deviceName || inc.deviceId}`,
+            incomingResultId: inc.id,
+            deviceId: inc.deviceId,
+            deviceName: inc.deviceName || null,
+            sampleNumber: inc.sampleNumber ?? null,
+            testCode: inc.testCode,
+            resultValue: inc.resultValue,
+            dismissedCount: 1,
+          },
+        });
         return { success: true, dismissedCount: 1, message: 'تم تجاهل النتيجة بنجاح' };
-      }),
+      }, SQLITE_TX_OPTIONS),
     'device-incoming-dismiss'
   );
 }
 
-export async function listDevicesSql(): Promise<any[]> {
+export async function listDevicesSql(options: { includeInactive?: boolean } = {}): Promise<any[]> {
   const client = await ensureDbReady();
   const rows = await withSqliteRetry(
     () =>
       client.labDevice.findMany({
+        ...(options.includeInactive ? {} : { where: { isActive: true } }),
         include: {
           mappings: {
             include: { testCatalog: true },
@@ -542,7 +609,7 @@ export async function createDeviceSql(data: Record<string, any>): Promise<any> {
           where: { id: deviceId },
           include: { mappings: { include: { testCatalog: true } } },
         });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'device-create'
   );
 
@@ -588,16 +655,34 @@ export async function updateDeviceSql(id: string, data: Record<string, any>): Pr
   return updated ? formatDevice(updated) : null;
 }
 
+/**
+ * AUD-20 / AUD-56 / AUD-99: Soft-disables a laboratory device (`isActive = false, status = 'OFFLINE'`)
+ * inside an atomic transaction instead of hard-deleting it, preventing `ON DELETE CASCADE` wipe of
+ * `DeviceTestMapping`, `IncomingResult`, and `DeviceRawLog` forensic histories.
+ */
 export async function deleteDeviceSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
   return withSqliteRetry(
-    async () => {
-      const existing = await client.labDevice.findUnique({ where: { id: String(id) }, select: { id: true } });
-      if (!existing) return false;
-      await client.labDevice.delete({ where: { id: existing.id } });
-      return true;
-    },
-    'device-delete'
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.labDevice.findFirst({
+          where: { id: String(id), isActive: true },
+          select: { id: true, name: true, brand: true, model: true },
+        });
+        if (!existing) return false;
+        await tx.labDevice.update({
+          where: { id: existing.id },
+          data: { isActive: false, status: 'OFFLINE' },
+        });
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'DEVICE',
+          entityId: existing.id,
+          details: `تعطيل/أرشفة جهاز المختبر: ${existing.name} (${existing.brand} ${existing.model})`,
+        });
+        return true;
+      }, SQLITE_TX_OPTIONS),
+    'device-soft-disable'
   );
 }
 
@@ -766,6 +851,42 @@ function extractHistogramsFromRawFrame(
   return null;
 }
 
+/**
+ * Batch 3B (AUD-33): Computes enteredById/enteredAt, modifiedById/modifiedAt, and
+ * verifiedById/verifiedAt for analyzer-applied SampleTest rows without overwriting
+ * the original entry attribution when an existing result is modified or force-overwritten.
+ */
+function buildDeviceSampleTestActorFields(params: {
+  existing?: {
+    resultValue?: string | null;
+    enteredById?: string | null;
+    enteredAt?: Date | null;
+    modifiedById?: string | null;
+    modifiedAt?: Date | null;
+    verifiedById?: string | null;
+    verifiedAt?: Date | null;
+  } | null;
+  actorId: string;
+  now: Date;
+  forceOverwriteVerified?: boolean;
+}) {
+  const { existing, actorId, now, forceOverwriteVerified } = params;
+  const hadPreviousValue = Boolean(
+    existing &&
+      existing.resultValue !== null &&
+      existing.resultValue !== undefined &&
+      String(existing.resultValue).trim() !== ''
+  );
+  return {
+    enteredById: hadPreviousValue ? (existing?.enteredById ?? actorId) : actorId,
+    enteredAt: hadPreviousValue ? (existing?.enteredAt ?? now) : now,
+    modifiedById: hadPreviousValue ? actorId : (existing?.modifiedById ?? null),
+    modifiedAt: hadPreviousValue ? now : (existing?.modifiedAt ?? null),
+    verifiedById: forceOverwriteVerified ? actorId : (existing?.verifiedById ?? null),
+    verifiedAt: forceOverwriteVerified ? now : (existing?.verifiedAt ?? null),
+  };
+}
+
 export interface ApplyIncomingResultOptions {
   forceOverwrite?: boolean;
   applySiblingBatch?: boolean;
@@ -838,6 +959,21 @@ export async function applyIncomingResultSql(
         let createdPriceDelta = 0;
         let appliedItems = 0;
         let skippedVerifiedItems = 0;
+        let overwroteLocked = false;
+        const auditChanges: Array<{
+          sampleTestId: string;
+          testId: string;
+          code: string | null;
+          oldValue: string | null;
+          newValue: string;
+          oldStatus: string | null;
+          newStatus: string;
+        }> = [];
+        const resolvedDeviceName = inc.deviceName || deviceRow?.name || 'Analyzer';
+        const fallbackDeviceActor = `device:${inc.deviceId || deviceRow?.id || 'analyzer'}`;
+        const resolvedActorId = hasActiveAuditActorScope()
+          ? (getAuditActor().userId ?? fallbackDeviceActor)
+          : fallbackDeviceActor;
 
         const sampleTestByTestId = new Map<string, any>(sample.tests.map((t) => [t.testId, t]));
         const sampleTestByCode = new Map<string, any>(
@@ -855,7 +991,8 @@ export async function applyIncomingResultSql(
           if (!catTest) return { success: false, message: 'الفحص غير موجود في الكتالوج' };
 
           const st = sampleTestByTestId.get(catTest.id);
-          if (st && isSampleTestLockedForAutoOverwrite(sample.status, st.status) && !forceOverwrite) {
+          const itemLocked = Boolean(st && isSampleTestLockedForAutoOverwrite(sample.status, st.status));
+          if (itemLocked && !forceOverwrite) {
             return {
               success: false,
               locked: true,
@@ -867,21 +1004,38 @@ export async function applyIncomingResultSql(
           }
 
           let stId = st?.id;
+          const nextStStatus = st && st.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED';
           if (st) {
+            if (itemLocked || sampleLocked) overwroteLocked = true;
             await tx.sampleTest.update({
               where: { id: st.id },
               data: {
                 resultValue: inc.resultValue,
                 isAbnormal: Boolean(inc.isAbnormal),
                 isCritical: Boolean(inc.isCritical),
-                status: st.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                status: nextStStatus,
                 isAutoImported: true,
-                importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
+                importedFrom: resolvedDeviceName,
                 importedAt: now,
-                enteredAt: now,
+                ...buildDeviceSampleTestActorFields({
+                  existing: st,
+                  actorId: resolvedActorId,
+                  now,
+                  forceOverwriteVerified: forceOverwrite && (itemLocked || sampleLocked),
+                }),
               },
             });
+            auditChanges.push({
+              sampleTestId: st.id,
+              testId: catTest.id,
+              code: catTest.code ?? inc.testCode ?? null,
+              oldValue: st.resultValue ?? null,
+              newValue: String(inc.resultValue ?? ''),
+              oldStatus: st.status ?? null,
+              newStatus: nextStStatus,
+            });
           } else {
+            if (sampleLocked) overwroteLocked = true;
             stId = `st-${crypto.randomUUID()}`;
             await tx.sampleTest.create({
               data: {
@@ -893,9 +1047,14 @@ export async function applyIncomingResultSql(
                 isCritical: Boolean(inc.isCritical),
                 status: 'COMPLETED',
                 isAutoImported: true,
-                importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
+                importedFrom: resolvedDeviceName,
                 importedAt: now,
-                enteredAt: now,
+                ...buildDeviceSampleTestActorFields({
+                  existing: null,
+                  actorId: resolvedActorId,
+                  now,
+                  forceOverwriteVerified: forceOverwrite && sampleLocked,
+                }),
                 priceAtTime: Number(catTest.price || 0),
                 costAtTime: Number(catTest.costEstimate || 0),
                 refRangeLow: catTest.refRangeLow,
@@ -904,6 +1063,15 @@ export async function applyIncomingResultSql(
                 unit: catTest.unit,
                 notes: `[مستورد آلياً من جهاز ${inc.deviceName || 'التحليل'}]`,
               },
+            });
+            auditChanges.push({
+              sampleTestId: stId,
+              testId: catTest.id,
+              code: catTest.code ?? inc.testCode ?? null,
+              oldValue: null,
+              newValue: String(inc.resultValue ?? ''),
+              oldStatus: null,
+              newStatus: 'COMPLETED',
             });
             didCreateSampleTest = true;
             createdPriceDelta = Number(catTest.price || 0);
@@ -972,6 +1140,25 @@ export async function applyIncomingResultSql(
             [{ sampleTestId: stId, testId: catTest.id, code: catTest.code ?? null }]
           );
 
+          await requireClinicalAuditInTx(tx, {
+            action: forceOverwrite && overwroteLocked ? 'DEVICE_FORCE_OVERWRITE' : 'DEVICE_RESULT_APPLIED',
+            entity: 'SAMPLE',
+            entityId: sample.id,
+            details: {
+              summary:
+                forceOverwrite && overwroteLocked
+                  ? `استبدال إجباري (forceOverwrite) لنتيجة معتمدة في العينة #${sample.sampleNumber} من جهاز ${resolvedDeviceName}`
+                  : `تطبيق نتيجة واردة من جهاز ${resolvedDeviceName} على العينة #${sample.sampleNumber}`,
+              sampleNumber: sample.sampleNumber,
+              deviceId: inc.deviceId,
+              deviceName: resolvedDeviceName,
+              forceOverwrite,
+              overwroteLocked,
+              appliedItems: 1,
+              changes: auditChanges,
+            },
+          });
+
           return {
             success: true,
             appliedItems: 1,
@@ -1032,22 +1219,40 @@ export async function applyIncomingResultSql(
             sampleTestByCode.get(code);
 
           if (matchedSt) {
-            if (isSampleTestLockedForAutoOverwrite(sample.status, matchedSt.status) && !forceOverwrite) {
+            const lockedItem = isSampleTestLockedForAutoOverwrite(sample.status, matchedSt.status);
+            if (lockedItem && !forceOverwrite) {
               skippedVerifiedItems += 1;
               continue;
             }
+            if (lockedItem || sampleLocked) overwroteLocked = true;
+            const nextStStatus =
+              matchedSt.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED';
             await tx.sampleTest.update({
               where: { id: matchedSt.id },
               data: {
                 resultValue: row.resultValue,
                 isAbnormal: Boolean(row.isAbnormal),
                 isCritical: Boolean(row.isCritical),
-                status: matchedSt.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                status: nextStStatus,
                 isAutoImported: true,
                 importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
                 importedAt: now,
-                enteredAt: now,
+                ...buildDeviceSampleTestActorFields({
+                  existing: matchedSt,
+                  actorId: resolvedActorId,
+                  now,
+                  forceOverwriteVerified: forceOverwrite && (lockedItem || sampleLocked),
+                }),
               },
+            });
+            auditChanges.push({
+              sampleTestId: matchedSt.id,
+              testId: matchedSt.testId,
+              code: matchedSt.test?.code ?? code,
+              oldValue: matchedSt.resultValue ?? null,
+              newValue: String(row.resultValue ?? ''),
+              oldStatus: matchedSt.status ?? null,
+              newStatus: nextStStatus,
             });
             appliedItems += 1;
             appliedRowMeta.push({
@@ -1075,28 +1280,45 @@ export async function applyIncomingResultSql(
           if (catTest) {
             const existingAfterCreate = sampleTestByTestId.get(catTest.id);
             if (existingAfterCreate) {
-              if (
-                isSampleTestLockedForAutoOverwrite(sample.status, existingAfterCreate.status) &&
-                !forceOverwrite
-              ) {
+              const lockedExisting = isSampleTestLockedForAutoOverwrite(
+                sample.status,
+                existingAfterCreate.status
+              );
+              if (lockedExisting && !forceOverwrite) {
                 skippedVerifiedItems += 1;
                 continue;
               }
+              if (lockedExisting || sampleLocked) overwroteLocked = true;
+              const nextExistingStatus =
+                existingAfterCreate.status === 'VERIFIED' && forceOverwrite
+                  ? 'VERIFIED'
+                  : 'COMPLETED';
               await tx.sampleTest.update({
                 where: { id: existingAfterCreate.id },
                 data: {
                   resultValue: row.resultValue,
                   isAbnormal: Boolean(row.isAbnormal),
                   isCritical: Boolean(row.isCritical),
-                  status:
-                    existingAfterCreate.status === 'VERIFIED' && forceOverwrite
-                      ? 'VERIFIED'
-                      : 'COMPLETED',
+                  status: nextExistingStatus,
                   isAutoImported: true,
                   importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
                   importedAt: now,
-                  enteredAt: now,
+                  ...buildDeviceSampleTestActorFields({
+                    existing: existingAfterCreate,
+                    actorId: resolvedActorId,
+                    now,
+                    forceOverwriteVerified: forceOverwrite && (lockedExisting || sampleLocked),
+                  }),
                 },
+              });
+              auditChanges.push({
+                sampleTestId: existingAfterCreate.id,
+                testId: catTest.id,
+                code: catTest.code ?? code,
+                oldValue: existingAfterCreate.resultValue ?? null,
+                newValue: String(row.resultValue ?? ''),
+                oldStatus: existingAfterCreate.status ?? null,
+                newStatus: nextExistingStatus,
               });
               appliedItems += 1;
               appliedRowMeta.push({
@@ -1105,6 +1327,7 @@ export async function applyIncomingResultSql(
                 sampleTestId: existingAfterCreate.id,
               });
             } else {
+              if (sampleLocked) overwroteLocked = true;
               const newStId = `st-${crypto.randomUUID()}`;
               const createdSt = await tx.sampleTest.create({
                 data: {
@@ -1118,7 +1341,12 @@ export async function applyIncomingResultSql(
                   isAutoImported: true,
                   importedFrom: row.deviceName || deviceRow?.name || 'Analyzer',
                   importedAt: now,
-                  enteredAt: now,
+                  ...buildDeviceSampleTestActorFields({
+                    existing: null,
+                    actorId: resolvedActorId,
+                    now,
+                    forceOverwriteVerified: forceOverwrite && sampleLocked,
+                  }),
                   priceAtTime: Number(catTest.price || 0),
                   costAtTime: Number(catTest.costEstimate || 0),
                   refRangeLow: catTest.refRangeLow,
@@ -1127,6 +1355,15 @@ export async function applyIncomingResultSql(
                   unit: catTest.unit,
                   notes: `[مستورد آلياً من جهاز ${row.deviceName || deviceRow?.name || 'التحليل'}]`,
                 },
+              });
+              auditChanges.push({
+                sampleTestId: newStId,
+                testId: catTest.id,
+                code: catTest.code ?? code,
+                oldValue: null,
+                newValue: String(row.resultValue ?? ''),
+                oldStatus: null,
+                newStatus: 'COMPLETED',
               });
               sampleTestByTestId.set(catTest.id, createdSt);
               if (catTest.code) sampleTestByCode.set(String(catTest.code).toUpperCase(), createdSt);
@@ -1144,7 +1381,8 @@ export async function applyIncomingResultSql(
 
         // Apply composite CBC panel if present on sample
         if (isCbcBatch && cbcRow && Object.keys(cbcComponentMap).length > 0) {
-          if (isSampleTestLockedForAutoOverwrite(sample.status, cbcRow.status) && !forceOverwrite) {
+          const cbcLocked = isSampleTestLockedForAutoOverwrite(sample.status, cbcRow.status);
+          if (cbcLocked && !forceOverwrite) {
             skippedVerifiedItems += Math.max(1, pendingCbcRows.length);
           } else {
             const cbcVal = buildCbcSummaryFromAnalyzerItems(
@@ -1152,16 +1390,33 @@ export async function applyIncomingResultSql(
               deviceRow?.id || 'MINDRAY_3PART'
             );
             if (cbcVal) {
+              if (cbcLocked || sampleLocked) overwroteLocked = true;
+              const nextCbcStatus =
+                cbcRow.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED';
               await tx.sampleTest.update({
                 where: { id: cbcRow.id },
                 data: {
                   resultValue: cbcVal,
-                  status: cbcRow.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED',
+                  status: nextCbcStatus,
                   isAutoImported: true,
                   importedFrom: inc.deviceName || deviceRow?.name || 'Analyzer',
                   importedAt: now,
-                  enteredAt: now,
+                  ...buildDeviceSampleTestActorFields({
+                    existing: cbcRow,
+                    actorId: resolvedActorId,
+                    now,
+                    forceOverwriteVerified: forceOverwrite && (cbcLocked || sampleLocked),
+                  }),
                 },
+              });
+              auditChanges.push({
+                sampleTestId: cbcRow.id,
+                testId: cbcRow.testId,
+                code: cbcRow.test?.code ?? 'CBC',
+                oldValue: cbcRow.resultValue ?? null,
+                newValue: cbcVal,
+                oldStatus: cbcRow.status ?? null,
+                newStatus: nextCbcStatus,
               });
               for (const row of pendingCbcRows) {
                 appliedRowMeta.push({
@@ -1270,6 +1525,30 @@ export async function applyIncomingResultSql(
           include: { patient: true, tests: { include: { test: true } } },
         });
 
+        await requireClinicalAuditInTx(tx, {
+          action: forceOverwrite && overwroteLocked ? 'DEVICE_FORCE_OVERWRITE' : 'DEVICE_RESULT_APPLIED',
+          entity: 'SAMPLE',
+          entityId: sample.id,
+          details: {
+            summary:
+              forceOverwrite && overwroteLocked
+                ? `استبدال إجباري (forceOverwrite) لـ (${appliedItems}) قراءة في العينة المعتمدة #${sample.sampleNumber} من جهاز ${resolvedDeviceName}`
+                : `تطبيق (${appliedItems}) قراءة واردة من جهاز ${resolvedDeviceName} على العينة #${sample.sampleNumber}`,
+            sampleNumber: sample.sampleNumber,
+            deviceId: inc.deviceId,
+            deviceName: resolvedDeviceName,
+            forceOverwrite,
+            overwroteLocked,
+            appliedItems,
+            skippedVerifiedItems,
+            changes: auditChanges,
+          },
+        });
+
+        if (sampleDay) {
+          await recomputeDailyFinancialSummariesInTx(tx, [sampleDay]);
+        }
+
         return {
           success: true,
           appliedItems,
@@ -1287,54 +1566,68 @@ export async function applyIncomingResultSql(
             : {}),
           sample: updatedSample,
         };
-      }),
+      }, SQLITE_TX_OPTIONS),
     'device-apply-incoming'
   );
 
-  if (sampleDay) await recomputeDailyFinancialSummaries(client, [sampleDay]);
   return outcome;
 }
 
-function buildCbcSummaryFromAnalyzerItems(
+export function buildCbcSummaryFromAnalyzerItems(
   itemsMap: Record<string, string>,
   deviceId = 'MINDRAY_3PART'
 ): string {
-  const rbc = itemsMap['RBC'] || '4.80';
-  const hgb = itemsMap['HGB'] || itemsMap['HB'] || '14.5';
-  const hct = itemsMap['HCT'] || itemsMap['PCV'] || '43.5';
-  const mcv = itemsMap['MCV'] || '90.6';
-  const mch = itemsMap['MCH'] || '30.2';
-  const mchc = itemsMap['MCHC'] || '33.3';
-  const rdw = itemsMap['RDW%'] || itemsMap['RDW-CV'] || itemsMap['RDW'] || '12.5';
-  const rdwSd = itemsMap['RDWA'] || itemsMap['RDWa'] || itemsMap['RDW-SD'] || itemsMap['RDW_SD'] || '';
-  const plt = itemsMap['PLT'] || '250';
-  const mpv = itemsMap['MPV'] || '9.8';
-  const pdw = itemsMap['PDW%'] || itemsMap['PDW-CV'] || itemsMap['PDW'] || '11.2';
-  const pdwSd = itemsMap['PDWA'] || itemsMap['PDWa'] || itemsMap['PDW-SD'] || itemsMap['PDW_SD'] || '';
-  const pct = itemsMap['PCT'] || '0.245';
-  const plcr = itemsMap['P-LCR'] || itemsMap['PLCR'] || '';
-  const plcc = itemsMap['P-LCC'] || itemsMap['PLCC'] || '';
-  const wbc = itemsMap['WBC'] || '7.2';
+  const cleanVal = (v?: string): string => {
+    const s = String(v ?? '').trim();
+    return s;
+  };
+  const show = (v: string): string => v || '-';
 
-  const graP = itemsMap['GRA%'] || itemsMap['GRAN%'] || itemsMap['NEU%'] || '';
-  const graA = itemsMap['GRA'] || itemsMap['GRA#'] || itemsMap['GRAN#'] || '';
-  const lymP = itemsMap['LYM%'] || itemsMap['LYMPH%'] || '';
-  const lymA = itemsMap['LYM'] || itemsMap['LYM#'] || itemsMap['LYMPH#'] || '';
-  const midP = itemsMap['MID%'] || itemsMap['MXD%'] || itemsMap['MON%'] || '';
-  const midA = itemsMap['MID'] || itemsMap['MID#'] || itemsMap['MXD#'] || itemsMap['MON#'] || '';
+  const rbc = cleanVal(itemsMap['RBC']);
+  const hgb = cleanVal(itemsMap['HGB'] || itemsMap['HB']);
+  const hct = cleanVal(itemsMap['HCT'] || itemsMap['PCV']);
+  const mcv = cleanVal(itemsMap['MCV']);
+  const mch = cleanVal(itemsMap['MCH']);
+  const mchc = cleanVal(itemsMap['MCHC']);
+  const rdw = cleanVal(itemsMap['RDW%'] || itemsMap['RDW-CV'] || itemsMap['RDW']);
+  const rdwSd = cleanVal(itemsMap['RDWA'] || itemsMap['RDWa'] || itemsMap['RDW-SD'] || itemsMap['RDW_SD']);
+  const plt = cleanVal(itemsMap['PLT']);
+  const mpv = cleanVal(itemsMap['MPV']);
+  const pdw = cleanVal(itemsMap['PDW%'] || itemsMap['PDW-CV'] || itemsMap['PDW']);
+  const pdwSd = cleanVal(itemsMap['PDWA'] || itemsMap['PDWa'] || itemsMap['PDW-SD'] || itemsMap['PDW_SD']);
+  const pct = cleanVal(itemsMap['PCT']);
+  const plcr = cleanVal(itemsMap['P-LCR'] || itemsMap['PLCR']);
+  const plcc = cleanVal(itemsMap['P-LCC'] || itemsMap['PLCC']);
+  const wbc = cleanVal(itemsMap['WBC']);
 
-  const wbcNum = parseFloat(wbc) || 7.2;
-  const graACalc = graA || (wbcNum > 0 && parseFloat(graP) > 0 ? ((wbcNum * parseFloat(graP)) / 100).toFixed(2) : '');
-  const lymACalc = lymA || (wbcNum > 0 && parseFloat(lymP) > 0 ? ((wbcNum * parseFloat(lymP)) / 100).toFixed(2) : '');
-  const midACalc = midA || (wbcNum > 0 && parseFloat(midP) > 0 ? ((wbcNum * parseFloat(midP)) / 100).toFixed(2) : '');
+  const graP = cleanVal(itemsMap['GRA%'] || itemsMap['GRAN%'] || itemsMap['NEU%']);
+  const graA = cleanVal(itemsMap['GRA'] || itemsMap['GRA#'] || itemsMap['GRAN#'] || itemsMap['NEU#']);
+  const lymP = cleanVal(itemsMap['LYM%'] || itemsMap['LYMPH%']);
+  const lymA = cleanVal(itemsMap['LYM'] || itemsMap['LYM#'] || itemsMap['LYMPH#']);
+  const midP = cleanVal(itemsMap['MID%'] || itemsMap['MXD%'] || itemsMap['MON%']);
+  const midA = cleanVal(itemsMap['MID'] || itemsMap['MID#'] || itemsMap['MXD#'] || itemsMap['MON#']);
 
-  const neu = itemsMap['NEU%'] || itemsMap['GRAN%'] || graP || '60.0';
-  const lym = itemsMap['LYM%'] || lymP || '30.0';
-  const mon = itemsMap['MON%'] || itemsMap['MID%'] || midP || '6.0';
-  const eos = itemsMap['EOS%'] || '3.0';
-  const bas = itemsMap['BAS%'] || '1.0';
+  const wbcNum = wbc ? parseFloat(wbc) : NaN;
+  const hasWbc = Number.isFinite(wbcNum) && wbcNum > 0;
+  const graACalc = graA || (hasWbc && parseFloat(graP) > 0 ? ((wbcNum * parseFloat(graP)) / 100).toFixed(2) : '');
+  const lymACalc = lymA || (hasWbc && parseFloat(lymP) > 0 ? ((wbcNum * parseFloat(lymP)) / 100).toFixed(2) : '');
+  const midACalc = midA || (hasWbc && parseFloat(midP) > 0 ? ((wbcNum * parseFloat(midP)) / 100).toFixed(2) : '');
 
-  const diffSum = Math.round((parseFloat(neu) + parseFloat(lym) + parseFloat(mon) + parseFloat(eos) + parseFloat(bas)) * 10) / 10;
+  const neu = cleanVal(itemsMap['NEU%'] || itemsMap['GRAN%'] || graP);
+  const lym = cleanVal(itemsMap['LYM%'] || lymP);
+  const mon = cleanVal(itemsMap['MON%'] || itemsMap['MID%'] || midP);
+  const eos = cleanVal(itemsMap['EOS%']);
+  const bas = cleanVal(itemsMap['BAS%']);
+  const eosA = cleanVal(itemsMap['EOS#'] || itemsMap['EOS']);
+  const basA = cleanVal(itemsMap['BAS#'] || itemsMap['BAS']);
+
+  const diffNums = [neu, lym, mon, eos, bas]
+    .map((v) => (v ? parseFloat(v) : NaN))
+    .filter((n) => Number.isFinite(n));
+  const diffSum =
+    diffNums.length > 0
+      ? Math.round(diffNums.reduce((acc, n) => acc + n, 0) * 10) / 10
+      : null;
 
   const rdwSdStr = rdwSd ? ` | RDW-SD: ${rdwSd} fL` : '';
   const pdwSdStr = pdwSd ? ` | PDW-SD: ${pdwSd} fL` : '';
@@ -1344,20 +1637,23 @@ function buildCbcSummaryFromAnalyzerItems(
   const parts = [
     '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
     `DEVICE: ${deviceId}`,
-    `ERYTHROID: RBC: ${rbc} 10^6/uL | HGB: ${hgb} g/dL | HCT: ${hct} % | MCV: ${mcv} fL | MCH: ${mch} pg | MCHC: ${mchc} g/dL | RDW: ${rdw} %${rdwSdStr}`,
-    `PLATELETS: PLT: ${plt} 10^3/uL | MPV: ${mpv} fL | PDW: ${pdw} % | PCT: ${pct} %${pdwSdStr}${plcrStr}${plccStr}`,
-    `LEUKOCYTES: Total WBC: ${wbc} 10^3/uL`,
+    `ERYTHROID: RBC: ${show(rbc)} 10^6/uL | HGB: ${show(hgb)} g/dL | HCT: ${show(hct)} % | MCV: ${show(mcv)} fL | MCH: ${show(mch)} pg | MCHC: ${show(mchc)} g/dL | RDW: ${show(rdw)} %${rdwSdStr}`,
+    `PLATELETS: PLT: ${show(plt)} 10^3/uL | MPV: ${show(mpv)} fL | PDW: ${show(pdw)} % | PCT: ${show(pct)} %${pdwSdStr}${plcrStr}${plccStr}`,
+    `LEUKOCYTES: Total WBC: ${show(wbc)} 10^3/uL`,
   ];
 
   if (graP || lymP || midP || graACalc || lymACalc || midACalc) {
-    parts.push(`DIFFERENTIAL_3PART: GRA%: ${graP || '-'} % | GRA#: ${graACalc || '-'} 10^3/uL | LYM%: ${lymP || '-'} % | LYM#: ${lymACalc || '-'} 10^3/uL | MID%: ${midP || '-'} % | MID#: ${midACalc || '-'} 10^3/uL`);
+    parts.push(`DIFFERENTIAL_3PART: GRA%: ${show(graP)} % | GRA#: ${show(graACalc)} 10^3/uL | LYM%: ${show(lymP)} % | LYM#: ${show(lymACalc)} 10^3/uL | MID%: ${show(midP)} % | MID#: ${show(midACalc)} 10^3/uL`);
   }
 
-  if (graACalc || lymACalc || midACalc) {
-    parts.push(`DIFFERENTIAL_ABS: Neut#: ${graACalc || '-'} | Lymph#: ${lymACalc || '-'} | Mono#: ${midACalc || '-'} | Eos#: - | Baso#: -`);
+  if (graACalc || lymACalc || midACalc || eosA || basA) {
+    parts.push(`DIFFERENTIAL_ABS: Neut#: ${show(graACalc)} | Lymph#: ${show(lymACalc)} | Mono#: ${show(midACalc)} | Eos#: ${show(eosA)} | Baso#: ${show(basA)}`);
   }
 
-  parts.push(`DIFFERENTIAL: Neut: ${neu}% | Lymph: ${lym}% | Mono: ${mon}% | Eos: ${eos}% | Baso: ${bas}% (Sum: ${diffSum}%)`);
+  if (neu || lym || mon || eos || bas) {
+    const sumSuffix = diffSum !== null ? ` (Sum: ${diffSum}%)` : '';
+    parts.push(`DIFFERENTIAL: Neut: ${show(neu)}% | Lymph: ${show(lym)}% | Mono: ${show(mon)}% | Eos: ${show(eos)}% | Baso: ${show(bas)}%${sumSuffix}`);
+  }
 
   return parts.join('\n');
 }
@@ -1512,7 +1808,7 @@ async function applySingleParsedMessageSql(params: {
               status: 'UNMATCHED_SAMPLE',
               processedAt: now,
             });
-          }),
+          }, SQLITE_TX_OPTIONS),
         'device-ingest-unmatched-log'
       );
     }
@@ -1553,6 +1849,20 @@ async function applySingleParsedMessageSql(params: {
   let conflictCount = 0;
   const cbcComponentMap: Record<string, string> = {};
   const autoAppliedForDeduction: Array<{ sampleTestId: string; testId: string; code: string | null }> = [];
+  const autoAuditChanges: Array<{
+    sampleTestId: string;
+    testId: string;
+    code: string | null;
+    oldValue: string | null;
+    newValue: string;
+    oldStatus: string | null;
+    newStatus: string;
+  }> = [];
+
+  const fallbackAutoActor = `device:${deviceRow?.id || 'analyzer'}`;
+  const autoActorId = hasActiveAuditActorScope()
+    ? (getAuditActor().userId ?? fallbackAutoActor)
+    : fallbackAutoActor;
 
   await withSqliteRetry(
     () =>
@@ -1601,8 +1911,22 @@ async function applySingleParsedMessageSql(params: {
                   isAutoImported: true,
                   importedFrom: deviceRow?.name || 'Analyzer',
                   importedAt: now,
-                  enteredAt: now,
+                  ...buildDeviceSampleTestActorFields({
+                    existing: matchedSt,
+                    actorId: autoActorId,
+                    now,
+                    forceOverwriteVerified: false,
+                  }),
                 },
+              });
+              autoAuditChanges.push({
+                sampleTestId: matchedSt.id,
+                testId: matchedSt.testId,
+                code: matchedSt.test?.code ?? code,
+                oldValue: matchedSt.resultValue ?? null,
+                newValue: valStr,
+                oldStatus: matchedSt.status ?? null,
+                newStatus: 'COMPLETED',
               });
               applied = true;
               appliedCount += 1;
@@ -1667,8 +1991,22 @@ async function applySingleParsedMessageSql(params: {
                   isAutoImported: true,
                   importedFrom: deviceRow.name,
                   importedAt: now,
-                  enteredAt: now,
+                  ...buildDeviceSampleTestActorFields({
+                    existing: cbcRow,
+                    actorId: autoActorId,
+                    now,
+                    forceOverwriteVerified: false,
+                  }),
                 },
+              });
+              autoAuditChanges.push({
+                sampleTestId: cbcRow.id,
+                testId: cbcRow.testId,
+                code: cbcRow.test?.code ?? 'CBC',
+                oldValue: cbcRow.resultValue ?? null,
+                newValue: cbcVal,
+                oldStatus: cbcRow.status ?? null,
+                newStatus: 'COMPLETED',
               });
               if (appliedCount === 0) appliedCount = 1;
               autoAppliedForDeduction.push({
@@ -1735,7 +2073,34 @@ async function applySingleParsedMessageSql(params: {
             processedAt: now,
           });
         }
-      }),
+
+        // AUD-34: Record immutable clinical audit trail for automated analyzer ingestion
+        if (appliedCount > 0 || conflictCount > 0) {
+          const activeActor = hasActiveAuditActorScope() ? getAuditActor() : null;
+          const fallbackDevId = deviceRow?.id ? `device:${deviceRow.id}` : 'device_ingest';
+          const fallbackDevName = deviceRow?.name || 'جهاز تحليل';
+          await requireClinicalAuditInTx(tx, {
+            action: 'DEVICE_AUTO_INGEST',
+            entity: 'SAMPLE',
+            entityId: targetSample.id,
+            userId: activeActor?.userId ?? fallbackDevId,
+            userName: activeActor?.userName ?? fallbackDevName,
+            details: {
+              summary:
+                conflictCount > 0
+                  ? `استيراد آلي من جهاز ${fallbackDevName} للعينة #${targetSample.sampleNumber} (تطبيق: ${appliedCount}، تعارض محمي: ${conflictCount})`
+                  : `استيراد آلي لـ (${appliedCount}) نتيجة من جهاز ${fallbackDevName} للعينة #${targetSample.sampleNumber}`,
+              sampleNumber: targetSample.sampleNumber,
+              deviceId: deviceRow?.id ?? null,
+              deviceName: deviceRow?.name ?? null,
+              protocol,
+              appliedCount,
+              conflictCount,
+              changes: autoAuditChanges,
+            },
+          });
+        }
+      }, SQLITE_TX_OPTIONS),
     'device-ingest-apply'
   );
 

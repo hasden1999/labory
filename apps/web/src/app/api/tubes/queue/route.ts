@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
 import { listPhlebotomyQueueSql } from '../../../../lib/repos';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tubes/queue', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const rawDate = String(searchParams.get('dateFilter') || 'today').toLowerCase();
@@ -22,9 +26,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json(result);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'تعذر تحميل قائمة سحب العينات' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'تعذر تحميل قائمة سحب العينات', { logTag: 'tubes_queue' });
   }
 }

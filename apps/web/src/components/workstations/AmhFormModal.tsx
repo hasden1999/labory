@@ -15,24 +15,166 @@ import {
   FileText
 } from 'lucide-react';
 import { useToast } from '../Toast';
+import { useLab } from '../LabContext';
 import { toEnglishDigits } from '../../lib/formatters';
+import { parseClinicalNumericValue } from '@lab-manager/domain';
+import {
+  matchAmhBracketForAge,
+  resolveAmhEffectiveRanges,
+} from '../../lib/specializedFormRanges';
+import SpecializedRangeCustomizerModal, {
+  SpecializedRangeTriggerButton,
+} from './SpecializedRangeCustomizerModal';
 
 export interface AmhAnalysisData {
   resultValue: string;
   unit: string;
   analyzer: string;
+  isManual?: boolean;
   flag: string;
   interpretation: string;
   notes: string;
 }
 
-export const AMH_AGE_INTERPRETATIONS = [
+export const AMH_MANUAL_METHOD = 'MANUAL';
+
+export function isAmhManualMethod(method: string | null | undefined): boolean {
+  const normalized = String(method ?? '').trim().toUpperCase();
+  return (
+    normalized === '' ||
+    normalized === AMH_MANUAL_METHOD ||
+    normalized === 'NONE' ||
+    normalized === 'NO DEVICE' ||
+    normalized === 'WITHOUT DEVICE' ||
+    normalized === 'MANUAL (NO DEVICE)'
+  );
+}
+
+export function formatAmhReportHeading(analyzer: string | null | undefined, isManual?: boolean): string {
+  if (isManual || isAmhManualMethod(analyzer)) {
+    return 'Anti-Mullerian Hormone';
+  }
+  return `Anti-Mullerian Hormone by ${String(analyzer).trim()}`;
+}
+
+export function serializeAmhAnalysis(data: AmhAnalysisData): string {
+  const cleanResult = toEnglishDigits(data.resultValue).trim();
+  const flagPrefix = data.flag ? `${data.flag} ` : '';
+  const manualMode = Boolean(data.isManual) || isAmhManualMethod(data.analyzer);
+  const effectiveMethod = manualMode ? AMH_MANUAL_METHOD : String(data.analyzer).trim();
+  return [
+    '[ANTI-MULLERIAN HORMONE - AMH]',
+    `METHOD: ${effectiveMethod}`,
+    `RESULT: ${flagPrefix}${cleanResult} ${data.unit}`,
+    data.interpretation ? `INTERPRETATION: ${data.interpretation}` : '',
+    data.notes ? `NOTES: ${data.notes.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function parseAmhAnalysis(initialData?: string | null): {
+  resultValue: string;
+  unit: string;
+  analyzer: string;
+  isManual: boolean;
+  flag: string;
+  interpretation: string;
+  notes: string;
+} {
+  if (!initialData || !initialData.trim()) {
+    return {
+      resultValue: '',
+      unit: 'ng/mL',
+      analyzer: 'VIDAS Autoanalyzer',
+      isManual: false,
+      flag: '',
+      interpretation: '',
+      notes: '',
+    };
+  }
+
+  let nextUnit = /pmol\/l/i.test(initialData) ? 'pmol/L' : 'ng/mL';
+  let nextAnalyzer = 'VIDAS Autoanalyzer';
+  let nextIsManual = false;
+  let nextFlag = '';
+  let nextVal = '';
+  let nextInterp = '';
+  let nextNotes = '';
+
+  if (initialData.includes('[ANTI-MULLERIAN HORMONE - AMH]') || initialData.includes('AMH')) {
+    let hasMethodLine = false;
+    const lines = initialData.split('\n');
+    lines.forEach((line) => {
+      const tr = line.trim();
+      if (tr.toUpperCase().startsWith('METHOD:')) {
+        hasMethodLine = true;
+        const parsedMethod = tr.replace(/^METHOD:/i, '').trim();
+        if (isAmhManualMethod(parsedMethod)) {
+          nextIsManual = true;
+        } else {
+          nextIsManual = false;
+          nextAnalyzer = parsedMethod;
+        }
+      } else if (tr.toUpperCase().startsWith('RESULT:')) {
+        const raw = toEnglishDigits(tr.replace(/^RESULT:/i, '').trim());
+        if (/pmol\/l/i.test(raw)) nextUnit = 'pmol/L';
+        else if (/ng\/ml/i.test(raw)) nextUnit = 'ng/mL';
+        const parts = raw.split(/\s+/);
+        if (parts[0] === 'L' || parts[0] === 'H') {
+          nextFlag = parts[0];
+          nextVal = parts.slice(1).join(' ').replace(/(ng\/mL|pmol\/L)/gi, '').trim();
+        } else {
+          nextVal = raw.replace(/(ng\/mL|pmol\/L)/gi, '').trim();
+        }
+      } else if (tr.toUpperCase().startsWith('INTERPRETATION:')) {
+        nextInterp = tr.replace(/^INTERPRETATION:/i, '').trim();
+      } else if (tr.toUpperCase().startsWith('NOTES:')) {
+        nextNotes = tr.replace(/^NOTES:/i, '').trim();
+      }
+    });
+    if (!hasMethodLine && initialData.includes('[ANTI-MULLERIAN')) {
+      nextIsManual = true;
+    }
+  } else {
+    // Just plain string value (e.g. from table cell)
+    const clean = toEnglishDigits(initialData).replace(/\[.*?\]/g, '').trim();
+    const matchFlag = clean.match(/^([LH])\s+(.+)$/i);
+    if (matchFlag) {
+      nextFlag = matchFlag[1].toUpperCase();
+      nextVal = matchFlag[2].replace(/(ng\/mL|pmol\/L)/gi, '').trim();
+    } else {
+      nextVal = clean.replace(/(ng\/mL|pmol\/L)/gi, '').trim();
+    }
+  }
+
+  return {
+    resultValue: nextVal,
+    unit: nextUnit,
+    analyzer: nextAnalyzer,
+    isManual: nextIsManual,
+    flag: nextFlag,
+    interpretation: nextInterp,
+    notes: nextNotes,
+  };
+}
+
+export const AMH_AGE_INTERPRETATIONS: Array<{
+  ageRange: string;
+  minAge: number;
+  maxAge: number;
+  low: number | null;
+  high: number | null;
+  refText: string;
+}> = [
+  { ageRange: 'Under 12 years (Pediatric)', minAge: 0, maxAge: 11, low: null, high: null, refText: 'Pediatric ref. required' },
   { ageRange: 'From 12-17 years', minAge: 12, maxAge: 17, low: 1.57, high: 7.60, refText: '1.57-7.60' },
   { ageRange: 'From 18-24 years', minAge: 18, maxAge: 24, low: 2.15, high: 8.40, refText: '2.15-8.40' },
   { ageRange: 'From 25-29 years', minAge: 25, maxAge: 29, low: 1.56, high: 7.76, refText: '1.56-7.76' },
   { ageRange: 'From 30-34 years', minAge: 30, maxAge: 34, low: 1.19, high: 7.00, refText: '1.19-7.00' },
   { ageRange: 'From 35-39 years', minAge: 35, maxAge: 39, low: 0.36, high: 5.15, refText: '0.36-5.15' },
   { ageRange: 'From 40-44 years', minAge: 40, maxAge: 44, low: 0.17, high: 3.84, refText: '0.17-3.84' },
+  { ageRange: '45 years and older', minAge: 45, maxAge: 150, low: 0, high: 1.15, refText: '< 1.15' },
 ];
 
 export const AMH_ANALYZER_PRESETS = [
@@ -73,12 +215,16 @@ export default function AmhFormModal({
   onApply,
 }: AmhFormModalProps) {
   const toast = useToast();
+  const { labProfile } = useLab();
+  const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
 
-  const [resultValue, setResultValue] = useState<string>('0.122');
+  // AUD-39: Never pre-fill a fake clinical result ('0.122 L') on a new blank patient
+  const [resultValue, setResultValue] = useState<string>('');
   const [unit, setUnit] = useState<string>('ng/mL');
   const [analyzer, setAnalyzer] = useState<string>('VIDAS Autoanalyzer');
-  const [manualFlag, setManualFlag] = useState<string>('L');
-  const [interpretation, setInterpretation] = useState<string>('Diminished Ovarian Reserve (Low)');
+  const [isManualMode, setIsManualMode] = useState<boolean>(false);
+  const [manualFlag, setManualFlag] = useState<string>('');
+  const [interpretation, setInterpretation] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
 
   // Extract numerical age
@@ -88,58 +234,45 @@ export default function AmhFormModal({
     return match ? parseInt(match[1], 10) : null;
   }, [patientAge]);
 
-  // Find matching age bracket from table
-  const matchedBracket = useMemo(() => {
-    if (numericAge === null) return null;
-    return AMH_AGE_INTERPRETATIONS.find(b => numericAge >= b.minAge && numericAge <= b.maxAge) || null;
-  }, [numericAge]);
+  const resolvedAmh = useMemo(
+    () => resolveAmhEffectiveRanges(labProfile, undefined, unit === 'pmol/L'),
+    [labProfile, unit]
+  );
 
-  // Compute calculated flag based on matched range
+  // Find matching age bracket from active (custom or default) table
+  const matchedBracket = useMemo(
+    () => matchAmhBracketForAge(resolvedAmh.brackets, numericAge, resolvedAmh.mode),
+    [resolvedAmh, numericAge]
+  );
+
+  // Compute calculated flag based on matched range (AUD-126: handles "< 0.01", pmol/L, and custom brackets)
   const autoFlag = useMemo(() => {
-    const val = parseFloat(toEnglishDigits(resultValue));
-    if (isNaN(val) || !matchedBracket) return '';
-    if (val < matchedBracket.low) return 'L';
-    if (val > matchedBracket.high) return 'H';
+    if (!resultValue.trim() || !matchedBracket) return '';
+    if (matchedBracket.low === null && matchedBracket.high === null) return '';
+    const parsed = parseClinicalNumericValue(resultValue);
+    if (parsed.value === null) return '';
+    const valInActiveUnit = parsed.value;
+    if (matchedBracket.low !== null && matchedBracket.low > 0) {
+      if (valInActiveUnit < matchedBracket.low || (parsed.operator === '<' && valInActiveUnit <= matchedBracket.low)) return 'L';
+    }
+    if (matchedBracket.high !== null) {
+      if (valInActiveUnit > matchedBracket.high || (parsed.operator === '>' && valInActiveUnit >= matchedBracket.high)) return 'H';
+    }
     return 'Normal';
   }, [resultValue, matchedBracket]);
 
-  // Parse initial data if passed
+  // Parse initial data OR reset state cleanly whenever modal opens (prevents cross-patient state leakage!)
   useEffect(() => {
-    if (!initialData || !initialData.trim()) return;
-
-    if (initialData.includes('[ANTI-MULLERIAN HORMONE - AMH]') || initialData.includes('AMH')) {
-      const lines = initialData.split('\n');
-      lines.forEach(line => {
-        const tr = line.trim();
-        if (tr.startsWith('METHOD:')) {
-          setAnalyzer(tr.replace('METHOD:', '').trim());
-        } else if (tr.startsWith('RESULT:')) {
-          const raw = toEnglishDigits(tr.replace('RESULT:', '').trim());
-          const parts = raw.split(/\s+/);
-          if (parts[0] === 'L' || parts[0] === 'H') {
-            setManualFlag(parts[0]);
-            setResultValue(parts.slice(1).join(' ').replace(/(ng\/mL|pmol\/L)/gi, '').trim());
-          } else {
-            setResultValue(raw.replace(/(ng\/mL|pmol\/L)/gi, '').trim());
-          }
-        } else if (tr.startsWith('INTERPRETATION:')) {
-          setInterpretation(tr.replace('INTERPRETATION:', '').trim());
-        } else if (tr.startsWith('NOTES:')) {
-          setNotes(tr.replace('NOTES:', '').trim());
-        }
-      });
-    } else {
-      // Just plain string value (e.g. from table cell)
-      const clean = toEnglishDigits(initialData).replace(/\[.*?\]/g, '').trim();
-      const matchFlag = clean.match(/^([LH])\s+(.+)$/i);
-      if (matchFlag) {
-        setManualFlag(matchFlag[1].toUpperCase());
-        setResultValue(matchFlag[2].replace(/(ng\/mL|pmol\/L)/gi, '').trim());
-      } else {
-        setResultValue(clean.replace(/(ng\/mL|pmol\/L)/gi, '').trim());
-      }
-    }
-  }, [initialData]);
+    if (!isOpen) return;
+    const parsed = parseAmhAnalysis(initialData);
+    setUnit(parsed.unit);
+    setAnalyzer(parsed.analyzer);
+    setIsManualMode(parsed.isManual);
+    setManualFlag(parsed.flag);
+    setResultValue(parsed.resultValue);
+    setInterpretation(parsed.interpretation);
+    setNotes(parsed.notes);
+  }, [isOpen, initialData]);
 
   // Keep manual flag synced with autoFlag if autoFlag is detected
   useEffect(() => {
@@ -160,23 +293,18 @@ export default function AmhFormModal({
 
   const handleApply = () => {
     const cleanResult = toEnglishDigits(resultValue).trim();
-    const flagPrefix = manualFlag ? `${manualFlag} ` : '';
-    const formatted = [
-      '[ANTI-MULLERIAN HORMONE - AMH]',
-      `METHOD: ${analyzer}`,
-      `RESULT: ${flagPrefix}${cleanResult} ${unit}`,
-      interpretation ? `INTERPRETATION: ${interpretation}` : '',
-      notes ? `NOTES: ${notes.trim()}` : ''
-    ].filter(Boolean).join('\n');
-
-    onApply(formatted, {
+    const rawData: AmhAnalysisData = {
       resultValue: cleanResult,
       unit,
-      analyzer,
+      analyzer: isManualMode ? '' : analyzer,
+      isManual: isManualMode,
       flag: manualFlag,
       interpretation,
       notes: notes.trim(),
-    });
+    };
+    const formatted = serializeAmhAnalysis(rawData);
+
+    onApply(formatted, rawData);
 
     toast.success('تم إدراج نتائج فحص مخزون المبيض (AMH) بنجاح!', 'تم الحفظ');
     onClose();
@@ -271,7 +399,7 @@ export default function AmhFormModal({
                     border: '1px solid rgba(52, 211, 153, 0.35)',
                   }}
                 >
-                  VIDAS / Autoanalyzer Form
+                  {isManualMode ? 'Manual Assay (بدون جهاز)' : analyzer}
                 </span>
               </div>
               <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'rgba(209, 250, 229, 0.85)', fontWeight: 500 }}>
@@ -280,25 +408,32 @@ export default function AmhFormModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="إغلاق"
-            style={{
-              width: '34px',
-              height: '34px',
-              borderRadius: '8px',
-              background: 'rgba(255, 255, 255, 0.12)',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#ffffff',
-              cursor: 'pointer',
-            }}
-          >
-            <X size={16} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <SpecializedRangeTriggerButton
+              formKey="amh"
+              variant="darkHeader"
+              onClick={() => setShowRangeCustomizer(true)}
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="إغلاق"
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                background: 'rgba(255, 255, 255, 0.12)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ffffff',
+                cursor: 'pointer',
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         {/* Patient Bar */}
@@ -351,7 +486,7 @@ export default function AmhFormModal({
                 }}
               >
                 <CheckCircle2 size={14} color="#059669" />
-                <span>الشريحة العمرية المطابقة: {matchedBracket.ageRange} ({matchedBracket.refText} ng/mL)</span>
+                <span>الشريحة المطابقة: {matchedBracket.label} ({matchedBracket.rangeText} {unit})</span>
               </div>
             )}
           </div>
@@ -482,7 +617,25 @@ export default function AmhFormModal({
                 }}
               >
                 <span>نتيجة الفحص (Result Value):</span>
-                <span style={{ fontSize: '11px', color: '#0d9488', fontFamily: 'monospace' }}>ng/mL</span>
+                <select
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  dir="ltr"
+                  style={{
+                    fontSize: '11px',
+                    color: '#0d9488',
+                    fontFamily: 'monospace',
+                    fontWeight: 700,
+                    background: 'transparent',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '4px',
+                    padding: '1px 4px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="ng/mL">ng/mL</option>
+                  <option value="pmol/L">pmol/L</option>
+                </select>
               </label>
               <input
                 type="text"
@@ -522,8 +675,8 @@ export default function AmhFormModal({
                     fontSize: '12px',
                     fontWeight: 800,
                     cursor: 'pointer',
-                    border: manualFlag === 'L' ? '1px solid #e11d48' : '1px solid var(--border-color, #cbd5e1)',
-                    background: manualFlag === 'L' ? '#e11d48' : 'var(--bg-input, #ffffff)',
+                    border: manualFlag === 'L' ? '1px solid #2563eb' : '1px solid var(--border-color, #cbd5e1)',
+                    background: manualFlag === 'L' ? '#2563eb' : 'var(--bg-input, #ffffff)',
                     color: manualFlag === 'L' ? '#ffffff' : 'var(--text-muted, #475569)',
                   }}
                 >
@@ -554,8 +707,8 @@ export default function AmhFormModal({
                     fontSize: '12px',
                     fontWeight: 800,
                     cursor: 'pointer',
-                    border: manualFlag === 'H' ? '1px solid #d97706' : '1px solid var(--border-color, #cbd5e1)',
-                    background: manualFlag === 'H' ? '#d97706' : 'var(--bg-input, #ffffff)',
+                    border: manualFlag === 'H' ? '1px solid #dc2626' : '1px solid var(--border-color, #cbd5e1)',
+                    background: manualFlag === 'H' ? '#dc2626' : 'var(--bg-input, #ffffff)',
                     color: manualFlag === 'H' ? '#ffffff' : 'var(--text-muted, #475569)',
                   }}
                 >
@@ -564,32 +717,112 @@ export default function AmhFormModal({
               </div>
             </div>
 
-            {/* 3. Analyzer / Method */}
+            {/* 3. Analyzer / Method (Supports Device OR Manual / No-Device Mode) */}
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)', marginBottom: '6px' }}>
-                جهاز / تقنية التحليل (Method):
-              </label>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  marginBottom: '6px',
+                }}
+              >
+                <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-main, #334155)' }}>
+                  جهاز / طريقة العمل (Method):
+                </label>
+                <div
+                  role="group"
+                  aria-label="وضع العمل بجهاز أو يدوي"
+                  style={{
+                    display: 'inline-flex',
+                    background: 'var(--bg-card, #ffffff)',
+                    border: '1px solid var(--border-color, #cbd5e1)',
+                    borderRadius: '6px',
+                    padding: '2px',
+                    gap: '2px',
+                    flexShrink: 0,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIsManualMode(false)}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: !isManualMode ? '#0f766e' : 'transparent',
+                      color: !isManualMode ? '#ffffff' : 'var(--text-muted, #64748b)',
+                    }}
+                  >
+                    بجهاز
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsManualMode(true)}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: isManualMode ? '#0f766e' : 'transparent',
+                      color: isManualMode ? '#ffffff' : 'var(--text-muted, #64748b)',
+                    }}
+                  >
+                    منول (بدون جهاز)
+                  </button>
+                </div>
+              </div>
               <select
-                value={analyzer}
-                onChange={(e) => setAnalyzer(e.target.value)}
-                dir="ltr"
+                value={isManualMode ? AMH_MANUAL_METHOD : analyzer}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  if (nextVal === AMH_MANUAL_METHOD) {
+                    setIsManualMode(true);
+                  } else {
+                    setIsManualMode(false);
+                    setAnalyzer(nextVal);
+                  }
+                }}
+                dir={isManualMode ? 'rtl' : 'ltr'}
                 style={{
                   width: '100%',
                   height: '42px',
                   padding: '0 10px',
                   fontSize: '12.5px',
                   fontWeight: 600,
-                  color: 'var(--text-main, #1e293b)',
-                  background: 'var(--bg-input, #ffffff)',
-                  border: '1px solid var(--border-color, #cbd5e1)',
+                  color: isManualMode ? '#0f766e' : 'var(--text-main, #1e293b)',
+                  background: isManualMode ? 'rgba(13, 148, 136, 0.08)' : 'var(--bg-input, #ffffff)',
+                  border: isManualMode ? '1.5px solid #0d9488' : '1px solid var(--border-color, #cbd5e1)',
                   borderRadius: '8px',
                   boxSizing: 'border-box',
                 }}
               >
+                <option value={AMH_MANUAL_METHOD}>منول / بدون جهاز (إخفاء اسم الجهاز من النتيجة)</option>
+                {!isManualMode && analyzer && !AMH_ANALYZER_PRESETS.includes(analyzer) && (
+                  <option value={analyzer}>{analyzer}</option>
+                )}
                 {AMH_ANALYZER_PRESETS.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
+              {isManualMode && (
+                <div
+                  style={{
+                    marginTop: '5px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    color: '#0f766e',
+                  }}
+                >
+                  ✓ الوضع المنول مفعّل — ستختفي الإشارة إلى الجهاز من النتيجة والتقرير المطبوع.
+                </div>
+              )}
             </div>
           </div>
 
@@ -679,7 +912,7 @@ export default function AmhFormModal({
                 <span>المعاينة الحية لتقرير الطباعة الرسمي (Official Print Layout Preview):</span>
               </div>
               <span style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-muted, #64748b)' }}>
-                Format: VIDAS Autoanalyzer
+                {isManualMode ? 'Format: Manual (No Device)' : `Format: ${analyzer}`}
               </span>
             </div>
 
@@ -717,7 +950,7 @@ export default function AmhFormModal({
                     textUnderlineOffset: '4px',
                   }}
                 >
-                  Anti-Mullerian Hormone by {analyzer}
+                  {formatAmhReportHeading(analyzer, isManualMode)}
                 </h3>
 
                 {/* Result Display */}
@@ -739,7 +972,7 @@ export default function AmhFormModal({
                     style={{
                       fontSize: '20px',
                       fontWeight: 900,
-                      color: manualFlag === 'L' || manualFlag === 'H' ? '#e11d48' : '#0f172a',
+                      color: manualFlag === 'L' ? '#2563eb' : manualFlag === 'H' ? '#dc2626' : '#0f172a',
                     }}
                   >
                     {manualFlag ? `${manualFlag} ` : ''}{resultValue || '—'}
@@ -762,24 +995,24 @@ export default function AmhFormModal({
                       textTransform: 'uppercase',
                     }}
                   >
-                    Interpretation
+                    Interpretation ({unit})
                   </div>
                   <table style={{ width: '100%', fontSize: '12px', borderCollapse: 'collapse' }}>
                     <tbody>
-                      {AMH_AGE_INTERPRETATIONS.map((row, idx) => {
-                        const isMatch = matchedBracket?.ageRange === row.ageRange;
+                      {resolvedAmh.brackets.map((row, idx) => {
+                        const isMatch = resolvedAmh.brackets.length > 1 && matchedBracket?.id === row.id && matchedBracket?.label === row.label;
                         return (
                           <tr
-                            key={row.ageRange}
+                            key={`${row.id}-${idx}`}
                             style={{
                               background: isMatch ? '#f0fdfa' : idx % 2 === 0 ? '#ffffff' : '#f8fafc',
                               fontWeight: isMatch ? 800 : 600,
                               color: isMatch ? '#134e4a' : '#334155',
-                              borderBottom: idx === AMH_AGE_INTERPRETATIONS.length - 1 ? 'none' : '1px solid #e2e8f0',
+                              borderBottom: idx === resolvedAmh.brackets.length - 1 ? 'none' : '1px solid #e2e8f0',
                             }}
                           >
                             <td style={{ padding: '7px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                              <span>{row.ageRange}</span>
+                              <span>{row.label}</span>
                               {isMatch && (
                                 <span
                                   style={{
@@ -797,7 +1030,7 @@ export default function AmhFormModal({
                               )}
                             </td>
                             <td style={{ padding: '7px 14px', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace' }}>
-                              {row.refText}
+                              {row.rangeText}
                             </td>
                           </tr>
                         );
@@ -863,6 +1096,13 @@ export default function AmhFormModal({
           </button>
         </div>
       </div>
+
+      <SpecializedRangeCustomizerModal
+        isOpen={showRangeCustomizer}
+        formKey="amh"
+        activeAmhUnit={unit === 'pmol/L' ? 'pmol/L' : 'ng/mL'}
+        onClose={() => setShowRangeCustomizer(false)}
+      />
     </div>
   );
 }

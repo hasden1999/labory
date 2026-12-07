@@ -1,13 +1,77 @@
 'use client';
 
-import React, { useEffect } from 'react';
-import { usePathname } from 'next/navigation';
-import { Menu, FlaskConical } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Menu, FlaskConical, HardDrive, Lock } from 'lucide-react';
 import UpdateNotificationBanner from './common/UpdateNotificationBanner';
 import ReceptionSidebar from '../widgets/unified-workspace/ui/ReceptionSidebar';
+import { fetchCurrentAuthSession } from '../lib/adminAuth';
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [diskWarning, setDiskWarning] = useState<{ level: 'WARNING' | 'CRITICAL'; message: string } | null>(null);
+  const [diskBannerDismissed, setDiskBannerDismissed] = useState(false);
+  const [requiresLoginRedirect, setRequiresLoginRedirect] = useState(false);
+
+  const HIDE_SHELL = ['/login', '/showcase', '/connect', '/ready', '/health'];
+  const hideShell = HIDE_SHELL.includes(pathname) || pathname?.startsWith('/verify') || pathname?.startsWith('/admin');
+
+  // Enforce Multi-User login gate cleanly on protected workspace routes (zero overhead in SINGLE_USER mode)
+  useEffect(() => {
+    if (typeof window === 'undefined' || hideShell) {
+      setRequiresLoginRedirect(false);
+      return;
+    }
+    let active = true;
+    const checkAuthGate = (force = false) => {
+      void fetchCurrentAuthSession({ force }).then((res) => {
+        if (!active) return;
+        if (res.authMode === 'MULTI_USER' && !res.authenticated) {
+          setRequiresLoginRedirect(true);
+          router.replace('/login');
+        } else {
+          setRequiresLoginRedirect(false);
+        }
+      });
+    };
+    const forceCheckAuthGate = () => checkAuthGate(true);
+    checkAuthGate(false);
+    window.addEventListener('labryo:auth-changed', forceCheckAuthGate);
+    window.addEventListener('labryo:setting', forceCheckAuthGate);
+    return () => {
+      active = false;
+      window.removeEventListener('labryo:auth-changed', forceCheckAuthGate);
+      window.removeEventListener('labryo:setting', forceCheckAuthGate);
+    };
+  }, [hideShell, pathname, router]);
+
+  // Batch 4 (AUD-18): Non-blocking disk-space monitor via /health (checks on mount + every 10 minutes)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    const pollDiskHealth = async () => {
+      try {
+        const res = await fetch('/health', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        const level = data?.disk?.level;
+        const message = data?.disk?.message;
+        if (!cancelled && (level === 'WARNING' || level === 'CRITICAL') && typeof message === 'string') {
+          setDiskWarning({ level, message });
+          if (level === 'CRITICAL') setDiskBannerDismissed(false);
+        } else if (!cancelled && level === 'OK') {
+          setDiskWarning(null);
+        }
+      } catch {}
+    };
+    void pollDiskHealth();
+    const timer = setInterval(pollDiskHealth, 10 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -86,9 +150,31 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const HIDE_SHELL = ['/login', '/showcase', '/connect', '/ready', '/health'];
-  const hideShell = HIDE_SHELL.includes(pathname) || pathname?.startsWith('/verify') || pathname?.startsWith('/admin');
   if (hideShell) return <>{children}</>;
+
+  if (requiresLoginRedirect) {
+    return (
+      <div
+        dir="rtl"
+        style={{
+          height: '100vh',
+          width: '100vw',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '12px',
+          backgroundColor: 'var(--bg-primary)',
+          color: 'var(--text-main)',
+        }}
+      >
+        <Lock size={34} color="#0f766e" />
+        <div style={{ fontSize: '15px', fontWeight: 900 }}>
+          وضع تعدد الموظفين مفعل — جارٍ التحويل إلى شاشة تسجيل الدخول...
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -155,6 +241,48 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         }}
       >
         <UpdateNotificationBanner />
+        {diskWarning && !diskBannerDismissed && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '7px 14px',
+              backgroundColor: diskWarning.level === 'CRITICAL' ? '#fef2f2' : '#fffbeb',
+              borderBottom:
+                diskWarning.level === 'CRITICAL'
+                  ? '1px solid #fecaca'
+                  : '1px solid #fde68a',
+              color: diskWarning.level === 'CRITICAL' ? '#991b1b' : '#92400e',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <HardDrive size={15} />
+              <span>{diskWarning.message}</span>
+            </div>
+            {diskWarning.level !== 'CRITICAL' && (
+              <button
+                type="button"
+                onClick={() => setDiskBannerDismissed(true)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'inherit',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                }}
+              >
+                إغلاق
+              </button>
+            )}
+          </div>
+        )}
         <main
           style={{
             flex: 1,

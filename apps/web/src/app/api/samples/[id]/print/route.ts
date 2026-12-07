@@ -2,17 +2,22 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   findDoctorSql,
+  getPatientPriorResultsForPrintSql,
+  getSampleCbcHistogramsSql,
   getSettingsSql,
   isSqlitePrimaryEnabled,
   listCatalogTestsSql,
-  listSamplesSql,
   listSpecialtiesSql,
   listTestGroupsSql,
   lookupSampleByIdOrNumber,
-  updateSampleSql,
+  markSamplePrintedSql,
+  recordAuditLogSql,
 } from '../../../../../lib/repos';
+import { getLocalIpAddress } from '../../../../../lib/networkDeviceManager';
+import { lookupArchivedSampleSql } from '../../../../../lib/archiveEngine';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { isInternalAuthorizedRequest } from '../../../../../lib/authSession';
 import { withAuditActor } from '../../../../../lib/auditContext';
-import { broadcastEvent, getLocalIpAddress } from '../../../../../lib/networkDeviceManager';
 
 function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
   if (val === null || val === undefined) return defaultVal;
@@ -20,8 +25,8 @@ function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
   if (isNaN(num) || !isFinite(num)) return defaultVal;
   return Math.min(max, Math.max(min, num));
 }
-import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroupTest, evaluateClinicalResult } from '../../../../../lib/formatters';
-import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, isHomaIrTest, normalizeSectionToEnglish } from '@lab-manager/domain';
+import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroupTest, evaluateClinicalResult, parseReportDateOverride, toDateTimeLocalInputValue } from '../../../../../lib/formatters';
+import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, computeAllDerivedTests, isHomaIrTest, normalizeSectionToEnglish } from '@lab-manager/domain';
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
@@ -34,6 +39,7 @@ import {
 import { renderUnifiedReportFooter } from './ReportFooterBuilder';
 import { resolveLabSupervisors } from '../../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../../lib/barcodeQr';
+import { computeSampleVerifyToken } from '../../../../../lib/verifyToken';
 
 function escapeHtml(str: any): string {
   if (str === null || str === undefined) return '';
@@ -50,9 +56,8 @@ function sanitizeCssUrl(rawUrl: unknown): string {
   const trimmed = rawUrl.trim();
   if (!trimmed || /[\r\n"'()<>\\]/.test(trimmed)) return '';
   if (
-    /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ||
-    /^https?:\/\/[^\s"'()<>\\]+$/i.test(trimmed) ||
-    /^\/[^\s"'()<>\\]+$/.test(trimmed)
+    /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ||
+    (/^\/[a-zA-Z0-9_./-]+\.(png|jpe?g|webp|gif)$/i.test(trimmed) && !trimmed.includes('..') && !trimmed.startsWith('//'))
   ) {
     return trimmed;
   }
@@ -242,9 +247,32 @@ function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: number[], wi
 
 import { isCbcTest, isSfaTest, isGueTest, isGseTest, isAmhTest, isBhcgTest, isCultureTest, isGeneralTest } from '../../../../../lib/testClassifier';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const rawSample = await lookupSampleByIdOrNumber(params.id);
-  
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const guard = await enforceApiRbac(request, {
+    routePath: `/api/samples/${params.id}/print`,
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
+
+  const { searchParams: preCheckParams } = new URL(request.url);
+  const archiveYearParam = preCheckParams.get('archiveYear')?.trim() || '';
+
+  let archivedLookup: Awaited<ReturnType<typeof lookupArchivedSampleSql>> = null;
+  let rawSample = archiveYearParam ? null : await lookupSampleByIdOrNumber(params.id);
+
+  // Batch 5B (Smart Tiered Annual Archiving): Read-only archived print via ?archiveYear=YYYY or transparent fallback
+  if (!rawSample && isSqlitePrimaryEnabled()) {
+    try {
+      archivedLookup = await lookupArchivedSampleSql(params.id, archiveYearParam || undefined);
+      if (archivedLookup?.sample) {
+        rawSample = archivedLookup.sample;
+      }
+    } catch (archErr) {
+      console.warn('[PrintRoute] Archived sample lookup notice:', archErr);
+    }
+  }
+
   if (!rawSample) {
     return new Response('<h2>Sample Not Found</h2>', {
       status: 404,
@@ -258,13 +286,31 @@ export async function GET(request: Request, { params }: { params: { id: string }
       ? { ...memStoreBeforeAwait.settings }
       : null;
 
+  const skipPriorByQuery =
+    (preCheckParams.get('hidePrevious') === 'true' || preCheckParams.get('hidePrevious') === '1') &&
+    preCheckParams.get('showPrevious') !== 'true' &&
+    preCheckParams.get('showPrevious') !== '1';
+  const currentSampleTestIds = Array.isArray(rawSample.tests)
+    ? rawSample.tests.map((t: any) => String(t.testId || t.test?.id || '')).filter(Boolean)
+    : [];
+  const currentSampleTestCodes = Array.isArray(rawSample.tests)
+    ? rawSample.tests.map((t: any) => String(t.test?.code || t.code || '')).filter(Boolean)
+    : [];
+
   const [settingsSql, catalogTests, specialties, testGroups, priorResult] = await Promise.all([
     getSettingsSql(),
     listCatalogTestsSql(),
     listSpecialtiesSql(),
     listTestGroupsSql(),
-    rawSample.patientId
-      ? listSamplesSql({ patientId: rawSample.patientId, limit: 25, includeDeltaCheck: false })
+    rawSample.patientId && !skipPriorByQuery
+      ? getPatientPriorResultsForPrintSql({
+          patientId: String(rawSample.patientId),
+          currentSampleId: String(rawSample.id),
+          testIds: currentSampleTestIds,
+          testCodes: currentSampleTestCodes,
+          currentSampleCreatedAt: rawSample.createdAt,
+          limitVisits: 10,
+        })
       : Promise.resolve({ samples: [] as any[] }),
   ]);
 
@@ -522,7 +568,27 @@ export async function GET(request: Request, { params }: { params: { id: string }
       }
     })();
 
-    return all.map((st: any) => {
+    const derivedPrintMap = computeAllDerivedTests(
+      all.map((st: any, idx: number) => ({
+        ...st,
+        key: String(st.id || st.testId || idx),
+        value: st.resultValue,
+        unit: st.unit || st.test?.unit || '',
+      })),
+      sample.patient
+        ? {
+            age: sample.patient.ageYears ?? sample.patient.age,
+            ageYears: sample.patient.ageYears ?? sample.patient.age,
+            ageMonths: sample.patient.ageMonths,
+            ageDays: sample.patient.ageDays,
+            birthDate: sample.patient.birthDate,
+            gender: sample.patient.gender,
+            targetDate: sample.createdAt,
+          }
+        : undefined
+    );
+
+    return all.map((st: any, idx: number) => {
       if (hasEffectiveResultValue(st.resultValue)) return st;
       const tid = String(st.testId || st.test?.id || '');
       const tcode = String(st.test?.code || st.code || '').toUpperCase();
@@ -534,11 +600,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
         const isLdl = tid === LIPID_CATALOG_IDS.LDL || tcode === 'LDL' || tcode === 'LDL-C' || tcode === 'LDLC';
         const isVldl = tid === LIPID_CATALOG_IDS.VLDL || tcode === 'VLDL' || tcode === 'VLDL-C';
         const isLdlHdl = tid === LIPID_CATALOG_IDS.LDL_HDL_RATIO || tcode === 'LDL/HDL' || tcode === 'LDL_HDL_RATIO' || tname.includes('ldl/hdl');
-        const isTcHdl = tid === LIPID_CATALOG_IDS.TC_HDL_RATIO || tcode === 'TC/HDL' || tcode === 'TC_HDL_RATIO' || tname.includes('tc/hdl') || tname.includes('cholesterol/hdl');
+        const isTcHdl = tid === LIPID_CATALOG_IDS.TC_HDL_RATIO || tcode === 'TC/HDL' || tcode === 'TC_HDL_RATIO' || tcode === 'CHOLRATIO' || tname.includes('tc/hdl') || tname.includes('cholesterol/hdl');
         if (isLdl && lipidPanel.ldl.value !== null) return { ...st, resultValue: String(lipidPanel.ldl.value) };
         if (isVldl && lipidPanel.vldl.value !== null) return { ...st, resultValue: String(lipidPanel.vldl.value) };
         if (isLdlHdl && lipidPanel.ldlHdlRatio.value !== null) return { ...st, resultValue: String(lipidPanel.ldlHdlRatio.value) };
         if (isTcHdl && lipidPanel.tcHdlRatio.value !== null) return { ...st, resultValue: String(lipidPanel.tcHdlRatio.value) };
+      }
+      const derivedFallback = derivedPrintMap.get(String(st.id || st.testId || idx));
+      if (derivedFallback && derivedFallback.formattedValue && !derivedFallback.isInvalidPlaceholder) {
+        return { ...st, resultValue: derivedFallback.formattedValue };
       }
       return st;
     });
@@ -766,17 +836,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
   // Strictly restrict rendered report to selected tests that actually have an entered/calculated result
   sample.tests = completedTests;
 
-  // If all tests in the sample are completed, ensure sample status is marked as COMPLETED
-  const allTestsComplete =
-    Array.isArray(rawSample.tests) &&
-    rawSample.tests.length > 0 &&
-    rawSample.tests.every((t: any) => t.resultValue && String(t.resultValue).trim() !== '');
-  if (allTestsComplete && rawSample.status !== 'COMPLETED') {
-    await withAuditActor(request, () => updateSampleSql(rawSample.id, { status: 'COMPLETED' }));
-    if (isSqlitePrimaryEnabled()) {
-      broadcastEvent('SAMPLE', 'UPDATE', rawSample.id, { status: 'COMPLETED' });
+  // Attach real analyzer CBC histograms from SQLite or archived year DB (never fabricate normal curves when absent)
+  try {
+    const cbcHistograms = archivedLookup
+      ? archivedLookup.histogram
+      : await getSampleCbcHistogramsSql(rawSample.id);
+    if (cbcHistograms) {
+      (sample as any).cbcHistograms = cbcHistograms;
     }
-  }
+  } catch {}
 
   const patient = sample.patient || { name: 'Patient', age: '-', gender: 'MALE' };
   let referringDocName = '';
@@ -798,15 +866,38 @@ export async function GET(request: Request, { params }: { params: { id: string }
   }
   const companyName = (sample as any).companyName || (patient as any).companyName || '';
   const doctor = { name: referringDocName || 'Self / Direct' };
-  const clinicalAge = formatClinicalAge(
-    {
-      birthDate: patient.birthDate,
-      age: patient.age,
-      ageMonths: (patient as any).ageMonths,
-      ageDays: (patient as any).ageDays,
-    },
-    sample.createdAt
-  );
+  // Batch 7B (AUD-31): Honor frozen patient demographic snapshots captured at first print / verification
+  const frozenAgeSnapshot =
+    typeof (sample as any).patientAgeSnapshot === 'string' && (sample as any).patientAgeSnapshot.trim()
+      ? String((sample as any).patientAgeSnapshot).trim()
+      : '';
+  const frozenGenderSnapshot =
+    typeof (sample as any).patientGenderSnapshot === 'string' && (sample as any).patientGenderSnapshot.trim()
+      ? String((sample as any).patientGenderSnapshot).trim().toUpperCase()
+      : '';
+  const effectiveGender = frozenGenderSnapshot || patient.gender;
+  const clinicalAge =
+    frozenAgeSnapshot ||
+    formatClinicalAge(
+      {
+        birthDate: patient.birthDate,
+        age: patient.age,
+        ageMonths: (patient as any).ageMonths,
+        ageDays: (patient as any).ageDays,
+      },
+      sample.createdAt
+    );
+  const effectivePatientForReport = {
+    ...patient,
+    gender: effectiveGender,
+  };
+  const reportVersionNum = Number((sample as any).reportVersion || 1);
+  const lastAmendmentReason =
+    typeof (sample as any).lastAmendmentReason === 'string' ? (sample as any).lastAmendmentReason : '';
+  const latestAmendmentCreatedAt =
+    Array.isArray((sample as any).amendments) && (sample as any).amendments.length > 0
+      ? String((sample as any).amendments[0]?.createdAt || '')
+      : '';
 
   const templateParam = searchParams.get('template');
   const headerStyleParam = searchParams.get('headerStyle');
@@ -937,6 +1028,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const rawBase = settings.serverBaseUrl?.trim();
   const baseDomain = rawBase || `http://127.0.0.1:8080`;
   const cleanBase = baseDomain.replace(/\/+$/, '');
+  const verifyToken = sample?.id ? computeSampleVerifyToken(String(sample.id), sample.createdAt) : '';
   const verifyUrl = buildReportQrPayload({
     mode: settings.qrCodeMode,
     sample,
@@ -944,6 +1036,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     tests: sample.tests,
     settings,
     baseUrl: cleanBase,
+    verifyToken,
   });
   const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
 
@@ -975,7 +1068,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       qrPosition,
       showBarcode,
       barcodePosition,
-      sampleNumber: String(sample.sampleNumber || 'LAB-2026-001'),
+      sampleNumber: String(sample.sampleNumber || `LAB-${new Date().getFullYear()}-001`),
       qrSvgHtml: qrSvg,
       primaryCol,
       borderColor,
@@ -1204,6 +1297,16 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
   const safeFooter = escapeHtml(settings.reportFooter);
 
+  // Ephemeral print-time date override (display only; sample.createdAt remains immutable for billing, QR verifyToken, Delta Check, and age/range calculations)
+  const reportDateOverride = parseReportDateOverride(
+    preCheckParams.get('reportDate'),
+    sample.createdAt
+  );
+  const effectiveDisplayReportDate = reportDateOverride
+    ? reportDateOverride.localDateTime
+    : sample.createdAt;
+  const originalSampleDateLocal = toDateTimeLocalInputValue(sample.createdAt);
+
   const renderedPages = renderPrintBodyPages({
     sample,
     store: {
@@ -1242,7 +1345,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     safeLabName,
     safeFooter,
     clinicalAge,
-    patient,
+    patient: effectivePatientForReport,
     doctor,
     headerParams: {
       settings: { ...settings, sampleNumber: sample.sampleNumber, topMarginMm: topMm, bottomMarginMm: bottomMm },
@@ -1280,13 +1383,17 @@ export async function GET(request: Request, { params }: { params: { id: string }
       safeDoctorName,
       companyName,
       clinicalAge,
-      gender: patient.gender,
+      gender: effectiveGender,
       sampleNumber: sample.sampleNumber,
       primaryCol,
-      createdAt: sample.createdAt,
+      createdAt: effectiveDisplayReportDate,
       settings: { ...settings, showBarcode, barcodePosition },
       paperSize,
+      reportVersion: reportVersionNum,
+      lastAmendmentReason,
+      amendedAt: latestAmendmentCreatedAt || null,
     },
+    displayReportDate: effectiveDisplayReportDate,
   });
 
 
@@ -1300,6 +1407,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
 <html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8">
+  <meta name="labryo-original-sample-date" content="${escapeHtml(originalSampleDateLocal)}">
   <title>Medical Report #${sample.sampleNumber} - ${safePatientName}</title>
   <style>
     /* Offline Bundled Local Fonts (14 families served from /fonts/*.woff2) */
@@ -1544,11 +1652,52 @@ export async function GET(request: Request, { params }: { params: { id: string }
 </body>
 </html>`;
 
+  // AUD-80 / AUD-31 / AUD-123: Audit actual report print events and stamp printedAt/printCount + freeze demographics
+  // (skip preview embeds, internal PDF/image sub-renders, and direct prints that explicitly call POST /mark-printed).
+  const reqSearchParams = new URL(request.url, 'http://127.0.0.1').searchParams;
+  const isPreviewEmbed =
+    reqSearchParams.get('preview') === '1' || reqSearchParams.get('embed') === '1';
+  const skipMarkPrinted = reqSearchParams.get('skipMarkPrinted') === '1';
+  if (!isPreviewEmbed && !isInternalAuthorizedRequest(request) && !skipMarkPrinted) {
+    const printSection = reqSearchParams.get('section') || 'all';
+    const printPaperSize = reqSearchParams.get('paperSize') || 'A4';
+    const printHidePrevious =
+      reqSearchParams.get('hidePrevious') === 'true' ||
+      reqSearchParams.get('hidePrevious') === '1';
+    if (isSqlitePrimaryEnabled() && !archivedLookup && !isSyntheticMemSample) {
+      await withAuditActor(request, () =>
+        markSamplePrintedSql(rawSample.id, {
+          source: 'print_route',
+          section: printSection,
+          paperSize: printPaperSize,
+          hidePrevious: printHidePrevious,
+          ...(reportDateOverride ? { customReportDate: reportDateOverride.localDateTime } : {}),
+        })
+      );
+    } else {
+      await withAuditActor(request, () =>
+        recordAuditLogSql({
+          action: 'REPORT_PRINTED',
+          entity: 'SAMPLE',
+          entityId: rawSample.id,
+          details: {
+            summary: `طباعة التقرير الطبي للعينة #${rawSample.sampleNumber}`,
+            sampleNumber: rawSample.sampleNumber,
+            section: printSection,
+            paperSize: printPaperSize,
+            hidePrevious: printHidePrevious,
+            ...(reportDateOverride ? { customReportDate: reportDateOverride.localDateTime } : {}),
+          },
+        })
+      );
+    }
+  }
+
   return new Response(html, {
     status: 200,
     headers: { 
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: http:;`
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none';`
     },
   });
 }

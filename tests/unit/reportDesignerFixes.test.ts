@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { REPORT_HEADER_OPTIONS } from '@lab/domain';
 import {
   renderPrintHeader,
@@ -15,26 +16,53 @@ import { GET as getBlankRoute } from '../../apps/web/src/app/api/templates/blank
 import { getSettingsSql, updateSettingsSql } from '../../apps/web/src/lib/repos';
 import { getSharedBrowser, closeSharedBrowser } from '../../apps/web/src/lib/puppeteerLauncher';
 
-// Valid inline SVG data URI logo (renders reliably offline in Chromium with crisp non-zero dimensions)
-const TEST_LOGO_DATA_URL =
-  'data:image/svg+xml;base64,' +
-  Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80" viewBox="0 0 160 80">
-      <rect x="2" y="2" width="156" height="76" rx="14" fill="#0284c7" stroke="#0f172a" stroke-width="4"/>
-      <circle cx="42" cy="40" r="20" fill="#ffffff"/>
-      <text x="104" y="47" text-anchor="middle" font-family="Arial" font-size="22" font-weight="bold" fill="#ffffff">LAB</text>
-    </svg>`
-  ).toString('base64');
+function buildSolidPngDataUrl(width: number, height: number, r: number, g: number, b: number, a = 255): string {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makeChunk = (type: string, data: Buffer): Buffer => {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const rowLen = 1 + width * 4;
+  const raw = Buffer.alloc(rowLen * height);
+  for (let y = 0; y < height; y++) {
+    const base = y * rowLen;
+    raw[base] = 0; // filter none
+    for (let x = 0; x < width; x++) {
+      const px = base + 1 + x * 4;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+      raw[px + 3] = a;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const png = Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('IDAT', idat), makeChunk('IEND', Buffer.alloc(0))]);
+  return `data:image/png;base64,${png.toString('base64')}`;
+}
 
-const TEST_WATERMARK_DATA_URL =
-  'data:image/svg+xml;base64,' +
-  Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">
-      <circle cx="120" cy="120" r="106" fill="none" stroke="#0284c7" stroke-width="14"/>
-      <circle cx="120" cy="120" r="76" fill="#0ea5e9" fill-opacity="0.35"/>
-      <text x="120" y="132" text-anchor="middle" font-family="Arial" font-size="34" font-weight="bold" fill="#0f172a">SEAL</text>
-    </svg>`
-  ).toString('base64');
+// Valid Magic-Byte PNG data URIs (AUD-50 prohibits SVG uploads for XSS safety)
+const TEST_LOGO_DATA_URL = buildSolidPngDataUrl(160, 80, 2, 132, 199, 255);
+const TEST_WATERMARK_DATA_URL = buildSolidPngDataUrl(240, 240, 14, 165, 233, 255);
 
 async function callPreviewHtml(settings: Record<string, any>, simulationMode = 'normal'): Promise<string> {
   const res = await postPreviewRoute(

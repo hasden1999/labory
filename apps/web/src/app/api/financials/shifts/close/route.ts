@@ -4,8 +4,11 @@ import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 import { triggerAsyncBackupJob } from '../../../../../lib/backupEngine';
 import { startRetentionScheduler } from '../../../../../lib/retention';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export async function POST(req: Request) {
+  const rbacGuard = await enforceApiRbac(req, { routePath: '/api/financials/shifts/close', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await req.json();
     const closed = await withAuditActor(req, () =>

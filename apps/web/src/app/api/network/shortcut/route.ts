@@ -1,6 +1,14 @@
+import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import { NextRequest } from 'next/server';
 import { getServerStatus } from '@/lib/networkDeviceManager';
 import { buildClientInstallerExe } from './clientLauncherBuilder';
+import {
+  buildOnlineThinClientDownloadInfo,
+  getThinClientAvailability,
+  locateThinClientInstallers,
+  type ThinClientVariant,
+} from './thinClientLocator';
 
 export const dynamic = 'force-dynamic';
 
@@ -266,19 +274,23 @@ function buildLanFirewallFixCmd(activePort: number): string {
     'echo.',
     'echo [1/3] Adding Private + LocalSubnet rules for Labryo Web Ports...',
     'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server (8080)" >nul 2>&1',
-    'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private >nul',
+    'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private remoteip=localsubnet >nul',
     'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)" >nul 2>&1',
     `netsh advfirewall firewall add rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)" dir=in action=allow protocol=TCP localport=${safePort},8080,8085,8088,8090,8180,3080,3880 profile=private,public remoteip=localsubnet >nul`,
     '',
     'echo [2/3] Adding Private + LocalSubnet rules for Medical Analyzers (TCP 5000) & Discovery (UDP 41234)...',
     'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Listener (5000)" >nul 2>&1',
-    'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private >nul',
+    'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private remoteip=localsubnet >nul',
     'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Subnet (5000)" >nul 2>&1',
     'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Subnet (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private,public remoteip=localsubnet >nul',
     'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery (41234)" >nul 2>&1',
-    'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private >nul',
+    'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private remoteip=localsubnet >nul',
     'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery Subnet (41234)" >nul 2>&1',
     'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery Subnet (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private,public remoteip=localsubnet >nul',
+    'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router LAN (RFC1918)" >nul 2>&1',
+    `netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router LAN (RFC1918)" dir=in action=allow protocol=TCP localport=${safePort},8080,8085,8088,8090,8180,3080,3880 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet >nul`,
+    'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Discovery (RFC1918)" >nul 2>&1',
+    'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router Discovery (RFC1918)" dir=in action=allow protocol=UDP localport=41234 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet >nul',
     '',
     'echo [3/3] Active Network Interfaces on this Server:',
     'powershell -NoProfile -Command "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike \'127.*\' -and $_.IPAddress -notlike \'169.254.*\' } | Select-Object InterfaceAlias, IPAddress | Format-Table -AutoSize"',
@@ -298,6 +310,73 @@ export async function GET(req: NextRequest) {
     const status = getServerStatus();
     const format = (req.nextUrl?.searchParams?.get('format') || 'url').toLowerCase();
     const useIp = req.nextUrl?.searchParams?.get('mode') === 'ip';
+
+    if (format === 'thin_client_status') {
+      const availability = getThinClientAvailability();
+      return new Response(JSON.stringify({ success: true, ...availability }), {
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (format === 'thin_client') {
+      const rawVariant = (req.nextUrl?.searchParams?.get('variant') || 'modern').toLowerCase();
+      const source = (req.nextUrl?.searchParams?.get('source') || 'auto').toLowerCase();
+      const variant: ThinClientVariant =
+        rawVariant === 'win7-ia32' ? 'win7-ia32' : rawVariant === 'win7' ? 'win7' : 'modern';
+
+      if (source === 'remote' && variant !== 'win7-ia32') {
+        const remote = buildOnlineThinClientDownloadInfo(variant === 'win7' ? 'win7' : 'modern');
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: remote.downloadUrl,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      const located = locateThinClientInstallers();
+      const artifact = located[variant] || (source === 'local' ? null : located.modern || located.win7 || located['win7-ia32']);
+      if (!artifact) {
+        if (source !== 'local' && variant !== 'win7-ia32') {
+          const remote = buildOnlineThinClientDownloadInfo(variant === 'win7' ? 'win7' : 'modern');
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: remote.downloadUrl,
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error:
+              'النسخة المحلية من تطبيق العميل النحيف (Labryo Thin Client) غير موجودة على هذا الخادم. استخدم رابط التحميل المباشر من الإنترنت (GitHub Releases).',
+          }),
+          {
+            status: 404,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+      const nodeStream = Reflect.apply(fs.createReadStream, fs, [artifact.fullPath]) as fs.ReadStream;
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+      return new Response(webStream, {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${artifact.fileName}"`,
+          'Content-Length': String(artifact.sizeBytes),
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
 
     if (format === 'firewall_fix') {
       const script = buildLanFirewallFixCmd(status.port);

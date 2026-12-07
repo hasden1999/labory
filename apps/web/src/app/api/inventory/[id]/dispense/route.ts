@@ -2,10 +2,14 @@ import { NextResponse } from 'next/server';
 import { dispenseInventorySql, isSqlitePrimaryEnabled } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/inventory/[id]/dispense', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const updated = await withAuditActor(request, () =>

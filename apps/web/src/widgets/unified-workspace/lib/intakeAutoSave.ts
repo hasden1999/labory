@@ -257,6 +257,7 @@ export function computeResultsFingerprint(
       id: String(t.id),
       v: r ? String(r.value ?? '').trim() : '',
       s: r ? String(r.status || 'NONE') : 'NONE',
+      ...(r?.manualFlagOverride && r.manualFlagOverride !== 'AUTO' ? { f: r.manualFlagOverride } : {}),
     };
   });
   return JSON.stringify(entries);

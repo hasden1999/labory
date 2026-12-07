@@ -47,7 +47,7 @@ export default function AdminLoginPage() {
       });
 
       if (res && res.authenticated && res.user) {
-        setAdminAuth(res.token || '', res.user);
+        setAdminAuth('', res.user);
         toast.success(`مرحباً بك ${res.user.name} في منصة الإدارة والتحكم`, 'تم التحقق بنجاح');
         router.push('/admin');
       } else {

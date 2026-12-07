@@ -4,6 +4,8 @@ import {
   triggerAsyncBackupJob,
 } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,6 +15,11 @@ export async function POST(request: Request) {
     if (!isLocalLoopbackRequest(request)) {
       return forbiddenLoopbackResponse();
     }
+    const guard = await enforceApiRbac(request, {
+      routePath: '/api/backup/snapshot',
+      method: 'POST',
+    });
+    if (!guard.ok) return guard.response;
 
     let body: any = {};
     try {
@@ -20,10 +27,13 @@ export async function POST(request: Request) {
     } catch {}
 
     const label = typeof body?.label === 'string' && body.label.trim() ? body.label.trim() : 'user_manual';
-    const encrypt = Boolean(body?.encrypt || body?.password);
-    const password = typeof body?.password === 'string' && body.password.trim()
-      ? body.password.trim()
-      : undefined;
+    const password =
+      request.headers.get('x-backup-passphrase')?.trim() ||
+      (typeof body?.password === 'string' && body.password.trim()
+        ? body.password.trim()
+        : undefined);
+    // Batch 4 (AUD-13): Default AES-256-GCM encryption ON unless explicitly disabled
+    const encrypt = body?.encrypt !== false || Boolean(password);
     const maxKeep = typeof body?.maxKeep === 'number' ? body.maxKeep : undefined;
 
     if (body?.async === true) {
@@ -70,9 +80,6 @@ export async function POST(request: Request) {
       prunedCount: result.prunedCount,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, message: 'فشل إنشاء نقطة الاسترجاع: ' + (err?.message || '') },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إنشاء نقطة الاسترجاع الاحتياطية', { logTag: 'BackupSnapshot' });
   }
 }

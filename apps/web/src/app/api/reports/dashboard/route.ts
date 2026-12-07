@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import {
   buildLocalDayRange,
-  ensureDbReady,
+  ensureReadOnlyDbReady,
+  getFinancialCacheVersion,
   getFinancialSummarySql,
   getInventoryAlertsSql,
+  getSampleRepoCacheVersion,
   isSqlitePrimaryEnabled,
   listDevicesSql,
   listExpensesSql,
@@ -13,22 +15,60 @@ import {
   toIsoString,
 } from '../../../../lib/repos';
 import { withSqliteRetry } from '../../../../lib/sqliteLock';
+import { enforceOptionalRequestApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 const DASHBOARD_CACHE_TTL_MS = 60 * 1000;
+const DASHBOARD_CACHE_MAX = 16;
 
 interface DashboardCacheEntry {
-  cacheKey: string;
   expiresAt: number;
   payload: any;
 }
 
 const globalForDashboardCache = globalThis as unknown as {
-  __labryoDashboardCache?: DashboardCacheEntry | null;
+  __labryoDashboardCacheMap?: Map<string, DashboardCacheEntry>;
 };
 
-export async function GET() {
+function getDashboardCacheMap(): Map<string, DashboardCacheEntry> {
+  if (!globalForDashboardCache.__labryoDashboardCacheMap) {
+    globalForDashboardCache.__labryoDashboardCacheMap = new Map();
+  }
+  return globalForDashboardCache.__labryoDashboardCacheMap;
+}
+
+type DashboardRangeKey = 'today' | 'week' | 'month' | 'year' | 'all';
+
+function resolveDashboardAnalyticsBounds(
+  rawRange: string | null,
+  todayEndMs: number
+): { rangeKey: DashboardRangeKey; startMs: number | null; endMs: number | null } {
+  const normalized = String(rawRange || 'month').trim().toLowerCase();
+  if (normalized === 'all') {
+    return { rangeKey: 'all', startMs: null, endMs: null };
+  }
+  if (normalized === 'today') {
+    const today = buildLocalDayRange('today')!;
+    return { rangeKey: 'today', startMs: today.startMs, endMs: today.endMs };
+  }
+  if (normalized === 'week') {
+    return { rangeKey: 'week', startMs: todayEndMs - 7 * 86_400_000, endMs: todayEndMs };
+  }
+  if (normalized === 'year') {
+    return { rangeKey: 'year', startMs: todayEndMs - 365 * 86_400_000, endMs: todayEndMs };
+  }
+  // Default 'month' (rolling 30 days) avoids unbounded multi-year scans on SampleTest/Sample (AUD-27)
+  return { rangeKey: 'month', startMs: todayEndMs - 30 * 86_400_000, endMs: todayEndMs };
+}
+
+export async function GET(request: Request) {
+  const rbacGuard = await enforceOptionalRequestApiRbac(request, {
+    routePath: '/api/reports/dashboard',
+    method: 'GET',
+  });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const todayBounds = buildLocalDayRange('today')!;
 
@@ -57,7 +97,10 @@ export async function GET() {
       let urgentPendingCount = 0;
       const departmentCounts: Record<string, number> = {};
       const criticalAlerts: any[] = [];
-      const commMap = new Map<string, { doctorId: string; doctorName: string; samplesCount: number; totalCommission: number }>();
+      const commMap = new Map<
+        string,
+        { doctorId: string; doctorName: string; samplesCount: number; totalCommission: number }
+      >();
 
       for (const s of samples) {
         if (s.status === 'READY') readyCount++;
@@ -87,7 +130,12 @@ export async function GET() {
         if (comm > 0) {
           const doctorId = String(s.doctorId || s.doctor?.id || 'unknown');
           const doctorName = s.doctor?.name || s.referringDoctorName || 'طبيب غير محدد';
-          const entry = commMap.get(doctorId) || { doctorId, doctorName, samplesCount: 0, totalCommission: 0 };
+          const entry = commMap.get(doctorId) || {
+            doctorId,
+            doctorName,
+            samplesCount: 0,
+            totalCommission: 0,
+          };
           entry.samplesCount += 1;
           entry.totalCommission += comm;
           commMap.set(doctorId, entry);
@@ -187,13 +235,28 @@ export async function GET() {
       });
     }
 
-    const cacheKey = `${process.env.DATABASE_URL || ''}:${todayBounds.startMs}`;
-    const cachedDash = globalForDashboardCache.__labryoDashboardCache;
-    if (cachedDash && cachedDash.cacheKey === cacheKey && Date.now() < cachedDash.expiresAt) {
+    const reqUrl = request?.url ? new URL(request.url, 'http://localhost') : null;
+    const analyticsBounds = resolveDashboardAnalyticsBounds(
+      reqUrl?.searchParams.get('range') ?? null,
+      todayBounds.endMs
+    );
+    const cacheKey = `${process.env.DATABASE_URL || ''}:${todayBounds.startMs}:${analyticsBounds.rangeKey}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+    const cacheMap = getDashboardCacheMap();
+    const cachedDash = cacheMap.get(cacheKey);
+    if (cachedDash && Date.now() < cachedDash.expiresAt) {
       return NextResponse.json(cachedDash.payload);
     }
 
-    const client = await ensureDbReady();
+    const client = await ensureReadOnlyDbReady();
+    const analyticsDateClause =
+      analyticsBounds.startMs !== null && analyticsBounds.endMs !== null
+        ? 'AND s."createdAt" >= ? AND s."createdAt" <= ?'
+        : '';
+    const analyticsDateParams =
+      analyticsBounds.startMs !== null && analyticsBounds.endMs !== null
+        ? [analyticsBounds.startMs, analyticsBounds.endMs]
+        : [];
+
     const [
       allSum,
       todaySum,
@@ -220,9 +283,9 @@ export async function GET() {
           >(
             `SELECT "status",
                     COUNT(*) AS cnt,
-                    SUM(CASE WHEN COALESCE("isUrgent", 0) = 1 AND "status" <> 'DELIVERED' THEN 1 ELSE 0 END) AS urgentPendingCnt
+                    SUM(CASE WHEN "isUrgent" = 1 AND "status" <> 'DELIVERED' THEN 1 ELSE 0 END) AS urgentPendingCnt
              FROM "Sample"
-             WHERE COALESCE("isDeleted", 0) = 0
+             WHERE "isDeleted" = 0
              GROUP BY "status";`
           ),
         'dash-status-breakdown'
@@ -234,7 +297,7 @@ export async function GET() {
           >(
             `SELECT "createdAt", "updatedAt", "status", "isUrgent"
              FROM "Sample"
-             WHERE COALESCE("isDeleted", 0) = 0
+             WHERE "isDeleted" = 0
                AND "createdAt" >= ? AND "createdAt" <= ?;`,
             todayBounds.startMs,
             todayBounds.endMs
@@ -247,8 +310,8 @@ export async function GET() {
             `SELECT COUNT(*) AS cnt
              FROM "SampleTest" st
              JOIN "Sample" s ON s."id" = st."sampleId"
-             WHERE COALESCE(s."isDeleted", 0) = 0
-               AND COALESCE(st."isCritical", 0) = 1;`
+             WHERE s."isDeleted" = 0
+               AND st."isCritical" = 1;`
           ),
         'dash-critical-count'
       ),
@@ -281,8 +344,8 @@ export async function GET() {
              JOIN "Sample" s ON s."id" = st."sampleId"
              LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
              LEFT JOIN "Patient" p ON p."id" = s."patientId"
-             WHERE COALESCE(s."isDeleted", 0) = 0
-               AND COALESCE(st."isCritical", 0) = 1
+             WHERE s."isDeleted" = 0
+               AND st."isCritical" = 1
              ORDER BY s."createdAt" DESC
              LIMIT 6;`
           ),
@@ -292,11 +355,13 @@ export async function GET() {
         () =>
           client.$queryRawUnsafe<Array<{ category: string; cnt: number | bigint }>>(
             `SELECT COALESCE(tc."category", 'عام') AS category, COUNT(*) AS cnt
-             FROM "SampleTest" st
-             JOIN "Sample" s ON s."id" = st."sampleId"
+             FROM "Sample" s
+             JOIN "SampleTest" st ON st."sampleId" = s."id"
              LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
-             WHERE COALESCE(s."isDeleted", 0) = 0
-             GROUP BY COALESCE(tc."category", 'عام');`
+             WHERE s."isDeleted" = 0
+               ${analyticsDateClause}
+             GROUP BY COALESCE(tc."category", 'عام');`,
+            ...analyticsDateParams
           ),
         'dash-dept-counts'
       ),
@@ -316,12 +381,14 @@ export async function GET() {
                     SUM(COALESCE(s."doctorCommission", 0)) AS totalCommission
              FROM "Sample" s
              LEFT JOIN "ReferringDoctor" rd ON rd."id" = s."doctorId"
-             WHERE COALESCE(s."isDeleted", 0) = 0
-               AND COALESCE(s."doctorCommission", 0) > 0
+             WHERE s."isDeleted" = 0
+               AND s."doctorCommission" > 0
+               ${analyticsDateClause}
              GROUP BY COALESCE(s."doctorId", 'unknown'),
                       COALESCE(rd."name", s."referringDoctorName", 'طبيب غير محدد')
              ORDER BY totalCommission DESC
-             LIMIT 10;`
+             LIMIT 10;`,
+            ...analyticsDateParams
           ),
         'dash-doc-commissions'
       ),
@@ -420,6 +487,7 @@ export async function GET() {
       todayIncomingTotal > 0 ? Math.round((todayIncomingApplied / todayIncomingTotal) * 100) : 0;
 
     const payload = {
+      range: analyticsBounds.rangeKey,
       summary: {
         totalSamplesCount,
         todaySamplesCount: Number(todaySum.sampleCount || (todaySampleRows || []).length),
@@ -463,16 +531,16 @@ export async function GET() {
         },
       },
     };
-    globalForDashboardCache.__labryoDashboardCache = {
-      cacheKey,
+    if (cacheMap.size >= DASHBOARD_CACHE_MAX) {
+      const oldestKey = cacheMap.keys().next().value;
+      if (oldestKey !== undefined) cacheMap.delete(oldestKey);
+    }
+    cacheMap.set(cacheKey, {
       expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS,
       payload,
-    };
+    });
     return NextResponse.json(payload);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل تحميل تقرير لوحة التحكم' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تحميل تقرير لوحة التحكم', { logTag: 'reports_dashboard' });
   }
 }

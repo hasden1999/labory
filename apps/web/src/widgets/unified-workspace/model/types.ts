@@ -72,8 +72,13 @@ export interface UnifiedResultItem {
   previousValue?: string | null;
   previousDate?: string | null;
   sampleTestId?: string;
-  formulaKey?: 'LDL' | 'VLDL' | 'NON_HDL' | 'TC_HDL' | 'LDL_HDL' | 'EGFR' | null;
+  manualFlagOverride?: 'AUTO' | 'ABNORMAL' | 'NORMAL';
+  technicianNotes?: string | null;
+  formulaKey?: string | null;
   invalidReason?: string;
+  interpretation?: string;
+  hasFormulaInputsInSample?: boolean;
+  isPurelyDerivedFromSample?: boolean;
 }
 
 export interface UnifiedInvoiceState {
@@ -148,9 +153,12 @@ export interface UnifiedWorkspaceReturn {
   // Results & Formulas
   results: Record<string, UnifiedResultItem>;
   updateResultValue: (testId: string, value: string, isDirectOverride?: boolean) => void;
+  cycleManualFlagOverride?: (testId: string) => void;
   toggleDirectOverride?: (testId: string) => void;
   directLdlOverride: number | null;
   setDirectLdlOverride: (override: number | null) => void;
+  formulaExtraInputs?: Record<string, Record<string, string>>;
+  setFormulaExtraInput?: (testId: string, fieldKey: string, val: string) => void;
 
   // Invoice & Pricing (Interactive Discount)
   invoice: UnifiedInvoiceState;

@@ -52,10 +52,22 @@ function isAllowedLoopbackSenderUrl(rawUrl, webPort) {
   }
 }
 
+/**
+ * Chunked streaming SHA-256 (4 MiB buffer) so multi-gigabyte SQLite DBs never hit V8's 2 GiB Buffer OOM limit (AUD-11).
+ */
 function sha256FileSync(filePath) {
   const hash = crypto.createHash('sha256');
-  const buf = fs.readFileSync(filePath);
-  hash.update(buf);
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  const buf = Buffer.allocUnsafe(CHUNK_SIZE);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, CHUNK_SIZE, null)) > 0) {
+      hash.update(bytesRead === CHUNK_SIZE ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
   return hash.digest('hex');
 }
 
@@ -228,7 +240,8 @@ function runSqliteTempVerification({
   runtimeExe,
   useElectronRunAsNode = false,
   prismaClientPath,
-  timeoutMs = 20000,
+  // Batch 4 (AUD-10): 10-minute verification timeout so 5-10 year (>1GB) databases never fail falsely
+  timeoutMs = 600000,
 }) {
   return new Promise((resolve) => {
     if (!tempDbPath || !fs.existsSync(tempDbPath)) {
@@ -240,7 +253,7 @@ function runSqliteTempVerification({
       return resolve({ ok: false, error: 'تعذر العثور على محرك التحقق @prisma/client لفحص سلامة النسخة.' });
     }
 
-    const dbUrl = `file:${tempDbPath.replace(/\\/g, '/')}?connection_limit=1&busy_timeout=5000`;
+    const dbUrl = `file:${tempDbPath.replace(/\\/g, '/')}?connection_limit=1&socket_timeout=600000&busy_timeout=15000`;
     const helperScript = `
 const { PrismaClient } = require(process.env.LABRYO_PRISMA_CLIENT_PATH);
 (async () => {
@@ -248,7 +261,7 @@ const { PrismaClient } = require(process.env.LABRYO_PRISMA_CLIENT_PATH);
   try {
     await prisma.$connect();
     await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
-    const qcRows = await prisma.$queryRawUnsafe('PRAGMA quick_check;');
+    const qcRows = await prisma.$queryRawUnsafe('PRAGMA quick_check(1);');
     const qcValues = (Array.isArray(qcRows) ? qcRows : []).map((r) => String(Object.values(r)[0] || '').trim().toLowerCase());
     const quickCheckOk = qcValues.length > 0 && qcValues.every((v) => v === 'ok');
     const tableRows = await prisma.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type='table';");

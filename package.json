@@ -1,6 +1,6 @@
 {
   "name": "lab-manager-monorepo",
-  "version": "2.5.4",
+  "version": "2.5.5-beta.1",
   "private": true,
   "workspaces": [
     "apps/*",
@@ -27,6 +27,7 @@
     "deploy:rollback": "node tools/deploy/rollback.js",
     "deploy:publish": "node tools/deploy/index.js --publish",
     "test": "npx tsx tests/e2e/run_all.ts",
+    "test:live": "npx tsx tests/live/run.ts",
     "test:unit": "node tools/run_test_suite.mjs --suite=unit",
     "test:security": "node tools/run_test_suite.mjs --suite=security",
     "test:acceptance": "node tools/run_test_suite.mjs --suite=acceptance",
@@ -44,10 +45,10 @@
     "@prisma/client": "^5.12.1",
     "bcryptjs": "^2.4.3",
     "lucide-react": "^0.368.0",
-    "next": "^14.2.1",
+    "next": "^15.5.29",
     "node-machine-id": "^1.1.12",
     "prisma": "^5.12.1",
-    "puppeteer": "^22.6.5",
+    "puppeteer": "^26.0.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
@@ -58,10 +59,13 @@
     "@types/react-dom": "^18.2.25",
     "7zip-bin": "^5.2.0",
     "concurrently": "^8.2.2",
-    "electron": "30.0.1",
-    "electron-builder": "^24.13.3",
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0",
     "jsdom": "^30.1.1",
     "tsx": "^4.23.1",
     "typescript": "^5.4.5"
+  },
+  "overrides": {
+    "postcss": "^8.5.34"
   }
 }

@@ -13,11 +13,13 @@ import {
   normalizeStaffRole,
   requireRole,
 } from '../../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
     const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
     if (!guard.ok) {
@@ -92,7 +94,8 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   }
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
     const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
     if (!guard.ok) {
@@ -126,9 +129,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     }
     return NextResponse.json({ success: true });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في حذف الموظف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في حذف الموظف', { logTag: 'staff_id' });
   }
 }

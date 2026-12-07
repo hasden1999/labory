@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Activity, Calculator, ChevronDown, CheckCircle2, FileText, Printer, Save } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { useToast } from '../../../components/Toast';
+import { useLab } from '../../../components/LabContext';
 import {
   flushIntakeBeforeNavigation,
   hasPendingIntakeChanges,
@@ -13,24 +14,26 @@ import {
 } from '../lib/intakeAutoSave';
 import {
   classifyResultRange,
+  evaluatePanicFlag,
   matchPatientReferenceRange,
-  isHomaIrTest,
-  isFastingGlucoseTest,
-  isFastingInsulinTest,
-  calculateHomaIr,
+  getFormulaMetadataForTest,
   isGenericReferenceRangeLabel,
   normalizeStandardRangeLabelToEnglish,
   normalizeStandardRangeLineToEnglish,
+  parseClinicalNumericValue,
 } from '@lab-manager/domain';
 import { buildResultsGridGroupedView } from '../lib/resultsGridGrouping';
 import QualitativeResultInput from '@/components/common/QualitativeResultInput';
+import FormulaHelperPopover from '@/components/common/FormulaHelperPopover';
 import {
   evaluateQualitativeResult,
   getAntibodySubfields,
   getQualitativeOptionsForTest,
   getQualitativeTestKind,
   getQualitativeVisualTokens,
+  getQualitativeVisualTokensForTest,
   isHybridQualitativeNumericTest,
+  parseManualFlagOverride,
 } from '../../../lib/qualitativeResultOptions';
 import { resolveReferenceRange } from '@/lib/orderHelpers';
 import { formatTestDisplayName } from '../../../lib/formatters';
@@ -79,6 +82,7 @@ const SPECIALIZED_CLINICAL_FORM_TYPES = new Set<string>([
   'STONE_ANALYSIS',
   'COAG_PROFILE',
   'OGTT_CURVE',
+  'HVS_SWAB',
 ]);
 
 export const SPECIAL_WORKSTATION_META: Record<
@@ -98,6 +102,7 @@ export const SPECIAL_WORKSTATION_META: Record<
   STONE_ANALYSIS: { label: 'فورمة تحليل الحصى (Stone Analysis)', color: '#b45309', bg: 'rgba(180, 83, 9, 0.1)', border: 'rgba(180, 83, 9, 0.28)' },
   COAG_PROFILE: { label: 'فورمة تخثر الدم (Coagulation)', color: '#7c3aed', bg: 'rgba(124, 58, 237, 0.1)', border: 'rgba(124, 58, 237, 0.28)' },
   OGTT_CURVE: { label: 'منحنى تحمل السكر (OGTT Curve)', color: '#0d9488', bg: 'rgba(13, 148, 136, 0.1)', border: 'rgba(13, 148, 136, 0.28)' },
+  HVS_SWAB: { label: 'فورمة المسحة المهبلية (H.V.Swab)', color: '#be185d', bg: 'rgba(190, 24, 93, 0.1)', border: 'rgba(190, 24, 93, 0.28)' },
 };
 
 interface ResultsGridPanelProps {
@@ -134,6 +139,7 @@ export default function ResultsGridPanel({
 }: ResultsGridPanelProps) {
   const router = useRouter();
   const toast = useToast();
+  const { labProfile } = useLab();
   const { selectedTests, results, updateResultValue, patient } = workspace;
   const toggleDirectOverride = (workspace as any).toggleDirectOverride as ((testId: string) => void) | undefined;
 
@@ -144,8 +150,7 @@ export default function ResultsGridPanel({
     testName: string;
   } | null>(null);
 
-  const [openHomaCalcId, setOpenHomaCalcId] = useState<string | null>(null);
-  const [homaHelperInputs, setHomaHelperInputs] = useState<Record<string, { fbs: string; insulin: string }>>({});
+  const [openFormulaCalcId, setOpenFormulaCalcId] = useState<string | null>(null);
   const [editingUnitTestId, setEditingUnitTestId] = useState<string | null>(null);
   const [unitDraft, setUnitDraft] = useState<string>('');
   const [savingUnit, setSavingUnit] = useState<boolean>(false);
@@ -181,37 +186,39 @@ export default function ResultsGridPanel({
     router.push(`/catalog?editRanges=${encodeURIComponent(testId)}&returnTo=${encodeURIComponent('/')}`);
   };
 
-  const hasHomaGridInputs = useMemo(() => {
-    const hasFbs = selectedTests.some((t) => isFastingGlucoseTest(t));
-    const hasInsulin = selectedTests.some((t) => isFastingInsulinTest(t));
-    return hasFbs && hasInsulin;
-  }, [selectedTests]);
-
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  // Hierarchical clinical grouping (Department -> Subgroup + Direct Tests)
+  const gridGroupingMode: 'category' | 'specialty' =
+    (labProfile as any)?.reportGroupingStyle === 'category' ? 'category' : 'specialty';
+
+  // Hierarchical clinical grouping (AUD-133: matches settings.reportGroupingStyle so screen matches printed report)
   const { sections: hierarchicalSections, orderedVisibleTestIds } = useMemo(
-    () => buildResultsGridGroupedView(selectedTests),
-    [selectedTests]
+    () => buildResultsGridGroupedView(selectedTests, gridGroupingMode),
+    [selectedTests, gridGroupingMode]
   );
 
-  // Feature 2: Clinical Panic Value Detection
+  // Feature 2: Clinical Panic Value Detection (AUD-87: unit-aware, operator-aware, Arabic/comma-safe)
   const evaluatePanicValue = (testObj: any, rawVal?: string | null): boolean => {
-    if (!rawVal) return false;
-    const trimmedPanic = String(rawVal).trim();
-    const num = trimmedPanic !== '' && Number.isFinite(Number(trimmedPanic)) ? Number(trimmedPanic) : NaN;
-    if (isNaN(num)) return false;
-    if (testObj?.criticalHigh != null && num >= Number(testObj.criticalHigh)) return true;
-    if (testObj?.criticalLow != null && num <= Number(testObj.criticalLow)) return true;
-    const c = String(testObj?.code || '').toUpperCase().trim();
-    if ((c === 'K' || c === 'K+') && (num >= 6.2 || num <= 2.8)) return true;
-    if ((c === 'NA' || c === 'NA+') && (num >= 160 || num <= 120)) return true;
-    if ((c === 'HB' || c === 'HGB') && (num <= 6.5 || num >= 20)) return true;
-    if ((c === 'PLT') && (num <= 30 || num >= 1000)) return true;
-    if ((c === 'FBS' || c === 'RBS' || c === 'GLU') && (num >= 450 || num <= 45)) return true;
-    if ((c === 'CREAT' || c === 'CREA') && num >= 7.0) return true;
-    if ((c === 'TSB' || c === 'TBIL') && num >= 18.0) return true;
-    return false;
+    if (!rawVal || !String(rawVal).trim()) return false;
+    const parsed = parseClinicalNumericValue(rawVal);
+    if (parsed.value !== null) {
+      const num = parsed.value;
+      if (testObj?.criticalHigh != null && (parsed.operator === '>' ? num >= Number(testObj.criticalHigh) : num >= Number(testObj.criticalHigh))) {
+        if (parsed.operator !== '<' && parsed.operator !== '<=') return true;
+      }
+      if (testObj?.criticalLow != null && (parsed.operator === '<' ? num <= Number(testObj.criticalLow) : num <= Number(testObj.criticalLow))) {
+        if (parsed.operator !== '>' && parsed.operator !== '>=') return true;
+      }
+    }
+    const ageY = typeof patient.ageYears === 'number' ? patient.ageYears : undefined;
+    const domainPanic = evaluatePanicFlag(
+      testObj?.code || testObj?.name || '',
+      String(rawVal),
+      ageY,
+      patient.gender || undefined,
+      testObj?.unit || undefined
+    );
+    return domainPanic.isPanic;
   };
 
   const panicTests = selectedTests.filter((t) => evaluatePanicValue(t, results[t.id]?.value));
@@ -391,13 +398,21 @@ export default function ResultsGridPanel({
               const specialMeta = specialModalType ? SPECIAL_WORKSTATION_META[specialModalType] : null;
 
               const effectiveAgeYears = typeof patient.ageYears === 'number' ? patient.ageYears : undefined;
+              const effectiveAgeMonths = typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined;
+              const effectiveAgeDays = typeof patient.ageDays === 'number' ? patient.ageDays : undefined;
 
-              // Resolve patient reference range (dynamically reacting to res.value)
+              // Resolve patient reference range (AUD-41: includes ageYears/ageMonths/ageDays for newborns/infants)
               const resolvedRange = resolveReferenceRange(
                 test,
                 patient.gender,
                 effectiveAgeYears,
-                patient.birthDate,
+                {
+                  birthDate: patient.birthDate || undefined,
+                  ageYears: effectiveAgeYears,
+                  ageMonths: effectiveAgeMonths,
+                  ageDays: effectiveAgeDays,
+                  resultValue: res.value,
+                },
                 undefined,
                 res.value
               );
@@ -405,6 +420,9 @@ export default function ResultsGridPanel({
               const patientCtx = {
                 gender: patient.gender,
                 age: effectiveAgeYears,
+                ageYears: effectiveAgeYears,
+                ageMonths: effectiveAgeMonths,
+                ageDays: effectiveAgeDays,
                 birthDate: patient.birthDate || undefined,
               };
 
@@ -587,14 +605,35 @@ export default function ResultsGridPanel({
                         const isHybridQual = isHybridQualitativeNumericTest(test);
                         const antibodySubfields = getAntibodySubfields(test) || undefined;
                         const trimmedVal = String(res.value || '').trim();
-                        const isPureNum = trimmedVal !== '' && Number.isFinite(Number(trimmedVal));
-                        const qualEval = !isPureNum && qualOptions && trimmedVal ? evaluateQualitativeResult(res.value, test) : null;
+                        const isPureNum = trimmedVal !== '' && parseClinicalNumericValue(trimmedVal).value !== null && !/[a-zA-Z\u0600-\u06FF]/.test(trimmedVal);
+                        const manualOverride =
+                          res.manualFlagOverride || parseManualFlagOverride(res.technicianNotes);
+                        const qualEval = (!isPureNum || manualOverride !== 'AUTO') && trimmedVal
+                          ? evaluateQualitativeResult(res.value, test, {
+                              manualOverride,
+                              technicianNotes: res.technicianNotes,
+                            })
+                          : null;
                         const visualTokens = qualEval
                           ? qualEval.visualTokens
-                          : !isPureNum && qualOptions
-                            ? getQualitativeVisualTokens(res.value, qualKind)
+                          : (!isPureNum && (qualOptions || trimmedVal))
+                            ? getQualitativeVisualTokensForTest(res.value, test, {
+                                manualOverride,
+                                technicianNotes: res.technicianNotes,
+                              })
                             : undefined;
-                        const isQualNormal = Boolean(trimmedVal && !isPureNum && qualOptions && !visualTokens?.isAbnormal);
+                        const effectiveAbnormal =
+                          manualOverride === 'ABNORMAL'
+                            ? true
+                            : manualOverride === 'NORMAL'
+                              ? false
+                              : Boolean(isHigh || isLow || visualTokens?.isAbnormal);
+                        const isQualNormal = Boolean(trimmedVal && !isPureNum && !effectiveAbnormal);
+                        const showManualFlagBtn = Boolean(
+                          workspace.cycleManualFlagOverride &&
+                            trimmedVal !== '' &&
+                            (!isPureNum || qualOptions || manualOverride !== 'AUTO')
+                        );
                         return (
                           <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: '100%' }}>
                             {qualOptions ? (
@@ -604,6 +643,7 @@ export default function ResultsGridPanel({
                                   onChange={(nextVal) => updateResultValue(test.id, nextVal)}
                                   options={qualOptions}
                                   kind={qualKind}
+                                  test={test}
                                   isHybrid={isHybridQual}
                                   subfields={antibodySubfields}
                                   visualTokens={visualTokens}
@@ -615,33 +655,40 @@ export default function ResultsGridPanel({
                                   }}
                                   onKeyDown={(e) => handleInputKeyDown(e, test.id)}
                                   overrideColors={
-                                    isPureNum
-                                      ? {
-                                          color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
-                                          borderColor: isHigh ? '#ef4444' : isLow ? '#3b82f6' : 'var(--border-color)',
-                                          backgroundColor: 'var(--bg-input)',
-                                        }
-                                      : undefined
+                                    manualOverride === 'ABNORMAL'
+                                      ? { color: '#dc2626', borderColor: '#ef4444', backgroundColor: 'rgba(239, 68, 68, 0.08)' }
+                                      : manualOverride === 'NORMAL'
+                                        ? { color: '#10b981', borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-input)' }
+                                        : isPureNum
+                                          ? {
+                                              color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
+                                              borderColor: isHigh ? '#ef4444' : isLow ? '#3b82f6' : 'var(--border-color)',
+                                              backgroundColor: 'var(--bg-input)',
+                                            }
+                                          : undefined
                                   }
                                 />
                               </div>
                             ) : (
                               (() => {
-                                const isHomaRow = isHomaIrTest(test);
-                                const isCalcRow = Boolean(test.isCalculated || res.isCalculated || isHomaRow);
-                                const helperState = homaHelperInputs[test.id] || { fbs: '', insulin: '' };
-                                const updateHomaHelper = (field: 'fbs' | 'insulin', val: string) => {
-                                  const nextHelper = { ...helperState, [field]: val };
-                                  setHomaHelperInputs((prev) => ({ ...prev, [test.id]: nextHelper }));
-                                  const fbsNum = parseFloat(nextHelper.fbs);
-                                  const insNum = parseFloat(nextHelper.insulin);
-                                  if (Number.isFinite(fbsNum) && fbsNum > 0 && Number.isFinite(insNum) && insNum > 0) {
-                                    const computed = calculateHomaIr(fbsNum, insNum);
-                                    if (computed.value > 0) {
-                                      updateResultValue(test.id, computed.value.toFixed(2), false);
-                                    }
-                                  }
-                                };
+                                const formulaMeta = getFormulaMetadataForTest(test);
+                                const isCalcRow = Boolean(
+                                  test.isCalculated ||
+                                  res.isCalculated ||
+                                  (formulaMeta && !formulaMeta.bidirectional)
+                                );
+                                const showFormulaCalcBtn = Boolean(
+                                  formulaMeta &&
+                                  (!formulaMeta.bidirectional ||
+                                    ['LDL', 'INR', 'FREE_TESTO', 'CRCL_24H', 'FLC_RATIO', 'LIGHTS', 'DRVVT_RATIO', 'APCR'].includes(
+                                      formulaMeta.formulaId
+                                    )) &&
+                                  (!res.hasFormulaInputsInSample || res.isPurelyDerivedFromSample === false)
+                                );
+                                const extraVals = workspace.formulaExtraInputs?.[test.id] || {};
+                                const calcTooltip = formulaMeta
+                                  ? `${formulaMeta.arabicLabel} (${formulaMeta.expression})${res.interpretation ? ` — ${res.interpretation}` : ''}`
+                                  : 'محسوب تلقائياً (اكتب قيمة مباشرة للتعديل اليدوي)';
 
                                 return (
                                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -662,13 +709,29 @@ export default function ResultsGridPanel({
                                           padding: '0 8px',
                                           fontSize: '13.5px',
                                           fontWeight: 600,
-                                          color: isHigh ? '#dc2626' : isLow ? '#2563eb' : 'var(--text-main)',
+                                          color:
+                                            manualOverride === 'ABNORMAL'
+                                              ? '#dc2626'
+                                              : manualOverride === 'NORMAL'
+                                                ? '#10b981'
+                                                : isHigh || (!isPureNum && visualTokens?.isAbnormal)
+                                                  ? '#dc2626'
+                                                  : isLow
+                                                    ? '#2563eb'
+                                                    : (!isPureNum && visualTokens?.color && visualTokens.color !== 'var(--text-main)')
+                                                      ? visualTokens.color
+                                                      : 'var(--text-main)',
                                           backgroundColor: isCalcRow && !res.isDirectOverride ? 'var(--bg-card-subtle)' : 'var(--bg-input)',
-                                          border: isHigh
-                                            ? '1px solid #ef4444'
-                                            : isLow
-                                            ? '1px solid #3b82f6'
-                                            : '1px solid var(--border-color)',
+                                          border:
+                                            manualOverride === 'ABNORMAL'
+                                              ? '1.5px solid #ef4444'
+                                              : manualOverride === 'NORMAL'
+                                                ? '1px solid #10b981'
+                                                : isHigh || (!isPureNum && visualTokens?.isAbnormal)
+                                                  ? '1px solid #ef4444'
+                                                  : isLow
+                                                    ? '1px solid #3b82f6'
+                                                    : '1px solid var(--border-color)',
                                           borderRadius: '6px',
                                           outline: 'none',
                                           direction: 'ltr',
@@ -694,7 +757,7 @@ export default function ResultsGridPanel({
                                             borderRadius: '4px',
                                             userSelect: 'none',
                                           }}
-                                          title="محسوب تلقائياً (اكتب قيمة مباشرة للتعديل اليدوي)"
+                                          title={calcTooltip}
                                         >
                                           تلقائي
                                         </span>
@@ -724,11 +787,11 @@ export default function ResultsGridPanel({
                                           يدوي
                                         </button>
                                       )}
-                                      {isHomaRow && !hasHomaGridInputs && (
+                                      {showFormulaCalcBtn && formulaMeta && (
                                         <button
                                           type="button"
-                                          onClick={() => setOpenHomaCalcId((prev) => (prev === test.id ? null : test.id))}
-                                          title="حاسبة مقاومة الأنسولين (FBS × Insulin ÷ 405)"
+                                          onClick={() => setOpenFormulaCalcId((prev) => (prev === test.id ? null : test.id))}
+                                          title={`حاسبة ${formulaMeta.arabicLabel} (${formulaMeta.expression})`}
                                           style={{
                                             display: 'inline-flex',
                                             alignItems: 'center',
@@ -737,8 +800,8 @@ export default function ResultsGridPanel({
                                             width: '26px',
                                             borderRadius: '6px',
                                             border: '1px solid rgba(13, 148, 136, 0.35)',
-                                            backgroundColor: openHomaCalcId === test.id ? '#0d9488' : 'rgba(13, 148, 136, 0.1)',
-                                            color: openHomaCalcId === test.id ? '#ffffff' : '#0f766e',
+                                            backgroundColor: openFormulaCalcId === test.id ? '#0d9488' : 'rgba(13, 148, 136, 0.1)',
+                                            color: openFormulaCalcId === test.id ? '#ffffff' : '#0f766e',
                                             cursor: 'pointer',
                                             flexShrink: 0,
                                           }}
@@ -747,57 +810,22 @@ export default function ResultsGridPanel({
                                         </button>
                                       )}
                                     </div>
-                                    {isHomaRow && !hasHomaGridInputs && openHomaCalcId === test.id && (
-                                      <div
-                                        dir="ltr"
-                                        style={{
-                                          display: 'flex',
-                                          alignItems: 'center',
-                                          gap: '4px',
-                                          padding: '4px 6px',
-                                          borderRadius: '6px',
-                                          backgroundColor: 'var(--bg-card-subtle)',
-                                          border: '1px solid rgba(13, 148, 136, 0.25)',
-                                          fontSize: '10.5px',
-                                        }}
-                                      >
-                                        <input
-                                          type="number"
-                                          step="any"
-                                          placeholder="FBS"
-                                          value={helperState.fbs}
-                                          onChange={(e) => updateHomaHelper('fbs', e.target.value)}
-                                          style={{
-                                            width: '54px',
-                                            height: '22px',
-                                            padding: '0 4px',
-                                            borderRadius: '4px',
-                                            border: '1px solid var(--border-color)',
-                                            backgroundColor: 'var(--bg-input)',
-                                            fontSize: '11px',
-                                            fontWeight: 600,
-                                          }}
-                                        />
-                                        <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>×</span>
-                                        <input
-                                          type="number"
-                                          step="any"
-                                          placeholder="Ins"
-                                          value={helperState.insulin}
-                                          onChange={(e) => updateHomaHelper('insulin', e.target.value)}
-                                          style={{
-                                            width: '54px',
-                                            height: '22px',
-                                            padding: '0 4px',
-                                            borderRadius: '4px',
-                                            border: '1px solid var(--border-color)',
-                                            backgroundColor: 'var(--bg-input)',
-                                            fontSize: '11px',
-                                            fontWeight: 600,
-                                          }}
-                                        />
-                                        <span style={{ color: '#0f766e', fontWeight: 700, fontSize: '10px' }}>÷405</span>
-                                      </div>
+                                    {res.invalidReason && openFormulaCalcId !== test.id && (
+                                      <span style={{ fontSize: '10px', color: '#dc2626', fontWeight: 600, maxWidth: '220px' }}>
+                                        {res.invalidReason}
+                                      </span>
+                                    )}
+                                    {showFormulaCalcBtn && formulaMeta && openFormulaCalcId === test.id && (
+                                      <FormulaHelperPopover
+                                        meta={formulaMeta}
+                                        values={extraVals}
+                                        onChange={(fieldKey, fieldVal) =>
+                                          workspace.setFormulaExtraInput?.(test.id, fieldKey, fieldVal)
+                                        }
+                                        interpretation={res.interpretation}
+                                        invalidReason={res.invalidReason}
+                                        compact
+                                      />
                                     )}
                                   </div>
                                 );
@@ -805,17 +833,64 @@ export default function ResultsGridPanel({
                             )}
 
                             {/* Clean directional status arrows ONLY (no textual commentary) */}
-                            {isHigh && (
+                            {manualOverride === 'AUTO' && isHigh && (
                               <span style={{ color: '#dc2626', fontWeight: 900, fontSize: 15 }}>↑</span>
                             )}
-                            {isLow && (
+                            {manualOverride === 'AUTO' && isLow && (
                               <span style={{ color: '#2563eb', fontWeight: 900, fontSize: 15 }}>↓</span>
                             )}
-                            {visualTokens?.isAbnormal && (
-                              <span style={{ color: '#dc2626', fontWeight: 900, fontSize: 13 }} title="نتيجة إيجابية غير طبيعية">⚠</span>
+                            {effectiveAbnormal && !(manualOverride === 'AUTO' && (isHigh || isLow)) && (
+                              <span style={{ color: '#dc2626', fontWeight: 900, fontSize: 13 }} title={manualOverride === 'ABNORMAL' ? 'غير طبيعي (تجاوز يدوي)' : 'نتيجة غير طبيعية'}>⚠</span>
                             )}
-                            {(isNormal || isQualNormal) && !visualTokens?.isAbnormal && (
+                            {(isNormal || isQualNormal) && !effectiveAbnormal && (
                               <span style={{ color: '#16a34a', fontWeight: 800, fontSize: 13 }}>✓</span>
+                            )}
+                            {showManualFlagBtn && (
+                              <button
+                                type="button"
+                                onClick={() => workspace.cycleManualFlagOverride?.(test.id)}
+                                title={
+                                  manualOverride === 'ABNORMAL'
+                                    ? 'تجاوز يدوي: غير طبيعي (أحمر) — انقر للتحويل إلى طبيعي'
+                                    : manualOverride === 'NORMAL'
+                                      ? 'تجاوز يدوي: طبيعي — انقر للعودة إلى التقييم التلقائي'
+                                      : 'تغيير تلوين النتيجة يدوياً (تلقائي ← غير طبيعي ← طبيعي)'
+                                }
+                                style={{
+                                  height: '22px',
+                                  minWidth: '22px',
+                                  padding: '0 4px',
+                                  borderRadius: '5px',
+                                  border:
+                                    manualOverride === 'ABNORMAL'
+                                      ? '1px solid #ef4444'
+                                      : manualOverride === 'NORMAL'
+                                        ? '1px solid #10b981'
+                                        : '1px solid var(--border-color)',
+                                  backgroundColor:
+                                    manualOverride === 'ABNORMAL'
+                                      ? 'rgba(239, 68, 68, 0.14)'
+                                      : manualOverride === 'NORMAL'
+                                        ? 'rgba(16, 185, 129, 0.14)'
+                                        : 'transparent',
+                                  color:
+                                    manualOverride === 'ABNORMAL'
+                                      ? '#dc2626'
+                                      : manualOverride === 'NORMAL'
+                                        ? '#10b981'
+                                        : 'var(--text-muted)',
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                  opacity: manualOverride === 'AUTO' ? 0.65 : 1,
+                                }}
+                              >
+                                {manualOverride === 'ABNORMAL' ? '⚑' : manualOverride === 'NORMAL' ? '●' : '⚐'}
+                              </button>
                             )}
                           </div>
                         );

@@ -5,6 +5,7 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,8 +13,11 @@ const ALLOWED_ACTIONS = new Set(['COLLECT', 'RECEIVE', 'IN_ANALYSIS', 'REJECT', 
 
 export async function PATCH(
   request: Request,
-  { params }: { params: { tubeId: string } }
+  context: { params: Promise<{ tubeId: string }> }
 ) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tubes/[tubeId]', method: 'PATCH' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json().catch(() => ({}));
     const action = String(body?.action || '').trim().toUpperCase();

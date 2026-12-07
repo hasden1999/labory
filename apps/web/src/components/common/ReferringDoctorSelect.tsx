@@ -52,7 +52,8 @@ export default function ReferringDoctorSelect({
   const loadDoctors = async () => {
     setLoading(true);
     try {
-      const res = await apiRequest('/doctors');
+      // AUD-74: Use ?lite=1 so dropdown never triggers full Sample+FinancialTransaction aggregation
+      const res = await apiRequest('/doctors?lite=1');
       if (Array.isArray(res)) {
         setDoctors(res);
       }

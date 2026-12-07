@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   findDoctorSql,
@@ -6,7 +7,9 @@ import {
   lookupSampleByIdOrNumber,
 } from '../../../../../lib/repos';
 import { getLocalIpAddress } from '../../../../../lib/networkDeviceManager';
-import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime } from '../../../../../lib/formatters';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
+import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, toLocalDayString, parseReportDateOverride, toDateTimeLocalInputValue } from '../../../../../lib/formatters';
 import { formatClinicalAge } from '@lab-manager/domain';
 import { renderEmblemSvg, generateQrSvg, escapeHtml } from '../print/PrintHeader';
 
@@ -89,7 +92,16 @@ function formatIraqiDinarTafqeet(rawAmount: number): string {
   return `فقط ${parts.join(' و')} دينار عراقي لا غير`;
 }
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}/receipt`,
+      method: 'GET',
+    });
+    if (!guard.ok) return guard.response;
+
+  const cspNonce = crypto.randomBytes(16).toString('base64');
   const rawSample = await lookupSampleByIdOrNumber(params.id);
 
   if (!rawSample) {
@@ -172,7 +184,15 @@ export async function GET(request: Request, { params }: { params: { id: string }
   });
 
   const barcodeNumber = toEnglishDigits(rawSample.sampleNumber || rawSample.id.slice(-6));
-  const dateFormatted = formatEnglishDate(rawSample.createdAt).split(' ')[0] || new Date().toISOString().slice(0, 10);
+  const receiptDateOverride = parseReportDateOverride(
+    searchParams.get('reportDate'),
+    rawSample.createdAt
+  );
+  const originalSampleDateLocal = toDateTimeLocalInputValue(rawSample.createdAt);
+  const dateFormatted =
+    receiptDateOverride?.localDate ||
+    formatEnglishDate(rawSample.createdAt).split(' ')[0] ||
+    toLocalDayString();
 
   const rawBase = settings.serverBaseUrl?.trim();
   const baseDomain = rawBase || `http://127.0.0.1:8080`;
@@ -184,6 +204,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
+  <meta name="labryo-original-sample-date" content="${escapeHtml(originalSampleDateLocal)}">
   <title>وصل استلام - ${safePatientName}</title>
   <style>
     @page {
@@ -482,7 +503,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
     <div style="display: flex; align-items: center; gap: 8px;">
       <a href="?force=true&paperSize=A5" class="btn btn-toggle ${isA5 ? 'btn-active' : ''}">قياس A5</a>
       <a href="?force=true&paperSize=A4" class="btn btn-toggle ${!isA5 ? 'btn-active' : ''}">قياس A4</a>
-      <button type="button" class="btn btn-print" onclick="window.print()">
+      <button type="button" id="labryo-receipt-print-btn" class="btn btn-print">
         🖨️ طباعة الوصل
       </button>
     </div>
@@ -586,14 +607,22 @@ export async function GET(request: Request, { params }: { params: { id: string }
     </div>
   </div>
 
-  <script>
-    ${autoprint ? `
-    window.addEventListener('load', function() {
-      setTimeout(function() {
-        window.print();
-      }, 350);
-    });
-    ` : ''}
+  <script nonce="${cspNonce}">
+    (function() {
+      var btn = document.getElementById('labryo-receipt-print-btn');
+      if (btn) {
+        btn.addEventListener('click', function() {
+          window.print();
+        });
+      }
+      ${autoprint ? `
+      window.addEventListener('load', function() {
+        setTimeout(function() {
+          window.print();
+        }, 350);
+      });
+      ` : ''}
+    })();
   </script>
 </body>
 </html>`;
@@ -602,7 +631,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: http:;"
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none';`
     },
   });
+  } catch (err: any) {
+    return safeApiErrorResponse(err, 'تعذر إنشاء وصل العينة حالياً', { logTag: 'SampleReceiptAPI' });
+  }
 }

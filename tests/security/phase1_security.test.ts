@@ -125,13 +125,17 @@ check('Trials are bound to the machine HWID', () => {
   assert.ok(repo.includes('where: { hardwareId }'), 'SQLite license trial lookup must filter by hardwareId');
 });
 
-check('Login stores the token under the key the API reads', () => {
+check('Login relies strictly on HttpOnly session cookie with zero localStorage token storage', () => {
   const login = read('apps/web/src/app/login/page.tsx');
+  const loginRoute = read('apps/web/src/app/api/auth/login/route.ts');
   const api = read('apps/web/src/lib/api.ts');
-  assert.ok(login.includes('setAuthToken(res.token)'), 'login must use setAuthToken');
+  const adminAuth = read('apps/web/src/lib/adminAuth.ts');
+  assert.ok(!loginRoute.includes('token: session.signedToken'), '/api/auth/login must not echo signed session token in JSON body');
   assert.ok(!login.includes("localStorage.setItem('auth_token'"), 'login must not write auth_token');
-  assert.ok(api.includes("localStorage.getItem('lab_token')"), 'API must read lab_token');
-  assert.ok(login.includes("localStorage.setItem('lab_user'"), 'login must store the current user');
+  assert.ok(!api.includes("localStorage.setItem('lab_token'"), 'API must never persist session token in localStorage');
+  assert.ok(!adminAuth.includes("localStorage.setItem('admin_token'"), 'adminAuth must never persist admin_token in localStorage');
+  assert.ok(api.includes("credentials: 'same-origin'"), 'API must send HttpOnly cookies via credentials: same-origin');
+  assert.ok(login.includes("localStorage.setItem('lab_user'"), 'login must store non-sensitive display user profile');
 });
 
 check('Unified backend protects secrets without duplicate server directory', () => {
@@ -148,12 +152,8 @@ check('Unified backend protects secrets without duplicate server directory', () 
 check('Build tracing excludes PHI, databases and secrets', () => {
   const config = read('apps/web/next.config.js');
   assert.ok(
-    config.includes('outputFileTracingIgnores: SENSITIVE_TRACE_PATTERNS'),
-    'nft-level ignores are required on Windows'
-  );
-  assert.ok(
-    config.includes('outputFileTracingExcludes'),
-    'post-trace excludes must stay for Linux/macOS'
+    config.includes('outputFileTracingExcludes') && config.includes("'*': SENSITIVE_TRACE_PATTERNS"),
+    'Next 15 top-level outputFileTracingExcludes with SENSITIVE_TRACE_PATTERNS is required across Windows/Linux/macOS'
   );
   for (const pattern of [
     '**/apps/web/data/**/*',

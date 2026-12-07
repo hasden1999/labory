@@ -11,6 +11,7 @@ import {
   CalculationInputs,
   CalculationResults
 } from '../../lib/clinicalIntelligence';
+import { normalizeClinicalGender, parseClinicalNumericValue } from '@lab-manager/domain';
 
 export interface ChemistryData {
   // Renal
@@ -52,7 +53,38 @@ export interface ChemistryData {
   notes: string;
 }
 
+// AUD-39: Always start empty on a blank sample so unmeasured analytes are NEVER saved as fabricated normals
 export const DEFAULT_CHEMISTRY_DATA: ChemistryData = {
+  creatinine: '',
+  urea: '',
+  uricAcid: '',
+  totalCholesterol: '',
+  triglycerides: '',
+  hdl: '',
+  ldl: '',
+  vldl: '',
+  totalBilirubin: '',
+  directBilirubin: '',
+  indirectBilirubin: '',
+  ast: '',
+  alt: '',
+  alp: '',
+  totalProtein: '',
+  albumin: '',
+  sodium: '',
+  potassium: '',
+  chloride: '',
+  bicarbonate: '',
+  calcium: '',
+  fbs: '',
+  hba1c: '',
+  fastingInsulin: '',
+  tsh: '',
+  notes: ''
+};
+
+// Optional explicit quick-fill preset (used ONLY when technician clicks Quick Normal Fill)
+export const CHEMISTRY_NORMAL_PRESET: ChemistryData = {
   creatinine: '0.9',
   urea: '28',
   uricAcid: '5.2',
@@ -87,7 +119,7 @@ export function serializeChemistry(data: ChemistryData, calcs: CalculationResult
   // Renal
   if (data.creatinine || data.urea || data.uricAcid) {
     let s = `RENAL: Creat: ${data.creatinine || '-'} mg/dL | Urea: ${data.urea || '-'} mg/dL | Uric Acid: ${data.uricAcid || '-'} mg/dL`;
-    if (calcs.egfr) {
+    if (calcs.egfr && calcs.egfr.value !== null && Number.isFinite(calcs.egfr.value)) {
       s += ` | eGFR (CKD-EPI): ${calcs.egfr.value} mL/min/1.73m² (${calcs.egfr.stage})`;
     }
     parts.push(s);
@@ -270,9 +302,12 @@ export default function ChemistryModal({
     }
   };
 
-  const parseNum = (v?: string | null) => parseFloat(toEnglishDigits(v || ''));
+  const parseNum = (v?: string | null) => {
+    const parsed = parseClinicalNumericValue(v);
+    return parsed.value === null ? NaN : parsed.value;
+  };
 
-  // Live Auto-Calculation on Keystroke for Lipids (VLDL & LDL)
+  // Live Auto-Calculation on Keystroke for Lipids (VLDL & LDL) (AUD-82/AUD-83)
   const handleLipidChange = (field: 'totalCholesterol' | 'triglycerides' | 'hdl' | 'ldl' | 'vldl', val: string) => {
     const cleanVal = toEnglishDigits(val);
     const nextData = { ...data, [field]: cleanVal };
@@ -280,43 +315,52 @@ export default function ChemistryModal({
     const tg = parseNum(field === 'triglycerides' ? cleanVal : nextData.triglycerides);
     const hdl = parseNum(field === 'hdl' ? cleanVal : nextData.hdl);
 
-    // VLDL = TG / 5 (if TG < 400)
-    if (!isNaN(tg) && tg >= 0) {
-      if (tg < 400) {
+    if (field !== 'vldl') {
+      if (!isNaN(tg) && tg >= 0 && tg < 400) {
         nextData.vldl = (tg / 5).toFixed(1);
       } else {
         nextData.vldl = '';
       }
     }
 
-    // LDL = Total - HDL - (TG / 5) (if TG < 400 and LDL >= 10)
-    if (!isNaN(tc) && !isNaN(hdl) && !isNaN(tg) && tc >= 0 && hdl >= 0 && tg >= 0) {
-      if (tg < 400) {
+    // LDL = Total - HDL - (TG / 5) (if TG < 400 and LDL >= 10; otherwise clear stale calculated LDL!)
+    if (field !== 'ldl') {
+      if (!isNaN(tc) && !isNaN(hdl) && !isNaN(tg) && tc >= 0 && hdl >= 0 && tg >= 0 && tg < 400) {
         const calcLdl = tc - hdl - (tg / 5);
-        if (calcLdl >= 10) {
-          nextData.ldl = calcLdl.toFixed(1);
-        }
+        nextData.ldl = calcLdl >= 10 ? calcLdl.toFixed(1) : '';
+      } else {
+        nextData.ldl = '';
       }
     }
     setData(nextData);
   };
 
-  // Live Auto-Calculation on Keystroke for Indirect Bilirubin
+  // Live Auto-Calculation on Keystroke for Indirect Bilirubin (AUD-82/AUD-83)
   const handleBilirubinChange = (field: 'totalBilirubin' | 'directBilirubin' | 'indirectBilirubin', val: string) => {
     const cleanVal = toEnglishDigits(val);
     const nextData = { ...data, [field]: cleanVal };
     const tb = parseNum(field === 'totalBilirubin' ? cleanVal : nextData.totalBilirubin);
     const db = parseNum(field === 'directBilirubin' ? cleanVal : nextData.directBilirubin);
 
-    // Indirect Bilirubin = Total - Direct (if Total >= Direct)
-    if (!isNaN(tb) && !isNaN(db) && tb >= 0 && db >= 0 && tb >= db) {
-      nextData.indirectBilirubin = (tb - db).toFixed(2);
+    if (field !== 'indirectBilirubin') {
+      if (!isNaN(tb) && !isNaN(db) && tb >= 0 && db >= 0 && tb >= db) {
+        nextData.indirectBilirubin = (tb - db).toFixed(2);
+      } else {
+        nextData.indirectBilirubin = '';
+      }
     }
     setData(nextData);
   };
 
-  const patientAge = sample?.patient?.age ? parseInt(toEnglishDigits(String(sample.patient.age)), 10) || 45 : 45;
-  const patientGender = (sample?.patient?.gender || 'MALE') as 'MALE' | 'FEMALE';
+  // AUD-83: Never fabricate age 45 when patient age is 0 (infant) or missing
+  const rawAge = sample?.patient?.ageYears ?? sample?.patient?.age;
+  const parsedAge =
+    rawAge !== undefined && rawAge !== null && String(rawAge).trim() !== ''
+      ? parseInt(toEnglishDigits(String(rawAge)), 10)
+      : NaN;
+  const patientAge: number | undefined = Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : undefined;
+  const normalizedG = normalizeClinicalGender(sample?.patient?.gender);
+  const patientGender: 'MALE' | 'FEMALE' = normalizedG === 'FEMALE' ? 'FEMALE' : 'MALE';
 
   useEffect(() => {
     if (isOpen) {
@@ -331,36 +375,41 @@ export default function ChemistryModal({
   if (!isOpen) return null;
 
   // Real-time calculation inputs
+  const optNum = (s: string) => {
+    if (!s || !s.trim()) return undefined;
+    const n = parseNum(s);
+    return Number.isFinite(n) ? n : undefined;
+  };
   const inputs: CalculationInputs = {
     age: patientAge,
     gender: patientGender,
-    creatinine: data.creatinine ? parseNum(data.creatinine) : undefined,
-    totalCholesterol: data.totalCholesterol ? parseNum(data.totalCholesterol) : undefined,
-    hdl: data.hdl ? parseNum(data.hdl) : undefined,
-    triglycerides: data.triglycerides ? parseNum(data.triglycerides) : undefined,
-    totalBilirubin: data.totalBilirubin ? parseNum(data.totalBilirubin) : undefined,
-    directBilirubin: data.directBilirubin ? parseNum(data.directBilirubin) : undefined,
-    sodium: data.sodium ? parseNum(data.sodium) : undefined,
-    potassium: data.potassium ? parseNum(data.potassium) : undefined,
-    chloride: data.chloride ? parseNum(data.chloride) : undefined,
-    bicarbonate: data.bicarbonate ? parseNum(data.bicarbonate) : undefined,
-    calcium: data.calcium ? parseNum(data.calcium) : undefined,
-    albumin: data.albumin ? parseNum(data.albumin) : undefined,
-    totalProtein: data.totalProtein ? parseNum(data.totalProtein) : undefined,
-    ast: data.ast ? parseNum(data.ast) : undefined,
-    alt: data.alt ? parseNum(data.alt) : undefined,
-    fbs: data.fbs ? parseNum(data.fbs) : undefined,
-    hba1c: data.hba1c ? parseNum(data.hba1c) : undefined,
-    fastingInsulin: data.fastingInsulin ? parseNum(data.fastingInsulin) : undefined,
+    creatinine: optNum(data.creatinine),
+    totalCholesterol: optNum(data.totalCholesterol),
+    hdl: optNum(data.hdl),
+    triglycerides: optNum(data.triglycerides),
+    totalBilirubin: optNum(data.totalBilirubin),
+    directBilirubin: optNum(data.directBilirubin),
+    sodium: optNum(data.sodium),
+    potassium: optNum(data.potassium),
+    chloride: optNum(data.chloride),
+    bicarbonate: optNum(data.bicarbonate),
+    calcium: optNum(data.calcium),
+    albumin: optNum(data.albumin),
+    totalProtein: optNum(data.totalProtein),
+    ast: optNum(data.ast),
+    alt: optNum(data.alt),
+    fbs: optNum(data.fbs),
+    hba1c: optNum(data.hba1c),
+    fastingInsulin: optNum(data.fastingInsulin),
   };
 
   const calcs = calculateAll(inputs);
 
-  // Panic flags
-  const fbsPanic = evaluatePanicFlag('FBS', parseNum(data.fbs) || 0);
-  const kPanic = evaluatePanicFlag('POTASSIUM', parseNum(data.potassium) || 0);
-  const naPanic = evaluatePanicFlag('SODIUM', parseNum(data.sodium) || 0);
-  const caPanic = evaluatePanicFlag('CALCIUM', parseNum(data.calcium) || 0);
+  // Panic flags (AUD-83: NEVER evaluate blank inputs as 0!)
+  const fbsPanic = data.fbs.trim() ? evaluatePanicFlag('FBS', data.fbs, patientAge, patientGender, 'mg/dL') : { isPanic: false };
+  const kPanic = data.potassium.trim() ? evaluatePanicFlag('POTASSIUM', data.potassium, patientAge, patientGender, 'mmol/L') : { isPanic: false };
+  const naPanic = data.sodium.trim() ? evaluatePanicFlag('SODIUM', data.sodium, patientAge, patientGender, 'mmol/L') : { isPanic: false };
+  const caPanic = data.calcium.trim() ? evaluatePanicFlag('CALCIUM', data.calcium, patientAge, patientGender, 'mg/dL') : { isPanic: false };
   const hasCriticalPanic = fbsPanic.isPanic || kPanic.isPanic || naPanic.isPanic || caPanic.isPanic;
 
   const isAbnormal = 
@@ -558,8 +607,8 @@ export default function ChemistryModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               onClick={() => {
-                setData({ ...DEFAULT_CHEMISTRY_DATA });
-                toast.success('تمت إعادة الضبط للقيم الافتراضية', 'تطبيق سريع');
+                setData({ ...CHEMISTRY_NORMAL_PRESET });
+                toast.success('تمت التعبئة بقيم مرجعية طبيعية نموذجية', 'تطبيق سريع');
               }}
               type="button"
               style={{
@@ -665,8 +714,12 @@ export default function ChemistryModal({
                 <span>وظائف الكلى والمعادلة التقديرية (Renal Panel &amp; eGFR 2021 CKD-EPI)</span>
               </h3>
               {calcs.egfr && (
-                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: '#2563eb', color: '#ffffff', fontWeight: 700 }}>
-                  معدل الفلترة الكلوية (eGFR): <strong>{calcs.egfr.value} mL/min</strong> ({calcs.egfr.stage})
+                <div style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '8px', background: calcs.egfr.value !== null ? '#2563eb' : '#475569', color: '#ffffff', fontWeight: 700 }}>
+                  {calcs.egfr.value !== null ? (
+                    <>معدل الفلترة الكلوية (eGFR): <strong>{calcs.egfr.value} mL/min</strong> ({calcs.egfr.stage})</>
+                  ) : (
+                    <>eGFR: <strong>{calcs.egfr.note || 'Not applicable (< 18 yrs)'}</strong></>
+                  )}
                 </div>
               )}
             </div>

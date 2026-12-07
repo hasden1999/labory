@@ -115,7 +115,7 @@ export function renderUnifiedReportFooter(params: UnifiedFooterParams): string {
   const showFooterQr = qrEnabled && String(qrPosition || 'HEADER').toUpperCase() === 'FOOTER';
   const showFooterBarcode = showBarcode && String(barcodePosition || 'HEADER').toUpperCase() === 'FOOTER';
   const footerBarcodeHtml = showFooterBarcode
-    ? generateBarcodePatternSvg(String(sampleNumber || '2026-1001'), {
+    ? generateBarcodePatternSvg(String(sampleNumber || `${new Date().getFullYear()}-1001`), {
         compact: isA5,
         maxWidth: isA5 ? '115px' : '145px',
         lightBg: true,

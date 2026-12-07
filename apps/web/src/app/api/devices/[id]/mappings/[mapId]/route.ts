@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { deleteDeviceMappingSql, isSqlitePrimaryEnabled } from '../../../../../../lib/repos';
 import { withAuditActor } from '../../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../../lib/safeApiError';
 
-export async function DELETE(request: Request, { params }: { params: { id: string; mapId: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string; mapId: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]/mappings/[mapId]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const ok = await withAuditActor(request, () => deleteDeviceMappingSql(params.id, params.mapId));
     if (!ok) {
@@ -15,6 +20,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     return NextResponse.json({ success: true, message: 'تم حذف ربط الفحص بنجاح' });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل حذف الربط', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل حذف الربط', { logTag: 'devices_id_mappings_mapId' });
   }
 }

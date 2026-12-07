@@ -276,12 +276,22 @@ export interface SemenDerivedMetrics {
 
 export function parseNumeric(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
-  const s = String(raw).trim();
+  const s = String(raw)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .trim();
   if (!s) return null;
   const m = s.match(/-?\d+(?:\.\d+)?/);
   if (!m) return null;
   const n = Number(m[0]);
   return Number.isFinite(n) ? n : null;
+}
+
+export function parseNonNegativeNumeric(raw: unknown): number | null {
+  const n = parseNumeric(raw);
+  if (n === null) return null;
+  return n < 0 ? null : n;
 }
 
 export function formatCleanDecimal(val: number, maxDecimals = 2): string {
@@ -355,15 +365,29 @@ export function applySemenFieldChange(
     }
   }
 
-  // 2. Auto calculate Motility Sums + Auto-balance Grade D when A, B, or C changes
+  // 2. Auto calculate Motility Sums + Auto-balance Grade D when A, B, or C changes (clamp A+B+C <= 100%)
   if (
     field === 'rapidProgressivePR' ||
     field === 'slowProgressivePR' ||
     field === 'nonProgressiveNP'
   ) {
-    const a = parseNumeric(field === 'rapidProgressivePR' ? value : prev.rapidProgressivePR) ?? 0;
-    const b = parseNumeric(field === 'slowProgressivePR' ? value : prev.slowProgressivePR) ?? 0;
-    const c = parseNumeric(field === 'nonProgressiveNP' ? value : prev.nonProgressiveNP) ?? 0;
+    let a = clampPct(parseNonNegativeNumeric(field === 'rapidProgressivePR' ? value : prev.rapidProgressivePR) ?? 0);
+    let b = clampPct(parseNonNegativeNumeric(field === 'slowProgressivePR' ? value : prev.slowProgressivePR) ?? 0);
+    let c = clampPct(parseNonNegativeNumeric(field === 'nonProgressiveNP' ? value : prev.nonProgressiveNP) ?? 0);
+
+    // Clamp the edited field so A + B + C never exceeds 100%
+    if (a + b + c > 100) {
+      if (field === 'rapidProgressivePR') {
+        a = Math.max(0, Number((100 - b - c).toFixed(1)));
+        updated.rapidProgressivePR = formatCleanDecimal(a, 1);
+      } else if (field === 'slowProgressivePR') {
+        b = Math.max(0, Number((100 - a - c).toFixed(1)));
+        updated.slowProgressivePR = formatCleanDecimal(b, 1);
+      } else if (field === 'nonProgressiveNP') {
+        c = Math.max(0, Number((100 - a - b).toFixed(1)));
+        updated.nonProgressiveNP = formatCleanDecimal(c, 1);
+      }
+    }
 
     const ab = a + b;
     updated.totalProgressivePR = formatCleanDecimal(ab, 1);
@@ -441,19 +465,36 @@ export function applySemenFieldChange(
   return updated;
 }
 
-export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerivedMetrics {
-  const volumeNum = parseNumeric(data.volume);
-  const concentrationNum = parseNumeric(data.concentration);
+export interface SemenCustomThresholds {
+  volumeMin?: number;
+  liquefactionMax?: number;
+  phMin?: number;
+  concentrationMin?: number;
+  totalCountMin?: number;
+  pusMax?: number;
+  rbcMax?: number;
+  vitalityMin?: number;
+  progressiveABMin?: number;
+  totalMotilityMin?: number;
+  normalMorphologyMin?: number;
+}
+
+export function computeSemenDerivedMetrics(
+  data: SemenAnalysisData,
+  customThresholds?: SemenCustomThresholds | null
+): SemenDerivedMetrics {
+  const volumeNum = parseNonNegativeNumeric(data.volume);
+  const concentrationNum = parseNonNegativeNumeric(data.concentration);
+  // Azoospermia must be tied strictly to measured sperm concentration === 0 (never sticky clinicalImpression text)
   const isAzoospermia =
     (concentrationNum !== null && concentrationNum === 0) ||
-    /azoo|nil|absent/i.test(String(data.concentration || '')) ||
-    /azoo/i.test(String(data.clinicalImpression || ''));
+    (concentrationNum === null && /azoo|nil|absent/i.test(String(data.concentration || '')));
 
   const computedTotal =
     concentrationNum !== null && volumeNum !== null
       ? concentrationNum * volumeNum
-      : parseNumeric(data.totalCount);
-  const explicitTotal = parseNumeric(data.totalCount);
+      : parseNonNegativeNumeric(data.totalCount);
+  const explicitTotal = parseNonNegativeNumeric(data.totalCount);
   const totalCountNum = isAzoospermia
     ? 0
     : explicitTotal !== null
@@ -484,8 +525,8 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
   const gradeBNum = isAzoospermia ? 0 : clampPct(parseNumeric(data.slowProgressivePR) ?? 0);
   const gradeCNum = isAzoospermia ? 0 : clampPct(parseNumeric(data.nonProgressiveNP) ?? 0);
   const gradeDNum = isAzoospermia ? 0 : clampPct(parseNumeric(data.immotileIM) ?? 0);
-  const gradeABNum = Number((gradeANum + gradeBNum).toFixed(1));
-  const totalMotilityNum = Number((gradeANum + gradeBNum + gradeCNum).toFixed(1));
+  const gradeABNum = clampPct(Number((gradeANum + gradeBNum).toFixed(1)));
+  const totalMotilityNum = clampPct(Number((gradeANum + gradeBNum + gradeCNum).toFixed(1)));
   const motilitySum = Number((gradeANum + gradeBNum + gradeCNum + gradeDNum).toFixed(1));
 
   const deadRaw = parseNumeric(data.deadFormsFirstHour);
@@ -516,23 +557,37 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
   const aggLower = String(data.agglutination || '').toLowerCase().trim();
   const aggNum = parseNumeric(data.agglutination);
 
+  // WHO 6th Edition (2021) unified clinical cutoffs (overridable via lab-customized S.F.A ranges)
+  const volMin = typeof customThresholds?.volumeMin === 'number' ? customThresholds.volumeMin : 1.4;
+  const liqMax = typeof customThresholds?.liquefactionMax === 'number' ? customThresholds.liquefactionMax : 60;
+  const phMin = typeof customThresholds?.phMin === 'number' ? customThresholds.phMin : 7.2;
+  const concMin = typeof customThresholds?.concentrationMin === 'number' ? customThresholds.concentrationMin : 16;
+  const totalMin = typeof customThresholds?.totalCountMin === 'number' ? customThresholds.totalCountMin : 39;
+  const pusLimit = typeof customThresholds?.pusMax === 'number' ? customThresholds.pusMax : 5;
+  const rbcLimit = typeof customThresholds?.rbcMax === 'number' ? customThresholds.rbcMax : 2;
+  const vitMin = typeof customThresholds?.vitalityMin === 'number' ? customThresholds.vitalityMin : 54;
+  const progABMin = typeof customThresholds?.progressiveABMin === 'number' ? customThresholds.progressiveABMin : 30;
+  const totalMotMin = typeof customThresholds?.totalMotilityMin === 'number' ? customThresholds.totalMotilityMin : 42;
+  const morphMin = typeof customThresholds?.normalMorphologyMin === 'number' ? customThresholds.normalMorphologyMin : 4;
+  const deadMax = Math.max(0, 100 - vitMin);
+
   const abnormal = {
-    volume: volumeNum !== null && volumeNum < 1.5,
+    volume: volumeNum !== null && (volumeNum < volMin || volumeNum > 6.0),
     color: Boolean(colorLower) && /red|blood|brown|yellow|green|amber/i.test(colorLower),
     liquefaction:
       /delay|incomp|unliq|none/i.test(liqLower) ||
-      (liqNum !== null && !liqLower.includes('<') && liqNum > 60),
+      (liqNum !== null && !liqLower.includes('<') && liqNum > liqMax),
     viscosity:
       Boolean(viscLower) &&
       (/high|hyper|increas|heavy|3\+|4\+|grade\s*\(?[234]\)?/i.test(viscLower) ||
         (/\bviscous\b/i.test(viscLower) && !/slightly|normal/i.test(viscLower))),
     reaction:
       /acid/i.test(reactLower) ||
-      (reactNum !== null && reactNum < 7.2),
-    concentration: isAzoospermia || (concentrationNum !== null && concentrationNum < 16),
-    totalCount: isAzoospermia || (totalCountNum !== null && totalCountNum < 39),
-    pus: (pusMax !== null && pusMax >= 5) || /many|numerous|packed|\+{2,}/i.test(data.pusCells),
-    rbcs: (rbcMax !== null && rbcMax > 2) || /many|numerous|packed|\+{2,}/i.test(data.rbcs),
+      (reactNum !== null && reactNum < phMin),
+    concentration: isAzoospermia || (concentrationNum !== null && concentrationNum < concMin),
+    totalCount: isAzoospermia || (totalCountNum !== null && totalCountNum < totalMin),
+    pus: (pusMax !== null && pusMax >= pusLimit) || /many|numerous|packed|\+{2,}/i.test(data.pusCells),
+    rbcs: (rbcMax !== null && rbcMax > rbcLimit) || /many|numerous|packed|\+{2,}/i.test(data.rbcs),
     agglutination:
       Boolean(aggLower) &&
       !(
@@ -541,11 +596,11 @@ export function computeSemenDerivedMetrics(data: SemenAnalysisData): SemenDerive
       ),
     spermatogenic: (germMax !== null && germMax > 5) || /many|numerous|packed/i.test(data.immatureGermCells),
     epithelial: /many|numerous|\+{3,}/i.test(data.epithelialCells),
-    vitality: !isAzoospermia && vitality1stNum < 60,
-    gradeA: !isAzoospermia && gradeANum <= 25 && gradeABNum <= 50,
-    gradeAB: !isAzoospermia && gradeANum <= 25 && gradeABNum <= 50,
-    deadForms: !isAzoospermia && deadFormsNum > 40,
-    normalForms: !isAzoospermia && normalFormsNum < 4,
+    vitality: !isAzoospermia && vitality1stRaw !== null && vitality1stNum < vitMin,
+    gradeA: !isAzoospermia && gradeABNum < progABMin,
+    gradeAB: !isAzoospermia && (gradeABNum < progABMin || totalMotilityNum < totalMotMin),
+    deadForms: !isAzoospermia && deadFormsNum > deadMax,
+    normalForms: !isAzoospermia && normalFormsNum < morphMin,
   };
 
   const headSub = {

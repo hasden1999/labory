@@ -18,11 +18,13 @@ import {
 } from './configLockSnapshot';
 import { withSqliteRetry } from './sqliteLock';
 
-export const SCALE_SCHEMA_VERSION = 150;
+export const SCALE_SCHEMA_VERSION = 153;
 export const DEFAULT_MIGRATION_BATCH_SIZE = 1000;
 
 export const SYSTEM_KV_KEYS = {
   MIGRATION_V146: 'migration:v146',
+  MIGRATION_V152: 'migration:v152',
+  MIGRATION_V153: 'migration:v153',
   MIGRATION_ENGLISH_SECTIONS_V1: 'migration:englishSectionsAndLocksV1',
   LICENSE_META: 'license:meta',
   LICENSE_FIRST_RUN_DATE: 'license:firstRunDate',
@@ -323,6 +325,14 @@ const TABLE_ADDITIVE_COLUMNS: Array<{
       { name: 'rejectedBy', definition: 'TEXT' },
       { name: 'criticalCallLogsJson', definition: 'TEXT' },
       { name: 'updatedAt', definition: 'DATETIME' },
+      { name: 'printedAt', definition: 'DATETIME' },
+      { name: 'printCount', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { name: 'verifiedAt', definition: 'DATETIME' },
+      { name: 'verifiedById', definition: 'TEXT' },
+      { name: 'reportVersion', definition: 'INTEGER NOT NULL DEFAULT 1' },
+      { name: 'lastAmendmentReason', definition: 'TEXT' },
+      { name: 'patientAgeSnapshot', definition: 'TEXT' },
+      { name: 'patientGenderSnapshot', definition: 'TEXT' },
     ],
   },
   {
@@ -332,6 +342,10 @@ const TABLE_ADDITIVE_COLUMNS: Array<{
       { name: 'includePrevious', definition: 'BOOLEAN NOT NULL DEFAULT 1' },
       { name: 'isCalculated', definition: 'BOOLEAN NOT NULL DEFAULT 0' },
       { name: 'isDirectOverride', definition: 'BOOLEAN NOT NULL DEFAULT 0' },
+      { name: 'modifiedById', definition: 'TEXT' },
+      { name: 'modifiedAt', definition: 'DATETIME' },
+      { name: 'verifiedById', definition: 'TEXT' },
+      { name: 'verifiedAt', definition: 'DATETIME' },
     ],
   },
   {
@@ -400,26 +414,45 @@ const TABLE_ADDITIVE_COLUMNS: Array<{
     table: 'OutboxJob',
     columns: [{ name: 'idempotencyKey', definition: 'TEXT' }],
   },
+  {
+    table: 'AuditLog',
+    columns: [
+      { name: 'prevHash', definition: 'TEXT' },
+      { name: 'rowHash', definition: 'TEXT' },
+    ],
+  },
 ];
 
 const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_normalizedName_idx" ON "Patient"("isDeleted", "normalizedName");',
   'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_normalizedPhone_idx" ON "Patient"("isDeleted", "normalizedPhone");',
-  'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_idx" ON "Patient"("isDeleted", "createdAt" DESC);',
+  'CREATE INDEX IF NOT EXISTS "Patient_isDeleted_createdAt_id_idx" ON "Patient"("isDeleted", "createdAt" DESC, "id" DESC);',
+  'DROP INDEX IF EXISTS "Patient_isDeleted_createdAt_idx";',
+  'DROP INDEX IF EXISTS "Patient_name_idx";',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_id_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC);',
+  'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_patientId_createdAt_idx" ON "Sample"("isDeleted", "patientId", "createdAt" DESC);',
+  'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_urgent_createdAt_idx" ON "Sample"("isDeleted", "isUrgent" DESC, "createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_sampleNumber_idx" ON "Sample"("isDeleted", "sampleNumber" DESC);',
   'DROP INDEX IF EXISTS "Sample_isDeleted_remainingAmount_idx";',
+  'DROP INDEX IF EXISTS "Sample_isDeleted_createdAt_idx";',
+  'DROP INDEX IF EXISTS "Sample_isDeleted_doctorId_idx";',
+  'DROP INDEX IF EXISTS "SampleTest_sampleId_idx";',
   'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');',
   'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
   'CREATE INDEX IF NOT EXISTS "Sample_unpaid_createdAt_id_idx" ON "Sample"("createdAt" DESC, "id" DESC, "remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
   'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");',
   'CREATE INDEX IF NOT EXISTS "FinancialTransaction_type_createdAt_amount_paymentMethod_idx" ON "FinancialTransaction"("type", "createdAt", "amount", "paymentMethod");',
+  'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_commission_idx" ON "FinancialTransaction"("createdAt" DESC, "doctorId") WHERE "type" = \'DOCTOR_COMMISSION\';',
+  'DROP INDEX IF EXISTS "FinancialTransaction_type_createdAt_idx";',
+  'DROP INDEX IF EXISTS "FinancialTransaction_paymentMethod_idx";',
   'CREATE INDEX IF NOT EXISTS "IncomingResult_deviceId_status_receivedAt_idx" ON "IncomingResult"("deviceId", "status", "receivedAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "DeviceRawLog_deviceId_dedupHash_createdAt_idx" ON "DeviceRawLog"("deviceId", "dedupHash", "createdAt");',
   'CREATE INDEX IF NOT EXISTS "DeviceRawLog_status_createdAt_idx" ON "DeviceRawLog"("status", "createdAt");',
   'CREATE INDEX IF NOT EXISTS "DeviceRawLog_deviceId_createdAt_idx" ON "DeviceRawLog"("deviceId", "createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "Expense_date_idx" ON "Expense"("date");',
   'CREATE INDEX IF NOT EXISTS "OutboxJob_status_nextRetryAt_idx" ON "OutboxJob"("status", "nextRetryAt");',
+  'CREATE INDEX IF NOT EXISTS "OutboxJob_status_updatedAt_idx" ON "OutboxJob"("status", "updatedAt");',
+  'CREATE INDEX IF NOT EXISTS "OutboxJob_createdAt_idx" ON "OutboxJob"("createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "OutboxJob_sampleId_idx" ON "OutboxJob"("sampleId");',
   'CREATE UNIQUE INDEX IF NOT EXISTS "OutboxJob_idempotencyKey_key" ON "OutboxJob"("idempotencyKey");',
   'CREATE UNIQUE INDEX IF NOT EXISTS "SampleTube_barcode_key" ON "SampleTube"("barcode");',
@@ -431,8 +464,17 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "TestReagentRecipe_testId_idx" ON "TestReagentRecipe"("testId");',
   'CREATE INDEX IF NOT EXISTS "TestReagentRecipe_inventoryItemId_idx" ON "TestReagentRecipe"("inventoryItemId");',
   'CREATE INDEX IF NOT EXISTS "InventoryTransaction_itemId_date_idx" ON "InventoryTransaction"("itemId", "date" DESC);',
+  'CREATE INDEX IF NOT EXISTS "InventoryTransaction_date_idx" ON "InventoryTransaction"("date" DESC);',
   'CREATE INDEX IF NOT EXISTS "InventoryTransaction_relatedSampleTestId_type_idx" ON "InventoryTransaction"("relatedSampleTestId", "type");',
   'CREATE INDEX IF NOT EXISTS "InventoryTransaction_sampleId_idx" ON "InventoryTransaction"("sampleId");',
+  'CREATE INDEX IF NOT EXISTS "AuditLog_entity_createdAt_idx" ON "AuditLog"("entity", "createdAt" DESC);',
+  'CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt" DESC);',
+  'CREATE INDEX IF NOT EXISTS "DailyTestUsageSummary_testId_day_idx" ON "DailyTestUsageSummary"("testId", "day" DESC);',
+  'CREATE INDEX IF NOT EXISTS "SampleHistogram_createdAt_idx" ON "SampleHistogram"("createdAt" DESC);',
+  'CREATE UNIQUE INDEX IF NOT EXISTS "PatientArchiveIndex_sampleId_key" ON "PatientArchiveIndex"("sampleId");',
+  'CREATE INDEX IF NOT EXISTS "PatientArchiveIndex_patientId_sampleDate_idx" ON "PatientArchiveIndex"("patientId", "sampleDate" DESC);',
+  'CREATE INDEX IF NOT EXISTS "PatientArchiveIndex_archiveYear_idx" ON "PatientArchiveIndex"("archiveYear");',
+  'CREATE INDEX IF NOT EXISTS "SampleAmendment_sampleId_version_idx" ON "SampleAmendment"("sampleId", "version" DESC);',
 ];
 
 async function getExistingTables(client: PrismaClient): Promise<Set<string>> {
@@ -455,6 +497,58 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
       "electronicTotal" REAL NOT NULL DEFAULT 0,
       "sampleCount" INTEGER NOT NULL DEFAULT 0,
       "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "DailyTestUsageSummary" (
+      "day" TEXT NOT NULL,
+      "testId" TEXT NOT NULL,
+      "count" INTEGER NOT NULL DEFAULT 0,
+      "totalRevenue" REAL NOT NULL DEFAULT 0,
+      "totalCost" REAL NOT NULL DEFAULT 0,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY ("day", "testId")
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "SampleHistogram" (
+      "sampleId" TEXT NOT NULL PRIMARY KEY,
+      "payloadJson" TEXT NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "SampleHistogram_sampleId_fkey" FOREIGN KEY ("sampleId") REFERENCES "Sample" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "SampleAmendment" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sampleId" TEXT NOT NULL,
+      "version" INTEGER NOT NULL,
+      "reason" TEXT NOT NULL,
+      "previousSnapshotJson" TEXT NOT NULL,
+      "changesJson" TEXT NOT NULL,
+      "amendedById" TEXT,
+      "amendedByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "SampleAmendment_sampleId_fkey" FOREIGN KEY ("sampleId") REFERENCES "Sample" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PatientArchiveIndex" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "patientId" TEXT NOT NULL,
+      "sampleId" TEXT NOT NULL,
+      "sampleNumber" INTEGER NOT NULL,
+      "archiveYear" INTEGER NOT NULL,
+      "sampleDate" DATETIME NOT NULL,
+      "testsCount" INTEGER NOT NULL DEFAULT 0,
+      "summaryPreview" TEXT,
+      "archivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "PatientArchiveIndex_patientId_fkey" FOREIGN KEY ("patientId") REFERENCES "Patient" ("id") ON DELETE CASCADE ON UPDATE CASCADE
     );
   `);
 
@@ -607,6 +701,45 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
   );
   // Invalidate any negative FTS5 availability cache now that patient_fts is guaranteed present.
   (globalThis as any).__labryoPatientFtsCache?.clear?.();
+
+  if (tables.has('AuditLog')) {
+    await ensureAuditLogImmutabilityTriggers(client);
+  }
+}
+
+/**
+ * Installs SQLite triggers enforcing append-only immutability on AuditLog (Batch 3B / AUD-80).
+ * Blocks any UPDATE or DELETE against AuditLog at the database engine layer.
+ */
+export async function ensureAuditLogImmutabilityTriggers(
+  client: Pick<PrismaClient, '$executeRawUnsafe'>
+): Promise<void> {
+  await client.$executeRawUnsafe(`
+    CREATE TRIGGER IF NOT EXISTS "audit_log_no_update"
+    BEFORE UPDATE ON "AuditLog"
+    BEGIN
+      SELECT RAISE(ABORT, 'AuditLog is immutable and cannot be updated');
+    END;
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TRIGGER IF NOT EXISTS "audit_log_no_delete"
+    BEFORE DELETE ON "AuditLog"
+    BEGIN
+      SELECT RAISE(ABORT, 'AuditLog is immutable and cannot be deleted');
+    END;
+  `);
+}
+
+/**
+ * Temporarily drops AuditLog immutability triggers ONLY inside an atomic backup restore
+ * transaction (immediately re-armed via `ensureAuditLogImmutabilityTriggers` before commit).
+ */
+export async function dropAuditLogImmutabilityTriggers(
+  client: Pick<PrismaClient, '$executeRawUnsafe'>
+): Promise<void> {
+  await client.$executeRawUnsafe('DROP TRIGGER IF EXISTS main."audit_log_no_update";');
+  await client.$executeRawUnsafe('DROP TRIGGER IF EXISTS main."audit_log_no_delete";');
 }
 
 async function ensurePatientFtsTriggers(client: PrismaClient): Promise<void> {
@@ -1725,7 +1858,9 @@ const SQL_FT_DAY = `strftime('%Y-%m-%d', ${SQL_FT_EPOCH_SEC}, 'unixepoch', 'loca
 const SQL_SAMPLE_DAY = `strftime('%Y-%m-%d', ${SQL_FT_EPOCH_SEC}, 'unixepoch', 'localtime')`;
 
 const SQL_IS_REVENUE_TYPE = `UPPER(TRIM("type")) IN ('INCOME_SAMPLE', 'DEBT_PAYMENT', 'INCOME', 'PAYMENT')`;
+const SQL_IS_REVENUE_REVERSAL_TYPE = `UPPER(TRIM("type")) IN ('REFUND', 'REVENUE_VOID', 'VOID')`;
 const SQL_IS_EXPENSE_TYPE = `UPPER(TRIM("type")) IN ('EXPENSE', 'SUPPLIER_PAYMENT', 'DOCTOR_COMMISSION')`;
+const SQL_IS_EXPENSE_REVERSAL_TYPE = `UPPER(TRIM("type")) IN ('EXPENSE_VOID', 'COMMISSION_VOID', 'VOID_EXPENSE')`;
 const SQL_IS_ELECTRONIC_METHOD = `(
   LOWER(COALESCE("paymentMethod", '')) LIKE '%zain%'
   OR LOWER(COALESCE("paymentMethod", '')) LIKE '%card%'
@@ -1777,8 +1912,12 @@ export async function incrementDailyFinancialSummaryInTx(
   );
 }
 
-export async function recomputeDailyFinancialSummaries(
-  client: PrismaClient,
+/**
+ * Atomically recomputes DailyFinancialSummary rows INSIDE an active Prisma transaction (AUD-56 / AUD-103).
+ * Accounts for immutable accounting reversals (REFUND, REVENUE_VOID, VOID, EXPENSE_VOID, COMMISSION_VOID).
+ */
+export async function recomputeDailyFinancialSummariesInTx(
+  tx: { $executeRawUnsafe: (query: string, ...values: any[]) => Promise<any> },
   days?: string[]
 ): Promise<number> {
   const validDays = Array.isArray(days)
@@ -1795,109 +1934,557 @@ export async function recomputeDailyFinancialSummaries(
     maxMs = new Date(ey, em - 1, ed, 23, 59, 59, 999).getTime() + 86_400_000;
   }
 
+  let dayFilterClause = '';
+  let ftPreFilter = '';
+  let smpPreFilter = 'WHERE "isDeleted" = 0';
+  const params: any[] = [];
+
+  if (validDays && validDays.length > 0) {
+    const placeholders = validDays.map(() => '?').join(',');
+    await tx.$executeRawUnsafe(
+      `DELETE FROM "DailyFinancialSummary" WHERE "day" IN (${placeholders});`,
+      ...validDays
+    );
+    ftPreFilter = 'WHERE ("createdAt" >= ? AND "createdAt" <= ?)';
+    smpPreFilter = 'WHERE "isDeleted" = 0 AND ("createdAt" >= ? AND "createdAt" <= ?)';
+    params.push(minMs, maxMs, minMs, maxMs);
+    dayFilterClause = `WHERE day IN (${placeholders})`;
+    params.push(nowMs, ...validDays);
+  } else {
+    await tx.$executeRawUnsafe('DELETE FROM "DailyFinancialSummary";');
+    params.push(nowMs);
+  }
+
+  const inserted = await tx.$executeRawUnsafe(
+    `
+    WITH ft_daily AS (
+      SELECT
+        ${SQL_FT_DAY} AS day,
+        SUM(
+          CASE
+            WHEN ${SQL_IS_REVENUE_TYPE} THEN "amount"
+            WHEN ${SQL_IS_REVENUE_REVERSAL_TYPE} THEN -ABS("amount")
+            ELSE 0
+          END
+        ) AS revenue,
+        SUM(
+          CASE
+            WHEN ${SQL_IS_EXPENSE_TYPE} THEN "amount"
+            WHEN ${SQL_IS_EXPENSE_REVERSAL_TYPE} THEN -ABS("amount")
+            ELSE 0
+          END
+        ) AS expenses,
+        SUM(CASE WHEN ${SQL_IS_REVENUE_REVERSAL_TYPE} THEN ABS("amount") ELSE 0 END) AS refunds,
+        SUM(
+          CASE
+            WHEN ${SQL_IS_REVENUE_TYPE}
+              AND LOWER(TRIM(COALESCE("paymentMethod", ''))) NOT IN ('debt', 'آجل')
+              AND NOT ${SQL_IS_ELECTRONIC_METHOD}
+            THEN "amount"
+            WHEN ${SQL_IS_REVENUE_REVERSAL_TYPE}
+              AND LOWER(TRIM(COALESCE("paymentMethod", ''))) NOT IN ('debt', 'آجل')
+              AND NOT ${SQL_IS_ELECTRONIC_METHOD}
+            THEN -ABS("amount")
+            ELSE 0
+          END
+        ) AS cashTotal,
+        SUM(
+          CASE
+            WHEN ${SQL_IS_REVENUE_TYPE} AND ${SQL_IS_ELECTRONIC_METHOD}
+            THEN "amount"
+            WHEN ${SQL_IS_REVENUE_REVERSAL_TYPE} AND ${SQL_IS_ELECTRONIC_METHOD}
+            THEN -ABS("amount")
+            ELSE 0
+          END
+        ) AS electronicTotal,
+        0 AS sampleCount
+      FROM "FinancialTransaction"
+      ${ftPreFilter}
+      GROUP BY day
+    ),
+    smp_daily AS (
+      SELECT
+        ${SQL_SAMPLE_DAY} AS day,
+        0 AS revenue,
+        0 AS expenses,
+        0 AS refunds,
+        0 AS cashTotal,
+        0 AS electronicTotal,
+        COUNT(*) AS sampleCount
+      FROM "Sample"
+      ${smpPreFilter}
+      GROUP BY day
+    ),
+    combined AS (
+      SELECT * FROM ft_daily WHERE day IS NOT NULL AND LENGTH(day) = 10
+      UNION ALL
+      SELECT * FROM smp_daily WHERE day IS NOT NULL AND LENGTH(day) = 10
+    )
+    INSERT INTO "DailyFinancialSummary" (
+      "day", "revenue", "expenses", "refunds", "cashTotal", "electronicTotal", "sampleCount", "updatedAt"
+    )
+    SELECT
+      day,
+      COALESCE(SUM(revenue), 0) AS revenue,
+      COALESCE(SUM(expenses), 0) AS expenses,
+      COALESCE(SUM(refunds), 0) AS refunds,
+      COALESCE(SUM(cashTotal), 0) AS cashTotal,
+      COALESCE(SUM(electronicTotal), 0) AS electronicTotal,
+      COALESCE(SUM(sampleCount), 0) AS sampleCount,
+      ? AS updatedAt
+    FROM combined
+    ${dayFilterClause}
+    GROUP BY day
+    ON CONFLICT("day") DO UPDATE SET
+      "revenue" = excluded."revenue",
+      "expenses" = excluded."expenses",
+      "refunds" = excluded."refunds",
+      "cashTotal" = excluded."cashTotal",
+      "electronicTotal" = excluded."electronicTotal",
+      "sampleCount" = excluded."sampleCount",
+      "updatedAt" = excluded."updatedAt";
+    `,
+    ...params
+  );
+
+  return Number(inserted || 0);
+}
+
+export async function recomputeDailyFinancialSummaries(
+  client: PrismaClient,
+  days?: string[]
+): Promise<number> {
   return withSqliteRetry(
     () =>
       client.$transaction(
-        async (tx) => {
-          let dayFilterClause = '';
-          let ftPreFilter = '';
-          let smpPreFilter = 'WHERE "isDeleted" = 0';
-          const params: any[] = [];
-
-          if (validDays && validDays.length > 0) {
-            const placeholders = validDays.map(() => '?').join(',');
-            await tx.$executeRawUnsafe(
-              `DELETE FROM "DailyFinancialSummary" WHERE "day" IN (${placeholders});`,
-              ...validDays
-            );
-            ftPreFilter = 'WHERE ("createdAt" >= ? AND "createdAt" <= ?)';
-            smpPreFilter = 'WHERE "isDeleted" = 0 AND ("createdAt" >= ? AND "createdAt" <= ?)';
-            params.push(minMs, maxMs, minMs, maxMs);
-            dayFilterClause = `WHERE day IN (${placeholders})`;
-            params.push(nowMs, ...validDays);
-          } else {
-            await tx.$executeRawUnsafe('DELETE FROM "DailyFinancialSummary";');
-            params.push(nowMs);
-          }
-
-          const inserted = await tx.$executeRawUnsafe(
-            `
-            WITH ft_daily AS (
-              SELECT
-                ${SQL_FT_DAY} AS day,
-                SUM(CASE WHEN ${SQL_IS_REVENUE_TYPE} THEN "amount" ELSE 0 END) AS revenue,
-                SUM(CASE WHEN ${SQL_IS_EXPENSE_TYPE} THEN "amount" ELSE 0 END) AS expenses,
-                SUM(CASE WHEN UPPER(TRIM("type")) = 'REFUND' THEN "amount" ELSE 0 END) AS refunds,
-                SUM(
-                  CASE
-                    WHEN ${SQL_IS_REVENUE_TYPE}
-                      AND LOWER(TRIM(COALESCE("paymentMethod", ''))) NOT IN ('debt', 'آجل')
-                      AND NOT ${SQL_IS_ELECTRONIC_METHOD}
-                    THEN "amount" ELSE 0
-                  END
-                ) AS cashTotal,
-                SUM(
-                  CASE
-                    WHEN ${SQL_IS_REVENUE_TYPE} AND ${SQL_IS_ELECTRONIC_METHOD}
-                    THEN "amount" ELSE 0
-                  END
-                ) AS electronicTotal,
-                0 AS sampleCount
-              FROM "FinancialTransaction"
-              ${ftPreFilter}
-              GROUP BY day
-            ),
-            smp_daily AS (
-              SELECT
-                ${SQL_SAMPLE_DAY} AS day,
-                0 AS revenue,
-                0 AS expenses,
-                0 AS refunds,
-                0 AS cashTotal,
-                0 AS electronicTotal,
-                COUNT(*) AS sampleCount
-              FROM "Sample"
-              ${smpPreFilter}
-              GROUP BY day
-            ),
-            combined AS (
-              SELECT * FROM ft_daily WHERE day IS NOT NULL AND LENGTH(day) = 10
-              UNION ALL
-              SELECT * FROM smp_daily WHERE day IS NOT NULL AND LENGTH(day) = 10
-            )
-            INSERT INTO "DailyFinancialSummary" (
-              "day", "revenue", "expenses", "refunds", "cashTotal", "electronicTotal", "sampleCount", "updatedAt"
-            )
-            SELECT
-              day,
-              COALESCE(SUM(revenue), 0) AS revenue,
-              COALESCE(SUM(expenses), 0) AS expenses,
-              COALESCE(SUM(refunds), 0) AS refunds,
-              COALESCE(SUM(cashTotal), 0) AS cashTotal,
-              COALESCE(SUM(electronicTotal), 0) AS electronicTotal,
-              COALESCE(SUM(sampleCount), 0) AS sampleCount,
-              ? AS updatedAt
-            FROM combined
-            ${dayFilterClause}
-            GROUP BY day
-            ON CONFLICT("day") DO UPDATE SET
-              "revenue" = excluded."revenue",
-              "expenses" = excluded."expenses",
-              "refunds" = excluded."refunds",
-              "cashTotal" = excluded."cashTotal",
-              "electronicTotal" = excluded."electronicTotal",
-              "sampleCount" = excluded."sampleCount",
-              "updatedAt" = excluded."updatedAt";
-            `,
-            ...params
-          );
-
-          return Number(inserted || 0);
-        },
+        (tx) => recomputeDailyFinancialSummariesInTx(tx, days),
         { maxWait: 15000, timeout: 120000 }
       ),
     'recompute-daily-financial-summary'
   );
+}
+
+/**
+ * Atomically adjusts DailyTestUsageSummary inside a clinical write transaction (Batch 5B / AUD-28).
+ */
+export async function incrementDailyTestUsageInTx(
+  tx: { $executeRawUnsafe: (query: string, ...values: any[]) => Promise<any> },
+  day: string,
+  items: Array<{ testId: string; countDelta: number; revenueDelta: number; costDelta: number }>
+): Promise<void> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Array.isArray(items) || items.length === 0) return;
+  const nowMs = Date.now();
+  const grouped = new Map<string, { count: number; rev: number; cost: number }>();
+  for (const it of items) {
+    const tid = String(it.testId || '').trim();
+    if (!tid) continue;
+    const prev = grouped.get(tid) || { count: 0, rev: 0, cost: 0 };
+    prev.count += Math.trunc(Number(it.countDelta || 0));
+    prev.rev += Number(it.revenueDelta || 0);
+    prev.cost += Number(it.costDelta || 0);
+    grouped.set(tid, prev);
+  }
+  for (const [testId, agg] of Array.from(grouped.entries())) {
+    if (agg.count === 0 && agg.rev === 0 && agg.cost === 0) continue;
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "DailyTestUsageSummary" ("day", "testId", "count", "totalRevenue", "totalCost", "updatedAt")
+       VALUES (?, ?, MAX(0, ?), MAX(0.0, ?), MAX(0.0, ?), ?)
+       ON CONFLICT("day", "testId") DO UPDATE SET
+         "count" = MAX(0, "count" + ?),
+         "totalRevenue" = MAX(0.0, "totalRevenue" + ?),
+         "totalCost" = MAX(0.0, "totalCost" + ?),
+         "updatedAt" = excluded."updatedAt";`,
+      day,
+      testId,
+      agg.count,
+      agg.rev,
+      agg.cost,
+      nowMs,
+      agg.count,
+      agg.rev,
+      agg.cost
+    );
+  }
+}
+
+/**
+ * Atomically recomputes DailyTestUsageSummary INSIDE an active Prisma transaction (AUD-56).
+ * Excludes soft-deleted/rejected samples and CANCELLED sample tests.
+ */
+export async function recomputeDailyTestUsageSummariesInTx(
+  tx: { $executeRawUnsafe: (query: string, ...values: any[]) => Promise<any> },
+  days?: string[]
+): Promise<number> {
+  const validDays = Array.isArray(days)
+    ? Array.from(new Set(days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort()
+    : null;
+  const nowMs = Date.now();
+
+  let minMs = 0;
+  let maxMs = Number.MAX_SAFE_INTEGER;
+  if (validDays && validDays.length > 0) {
+    const [sy, sm, sd] = validDays[0].split('-').map(Number);
+    const [ey, em, ed] = validDays[validDays.length - 1].split('-').map(Number);
+    minMs = new Date(sy, sm - 1, sd, 0, 0, 0, 0).getTime() - 86_400_000;
+    maxMs = new Date(ey, em - 1, ed, 23, 59, 59, 999).getTime() + 86_400_000;
+  }
+
+  let smpPreFilter = `WHERE "isDeleted" = 0 AND "status" != 'REJECTED'`;
+  let outerDayWhere = '';
+  const params: any[] = [];
+
+  if (validDays && validDays.length > 0) {
+    const placeholders = validDays.map(() => '?').join(',');
+    await tx.$executeRawUnsafe(
+      `DELETE FROM "DailyTestUsageSummary" WHERE "day" IN (${placeholders});`,
+      ...validDays
+    );
+    smpPreFilter = `WHERE "isDeleted" = 0 AND "status" != 'REJECTED' AND ("createdAt" >= ? AND "createdAt" <= ?)`;
+    params.push(minMs, maxMs);
+    outerDayWhere = `WHERE sd.day IN (${placeholders})`;
+    params.push(nowMs, ...validDays);
+  } else {
+    // Preserve archived-year summary rows if any exist in PatientArchiveIndex; only refresh days that have live samples
+    await tx.$executeRawUnsafe(
+      `DELETE FROM "DailyTestUsageSummary"
+       WHERE "day" IN (
+         SELECT DISTINCT ${SQL_SAMPLE_DAY}
+         FROM "Sample"
+         WHERE "isDeleted" = 0
+       );`
+    );
+    params.push(nowMs);
+  }
+
+  const inserted = await tx.$executeRawUnsafe(
+    `
+    WITH sample_days AS (
+      SELECT "id" AS sampleId, ${SQL_SAMPLE_DAY} AS day
+      FROM "Sample"
+      ${smpPreFilter}
+    )
+    INSERT INTO "DailyTestUsageSummary" (
+      "day", "testId", "count", "totalRevenue", "totalCost", "updatedAt"
+    )
+    SELECT
+      sd.day,
+      st."testId",
+      COUNT(*) AS count,
+      COALESCE(SUM(COALESCE(st."priceAtTime", tc."price", 0)), 0) AS totalRevenue,
+      COALESCE(SUM(COALESCE(st."costAtTime", tc."costEstimate", 0)), 0) AS totalCost,
+      ? AS updatedAt
+    FROM sample_days sd
+    JOIN "SampleTest" st ON st."sampleId" = sd.sampleId AND UPPER(TRIM(COALESCE(st."status", 'PENDING'))) != 'CANCELLED'
+    LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
+    ${outerDayWhere}
+    GROUP BY sd.day, st."testId"
+    ON CONFLICT("day", "testId") DO UPDATE SET
+      "count" = excluded."count",
+      "totalRevenue" = excluded."totalRevenue",
+      "totalCost" = excluded."totalCost",
+      "updatedAt" = excluded."updatedAt";
+    `,
+    ...params
+  );
+
+  return Number(inserted || 0);
+}
+
+/**
+ * Recomputes DailyTestUsageSummary from live Sample + SampleTest + TestCatalog rows
+ * for either specific local YYYY-MM-DD days or all live non-deleted/non-rejected samples.
+ */
+export async function recomputeDailyTestUsageSummaries(
+  client: PrismaClient,
+  days?: string[]
+): Promise<number> {
+  return withSqliteRetry(
+    () =>
+      client.$transaction(
+        (tx) => recomputeDailyTestUsageSummariesInTx(tx, days),
+        { maxWait: 15000, timeout: 120000 }
+      ),
+    'recompute-daily-test-usage-summary'
+  );
+}
+
+/**
+ * One-time idempotent migration moving legacy `cbc:histograms:<sampleId>` payloads
+ * out of SystemKV into the dedicated SampleHistogram table (Batch 5B / AUD-66).
+ */
+export async function migrateCbcHistogramsFromSystemKv(client: PrismaClient): Promise<number> {
+  const rows: Array<{ key: string; valueJson: string; updatedAt: number | string | null }> =
+    await withSqliteRetry(
+      () =>
+        client.$queryRawUnsafe(
+          `SELECT "key", "valueJson", "updatedAt" FROM "SystemKV" WHERE "key" LIKE 'cbc:histograms:%';`
+        ),
+      'v152-read-legacy-histograms'
+    );
+
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+
+  let migrated = 0;
+  const CHUNK = 200;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const slice = rows.slice(i, i + CHUNK);
+    await withSqliteRetry(
+      () =>
+        client.$transaction(
+          async (tx) => {
+            const sampleIds = slice
+              .map((r) => String(r.key || '').replace(/^cbc:histograms:/, '').trim())
+              .filter(Boolean);
+            const existingSamples = await filterExistingIds(tx, 'Sample', sampleIds);
+            const nowMs = Date.now();
+            for (const r of slice) {
+              const sid = String(r.key || '').replace(/^cbc:histograms:/, '').trim();
+              if (sid && existingSamples.has(sid)) {
+                const ts = toEpochMs(r.updatedAt, nowMs) ?? nowMs;
+                await tx.$executeRawUnsafe(
+                  `INSERT INTO "SampleHistogram" ("sampleId", "payloadJson", "createdAt", "updatedAt")
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT("sampleId") DO NOTHING;`,
+                  sid,
+                  String(r.valueJson || '{}'),
+                  ts,
+                  ts
+                );
+                migrated += 1;
+              }
+              await tx.$executeRawUnsafe('DELETE FROM "SystemKV" WHERE "key" = ?;', r.key);
+            }
+          },
+          { maxWait: 15000, timeout: 60000 }
+        ),
+      `v152-migrate-histograms:${i}`
+    );
+  }
+  return migrated;
+}
+
+async function ensureV152Backfills(client: PrismaClient, force = false): Promise<void> {
+  const existingV152 = await withSqliteRetry(
+    () =>
+      getKvValue<{ done: boolean; migratedHistograms: number; summaryRows: number; completedAt: string }>(
+        client,
+        SYSTEM_KV_KEYS.MIGRATION_V152
+      ),
+    'kv-read-v152'
+  );
+  if (!force && existingV152?.done) return;
+
+  const migratedHistograms = await migrateCbcHistogramsFromSystemKv(client);
+  const summaryRows = await recomputeDailyTestUsageSummaries(client);
+  await withSqliteRetry(
+    () =>
+      setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V152, {
+        done: true,
+        migratedHistograms,
+        summaryRows,
+        completedAt: new Date().toISOString(),
+      }),
+    'kv-save-v152'
+  );
+}
+
+/**
+ * Batch 7B (AUD-102): Ensures `TestGroup.specialtyId -> Specialty(id)` and
+ * `ReferenceRange.testId -> TestCatalog(id)` carry actual SQLite FOREIGN KEY constraints
+ * matching `schema.prisma`, rebuilding legacy tables that were created without them.
+ */
+export async function ensureV153FkConstraints(client: PrismaClient, force = false): Promise<{
+  rebuiltTestGroup: boolean;
+  rebuiltReferenceRange: boolean;
+  cleanedOrphanGroups: number;
+  cleanedOrphanRanges: number;
+}> {
+  const existingV153 = await withSqliteRetry(
+    () =>
+      getKvValue<{
+        done: boolean;
+        rebuiltTestGroup: boolean;
+        rebuiltReferenceRange: boolean;
+        cleanedOrphanGroups: number;
+        cleanedOrphanRanges: number;
+      }>(client, SYSTEM_KV_KEYS.MIGRATION_V153),
+    'kv-read-v153'
+  );
+
+  const tables = await getExistingTables(client);
+  const hasTestGroup = tables.has('TestGroup') && tables.has('Specialty');
+  const hasRefRange = tables.has('ReferenceRange') && tables.has('TestCatalog');
+
+  let needsTestGroupRebuild = false;
+  if (hasTestGroup) {
+    const fks: any[] = await client.$queryRawUnsafe('PRAGMA foreign_key_list("TestGroup");');
+    needsTestGroupRebuild = !Array.isArray(fks) || !fks.some((fk) => String(fk?.table) === 'Specialty');
+  }
+
+  let needsRefRangeRebuild = false;
+  if (hasRefRange) {
+    const fks: any[] = await client.$queryRawUnsafe('PRAGMA foreign_key_list("ReferenceRange");');
+    needsRefRangeRebuild = !Array.isArray(fks) || !fks.some((fk) => String(fk?.table) === 'TestCatalog');
+  }
+
+  if (!force && existingV153?.done && !needsTestGroupRebuild && !needsRefRangeRebuild) {
+    return {
+      rebuiltTestGroup: false,
+      rebuiltReferenceRange: false,
+      cleanedOrphanGroups: 0,
+      cleanedOrphanRanges: 0,
+    };
+  }
+
+  let rebuiltTestGroup = false;
+  let rebuiltReferenceRange = false;
+  let cleanedOrphanGroups = 0;
+  let cleanedOrphanRanges = 0;
+
+  if (needsTestGroupRebuild || needsRefRangeRebuild) {
+    await client.$queryRawUnsafe('PRAGMA foreign_keys = OFF;');
+    try {
+      await withSqliteRetry(
+        () =>
+          client.$transaction(
+            async (tx) => {
+              if (needsTestGroupRebuild) {
+                const existingInfo: any[] = await tx.$queryRawUnsafe('PRAGMA table_info("TestGroup");');
+                const existingCols = new Set(existingInfo.map((c) => String(c.name)));
+
+                if (tables.has('TestCatalog')) {
+                  await tx.$executeRawUnsafe(
+                    `UPDATE "TestCatalog" SET "groupId" = NULL
+                     WHERE "groupId" IS NOT NULL
+                       AND "groupId" IN (
+                         SELECT "id" FROM "TestGroup" WHERE "specialtyId" NOT IN (SELECT "id" FROM "Specialty")
+                       );`
+                  );
+                }
+                const delGrp = await tx.$executeRawUnsafe(
+                  `DELETE FROM "TestGroup" WHERE "specialtyId" NOT IN (SELECT "id" FROM "Specialty");`
+                );
+                cleanedOrphanGroups = Number(delGrp || 0);
+
+                await tx.$executeRawUnsafe('DROP TABLE IF EXISTS "TestGroup__v153_tmp";');
+                await tx.$executeRawUnsafe(`
+                  CREATE TABLE "TestGroup__v153_tmp" (
+                    "id" TEXT NOT NULL PRIMARY KEY,
+                    "specialtyId" TEXT NOT NULL,
+                    "nameEn" TEXT NOT NULL,
+                    "nameAr" TEXT,
+                    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+                    "isActive" BOOLEAN NOT NULL DEFAULT true,
+                    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT "TestGroup_specialtyId_fkey" FOREIGN KEY ("specialtyId") REFERENCES "Specialty" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+                  );
+                `);
+
+                const allowedCols = ['id', 'specialtyId', 'nameEn', 'nameAr', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'];
+                const copyCols = allowedCols.filter((c) => existingCols.has(c));
+                const quoted = copyCols.map((c) => `"${c}"`).join(', ');
+                if (copyCols.length > 0) {
+                  await tx.$executeRawUnsafe(
+                    `INSERT INTO "TestGroup__v153_tmp" (${quoted}) SELECT ${quoted} FROM "TestGroup";`
+                  );
+                }
+                await tx.$executeRawUnsafe('DROP TABLE "TestGroup";');
+                await tx.$executeRawUnsafe('ALTER TABLE "TestGroup__v153_tmp" RENAME TO "TestGroup";');
+                await tx.$executeRawUnsafe(
+                  'CREATE INDEX IF NOT EXISTS "TestGroup_specialtyId_idx" ON "TestGroup"("specialtyId");'
+                );
+                await tx.$executeRawUnsafe(
+                  'CREATE INDEX IF NOT EXISTS "TestGroup_sortOrder_idx" ON "TestGroup"("sortOrder");'
+                );
+                rebuiltTestGroup = true;
+              }
+
+              if (needsRefRangeRebuild) {
+                const existingInfo: any[] = await tx.$queryRawUnsafe('PRAGMA table_info("ReferenceRange");');
+                const existingCols = new Set(existingInfo.map((c) => String(c.name)));
+
+                const delRng = await tx.$executeRawUnsafe(
+                  `DELETE FROM "ReferenceRange" WHERE "testId" NOT IN (SELECT "id" FROM "TestCatalog");`
+                );
+                cleanedOrphanRanges = Number(delRng || 0);
+
+                await tx.$executeRawUnsafe('DROP TABLE IF EXISTS "ReferenceRange__v153_tmp";');
+                await tx.$executeRawUnsafe(`
+                  CREATE TABLE "ReferenceRange__v153_tmp" (
+                    "id" TEXT NOT NULL PRIMARY KEY,
+                    "testId" TEXT NOT NULL,
+                    "label" TEXT NOT NULL,
+                    "sex" TEXT NOT NULL DEFAULT 'any',
+                    "ageMin" REAL,
+                    "ageMax" REAL,
+                    "ageUnit" TEXT NOT NULL DEFAULT 'years',
+                    "low" REAL,
+                    "high" REAL,
+                    "text" TEXT,
+                    "unit" TEXT,
+                    "note" TEXT,
+                    "source" TEXT,
+                    "sourceUrl" TEXT,
+                    "isUserEdited" BOOLEAN NOT NULL DEFAULT false,
+                    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+                    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT "ReferenceRange_testId_fkey" FOREIGN KEY ("testId") REFERENCES "TestCatalog" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+                  );
+                `);
+
+                const allowedCols = [
+                  'id', 'testId', 'label', 'sex', 'ageMin', 'ageMax', 'ageUnit',
+                  'low', 'high', 'text', 'unit', 'note', 'source', 'sourceUrl',
+                  'isUserEdited', 'sortOrder', 'createdAt', 'updatedAt',
+                ];
+                const copyCols = allowedCols.filter((c) => existingCols.has(c));
+                const quoted = copyCols.map((c) => `"${c}"`).join(', ');
+                if (copyCols.length > 0) {
+                  await tx.$executeRawUnsafe(
+                    `INSERT INTO "ReferenceRange__v153_tmp" (${quoted}) SELECT ${quoted} FROM "ReferenceRange";`
+                  );
+                }
+                await tx.$executeRawUnsafe('DROP TABLE "ReferenceRange";');
+                await tx.$executeRawUnsafe('ALTER TABLE "ReferenceRange__v153_tmp" RENAME TO "ReferenceRange";');
+                await tx.$executeRawUnsafe(
+                  'CREATE INDEX IF NOT EXISTS "ReferenceRange_testId_idx" ON "ReferenceRange"("testId");'
+                );
+                await tx.$executeRawUnsafe(
+                  'CREATE INDEX IF NOT EXISTS "ReferenceRange_testId_sex_idx" ON "ReferenceRange"("testId", "sex");'
+                );
+                rebuiltReferenceRange = true;
+              }
+            },
+            { maxWait: 15000, timeout: 60000 }
+          ),
+        'v153-rebuild-fk-tables'
+      );
+    } finally {
+      await client.$queryRawUnsafe('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  await withSqliteRetry(
+    () =>
+      setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V153, {
+        done: true,
+        rebuiltTestGroup,
+        rebuiltReferenceRange,
+        cleanedOrphanGroups,
+        cleanedOrphanRanges,
+        completedAt: new Date().toISOString(),
+      }),
+    'kv-save-v153'
+  );
+
+  return {
+    rebuiltTestGroup,
+    rebuiltReferenceRange,
+    cleanedOrphanGroups,
+    cleanedOrphanRanges,
+  };
 }
 
 /**
@@ -1955,8 +2542,13 @@ export async function runScaleSchemaMigrations(
     state.dailySummaryDone &&
     state.completedAt
   ) {
-    // Always verify live FTS triggers exist even on already-migrated databases.
+    // Always verify live FTS & AuditLog immutability triggers exist even on already-migrated databases.
     await withSqliteRetry(() => ensurePatientFtsTriggers(client), 'fts-triggers-ensure');
+    if (tables.has('AuditLog')) {
+      await withSqliteRetry(() => ensureAuditLogImmutabilityTriggers(client), 'audit-triggers-ensure');
+    }
+    await ensureV152Backfills(client, false);
+    await ensureV153FkConstraints(client, false);
     await runBootUpgradeGuards(client, options.dataDir);
     return {
       version: SCALE_SCHEMA_VERSION,
@@ -2007,6 +2599,8 @@ export async function runScaleSchemaMigrations(
     await withSqliteRetry(() => setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V146, state), 'kv-save-daily');
   }
 
+  await ensureV152Backfills(client, force);
+  await ensureV153FkConstraints(client, force);
   state.completedAt = new Date().toISOString();
   await withSqliteRetry(() => setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V146, state), 'kv-complete');
   await runBootUpgradeGuards(client, options.dataDir);

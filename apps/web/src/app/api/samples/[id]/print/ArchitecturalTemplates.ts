@@ -32,11 +32,10 @@ function sanitizeColor(val: unknown, fallback = '#1d4b8f'): string {
 function sanitizeImgUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || /[\r\n"'<>\\]/.test(trimmed)) return '';
+  if (!trimmed || /[\r\n"'()<>\\]/.test(trimmed)) return '';
   if (
-    /^data:image\/(png|jpeg|jpg|gif|webp|bmp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ||
-    /^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed) ||
-    /^\/[^\s"'<>\\]+$/.test(trimmed)
+    /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ||
+    (/^\/[a-zA-Z0-9_./-]+\.(png|jpe?g|webp|gif)$/i.test(trimmed) && !trimmed.includes('..') && !trimmed.startsWith('//'))
   ) {
     return trimmed;
   }

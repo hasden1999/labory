@@ -7,6 +7,8 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,6 +45,8 @@ function computeFuzzyMatches(tests: any[], usageCount: Record<string, any>) {
 }
 
 export async function GET(req: Request) {
+  const rbacGuard = await enforceApiRbac(req, { routePath: '/api/tests/duplicates', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(req.url);
     const action = searchParams.get('action'); // 'dry-run' (default) or 'merge'
@@ -100,9 +104,6 @@ export async function GET(req: Request) {
       fuzzyMatchesForReview: fuzzyGroups,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, message: err?.message || 'فشل فحص أو دمج الفحوصات المكررة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل فحص أو دمج الفحوصات المكررة', { logTag: 'tests_duplicates' });
   }
 }

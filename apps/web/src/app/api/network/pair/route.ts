@@ -5,13 +5,16 @@ import {
   verifyDeviceToken,
   getServerStatus,
   autoPairLanDevice,
+  PairingQueueFullError,
 } from '@/lib/networkDeviceManager';
+import { getVerifiedClientIpSync } from '@/lib/trustedPeerIpNode';
+import { safeApiErrorResponse } from '@/lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 function getClientIp(req: NextRequest): string {
-  // SECURITY: do not trust x-forwarded-for / x-real-ip; only the socket IP is authoritative.
-  return ((req as any).ip || '').trim();
+  // SECURITY: never trust client-supplied forwarding headers; only verified trusted-proxy or socket IP.
+  return getVerifiedClientIpSync(req);
 }
 
 export async function POST(req: NextRequest) {
@@ -60,7 +63,20 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'request') {
-      const pairReq = createPairingRequest(name || 'جهاز عميل جديد', platform || 'other', clientIp);
+      let pairReq;
+      try {
+        pairReq = createPairingRequest(name || 'جهاز عميل جديد', platform || 'other', clientIp);
+      } catch (pairErr: any) {
+        if (pairErr instanceof PairingQueueFullError || pairErr?.code === 'PAIRING_QUEUE_FULL') {
+          const res = NextResponse.json(
+            { success: false, error: 'PAIRING_QUEUE_FULL', message: pairErr.message },
+            { status: 429 }
+          );
+          res.headers.set('Retry-After', '60');
+          return res;
+        }
+        throw pairErr;
+      }
       const server = getServerStatus();
       return NextResponse.json({
         success: true,
@@ -131,9 +147,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, error: 'Invalid action' }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Pairing error' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'تعذر معالجة طلب الاقتران', { logTag: 'NetworkPair' });
   }
 }

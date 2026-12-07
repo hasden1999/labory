@@ -86,7 +86,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
   const loadTodaySamples = useCallback(async (silent = true) => {
     if (!silent) setLoadingToday(true);
     try {
-      const res = await apiRequest('/samples?dateFilter=today&includeDeltaCheck=false&page=1&limit=100');
+      const res = await apiRequest('/samples?dateFilter=today&includeDeltaCheck=false&summaryTests=1&page=1&limit=100');
       const rows = Array.isArray(res?.samples)
         ? res.samples
         : Array.isArray(res)

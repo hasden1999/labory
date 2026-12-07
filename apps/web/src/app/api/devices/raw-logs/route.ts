@@ -6,6 +6,8 @@ import {
   getDeviceRawLogCountsSql,
   listDeviceRawLogsSql,
 } from '../../../../lib/repos';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,6 +44,8 @@ function readBridgeSpoolStats(): { spoolCount: number; spoolFileExists: boolean 
 }
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/raw-logs', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const limit = clampLimit(searchParams.get('limit'), 50, 200);
@@ -71,9 +75,6 @@ export async function GET(request: Request) {
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: 'فشل جلب سجل الجسر والرسائل الخام', error: err?.message },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب سجل الجسر والرسائل الخام', { logTag: 'devices_raw_logs' });
   }
 }

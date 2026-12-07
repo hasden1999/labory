@@ -17,6 +17,7 @@ import {
   isSqlitePrimaryEnabled,
   recordAuditLogSql,
 } from '../../../../lib/repos';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -225,9 +226,6 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[API] Error refreshing default reference ranges:', err);
-    return NextResponse.json(
-      { message: err?.message || 'فشل تحديث المعدلات الطبيعية الافتراضية' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تحديث المعدلات الطبيعية الافتراضية', { logTag: 'tests_refresh_ranges' });
   }
 }

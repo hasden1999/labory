@@ -2,11 +2,16 @@
 import { deleteExpenseSql, isSqlitePrimaryEnabled } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/financials/expenses/[id]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { id } = params;
     if (!id) {
@@ -21,9 +26,6 @@ export async function DELETE(
     }
     return NextResponse.json({ success: true, message: 'تم مسح قيد المصروف بنجاح' });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'خطأ أثناء حذف المصروف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'خطأ أثناء حذف المصروف', { logTag: 'financials_expenses_id' });
   }
 }

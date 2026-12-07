@@ -1,6 +1,6 @@
 import { LIPID_CATALOG_IDS, LIPID_CATALOG_CODES } from './clinicalIntelligence';
 import { toEnglishDigits } from './formatters';
-import { isAgeWithinRange, formatClinicalAge, resolveDynamicReferenceRange } from '@lab-manager/domain';
+import { isAgeWithinRange, formatClinicalAge, resolveDynamicReferenceRange, isFormulaCalculatedTest } from '@lab-manager/domain';
 
 /** Normalize Iraqi phone to wa.me format: 07xxxxxxxxx -> 9647xxxxxxxxx */
 export function normalizeIraqiPhone(raw?: string | null): string {
@@ -38,6 +38,7 @@ export function isCalculatedCatalogTest(test: any): boolean {
   }
   if (calcCodes.includes(code)) return true;
   if (test.sampleType === 'محسوب' && Number(test.price || 0) === 0) return true;
+  if (isFormulaCalculatedTest(test) && Number(test.price || 0) === 0) return true;
   return false;
 }
 
@@ -254,6 +255,9 @@ export function resolveReferenceRange(
         targetDate?: string | Date | null;
         referenceDate?: string | Date | null;
         resultValue?: string | number | null;
+        ageYears?: number | null;
+        ageMonths?: number | null;
+        ageDays?: number | null;
       },
   referenceDate?: string | Date | null,
   resultValue?: string | number | null
@@ -261,12 +265,18 @@ export function resolveReferenceRange(
   let actualBirthDate: string | Date | null | undefined = undefined;
   let actualTargetDate: string | Date | null | undefined = referenceDate;
   let actualResultValue: string | number | null | undefined = resultValue;
+  let actualAgeYears: number | null | undefined = undefined;
+  let actualAgeMonths: number | null | undefined = undefined;
+  let actualAgeDays: number | null | undefined = undefined;
 
   if (birthDate && typeof birthDate === 'object' && !(birthDate instanceof Date)) {
     actualBirthDate = birthDate.birthDate;
     actualTargetDate = birthDate.targetDate ?? birthDate.referenceDate ?? referenceDate;
     actualResultValue =
       birthDate.resultValue !== undefined ? birthDate.resultValue : resultValue;
+    actualAgeYears = birthDate.ageYears;
+    actualAgeMonths = birthDate.ageMonths;
+    actualAgeDays = birthDate.ageDays;
   } else {
     actualBirthDate = birthDate as string | Date | null | undefined;
   }
@@ -276,6 +286,9 @@ export function resolveReferenceRange(
     {
       gender,
       age,
+      ageYears: actualAgeYears,
+      ageMonths: actualAgeMonths,
+      ageDays: actualAgeDays,
       birthDate: actualBirthDate,
       targetDate: actualTargetDate,
     },

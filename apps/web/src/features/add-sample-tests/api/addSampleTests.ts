@@ -19,6 +19,7 @@ export interface AddSampleTestsParams {
   testIds: string[];
   paymentMode: AddSampleTestsPaymentMode;
   priceOverrides?: Record<string, number>;
+  allowAddOnAfterPrint?: boolean;
 }
 
 export function getCachedCatalogTestsSync(): CatalogTestItem[] {
@@ -53,10 +54,12 @@ export async function addSampleTests({
   testIds,
   paymentMode,
   priceOverrides,
+  allowAddOnAfterPrint,
 }: AddSampleTestsParams): Promise<any> {
   return apiRequest(`/samples/${encodeURIComponent(sampleId)}/tests`, 'POST', {
     testIds,
     paymentMode,
     ...(priceOverrides && Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
+    ...(allowAddOnAfterPrint ? { allowAddOnAfterPrint: true } : {}),
   });
 }

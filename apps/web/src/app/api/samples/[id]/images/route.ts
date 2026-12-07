@@ -1,8 +1,19 @@
 import { NextResponse } from 'next/server';
-import { lookupSampleByIdOrNumber } from '../../../../../lib/repos';
+import { lookupSampleByIdOrNumber, recordAuditLogSql } from '../../../../../lib/repos';
 import { generateReportImages } from '../../../../../lib/puppeteerImageGenerator';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
+import { parseReportDateOverride } from '../../../../../lib/formatters';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const guard = await enforceApiRbac(request, {
+    routePath: `/api/samples/${params.id}/images`,
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
+
   const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
@@ -14,6 +25,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const format = (searchParams.get('format') || 'png').toLowerCase();
   const paperSize = searchParams.get('paperSize') || undefined;
   const hidePrevious = searchParams.get('hidePrevious') === 'true' || searchParams.get('hidePrevious') === '1';
+  const reportDateOverride = parseReportDateOverride(
+    searchParams.get('reportDate'),
+    sample.createdAt
+  );
   const testIds = (searchParams.get('testIds') || '')
     .split(',')
     .map((s) => s.trim())
@@ -26,6 +41,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
       format: isPng ? 'png' : 'jpeg',
       paperSize,
       hidePrevious,
+      reportDate: reportDateOverride?.localDateTime,
       testIds: testIds.length > 0 ? testIds : undefined,
     });
 
@@ -43,6 +59,22 @@ export async function GET(request: Request, { params }: { params: { id: string }
         : `📄 تقرير التحاليل الطبية المعتمد - عينة #${sample.sampleNumber}\nالمريض: ${patient.name}`,
     }));
 
+    await withAuditActor(request, () =>
+      recordAuditLogSql({
+        action: 'REPORT_EXPORTED',
+        entity: 'SAMPLE',
+        entityId: sample.id,
+        details: {
+          summary: `تصدير صور التقرير (${totalPages} صفحة) للعينة #${sample.sampleNumber}`,
+          format: 'images',
+          sampleNumber: sample.sampleNumber,
+          section,
+          totalPages,
+          ...(reportDateOverride ? { customReportDate: reportDateOverride.localDateTime } : {}),
+        },
+      })
+    );
+
     return NextResponse.json({
       sampleId: sample.id,
       sampleNumber: sample.sampleNumber,
@@ -51,13 +83,6 @@ export async function GET(request: Request, { params }: { params: { id: string }
       pages,
     });
   } catch (err: any) {
-    console.error('[ImagesRoute] Failed generating report images:', err);
-    return NextResponse.json(
-      {
-        error: 'Failed to generate medical report images',
-        details: err?.message || String(err),
-      },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل توليد صور التقرير الطبي', { logTag: 'ImagesRoute' });
   }
 }

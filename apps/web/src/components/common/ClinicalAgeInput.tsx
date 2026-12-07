@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { normalizeAgeToBirthDate, computeAgeBreakdown } from '@lab-manager/domain';
-import { toEnglishDigits } from '../../lib/formatters';
+import { toEnglishDigits, toLocalDayString } from '../../lib/formatters';
 
 export interface ClinicalAgeValue {
   years: string;
@@ -297,7 +297,7 @@ export const ClinicalAgeInput: React.FC<ClinicalAgeInputProps> = ({
           <input
             id={`${idPrefix}-dob`}
             type="date"
-            max={new Date().toISOString().split('T')[0]}
+            max={toLocalDayString()}
             className="input-control"
             style={{
               height: '32px',

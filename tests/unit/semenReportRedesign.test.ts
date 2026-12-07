@@ -165,7 +165,7 @@ function createParams(resultValue: string, paperSize: 'A4' | 'A5' = 'A4', templa
   assert.ok(p2.includes('Grade C (No forward progression)') && p2.includes('11.25 million/ml'));
   assert.ok(p2.includes('Grade D (No movement)') && p2.includes('22.5 million/ml'));
   assert.ok(p2.includes('Grade A+B') && p2.includes('55 %') && p2.includes('41.25 million/ml'));
-  assert.ok(p2.includes('Normal: Grade A &gt; 25%, or Grade (A+B) &gt; 50%'));
+  assert.ok(p2.includes('Normal: Progressive Motility (Grade A+B) &ge; 30%, Total Motility (A+B+C) &ge; 42% (WHO 6th Ed. 2021)'));
   assert.ok(p2.includes('Dead forms in first hour:') && p2.includes('30 %') && p2.includes('22.5 million/ml'));
   assert.ok(p2.includes('Comment:') && p2.includes('Normal sperm') && p2.includes('70 %') && p2.includes('Abnormal sperm') && p2.includes('30 %'));
   assert.ok(p2.includes('First hour') && p2.includes('page 2 from 2'));

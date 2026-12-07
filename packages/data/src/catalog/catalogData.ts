@@ -1,3 +1,5 @@
+import { CALCULATED_TESTS_CATALOG_ADDITIONS } from './calculatedTestsCatalog';
+
 export interface CatalogReferenceRangeItem {
   id: string;
   sex: 'M' | 'F' | 'any';
@@ -36221,7 +36223,32 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "sampleType": "مصل الدم (Serum)",
     "active": true,
     "isCalculated": false
-  }
+  },
+  {
+    "id": "t-hvs-swab",
+    "code": "HVS-SWAB",
+    "name": "H.V.Swab (High Vaginal Swab Examination)",
+    "arabicName": "فحص المسحة المهبلية المباشر (H.V.Swab)",
+    "category": "Microbiology & Cultures",
+    "price": 10000,
+    "cost": 2000,
+    "costEstimate": 2000,
+    "refRangeLow": null,
+    "refRangeHigh": null,
+    "normalMaleLow": null,
+    "normalMaleHigh": null,
+    "normalFemaleLow": null,
+    "normalFemaleHigh": null,
+    "criticalLow": null,
+    "criticalHigh": null,
+    "refRangeText": "Normal Vaginal Flora / No Pathogens Seen",
+    "normalRange": "Normal Vaginal Flora / No Pathogens Seen",
+    "unit": null,
+    "sampleType": "Vaginal Swab",
+    "active": true,
+    "isCalculated": false
+  },
+  ...CALCULATED_TESTS_CATALOG_ADDITIONS
 ];
 
 export const INITIAL_PANELS: PanelItem[] = [

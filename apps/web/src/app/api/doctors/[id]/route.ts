@@ -7,23 +7,35 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const { searchParams } = new URL(request.url);
-  const limit = searchParams.get('limit') ? Number(searchParams.get('limit')) : undefined;
-  const dateFilter = searchParams.get('dateFilter') || undefined;
-  const doctor = await getDoctorWithSamplesSql(params.id, { limit, dateFilter });
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  try {
+    const rbacGuard = await enforceApiRbac(request, { routePath: '/api/doctors/[id]', method: 'GET' });
+    if (!rbacGuard.ok) return rbacGuard.response;
+    const { searchParams } = new URL(request.url);
+    const limit = searchParams.get('limit') ? Number(searchParams.get('limit')) : undefined;
+    const dateFilter = searchParams.get('dateFilter') || undefined;
+    const doctor = await getDoctorWithSamplesSql(params.id, { limit, dateFilter });
 
-  if (!doctor) {
-    return NextResponse.json({ message: 'الطبيب غير موجود' }, { status: 404 });
+    if (!doctor) {
+      return NextResponse.json({ message: 'الطبيب غير موجود' }, { status: 404 });
+    }
+
+    return NextResponse.json(doctor);
+  } catch (err: any) {
+    return safeApiErrorResponse(err, 'تعذر تحميل بيانات الطبيب', { logTag: 'doctors_id_get' });
   }
-
-  return NextResponse.json(doctor);
 }
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/doctors/[id]', method: 'PATCH' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const updated = await withAuditActor(request, () => updateDoctorSql(params.id, body));
@@ -37,11 +49,14 @@ export async function PATCH(request: Request, { params }: { params: { id: string
 
     return NextResponse.json(updated);
   } catch (err: any) {
-    return NextResponse.json({ message: err.message || 'فشل تعديل بيانات الطبيب' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تعديل بيانات الطبيب', { logTag: 'doctors_id' });
   }
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/doctors/[id]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const deleted = await withAuditActor(request, () => deleteDoctorSql(params.id));
     if (!deleted) {

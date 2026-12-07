@@ -20,6 +20,7 @@ export interface DeltaCheckResult {
   previousSampleId?: string;
   previousDate?: string;
   currentValue?: number | string;
+  delta?: number;
   deltaPercent?: number;
   isBreached: boolean;
   thresholdPercent?: number;
@@ -28,6 +29,8 @@ export interface DeltaCheckResult {
   direction?: 'increased' | 'decreased' | 'unchanged' | 'UP' | 'DOWN';
   message?: string;
 }
+
+import { parseClinicalNumericValue } from '@lab-manager/domain';
 
 export interface DeltaCheckConfig {
   threshold: number;         // Percentage change triggering SIGNIFICANT alert
@@ -115,10 +118,8 @@ export function getDeltaThresholdConfig(analyte: string): DeltaCheckConfig {
  * Parses numeric value from number or string input
  */
 function parseNumericValue(val: number | string | null | undefined): number | null {
-  if (val === null || val === undefined || val === '') return null;
-  if (typeof val === 'number') return isNaN(val) ? null : val;
-  const parsed = parseFloat(String(val).replace(/,/g, '').trim());
-  return isNaN(parsed) ? null : parsed;
+  const parsed = parseClinicalNumericValue(val);
+  return parsed.isNumeric && parsed.value !== null ? parsed.value : null;
 }
 
 /**
@@ -150,31 +151,62 @@ export function evaluateDeltaCheck(
     };
   }
 
-  if (prevNum === 0 && currNum > 0) {
-    if (upperReference !== undefined && currNum > upperReference) {
+  if (prevNum === 0) {
+    if (currNum === 0) {
       return {
         hasPrevious: true,
         previousValue: previousVal,
         previousSampleId,
         previousDate,
         currentValue: currentVal,
+        delta: 0,
+        deltaPercent: 0,
+        isBreached: false,
+        badgeLevel: 'NORMAL',
+        direction: 'unchanged',
+        message: 'Stable at zero baseline',
+      };
+    }
+    if (currNum > 0) {
+      if (upperReference !== undefined && currNum > upperReference) {
+        return {
+          hasPrevious: true,
+          previousValue: previousVal,
+          previousSampleId,
+          previousDate,
+          currentValue: currentVal,
+          delta: currNum,
+          isBreached: true,
+          badgeLevel: 'WARNING',
+          direction: 'UP',
+          message: 'New appearance from zero baseline exceeding upper reference - clinical review recommended'
+        };
+      }
+      return {
+        hasPrevious: true,
+        previousValue: previousVal,
+        previousSampleId,
+        previousDate,
+        currentValue: currentVal,
+        delta: currNum,
         isBreached: true,
         badgeLevel: 'WARNING',
         direction: 'UP',
-        message: 'New appearance from zero baseline exceeding upper reference - clinical review recommended'
+        message: 'New appearance from zero baseline - clinical review recommended'
       };
     }
-    
+    // currNum < 0 with zero baseline (avoid division by zero / -Infinity)
     return {
       hasPrevious: true,
       previousValue: previousVal,
       previousSampleId,
       previousDate,
       currentValue: currentVal,
+      delta: Math.abs(currNum),
       isBreached: true,
       badgeLevel: 'WARNING',
-      direction: 'UP',
-      message: 'New appearance from zero baseline - clinical review recommended'
+      direction: 'DOWN',
+      message: 'Unexpected negative shift from zero baseline - clinical review recommended',
     };
   }
 

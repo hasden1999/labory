@@ -59,8 +59,9 @@ function resolveWhatsAppDesktopScriptPath(): string | null {
 
 export async function POST(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
   try {
     const authGuard = await requireRole(request, [
       'OWNER',

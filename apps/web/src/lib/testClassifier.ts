@@ -9,7 +9,8 @@ export type SpecializedClinicalFormType =
   | 'BODY_FLUID'
   | 'STONE_ANALYSIS'
   | 'COAG_PROFILE'
-  | 'OGTT_CURVE';
+  | 'OGTT_CURVE'
+  | 'HVS_SWAB';
 
 export interface TestLike {
   code?: string | null;
@@ -387,6 +388,54 @@ export const isOgttCurveTest = (t: TestLike | null | undefined): boolean => {
   );
 };
 
+const HVS_SWAB_CODES = new Set([
+  'HVS-SWAB',
+  'HV-SWAB',
+  'H.V.SWAB',
+  'HVS-EXAM',
+  'HVS-ROUTINE',
+  'HVS-DIRECT',
+  'VAGINAL-SWAB',
+]);
+const HVS_SWAB_KEYWORDS = [
+  'h.v.swab',
+  'h.v. swab',
+  'hv swab',
+  'high vaginal swab examination',
+  'high vaginal swab (direct',
+  'high vaginal swab direct',
+  'high vaginal swab routine',
+  'vaginal swab examination',
+  'فحص المسحة المهبلية',
+  'مسحة مهبلية مباشرة',
+  'المسحة المهبلية المباشرة',
+];
+const HVS_SWAB_CULTURE_EXCLUSIONS = [
+  'culture',
+  'sensitivity',
+  'c&s',
+  'مزرعة',
+  'زرع',
+  'تحسس',
+];
+
+export const isHvsSwabTest = (t: TestLike | null | undefined): boolean => {
+  if (!t) return false;
+  const { code, name, val } = extractTestFields(t);
+  if (val.includes('"_formType":"HVS_SWAB"')) return true;
+  if (
+    code.includes('CULTURE') ||
+    code.startsWith('CULT-') ||
+    HVS_SWAB_CULTURE_EXCLUSIONS.some((ex) => name.includes(ex))
+  ) {
+    return false;
+  }
+  return (
+    HVS_SWAB_CODES.has(code) ||
+    HVS_SWAB_KEYWORDS.some((kw) => name.includes(kw))
+  );
+};
+
 export const detectSpecializedClinicalForm = (
   t: TestLike | null | undefined
 ): SpecializedClinicalFormType | null => {
@@ -396,6 +445,7 @@ export const detectSpecializedClinicalForm = (
   if (isStoneAnalysisTest(t)) return 'STONE_ANALYSIS';
   if (isCoagProfileTest(t)) return 'COAG_PROFILE';
   if (isOgttCurveTest(t)) return 'OGTT_CURVE';
+  if (isHvsSwabTest(t)) return 'HVS_SWAB';
   return null;
 };
 

@@ -26,22 +26,27 @@ import {
 import { resolveQuickBundleTests } from '../lib/quickBundles';
 import { catalogCache } from '../../../lib/catalogCache';
 import { apiRequest } from '../../../lib/api';
+import { toLocalDayString } from '../../../lib/formatters';
 import { useLab } from '../../../components/LabContext';
 import { useToast } from '../../../components/Toast';
 import {
   computeAgeBreakdown,
   normalizeAgeToBirthDate,
-  calculateLipidPanel,
-  calculateEgfr,
   classifyResultRange,
   evaluatePanicFlag,
   matchPatientReferenceRange,
-  computeHomaIrFromTestEntries,
   isFastingGlucoseTest,
   isFastingInsulinTest,
   isHomaIrTest,
-  LIPID_NOT_CALCULATED_MSG,
   LIPID_CATALOG_IDS,
+  parseClinicalNumericValue,
+  encodeManualFlagOverride,
+  parseManualFlagOverride,
+  computeAllDerivedTests,
+  isFormulaCalculatedTest,
+  hasAnyFormulaSupport,
+  type DerivedTestEntryInput,
+  type ManualFlagOverride,
 } from '@lab-manager/domain';
 import { toEnglishDigits } from '../../../lib/formatters';
 import { evaluateQualitativeResult } from '../../../lib/qualitativeResultOptions';
@@ -138,7 +143,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     }
 
     const normalized = normalizeAgeToBirthDate({ years: y, months: m, days: d });
-    const isoDate = normalized.birthDate.toISOString().split('T')[0];
+    const isoDate = toLocalDayString(normalized.birthDate);
 
     setPatient((prev) => ({
       ...prev,
@@ -162,7 +167,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       return {
         ...prev,
         ageYears: years,
-        birthDate: norm.birthDate ? norm.birthDate.toISOString().split('T')[0] : prev.birthDate,
+        birthDate: norm.birthDate ? toLocalDayString(norm.birthDate) : prev.birthDate,
         birthDateEstimated: true,
       };
     });
@@ -180,7 +185,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       return {
         ...prev,
         ageMonths: months,
-        birthDate: norm.birthDate ? norm.birthDate.toISOString().split('T')[0] : prev.birthDate,
+        birthDate: norm.birthDate ? toLocalDayString(norm.birthDate) : prev.birthDate,
         birthDateEstimated: true,
       };
     });
@@ -198,7 +203,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       return {
         ...prev,
         ageDays: days,
-        birthDate: norm.birthDate ? norm.birthDate.toISOString().split('T')[0] : prev.birthDate,
+        birthDate: norm.birthDate ? toLocalDayString(norm.birthDate) : prev.birthDate,
         birthDateEstimated: true,
       };
     });
@@ -243,7 +248,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       if (!isNaN(parsedAge)) {
         y = parsedAge;
         const normalized = normalizeAgeToBirthDate({ years: parsedAge });
-        dob = normalized.birthDate.toISOString().split('T')[0];
+        dob = toLocalDayString(normalized.birthDate);
       }
     }
 
@@ -294,6 +299,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
+    setFormulaExtraInputs({});
     setCustomPaidAmount(null);
     setPaymentMethodState('CASH');
     setDiscountPercentState(0);
@@ -344,8 +350,6 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     try {
       if (typeof window !== 'undefined' && typeof fetch === 'function') {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        const authToken = localStorage.getItem('lab_token');
-        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
         const deviceToken = localStorage.getItem('labryo_device_token');
         if (deviceToken) headers['x-device-token'] = deviceToken;
         const baseUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
@@ -353,6 +357,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         for (const op of ops) {
           void fetch(url, {
             method: 'PATCH',
+            credentials: 'same-origin',
             headers,
             body: JSON.stringify({
               favoriteTestOp: { action: op.action, testId: op.testId, testCode: op.testCode },
@@ -1063,6 +1068,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
+    setFormulaExtraInputs({});
     setCustomPaidAmount(null);
     setPaymentMethodState('CASH');
     const serverFreqs = catalogCache.getFrequencies();
@@ -1349,6 +1355,21 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   // -------------------------------------------------------------
   const [results, setResults] = useState<Record<string, UnifiedResultItem>>({});
   const [directLdlOverride, setDirectLdlOverride] = useState<number | null>(null);
+  const [formulaExtraInputs, setFormulaExtraInputs] = useState<Record<string, Record<string, string>>>({});
+  const setFormulaExtraInput = useCallback((testId: string, fieldKey: string, val: string) => {
+    setFormulaExtraInputs((prev) => ({
+      ...prev,
+      [testId]: { ...(prev[testId] || {}), [fieldKey]: val },
+    }));
+    setResults((prev) => {
+      const cur = prev[testId];
+      if (!cur || !cur.isDirectOverride) return prev;
+      return {
+        ...prev,
+        [testId]: { ...cur, isDirectOverride: false, isCalculated: true },
+      };
+    });
+  }, []);
 
   // Sync results grid rows when cart changes
   useEffect(() => {
@@ -1362,6 +1383,9 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           const patientCtx = {
             gender: patient.gender,
             age: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+            ageYears: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+            ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
+            ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
             birthDate: patient.birthDate || undefined,
           };
 
@@ -1383,7 +1407,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
             refRangeText: resolvedRangeText,
             status: 'NONE',
             arrow: '',
-            isCalculated: Boolean(test.isCalculated || isHomaIrTest(test)),
+            isCalculated: Boolean(test.isCalculated || isFormulaCalculatedTest(test)),
             isDirectOverride: false,
             previousValue: (test as any).previousValue || null,
             previousDate: (test as any).previousDate || null,
@@ -1399,27 +1423,43 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return next;
     });
-  }, [selectedTests, patient.gender, patient.ageYears, patient.birthDate]);
+  }, [selectedTests, patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate]);
 
   // Update specific result row and trigger clinical evaluations
   const resolveCalculatedStatusAndArrow = useCallback(
     (
       rawValue: string,
       testMeta: any,
-      fallbackItem: Pick<UnifiedResultItem, 'testCode' | 'testName' | 'refRangeText'>
+      fallbackItem: Pick<UnifiedResultItem, 'testCode' | 'testName' | 'refRangeText' | 'manualFlagOverride' | 'technicianNotes'> & { unit?: string }
     ): { status: UnifiedResultItem['status']; arrow: UnifiedResultItem['arrow'] } => {
       const trimmedVal = toEnglishDigits(rawValue).trim();
-      const numVal = trimmedVal !== '' && Number.isFinite(Number(trimmedVal)) ? Number(trimmedVal) : NaN;
+      const parsedNum = parseClinicalNumericValue(trimmedVal);
+      const hasNumeric = parsedNum.value !== null && !/[a-zA-Z\u0600-\u06FF]/.test(trimmedVal);
       let status: UnifiedResultItem['status'] = 'NONE';
       let arrow: UnifiedResultItem['arrow'] = '';
 
-      if (!isNaN(numVal)) {
+      const manualOverride =
+        fallbackItem.manualFlagOverride && fallbackItem.manualFlagOverride !== 'AUTO'
+          ? fallbackItem.manualFlagOverride
+          : parseManualFlagOverride(fallbackItem.technicianNotes);
+
+      if (trimmedVal !== '' && manualOverride === 'ABNORMAL') {
+        return { status: 'HIGH' as UnifiedResultItem['status'], arrow: '↑' as UnifiedResultItem['arrow'] };
+      }
+      if (trimmedVal !== '' && manualOverride === 'NORMAL') {
+        return { status: 'NORMAL' as UnifiedResultItem['status'], arrow: '' as UnifiedResultItem['arrow'] };
+      }
+
+      if (hasNumeric) {
         const patientCtx = {
           gender: patient.gender,
           age: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+          ageYears: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+          ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
+          ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
           birthDate: patient.birthDate || undefined,
         };
-        const classified = classifyResultRange(numVal, testMeta || { refRangeText: fallbackItem.refRangeText }, patientCtx);
+        const classified = classifyResultRange(trimmedVal, testMeta || { refRangeText: fallbackItem.refRangeText }, patientCtx);
         if (classified.status === 'HIGH') {
           status = 'HIGH';
           arrow = '↑';
@@ -1433,16 +1473,20 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
         const panic = evaluatePanicFlag(
           fallbackItem.testCode || fallbackItem.testName,
-          numVal,
+          trimmedVal,
           typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
-          patient.gender || undefined
+          patient.gender || undefined,
+          testMeta?.unit || fallbackItem.unit || undefined
         );
         if (panic.isPanic) {
           status = 'PANIC';
           arrow = arrow || '↑';
         }
       } else if (trimmedVal !== '') {
-        const qualEval = evaluateQualitativeResult(trimmedVal, testMeta || fallbackItem);
+        const qualEval = evaluateQualitativeResult(trimmedVal, testMeta || fallbackItem, {
+          manualOverride,
+          technicianNotes: fallbackItem.technicianNotes,
+        });
         if (qualEval) {
           status = qualEval.isAbnormal ? 'HIGH' : 'NORMAL';
         }
@@ -1450,7 +1494,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return { status, arrow };
     },
-    [patient.gender, patient.ageYears, patient.birthDate]
+    [patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate]
   );
 
   const updateResultValue = useCallback((testId: string, rawVal: string, isOverride?: boolean) => {
@@ -1461,11 +1505,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       if (!current) return prev;
 
       const catalogTest = catalogById.get(testId) || selectedById.get(testId);
-      const isCalc = Boolean(catalogTest?.isCalculated || current.isCalculated || isHomaIrTest(catalogTest || current));
+      const hasFormula = hasAnyFormulaSupport(catalogTest || current);
+      const isCalc = Boolean(catalogTest?.isCalculated || current.isCalculated || isFormulaCalculatedTest(catalogTest || current));
       const resolvedOverride =
         typeof isOverride === 'boolean'
           ? isOverride
-          : isCalc
+          : isCalc || hasFormula
           ? cleanStr.trim() !== ''
           : false;
 
@@ -1487,6 +1532,33 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     });
   }, [catalogById, selectedById, resolveCalculatedStatusAndArrow]);
 
+  const cycleManualFlagOverride = useCallback((testId: string) => {
+    setResults((prev) => {
+      const current = prev[testId];
+      if (!current) return prev;
+      const currOverride: ManualFlagOverride =
+        current.manualFlagOverride || parseManualFlagOverride(current.technicianNotes);
+      const nextOverride: ManualFlagOverride =
+        currOverride === 'AUTO' ? 'ABNORMAL' : currOverride === 'ABNORMAL' ? 'NORMAL' : 'AUTO';
+      const nextTechNotes = encodeManualFlagOverride(nextOverride, current.technicianNotes);
+      const catalogTest = catalogById.get(testId) || selectedById.get(testId);
+      const updatedDraft: UnifiedResultItem = {
+        ...current,
+        manualFlagOverride: nextOverride,
+        technicianNotes: nextTechNotes,
+      };
+      const { status, arrow } = resolveCalculatedStatusAndArrow(current.value, catalogTest, updatedDraft);
+      return {
+        ...prev,
+        [testId]: {
+          ...updatedDraft,
+          status,
+          arrow,
+        },
+      };
+    });
+  }, [catalogById, selectedById, resolveCalculatedStatusAndArrow]);
+
   const toggleDirectOverride = useCallback((testId: string) => {
     setResults((prev) => {
       const current = prev[testId];
@@ -1503,130 +1575,113 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     });
   }, []);
 
-  // Live Friedewald Lipid Engine, eGFR & HOMA-IR Auto-Calculations
+  // Unified Live Clinical Auto-Calculations Engine (120+ formulas across 12 specialties — AUD-82, AUD-83)
   useEffect(() => {
-    let tcVal: number | null = null;
-    let hdlVal: number | null = null;
-    let tgVal: number | null = null;
-    let creatVal: number | null = null;
+    const resultValues = Object.values(results);
+    if (resultValues.length === 0) return;
 
-    let ldlTestId: string | null = null;
-    let vldlTestId: string | null = null;
-    let nonHdlTestId: string | null = null;
-    let tcHdlTestId: string | null = null;
-    let ldlHdlTestId: string | null = null;
-    let egfrTestId: string | null = null;
-    const homaTestIds: string[] = [];
-
-    Object.values(results).forEach((r) => {
-      const code = (r.testCode || '').toUpperCase().trim();
-      const name = (r.testName || '').toLowerCase();
-      const num = parseFloat(toEnglishDigits(r.value));
-
-      if (code === 'CHOL' || code === 'TC' || code === 'CHOLESTEROL' || r.testId === LIPID_CATALOG_IDS.TC || name.includes('total cholesterol')) {
-        if (!isNaN(num)) tcVal = num;
-      } else if (code === 'HDL' || code === 'HDL-C' || code === 'HDLC' || r.testId === LIPID_CATALOG_IDS.HDL || (name.includes('hdl') && !name.includes('ratio') && !name.includes('/') && !name.includes('ldl') && !name.includes('non-hdl'))) {
-        if (!isNaN(num)) hdlVal = num;
-      } else if (code === 'TG' || code === 'TRIG' || code === 'TRIGLYCERIDES' || r.testId === LIPID_CATALOG_IDS.TG || name.includes('triglyceride')) {
-        if (!isNaN(num)) tgVal = num;
-      } else if (code === 'CREAT' || code === 'CREATININE' || name.includes('creatinine')) {
-        if (!isNaN(num)) creatVal = num;
-      }
-
-      // Track target auto-calculated rows if present
-      if (code === 'LDL' || code === 'LDL-C' || code === 'LDLC' || r.testId === LIPID_CATALOG_IDS.LDL || (name.includes('ldl') && !name.includes('ratio') && !name.includes('/') && !name.includes('hdl') && !name.includes('vldl'))) ldlTestId = r.testId;
-      if (code === 'VLDL' || code === 'VLDL-C' || r.testId === LIPID_CATALOG_IDS.VLDL || name.includes('vldl')) vldlTestId = r.testId;
-      if (code === 'NON_HDL' || code === 'NON-HDL' || r.testId === LIPID_CATALOG_IDS.NON_HDL || name.includes('non-hdl')) nonHdlTestId = r.testId;
-      if (code === 'TC_HDL_RATIO' || code === 'TC/HDL' || r.testId === LIPID_CATALOG_IDS.TC_HDL_RATIO || name.includes('tc/hdl') || name.includes('tc / hdl') || name.includes('chol/hdl')) tcHdlTestId = r.testId;
-      if (code === 'LDL_HDL_RATIO' || code === 'LDL/HDL' || r.testId === LIPID_CATALOG_IDS.LDL_HDL_RATIO || name.includes('ldl/hdl') || name.includes('ldl / hdl')) ldlHdlTestId = r.testId;
-      if (code === 'EGFR' || name.includes('egfr')) egfrTestId = r.testId;
-      if (isHomaIrTest(r)) homaTestIds.push(r.testId);
+    const entries: DerivedTestEntryInput[] = resultValues.map((r) => {
+      const testMeta = catalogById.get(r.testId) || selectedById.get(r.testId);
+      const isLdlSlot =
+        r.testId === LIPID_CATALOG_IDS.LDL ||
+        ['LDL', 'LDL-C', 'LDLC'].includes((r.testCode || '').toUpperCase().trim());
+      const useDirectLdl = isLdlSlot && directLdlOverride !== null && Number.isFinite(directLdlOverride);
+      return {
+        key: r.testId,
+        testId: r.testId,
+        testCode: testMeta?.code || r.testCode,
+        testName: testMeta?.name || r.testName,
+        unit: testMeta?.unit || r.unit || '',
+        value: useDirectLdl ? String(directLdlOverride) : r.value,
+        isCalculated: Boolean(r.isCalculated),
+        isDirectOverride: Boolean(r.isDirectOverride || useDirectLdl),
+        refRangeHigh: testMeta?.refRangeHigh ?? null,
+        normalMaleHigh: (testMeta as any)?.normalMaleHigh ?? null,
+        normalFemaleHigh: (testMeta as any)?.normalFemaleHigh ?? null,
+      };
     });
 
-    const applyAutoCalculation = (
-      next: Record<string, UnifiedResultItem>,
-      targetId: string | null,
-      newVal: string,
-      invalidReason?: string
-    ): boolean => {
-      if (!targetId) return false;
-      const current = next[targetId];
-      if (!current || current.isDirectOverride) return false;
+    const derivedMap = computeAllDerivedTests(
+      entries,
+      {
+        ageYears: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+        ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
+        ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
+        birthDate: patient.birthDate || undefined,
+        gender: patient.gender || 'MALE',
+      },
+      formulaExtraInputs
+    );
 
-      const testMeta = catalogById.get(targetId) || selectedById.get(targetId);
-      const { status, arrow } = resolveCalculatedStatusAndArrow(newVal, testMeta, current);
-      if (
-        current.value === newVal &&
-        current.status === status &&
-        current.arrow === arrow &&
-        current.invalidReason === invalidReason &&
-        current.isCalculated
-      ) {
-        return false;
-      }
-      next[targetId] = {
-        ...current,
-        value: newVal,
-        status,
-        arrow,
-        invalidReason,
-        isCalculated: true,
-      };
-      return true;
-    };
-
-    const lipidPanel =
-      tcVal !== null || tgVal !== null || hdlVal !== null
-        ? calculateLipidPanel(tcVal, hdlVal, tgVal, 'mg/dL', directLdlOverride)
-        : null;
-    const egfrRes =
-      creatVal !== null && egfrTestId
-        ? calculateEgfr(creatVal, typeof patient.ageYears === 'number' ? patient.ageYears : 0, patient.gender || 'MALE')
-        : null;
-    const homaSummary =
-      homaTestIds.length > 0 ? computeHomaIrFromTestEntries(Object.values(results)) : null;
-
-    if (!lipidPanel && !egfrRes && homaTestIds.length === 0) return;
+    if (derivedMap.size === 0) return;
 
     setResults((prev) => {
       let changed = false;
       const next = { ...prev };
 
-      if (lipidPanel) {
-        const ldlRes = lipidPanel.ldl;
-        const ldlVal = ldlRes.value !== null ? String(ldlRes.value) : (ldlRes.invalidReason ? LIPID_NOT_CALCULATED_MSG : '');
-        if (applyAutoCalculation(next, ldlTestId, ldlVal, ldlRes.invalidReason)) changed = true;
+      derivedMap.forEach((calc, targetId) => {
+        const current = next[targetId];
+        if (!current || current.isDirectOverride) return;
 
-        const vldlRes = lipidPanel.vldl;
-        const vldlVal = vldlRes.value !== null ? String(vldlRes.value) : (vldlRes.invalidReason ? LIPID_NOT_CALCULATED_MSG : '');
-        if (applyAutoCalculation(next, vldlTestId, vldlVal, vldlRes.invalidReason)) changed = true;
+        const testMeta = catalogById.get(targetId) || selectedById.get(targetId);
+        const shouldApplyValue =
+          calc.formattedValue !== '' ||
+          Boolean(calc.invalidReason) ||
+          calc.hasRequiredInputsInSample;
 
-        const nonHdlVal = lipidPanel.nonHdl.value !== null ? String(lipidPanel.nonHdl.value) : '';
-        if (applyAutoCalculation(next, nonHdlTestId, nonHdlVal)) changed = true;
+        const nextValue = shouldApplyValue ? calc.formattedValue : current.value;
+        const nextInvalidReason = calc.invalidReason;
+        const nextInterpretation = calc.interpretation;
+        const { status, arrow } = resolveCalculatedStatusAndArrow(nextValue, testMeta, current);
+        const nextIsCalculated =
+          calc.formattedValue !== '' || Boolean(calc.invalidReason)
+            ? true
+            : current.isCalculated;
 
-        const tcHdlVal = lipidPanel.tcHdlRatio.value !== null ? String(lipidPanel.tcHdlRatio.value) : '';
-        if (applyAutoCalculation(next, tcHdlTestId, tcHdlVal)) changed = true;
-
-        const ldlHdlVal = lipidPanel.ldlHdlRatio.value !== null ? String(lipidPanel.ldlHdlRatio.value) : '';
-        if (applyAutoCalculation(next, ldlHdlTestId, ldlHdlVal)) changed = true;
-      }
-
-      if (egfrRes && egfrTestId) {
-        const egfrVal = egfrRes.value !== null ? String(egfrRes.value) : '';
-        if (applyAutoCalculation(next, egfrTestId, egfrVal, egfrRes.note)) changed = true;
-      }
-
-      if (homaSummary && homaTestIds.length > 0) {
-        const homaVal = homaSummary.value !== null ? homaSummary.formattedValue : '';
-        const homaReason = homaSummary.value !== null ? homaSummary.interpretation : undefined;
-        for (const homaId of homaTestIds) {
-          if (applyAutoCalculation(next, homaId, homaVal, homaReason)) changed = true;
+        if (
+          current.value === nextValue &&
+          current.status === status &&
+          current.arrow === arrow &&
+          current.invalidReason === nextInvalidReason &&
+          current.interpretation === nextInterpretation &&
+          current.formulaKey === calc.formulaId &&
+          current.hasFormulaInputsInSample === calc.hasRequiredInputsInSample &&
+          current.isPurelyDerivedFromSample === calc.isPurelyDerivedFromSample &&
+          current.isCalculated === nextIsCalculated
+        ) {
+          return;
         }
-      }
+
+        next[targetId] = {
+          ...current,
+          value: nextValue,
+          status,
+          arrow,
+          invalidReason: nextInvalidReason,
+          interpretation: nextInterpretation,
+          formulaKey: calc.formulaId,
+          hasFormulaInputsInSample: calc.hasRequiredInputsInSample,
+          isPurelyDerivedFromSample: calc.isPurelyDerivedFromSample,
+          isCalculated: nextIsCalculated,
+        };
+        changed = true;
+      });
 
       return changed ? next : prev;
     });
-  }, [results, directLdlOverride, patient.ageYears, patient.gender, catalogById, selectedById, resolveCalculatedStatusAndArrow]);
+  }, [
+    results,
+    directLdlOverride,
+    formulaExtraInputs,
+    patient.ageYears,
+    patient.ageMonths,
+    patient.ageDays,
+    patient.birthDate,
+    patient.gender,
+    catalogById,
+    selectedById,
+    resolveCalculatedStatusAndArrow,
+  ]);
 
   // -------------------------------------------------------------
   // 5. Invoice, Pricing & Received Amount State
@@ -1799,7 +1854,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         if (!isNaN(parsedAge)) {
           y = parsedAge;
           const normalized = normalizeAgeToBirthDate({ years: parsedAge });
-          dob = normalized.birthDate.toISOString().split('T')[0];
+          dob = toLocalDayString(normalized.birthDate);
         }
       }
 
@@ -1867,21 +1922,35 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         nextCart.push(cartItem);
 
         const rawVal = st.resultValue != null ? String(st.resultValue) : '';
+        const loadedTechNotes = st.technicianNotes ?? null;
+        const loadedOverride = parseManualFlagOverride(loadedTechNotes);
         const classification = classifyResultRange(rawVal, cartItem as any, {
           gender: resolvedGender,
           age: typeof y === 'number' ? y : undefined,
           birthDate: dob || undefined,
         });
+        const qualEval = rawVal.trim()
+          ? evaluateQualitativeResult(rawVal, cartItem as any, {
+              manualOverride: loadedOverride,
+              technicianNotes: loadedTechNotes,
+            })
+          : null;
         const isPanic = evaluatePanicFlag(rawVal, cartItem as any);
         const status: UnifiedResultItem['status'] = !rawVal.trim()
           ? 'NONE'
-          : isPanic
-            ? 'PANIC'
-            : classification.flag === 'HIGH'
-              ? 'HIGH'
-              : classification.flag === 'LOW'
-                ? 'LOW'
-                : 'NORMAL';
+          : loadedOverride === 'ABNORMAL'
+            ? 'HIGH'
+            : loadedOverride === 'NORMAL'
+              ? 'NORMAL'
+              : isPanic
+                ? 'PANIC'
+                : classification.flag === 'HIGH'
+                  ? 'HIGH'
+                  : classification.flag === 'LOW'
+                    ? 'LOW'
+                    : qualEval?.isAbnormal
+                      ? 'HIGH'
+                      : 'NORMAL';
 
         nextResults[testId] = {
           testId,
@@ -1893,15 +1962,19 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           refRangeText: cartItem.refRangeText || '',
           status,
           arrow: status === 'HIGH' ? '↑' : status === 'LOW' ? '↓' : '',
-          isCalculated: Boolean(cartItem.isCalculated),
-          isDirectOverride: Boolean(cartItem.isCalculated && rawVal.trim() !== ''),
+          isCalculated: Boolean(st.isCalculated || cartItem.isCalculated || isFormulaCalculatedTest(cartItem)),
+          isDirectOverride: Boolean(st.isDirectOverride),
           sampleTestId: st.id ? String(st.id) : undefined,
+          manualFlagOverride: loadedOverride,
+          technicianNotes: loadedTechNotes,
+          interpretation: st.interpretation || undefined,
         };
       });
 
       setSelectedTests(nextCart);
       setResults(nextResults);
       setDirectLdlOverride(null);
+      setFormulaExtraInputs({});
       setActiveSampleId(String(sample.id));
       setActiveSampleNumber(sample.sampleNumber ?? null);
 
@@ -2015,9 +2088,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     // Results & Formulas
     results,
     updateResultValue,
+    cycleManualFlagOverride,
     toggleDirectOverride,
     directLdlOverride,
     setDirectLdlOverride,
+    formulaExtraInputs,
+    setFormulaExtraInput,
 
     // Invoice & Pricing (Interactive Discount)
     invoice,
@@ -2072,8 +2148,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     activeSampleNumber,
     results,
     updateResultValue,
+    cycleManualFlagOverride,
     toggleDirectOverride,
     directLdlOverride,
+    formulaExtraInputs,
+    setFormulaExtraInput,
     invoice,
     setDiscountPercent,
     setDiscountAmount,

@@ -1,12 +1,25 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { Prisma } from '@prisma/client';
+import {
+  extractCookieFromHeader,
+  getAuthModeSql,
+  getCurrentSessionUser,
+  isInternalAuthorizedRequest,
+  isRequestFromLoopback,
+} from './authSession';
+import { getVerifiedClientIpSync } from './trustedPeerIpNode';
+import { isDeviceTokenActive } from './networkDeviceManager';
+import { createChainedAuditLogInTx } from './auditHashChain';
 
 /**
- * Request-scoped audit identity.
+ * Request-scoped verified audit identity (AUD-32).
  *
  * Route handlers run store mutations that record audit rows deep inside the
  * domain layer. Instead of threading a user object through every function
- * signature (and breaking the existing contracts), the handler runs inside an
- * AsyncLocalStorage scope and the audit recorder reads the actor from there.
+ * signature, the handler runs inside an AsyncLocalStorage scope populated
+ * exclusively from verified SQLite sessions, verified loopback in SINGLE_USER,
+ * or verified paired device tokens — NEVER from unsigned JWT payloads or
+ * spoofable client forwarding headers.
  */
 export interface AuditActor {
   userId?: string | null;
@@ -20,52 +33,145 @@ export function getAuditActor(): AuditActor {
   return auditStorage.getStore() || {};
 }
 
+export function hasActiveAuditActorScope(): boolean {
+  return auditStorage.getStore() !== undefined;
+}
+
 export function runWithAuditActor<T>(actor: AuditActor, fn: () => T): T {
   return auditStorage.run(actor, fn);
 }
 
-function decodeJwtPayload(token: string): any | null {
-  if (!token) return null;
-  const parts = token.split('.');
-  if (parts.length < 2) return null;
-  try {
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const json = Buffer.from(padded, 'base64').toString('utf-8');
-    return JSON.parse(json);
-  } catch {
-    return null;
-  }
-}
-
-function firstHeaderValue(value: string | null): string | null {
-  if (!value) return null;
-  const first = value.split(',')[0].trim();
-  return first || null;
-}
-
 /**
- * Builds the audit actor from the incoming request. The API already sends the
- * JWT in `Authorization: Bearer <token>`, so no contract change is required.
+ * Resolves the verified audit actor for an incoming HTTP request (AUD-32).
+ *
+ * - Always verifies the signed `labryo_session` cookie against SQLite `Session` & `Staff`.
+ * - Never decodes unsigned `Authorization: Bearer` base64 tokens.
+ * - Uses `getVerifiedClientIpSync(request)` (HMAC trusted proxy / real socket IP).
+ * - Only falls back to `single_operator` on verified loopback when `authMode === 'SINGLE_USER'`.
  */
-export function auditActorFromRequest(request: Request): AuditActor {
-  const auth = request.headers.get('authorization') || '';
-  const token = auth.replace(/^Bearer\s+/i, '').trim();
-  const payload = decodeJwtPayload(token);
+export async function auditActorFromRequest(request: Request): Promise<AuditActor> {
+  const peerIp = getVerifiedClientIpSync(request);
 
-  const ipAddress =
-    firstHeaderValue(request.headers.get('x-forwarded-for')) ||
-    firstHeaderValue(request.headers.get('x-real-ip')) ||
-    null;
+  if (isInternalAuthorizedRequest(request)) {
+    return {
+      userId: 'internal_renderer',
+      userName: 'النظام الداخلي',
+      ipAddress: '127.0.0.1',
+    };
+  }
 
+  const sessionUser = await getCurrentSessionUser(request);
+  if (sessionUser) {
+    return {
+      userId: sessionUser.id,
+      userName: sessionUser.name || sessionUser.username,
+      ipAddress: peerIp,
+    };
+  }
+
+  const authMode = await getAuthModeSql();
+  if (authMode === 'SINGLE_USER') {
+    if (isRequestFromLoopback(request)) {
+      return {
+        userId: 'single_operator',
+        userName: 'مدير المختبر',
+        ipAddress: peerIp,
+      };
+    }
+
+    const deviceToken =
+      request.headers.get('x-device-token') ||
+      extractCookieFromHeader(request.headers.get('cookie'), 'labryo_device_token');
+    const deviceCheck = isDeviceTokenActive(deviceToken);
+    if (deviceCheck.active && deviceCheck.device) {
+      return {
+        userId: `device:${deviceCheck.device.id}`,
+        userName: deviceCheck.device.name,
+        ipAddress: peerIp,
+      };
+    }
+  }
+
+  // Unauthenticated or forged-header request: explicit null identity (never spoofed or defaulted).
   return {
-    userId: payload?.id || payload?.userId || payload?.sub || null,
-    userName: payload?.name || payload?.username || payload?.userName || null,
-    ipAddress,
+    userId: null,
+    userName: null,
+    ipAddress: peerIp,
   };
 }
 
-/** Runs `fn` with the identity extracted from `request`. */
-export function withAuditActor<T>(request: Request, fn: () => T): T {
-  return runWithAuditActor(auditActorFromRequest(request), fn);
+/**
+ * Runs `fn` with the verified identity extracted from `request` (AUD-32).
+ */
+export async function withAuditActor<T>(
+  request: Request,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const actor = await auditActorFromRequest(request);
+  return await auditStorage.run(actor, fn);
+}
+
+export interface ClinicalAuditTxInput {
+  action: string;
+  entity: string;
+  entityId: string;
+  details?: string | Record<string, any> | null;
+  userId?: string | null;
+  userName?: string | null;
+  ipAddress?: string | null;
+}
+
+function serializeClinicalAuditDetails(
+  details: string | Record<string, any> | null | undefined
+): string | null {
+  if (details == null) return null;
+  if (typeof details === 'string') return details;
+  try {
+    return JSON.stringify(details);
+  } catch {
+    return String(details);
+  }
+}
+
+/**
+ * Mandatory atomic clinical audit log writer inside an active Prisma transaction (AUD-80).
+ *
+ * Unlike the best-effort `recordAuditLogInTx`, this helper does NOT swallow write errors:
+ * if inserting the audit record fails, the surrounding clinical transaction rolls back so
+ * no un-audited clinical mutation can commit silently.
+ */
+export async function requireClinicalAuditInTx(
+  tx: Prisma.TransactionClient,
+  input: ClinicalAuditTxInput
+): Promise<void> {
+  const inScope = hasActiveAuditActorScope();
+  const actor = getAuditActor();
+  const userId =
+    input.userId !== undefined
+      ? input.userId
+      : inScope
+        ? (actor.userId ?? null)
+        : 'single_operator';
+  const userName =
+    input.userName !== undefined
+      ? input.userName
+      : inScope
+        ? (actor.userName ?? null)
+        : 'مدير المختبر';
+  const ipAddress =
+    input.ipAddress !== undefined
+      ? input.ipAddress
+      : inScope
+        ? (actor.ipAddress ?? null)
+        : '127.0.0.1';
+
+  await createChainedAuditLogInTx(tx, {
+    action: String(input.action),
+    entity: String(input.entity),
+    entityId: String(input.entityId),
+    details: serializeClinicalAuditDetails(input.details),
+    userId: userId ?? null,
+    userName: userName ?? null,
+    ipAddress: ipAddress ?? null,
+  });
 }

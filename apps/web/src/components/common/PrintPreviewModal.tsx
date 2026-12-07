@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Printer, Receipt, Barcode, Loader2, FileDown, Share2 } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Printer, Receipt, Barcode, Loader2, FileDown, Share2, Calendar, RotateCcw } from 'lucide-react';
 import {
   printUrlDirectly,
   getDesktopPrinters,
@@ -9,13 +9,22 @@ import {
 } from '../../lib/printHelper';
 import { apiRequest } from '../../lib/api';
 import { downloadReportPdf, shareReportPdfNative } from '../../lib/shareReportToWhatsApp';
+import { parseReportDateOverride, toDateTimeLocalInputValue } from '../../lib/formatters';
 import { useLab } from '../LabContext';
 import { useToast } from '../Toast';
+
+export interface PrintPreviewAfterPrintInfo {
+  mode: 'electron-silent' | 'browser-fallback';
+  isReceipt: boolean;
+  isBarcode: boolean;
+  isBlank: boolean;
+}
 
 export interface PrintPreviewModalProps {
   previewUrl: string | null;
   onClose: () => void;
   onChangeUrl: (nextUrl: string) => void;
+  onAfterPrint?: (info: PrintPreviewAfterPrintInfo) => void;
   defaultPaperSize?: 'A4' | 'A5';
   zIndex?: number;
 }
@@ -131,6 +140,7 @@ export default function PrintPreviewModal({
   previewUrl,
   onClose,
   onChangeUrl,
+  onAfterPrint,
   defaultPaperSize = 'A4',
   zIndex = 9999,
 }: PrintPreviewModalProps) {
@@ -140,6 +150,10 @@ export default function PrintPreviewModal({
   const [selectedPrinter, setSelectedPrinter] = useState<string>('');
   const [isPrinting, setIsPrinting] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [originalSampleDate, setOriginalSampleDate] = useState<string>('');
+  const [draftReportDate, setDraftReportDate] = useState<string>('');
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const dateDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isModalOpen = Boolean(previewUrl);
   const isReceiptPreview = Boolean(previewUrl?.includes('/receipt'));
@@ -149,6 +163,30 @@ export default function PrintPreviewModal({
     isBlankPreview && (previewUrl?.includes('mode=letterhead') || previewUrl?.includes('letterhead=1'))
   );
   const printerSlot: 'barcode' | 'report' = isBarcodePreview ? 'barcode' : 'report';
+
+  const activeReportDateOverride = useMemo(() => {
+    if (!previewUrl || isBarcodePreview || isBlankPreview) return '';
+    try {
+      const base = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1';
+      const url = new URL(previewUrl, base);
+      const raw = url.searchParams.get('reportDate');
+      const parsed = parseReportDateOverride(raw);
+      return parsed ? parsed.localDateTime : '';
+    } catch {
+      return '';
+    }
+  }, [previewUrl, isBarcodePreview, isBlankPreview]);
+
+  const currentSampleDocumentKey = useMemo(() => {
+    if (!previewUrl) return '';
+    try {
+      const base = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1';
+      const url = new URL(previewUrl, base);
+      return url.pathname;
+    } catch {
+      return '';
+    }
+  }, [previewUrl]);
 
   const parsedReportPdfMeta = useMemo(() => {
     if (!previewUrl || isReceiptPreview || isBarcodePreview || isBlankPreview) return null;
@@ -164,11 +202,33 @@ export default function PrintPreviewModal({
         .filter(Boolean);
       const section = url.searchParams.get('section') || undefined;
       const hidePrevious = url.searchParams.get('hidePrevious') === 'true' || url.searchParams.get('hidePrevious') === '1';
-      return { sampleId, testIds: testIds.length > 0 ? testIds : undefined, section, hidePrevious };
+      const reportDate = activeReportDateOverride || undefined;
+      return { sampleId, testIds: testIds.length > 0 ? testIds : undefined, section, hidePrevious, reportDate };
     } catch {
       return null;
     }
-  }, [previewUrl, isReceiptPreview, isBarcodePreview, isBlankPreview]);
+  }, [previewUrl, isReceiptPreview, isBarcodePreview, isBlankPreview, activeReportDateOverride]);
+
+  const canEditPrintDate = Boolean(parsedReportPdfMeta || isReceiptPreview);
+
+  // Ephemeral print-date reset whenever modal closes or switches to a different sample/document
+  useEffect(() => {
+    if (dateDebounceRef.current) {
+      clearTimeout(dateDebounceRef.current);
+      dateDebounceRef.current = null;
+    }
+    setOriginalSampleDate('');
+    setDraftReportDate('');
+  }, [isModalOpen, currentSampleDocumentKey]);
+
+  useEffect(() => {
+    return () => {
+      if (dateDebounceRef.current) {
+        clearTimeout(dateDebounceRef.current);
+        dateDebounceRef.current = null;
+      }
+    };
+  }, []);
 
   const currentPaperSize: 'A4' | 'A5' = useMemo(() => {
     if (!previewUrl) return defaultPaperSize;
@@ -264,11 +324,120 @@ export default function PrintPreviewModal({
     [previewUrl, onChangeUrl]
   );
 
+  const applyReportDateToUrl = useCallback(
+    (nextRaw: string) => {
+      if (!previewUrl || !canEditPrintDate) return;
+      const parsed = parseReportDateOverride(nextRaw);
+      if (!parsed || (originalSampleDate && parsed.localDateTime === originalSampleDate)) {
+        if (!activeReportDateOverride) return;
+        const cleared = setUrlQueryParam(previewUrl, {
+          reportDate: null,
+          _t: String(Date.now()),
+        });
+        onChangeUrl(cleared);
+        return;
+      }
+      if (parsed.localDateTime === activeReportDateOverride) return;
+      const next = setUrlQueryParam(previewUrl, {
+        reportDate: parsed.localDateTime,
+        _t: String(Date.now()),
+      });
+      onChangeUrl(next);
+    },
+    [previewUrl, canEditPrintDate, originalSampleDate, activeReportDateOverride, onChangeUrl]
+  );
+
+  const handleReportDateInputChange = useCallback(
+    (nextVal: string) => {
+      setDraftReportDate(nextVal);
+      if (dateDebounceRef.current) {
+        clearTimeout(dateDebounceRef.current);
+        dateDebounceRef.current = null;
+      }
+      if (!nextVal) {
+        applyReportDateToUrl('');
+        return;
+      }
+      dateDebounceRef.current = setTimeout(() => {
+        dateDebounceRef.current = null;
+        applyReportDateToUrl(nextVal);
+      }, 350);
+    },
+    [applyReportDateToUrl]
+  );
+
+  const handleSetTodayPrintDate = useCallback(() => {
+    if (dateDebounceRef.current) {
+      clearTimeout(dateDebounceRef.current);
+      dateDebounceRef.current = null;
+    }
+    const todayLocal = toDateTimeLocalInputValue(new Date());
+    setDraftReportDate(todayLocal);
+    applyReportDateToUrl(todayLocal);
+  }, [applyReportDateToUrl]);
+
+  const handleResetOriginalPrintDate = useCallback(() => {
+    if (dateDebounceRef.current) {
+      clearTimeout(dateDebounceRef.current);
+      dateDebounceRef.current = null;
+    }
+    setDraftReportDate('');
+    if (!previewUrl) return;
+    if (activeReportDateOverride) {
+      const cleared = setUrlQueryParam(previewUrl, {
+        reportDate: null,
+        _t: String(Date.now()),
+      });
+      onChangeUrl(cleared);
+    }
+  }, [previewUrl, activeReportDateOverride, onChangeUrl]);
+
+  const handleIframeLoad = useCallback(() => {
+    try {
+      const doc = iframeRef.current?.contentDocument;
+      const metaVal = doc
+        ?.querySelector('meta[name="labryo-original-sample-date"]')
+        ?.getAttribute('content')
+        ?.trim();
+      if (metaVal) {
+        const parsed = parseReportDateOverride(metaVal);
+        if (parsed) {
+          setOriginalSampleDate(parsed.localDateTime);
+        }
+      }
+    } catch {
+      // Ignore cross-origin or transient iframe access errors
+    }
+  }, []);
+
+  const resolvePendingReportDate = useCallback((): string | undefined => {
+    if (!canEditPrintDate) return undefined;
+    if (draftReportDate) {
+      const parsedDraft = parseReportDateOverride(draftReportDate);
+      if (parsedDraft) {
+        if (originalSampleDate && parsedDraft.localDateTime === originalSampleDate) {
+          return undefined;
+        }
+        return parsedDraft.localDateTime;
+      }
+    }
+    return activeReportDateOverride || undefined;
+  }, [canEditPrintDate, draftReportDate, originalSampleDate, activeReportDateOverride]);
+
   const handleConfirmPrint = useCallback(async () => {
     if (!previewUrl || isPrinting) return;
+    if (dateDebounceRef.current) {
+      clearTimeout(dateDebounceRef.current);
+      dateDebounceRef.current = null;
+    }
+    const pendingDate = resolvePendingReportDate();
+    const effectivePrintUrl = canEditPrintDate
+      ? setUrlQueryParam(previewUrl, { reportDate: pendingDate ?? null })
+      : previewUrl;
+
     setIsPrinting(true);
     try {
-      const res = await printUrlDirectly(previewUrl, {
+      const res = await printUrlDirectly(effectivePrintUrl, {
         silent: true,
         paperSize: isBarcodePreview ? undefined : currentPaperSize,
         deviceName: selectedPrinter,
@@ -279,17 +448,42 @@ export default function PrintPreviewModal({
         if (res.success) {
           const sizeLabel = isBarcodePreview ? '50×25mm' : currentPaperSize;
           toast.success(`تم إرسال أمر الطباعة بنجاح (${sizeLabel})`, 'جاري الطباعة');
+          onAfterPrint?.({
+            mode: res.mode,
+            isReceipt: isReceiptPreview,
+            isBarcode: isBarcodePreview,
+            isBlank: isBlankPreview,
+          });
         } else {
           toast.error(
             res.error || 'تعذر إرسال المستند إلى الطابعة. تأكد من توصيل الطابعة وتشغيلها.',
             'فشلت الطباعة'
           );
         }
+      } else if (res.success) {
+        onAfterPrint?.({
+          mode: res.mode,
+          isReceipt: isReceiptPreview,
+          isBarcode: isBarcodePreview,
+          isBlank: isBlankPreview,
+        });
       }
     } finally {
       setIsPrinting(false);
     }
-  }, [previewUrl, isPrinting, isBarcodePreview, currentPaperSize, selectedPrinter, toast]);
+  }, [
+    previewUrl,
+    isPrinting,
+    resolvePendingReportDate,
+    canEditPrintDate,
+    isBarcodePreview,
+    isReceiptPreview,
+    isBlankPreview,
+    currentPaperSize,
+    selectedPrinter,
+    toast,
+    onAfterPrint,
+  ]);
 
   const buildBlankPdfFileName = useCallback(() => {
     const safeLab = String(labProfile?.labName || 'Labryo')
@@ -344,12 +538,14 @@ export default function PrintPreviewModal({
       }
 
       if (!parsedReportPdfMeta) return;
+      const effectiveReportDate = resolvePendingReportDate() ?? parsedReportPdfMeta.reportDate;
       const res = await downloadReportPdf({
         sampleId: parsedReportPdfMeta.sampleId,
         section: parsedReportPdfMeta.section,
         testIds: parsedReportPdfMeta.testIds,
         paperSize: currentPaperSize,
         hidePrevious: parsedReportPdfMeta.hidePrevious,
+        reportDate: effectiveReportDate,
       });
       if (res.ok) {
         toast.success(res.message, 'حفظ PDF');
@@ -359,7 +555,7 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
 
   const handleSharePdf = useCallback(async () => {
     if ((!parsedReportPdfMeta && !isBlankPreview) || isExportingPdf) return;
@@ -417,12 +613,14 @@ export default function PrintPreviewModal({
       }
 
       if (!parsedReportPdfMeta) return;
+      const effectiveReportDate = resolvePendingReportDate() ?? parsedReportPdfMeta.reportDate;
       const res = await shareReportPdfNative({
         sampleId: parsedReportPdfMeta.sampleId,
         section: parsedReportPdfMeta.section,
         testIds: parsedReportPdfMeta.testIds,
         paperSize: currentPaperSize,
         hidePrevious: parsedReportPdfMeta.hidePrevious,
+        reportDate: effectiveReportDate,
       });
       if (res.ok) {
         toast.success(res.message, 'مشاركة PDF');
@@ -432,7 +630,7 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -551,6 +749,124 @@ export default function PrintPreviewModal({
                     {sz}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {canEditPrintDate && (
+              <div
+                title="تعديل مؤقت لتاريخ الطباعة الحالية فقط — التاريخ الرسمي للزيارة يبقى ثابتاً في النظام"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  backgroundColor: activeReportDateOverride
+                    ? 'rgba(245, 158, 11, 0.16)'
+                    : 'rgba(255, 255, 255, 0.08)',
+                  border: activeReportDateOverride
+                    ? '1px solid rgba(245, 158, 11, 0.55)'
+                    : '1px solid rgba(255, 255, 255, 0.16)',
+                  borderRadius: '6px',
+                  padding: '2px 6px',
+                }}
+              >
+                <Calendar size={12} color={activeReportDateOverride ? '#fbbf24' : '#94a3b8'} />
+                <span
+                  style={{
+                    fontSize: '11px',
+                    color: activeReportDateOverride ? '#fde68a' : '#cbd5e1',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  تاريخ الطباعة:
+                </span>
+                <input
+                  type="datetime-local"
+                  lang="en"
+                  dir="ltr"
+                  aria-label="تاريخ الطباعة المؤقت"
+                  value={draftReportDate || activeReportDateOverride || originalSampleDate}
+                  onChange={(e) => handleReportDateInputChange(e.target.value)}
+                  onBlur={(e) => {
+                    if (dateDebounceRef.current) {
+                      clearTimeout(dateDebounceRef.current);
+                      dateDebounceRef.current = null;
+                    }
+                    if (e.target.value) {
+                      applyReportDateToUrl(e.target.value);
+                    }
+                  }}
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: activeReportDateOverride ? '#fef3c7' : '#f8fafc',
+                    border: activeReportDateOverride
+                      ? '1px solid rgba(245, 158, 11, 0.65)'
+                      : '1px solid rgba(255, 255, 255, 0.2)',
+                    borderRadius: '5px',
+                    padding: '2px 6px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    colorScheme: 'dark',
+                    cursor: 'pointer',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleSetTodayPrintDate}
+                  title="ضبط تاريخ الطباعة الحالية على تاريخ ووقت اليوم (دون تغيير تاريخ الزيارة الرسمي)"
+                  style={{
+                    padding: '2px 7px',
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    backgroundColor: 'rgba(14, 165, 233, 0.22)',
+                    color: '#e0f2fe',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  اليوم
+                </button>
+                {activeReportDateOverride && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleResetOriginalPrintDate}
+                      title="استعادة التاريخ الرسمي للزيارة"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        padding: '2px 6px',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <RotateCcw size={10} />
+                      <span>الأصلي</span>
+                    </button>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        color: '#fde68a',
+                        backgroundColor: 'rgba(245, 158, 11, 0.22)',
+                        padding: '1px 6px',
+                        borderRadius: '4px',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      مؤقت للطباعة فقط
+                    </span>
+                  </>
+                )}
               </div>
             )}
 
@@ -694,7 +1010,9 @@ export default function PrintPreviewModal({
         </div>
 
         <iframe
+          ref={iframeRef}
           src={iframeSrc}
+          onLoad={handleIframeLoad}
           style={{ flex: 1, width: '100%', border: 'none', backgroundColor: '#f1f5f9' }}
           title="Report Preview"
         />

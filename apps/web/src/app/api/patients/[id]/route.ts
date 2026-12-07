@@ -7,10 +7,15 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/patients/[id]', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const patient = await getPatientDetailSql(params.id);
 
@@ -54,14 +59,14 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       abnormalFlags,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل جلب بيانات المريض' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب بيانات المريض', { logTag: 'patients_id' });
   }
 }
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/patients/[id]', method: 'PATCH' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const updated = await withAuditActor(request, () => updatePatientSql(params.id, body));
@@ -83,11 +88,16 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   }
 }
 
-export async function PUT(request: Request, { params }: { params: { id: string } }) {
-  return PATCH(request, { params });
+export async function PUT(request: Request, context: { params: Promise<{ id: string }> }) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/patients/[id]', method: 'PUT' });
+  if (!rbacGuard.ok) return rbacGuard.response;
+  return PATCH(request, context);
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/patients/[id]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const success = await withAuditActor(request, () => deletePatientSql(params.id));
     if (!success) {
@@ -100,9 +110,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
 
     return NextResponse.json({ success: true, message: 'تم حذف المريض بنجاح' });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل حذف المريض' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل حذف المريض', { logTag: 'patients_id' });
   }
 }

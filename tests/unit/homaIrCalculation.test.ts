@@ -26,7 +26,7 @@ assert.equal(mgdlRes.interpretation, 'Significant Insulin Resistance (>= 2.5)');
 
 const mmolRes = calculateHomaIr(5.5, 10, 'mmol/L');
 assert.equal(mmolRes.value, 2.44);
-assert.equal(mmolRes.interpretation, 'Borderline Insulin Resistance (2.0 - 2.4)');
+assert.equal(mmolRes.interpretation, 'Borderline Insulin Resistance (2.0 - 2.49)');
 
 const invalidRes = calculateHomaIr(-50, 10);
 assert.equal(invalidRes.value, 0);

@@ -125,7 +125,30 @@ export default function DesktopRecoveryAndDiagnosticsPanel() {
   }, []);
 
   if (!hasDesktopBridge) {
-    return null;
+    // AUD-93: Show clear guidance for LAN browser operators instead of silently hiding the diagnostics/recovery panel
+    return (
+      <div
+        dir="rtl"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          border: '1px dashed var(--border-color)',
+          borderRadius: '12px',
+          padding: '14px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          color: 'var(--text-muted)',
+          fontSize: '12px',
+          fontWeight: 700,
+        }}
+      >
+        <HardDrive size={18} color="#0284c7" style={{ flexShrink: 0 }} />
+        <div>
+          أدوات الاسترداد الذرّي وتصدير حزمة التشخيص الآمنة (<span dir="ltr">Zero-PHI</span>) متاحة حصرياً من نافذة
+          تطبيق سطح المكتب على <strong>الحاسوب الرئيسي (السيرفر)</strong> حفاظاً على أمن القاعدة والملفات.
+        </div>
+      </div>
+    );
   }
 
   const executePreUpdateRestore = async (snapshotId: string) => {

@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server';
-import { lookupSampleByIdOrNumber } from '../../../../../lib/repos';
+import { lookupSampleByIdOrNumber, recordAuditLogSql } from '../../../../../lib/repos';
 import { generateReportImages } from '../../../../../lib/puppeteerImageGenerator';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const guard = await enforceApiRbac(request, {
+    routePath: `/api/samples/${params.id}/image`,
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
+
   const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
@@ -56,6 +66,22 @@ export async function GET(request: Request, { params }: { params: { id: string }
     const pageSuffix = requestedPageIndex !== undefined ? `-p${requestedPageIndex + 1}` : '';
     const ext = isPng ? 'png' : 'jpg';
 
+    await withAuditActor(request, () =>
+      recordAuditLogSql({
+        action: 'REPORT_EXPORTED',
+        entity: 'SAMPLE',
+        entityId: sample.id,
+        details: {
+          summary: `تصدير صورة التقرير للعينة #${sample.sampleNumber}`,
+          format: isPng ? 'png' : 'jpeg',
+          sampleNumber: sample.sampleNumber,
+          section,
+          totalPages: targetImg.totalPages,
+          pageIndex: targetImg.pageIndex,
+        },
+      })
+    );
+
     return new Response(new Uint8Array(targetImg.buffer), {
       status: 200,
       headers: {
@@ -63,17 +89,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
         'Content-Disposition': `inline; filename="sample-${sample.sampleNumber}-${section}${pageSuffix}.${ext}"`,
         'X-Total-Pages': String(targetImg.totalPages),
         'X-Page-Index': String(targetImg.pageIndex),
-        'Cache-Control': 'public, max-age=300',
+        'Cache-Control': 'private, no-store',
       },
     });
   } catch (err: any) {
-    console.error('[ImageRoute] Failed generating image snapshot:', err);
-    return NextResponse.json(
-      {
-        error: 'Failed to generate medical report image',
-        details: err?.message || String(err),
-      },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل توليد صورة التقرير الطبي', { logTag: 'ImageRoute' });
   }
 }

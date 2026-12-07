@@ -8,10 +8,14 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tests/convert-currency', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const { targetCurrency, rate } = body;
@@ -44,6 +48,6 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[API] Error converting currency:', err);
-    return NextResponse.json({ message: err.message || 'فشل تحويل أسعار الفحوصات' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تحويل أسعار الفحوصات', { logTag: 'tests_convert_currency' });
   }
 }

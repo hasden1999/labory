@@ -7,6 +7,8 @@ import {
   streamReadableToTempFile,
 } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,6 +19,11 @@ export async function POST(request: Request) {
     if (!isLocalLoopbackRequest(request)) {
       return forbiddenLoopbackResponse();
     }
+    const guard = await enforceApiRbac(request, {
+      routePath: '/api/backup/restore',
+      method: 'POST',
+    });
+    if (!guard.ok) return guard.response;
 
     const contentType = (request.headers.get('content-type') || '').toLowerCase();
     const headerPassword = request.headers.get('x-backup-passphrase')?.trim() || undefined;
@@ -24,7 +31,7 @@ export async function POST(request: Request) {
     if (contentType.includes('multipart/form-data')) {
       const form = await request.formData();
       const uploaded = form.get('file') || form.get('backup');
-      const formPassword = form.get('password');
+      const formPassword = form.get('passphrase') || form.get('password');
       const password =
         (typeof formPassword === 'string' && formPassword.trim() ? formPassword.trim() : undefined) ||
         headerPassword;
@@ -97,10 +104,7 @@ export async function POST(request: Request) {
         { status: 413 }
       );
     }
-    return NextResponse.json(
-      { success: false, message: 'خطأ أثناء استرجاع النسخة: ' + (err?.message || '') },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'خطأ أثناء استرجاع النسخة الاحتياطية', { logTag: 'BackupRestore' });
   } finally {
     if (cleanupDir) {
       try {

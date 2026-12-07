@@ -4,12 +4,22 @@ import { APP_RUNTIME_VERSION } from '../appVersion';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { scheduleConfigLockSnapshotCapture } from '../configLockSnapshot';
-import type { LabSettings, LicenseStore } from '../labStoreTypes';
+import type { AntibioticCategory, CustomAntibioticItem, LabSettings, LicenseStore } from '../labStoreTypes';
+import {
+  mergeSpecializedFormRangesPatch,
+  sanitizeSpecializedFormRanges,
+} from '../specializedFormRanges';
 import {
   type LabSupervisor,
   normalizeSupervisorsList,
   resolveLabSupervisors,
 } from '../supervisors';
+import {
+  IMAGE_MAX_BYTES_LETTERHEAD,
+  IMAGE_MAX_BYTES_LOGO,
+  InvalidUploadedImageError,
+  validateUploadedImageDataUrl,
+} from '../imageUploadValidator';
 import {
   ensureDbReady,
   isSqlitePrimaryEnabled,
@@ -50,6 +60,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   whatsappNumber: '',
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
+  lockReportsAfterPrint: true,
   currency: 'د.ع',
   address: '',
   phone: '',
@@ -140,6 +151,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   logoOffsetYMm: null,
   favoriteTestIds: [],
   hiddenQuickBundles: [],
+  customAntibiotics: [],
   settingsRevision: 0,
   barcodePrinterName: '',
   barcodeLabelSize: '50x25',
@@ -184,6 +196,50 @@ function normalizeHiddenQuickBundles(val: unknown): string[] {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     cleaned.push(key);
+  }
+  return cleaned;
+}
+
+const VALID_ANTIBIOTIC_CATEGORIES = new Set<AntibioticCategory>([
+  'gram_negative',
+  'gram_positive',
+  'broad_spectrum',
+  'antifungal',
+]);
+
+export function sanitizeCustomAntibioticItem(val: unknown): CustomAntibioticItem | null {
+  if (!val || typeof val !== 'object') return null;
+  const raw = val as Record<string, unknown>;
+  const name = String(raw.name ?? '')
+    .replace(/[\r\n|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  if (!name) return null;
+  const disk = String(raw.disk ?? '')
+    .replace(/[()|\r\n]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 30);
+  const rawCat = String(raw.category ?? '').trim() as AntibioticCategory;
+  const category: AntibioticCategory = VALID_ANTIBIOTIC_CATEGORIES.has(rawCat)
+    ? rawCat
+    : 'broad_spectrum';
+  return { name, disk, category };
+}
+
+export function normalizeCustomAntibiotics(val: unknown): CustomAntibioticItem[] {
+  if (!Array.isArray(val)) return [];
+  const seen = new Set<string>();
+  const cleaned: CustomAntibioticItem[] = [];
+  for (const entry of val) {
+    const item = sanitizeCustomAntibioticItem(entry);
+    if (!item) continue;
+    const key = item.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(item);
+    if (cleaned.length >= 200) break;
   }
   return cleaned;
 }
@@ -302,12 +358,14 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   sanitizeLabLicensePlaceholder(base);
   base.favoriteTestIds = normalizeFavoriteTestIds(base.favoriteTestIds);
   base.hiddenQuickBundles = normalizeHiddenQuickBundles(base.hiddenQuickBundles);
+  base.customAntibiotics = normalizeCustomAntibiotics(base.customAntibiotics);
   base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
   base.enableCbcDiagnosticReport = base.enableCbcDiagnosticReport === true;
   base.enableSfaDiagnosticReport = base.enableSfaDiagnosticReport === true;
   base.sfaReportTemplate =
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
+  base.specializedFormRanges = sanitizeSpecializedFormRanges(base.specializedFormRanges);
   base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
   return base as LabSettings;
 }
@@ -416,8 +474,12 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         const favoriteTestOp = isPlainRecord(rawPatch.favoriteTestOp)
           ? rawPatch.favoriteTestOp
           : null;
+        const customAntibioticOp = isPlainRecord(rawPatch.customAntibioticOp)
+          ? rawPatch.customAntibioticOp
+          : null;
         delete sanitizedPatch.expectedSettingsRevision;
         delete sanitizedPatch.favoriteTestOp;
+        delete sanitizedPatch.customAntibioticOp;
 
         // Optimistic concurrency guard for one-time CBC migration (only active when caller supplies expectedSettingsRevision)
         if (
@@ -478,6 +540,23 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         protectImageField('customLetterheadUrl', clearCustomLetterheadUrl);
         protectImageField('customStampUrl', Boolean(rawPatch.clearCustomStampUrl));
         delete sanitizedPatch.clearCustomStampUrl;
+
+        // AUD-50: Strict Magic-Byte + MIME + Size validation on all uploaded image fields
+        const imageFieldLimits: Array<['logoUrl' | 'watermarkImage' | 'customStampUrl' | 'customLetterheadUrl', number]> = [
+          ['logoUrl', IMAGE_MAX_BYTES_LOGO],
+          ['watermarkImage', IMAGE_MAX_BYTES_LOGO],
+          ['customStampUrl', IMAGE_MAX_BYTES_LOGO],
+          ['customLetterheadUrl', IMAGE_MAX_BYTES_LETTERHEAD],
+        ];
+        for (const [imgField, maxBytes] of imageFieldLimits) {
+          if (Object.prototype.hasOwnProperty.call(sanitizedPatch, imgField) && sanitizedPatch[imgField] !== '') {
+            const check = validateUploadedImageDataUrl(sanitizedPatch[imgField], maxBytes);
+            if (!check.ok) {
+              throw new InvalidUploadedImageError(imgField, check.reason || 'ملف الصورة غير صالح.');
+            }
+            sanitizedPatch[imgField] = check.value ?? '';
+          }
+        }
 
         if (sanitizedPatch.topMarginMm !== undefined) {
           sanitizedPatch.topMarginMm = clampMarginValue(sanitizedPatch.topMarginMm, 0, 100, 15);
@@ -569,6 +648,21 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           delete sanitizedPatch.cbcConfig;
         }
 
+        if (Object.prototype.hasOwnProperty.call(rawPatch, 'specializedFormRanges')) {
+          if (rawPatch.specializedFormRanges === null) {
+            sanitizedPatch.specializedFormRanges = undefined;
+          } else if (isPlainRecord(rawPatch.specializedFormRanges)) {
+            sanitizedPatch.specializedFormRanges = mergeSpecializedFormRangesPatch(
+              current.specializedFormRanges,
+              rawPatch.specializedFormRanges
+            );
+          } else {
+            delete sanitizedPatch.specializedFormRanges;
+          }
+        } else {
+          delete sanitizedPatch.specializedFormRanges;
+        }
+
         if (Object.prototype.hasOwnProperty.call(rawPatch, 'printerPrefs') && isPlainRecord(rawPatch.printerPrefs)) {
           sanitizedPatch.printerPrefs = deepMergePlainObjects(
             isPlainRecord(current.printerPrefs) ? current.printerPrefs : undefined,
@@ -587,6 +681,44 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           delete sanitizedPatch.hiddenQuickBundles;
         }
 
+        if (customAntibioticOp && (customAntibioticOp.action === 'add' || customAntibioticOp.action === 'remove')) {
+          const baseCustom = normalizeCustomAntibiotics(current.customAntibiotics);
+          if (customAntibioticOp.action === 'add') {
+            const candidate = sanitizeCustomAntibioticItem(customAntibioticOp.item ?? customAntibioticOp);
+            if (candidate) {
+              const key = candidate.name.toLowerCase();
+              const existingIdx = baseCustom.findIndex((entry) => entry.name.toLowerCase() === key);
+              if (existingIdx >= 0) {
+                const nextList = [...baseCustom];
+                nextList[existingIdx] = candidate;
+                sanitizedPatch.customAntibiotics = nextList;
+              } else {
+                sanitizedPatch.customAntibiotics = normalizeCustomAntibiotics([...baseCustom, candidate]);
+              }
+            } else {
+              delete sanitizedPatch.customAntibiotics;
+            }
+          } else {
+            const targetName = String(customAntibioticOp.name ?? customAntibioticOp.item?.name ?? '')
+              .trim()
+              .toLowerCase();
+            if (targetName) {
+              sanitizedPatch.customAntibiotics = baseCustom.filter(
+                (entry) => entry.name.toLowerCase() !== targetName
+              );
+            } else {
+              delete sanitizedPatch.customAntibiotics;
+            }
+          }
+        } else if (
+          Object.prototype.hasOwnProperty.call(rawPatch, 'customAntibiotics') &&
+          Array.isArray(rawPatch.customAntibiotics)
+        ) {
+          sanitizedPatch.customAntibiotics = normalizeCustomAntibiotics(rawPatch.customAntibiotics);
+        } else {
+          delete sanitizedPatch.customAntibiotics;
+        }
+
         const merged: Record<string, any> = {
           ...prevExt,
           ...current,
@@ -596,7 +728,9 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         sanitizeLabLicensePlaceholder(merged);
         merged.favoriteTestIds = normalizeFavoriteTestIds(merged.favoriteTestIds);
         merged.hiddenQuickBundles = normalizeHiddenQuickBundles(merged.hiddenQuickBundles);
+        merged.customAntibiotics = normalizeCustomAntibiotics(merged.customAntibiotics);
         merged.cbcConfig = isPlainRecord(merged.cbcConfig) ? merged.cbcConfig : undefined;
+        merged.specializedFormRanges = sanitizeSpecializedFormRanges(merged.specializedFormRanges);
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         const extendedJson = JSON.stringify(merged);
 

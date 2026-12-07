@@ -31,6 +31,7 @@ const FS  = 0x1c;
 
 // DoS protection, adaptive polling & local disk spool limits
 const MAX_CONCURRENT_SOCKETS = 32;
+const MAX_SOCKETS_PER_ANALYZER = 4;
 const SOCKET_IDLE_TIMEOUT_MS = 60000;
 const MAX_SESSION_FRAMES = 2000;
 const MAX_SESSION_BYTES = 5 * 1024 * 1024;
@@ -52,6 +53,10 @@ class DeviceBridgeService {
     this.tcpPort = 5000;
     this.host = process.env.DEVICE_BRIDGE_HOST || (process.env.DEVICE_BRIDGE_ALLOW_LAN === '1' ? '0.0.0.0' : '127.0.0.1');
     this.isRunning = false;
+    this.tcpListening = false;
+    this._stopped = true;
+    this._retryTimer = null;
+    this._retryAttempt = 0;
     this.deviceApiKey = null;
     this.cachedWebDevices = [];
     this.maxConcurrentSockets = MAX_CONCURRENT_SOCKETS;
@@ -64,8 +69,63 @@ class DeviceBridgeService {
     this.maxSpoolEntries = MAX_SPOOL_ENTRIES;
     this.dataDir = null;
     this.hasConfiguredTcpClients = false;
+    this.hasConfiguredLanTcpServers = false;
     this._flushingSpool = false;
     this._lastDiskReadAt = 0;
+    this._rebindInProgress = false;
+    this.onUnauthorizedInbound = null;
+  }
+
+  normalizeRemoteIp(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.startsWith('::ffff:')) {
+      return s.slice(7);
+    }
+    return s;
+  }
+
+  isLoopbackIp(ip) {
+    const norm = this.normalizeRemoteIp(ip);
+    return norm === '127.0.0.1' || norm === '::1' || norm === 'localhost';
+  }
+
+  hasActiveLanTcpServerDevice(devices) {
+    if (!Array.isArray(devices)) return false;
+    return devices.some((d) => {
+      if (!d || d.active === false || d.isActive === false || d.status === 'DISABLED') return false;
+      if (d.connectionType !== 'TCP_IP') return false;
+      const ip = this.normalizeRemoteIp(d.ipAddress || d.host || '');
+      return Boolean(ip && ip !== '0.0.0.0' && !this.isLoopbackIp(ip));
+    });
+  }
+
+  isRegisteredAnalyzerIp(remoteIp) {
+    const norm = this.normalizeRemoteIp(remoteIp);
+    if (!norm || this.isLoopbackIp(norm)) return false;
+    if (!Array.isArray(this.cachedWebDevices) || this.cachedWebDevices.length === 0) return false;
+    return this.cachedWebDevices.some((d) => {
+      if (!d || d.active === false || d.isActive === false || d.status === 'DISABLED') return false;
+      const cfgIp = this.normalizeRemoteIp(d.ipAddress || d.host || '');
+      return Boolean(cfgIp && cfgIp === norm);
+    });
+  }
+
+  hasPendingSessionData(session) {
+    return Boolean(
+      session &&
+        ((session.buffer && session.buffer.length > 0) ||
+          (Array.isArray(session.frames) && session.frames.length > 0) ||
+          session.continuationBuffer !== null)
+    );
+  }
+
+  notifyUnauthorizedInboundAttempt(remoteIp, protocol) {
+    try {
+      if (typeof this.onUnauthorizedInbound === 'function') {
+        this.onUnauthorizedInbound({ remoteIp, protocol, timestamp: Date.now() });
+      }
+    } catch {}
   }
 
   getDataDir() {
@@ -171,11 +231,78 @@ class DeviceBridgeService {
     return sum.toString(16).toUpperCase().padStart(2, '0');
   }
 
+  isTcpListening() {
+    return Boolean(this.tcpListening && this.server && this.server.listening);
+  }
+
+  _scheduleTcpListenRetry() {
+    if (this._stopped || this._retryTimer || this.tcpListening) return;
+    const backoff = [3000, 10000, 30000, 60000];
+    const delayMs = backoff[Math.min(this._retryAttempt, backoff.length - 1)];
+    this._retryAttempt += 1;
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
+      if (this._stopped || this.tcpListening) return;
+      this._bindTcpServer().catch(() => {});
+    }, delayMs);
+    if (typeof this._retryTimer.unref === 'function') {
+      this._retryTimer.unref();
+    }
+  }
+
+  _bindTcpServer() {
+    return new Promise((resolve) => {
+      if (this._stopped) return resolve(false);
+      if (this.server) {
+        try {
+          this.server.close();
+        } catch {}
+        this.server = null;
+      }
+
+      const srv = this._createTcpServer();
+      this.server = srv;
+
+      srv.once('error', (err) => {
+        if (err && err.code === 'EADDRINUSE') {
+          console.warn(
+            `⚠️ [Device Bridge] Port ${this.tcpPort} in use; scheduling TCP bind retry with backoff (outbound TCP Client mode remains active).`
+          );
+        } else {
+          console.error('❌ [Device Bridge] TCP Server error (scheduling backoff retry):', err?.message || err);
+        }
+        // AUD-104: Never report TCP listener as running/listening on bind failure
+        this.tcpListening = false;
+        this.isRunning = false;
+        if (this.server === srv) {
+          this.server = null;
+        }
+        try {
+          srv.close();
+        } catch {}
+        this._scheduleTcpListenRetry();
+        resolve(false);
+      });
+
+      srv.listen(this.tcpPort, this.host, () => {
+        this.tcpListening = true;
+        this.isRunning = true;
+        this._retryAttempt = 0;
+        const addr = srv.address && srv.address();
+        if (addr && typeof addr === 'object' && addr.port) {
+          this.tcpPort = addr.port;
+        }
+        console.log(`📡 [Device Bridge] Medical Analyzer Listener ACTIVE on ${this.host}:${this.tcpPort} (ASTM E1381/HL7)`);
+        resolve(true);
+      });
+    });
+  }
+
   /**
    * Start TCP Analyzer Listener + Outbound TCP Client Manager
    */
   start(options = {}) {
-    if (this.isRunning) {
+    if (this.isTcpListening()) {
       console.log('[Device Bridge] Service already running on port', this.tcpPort);
       return Promise.resolve();
     }
@@ -190,7 +317,12 @@ class DeviceBridgeService {
     if (options.maxSessionFrames) this.maxSessionFrames = Number(options.maxSessionFrames);
     if (options.maxSessionBytes) this.maxSessionBytes = Number(options.maxSessionBytes);
 
-    this.isRunning = true;
+    this._stopped = false;
+    this._retryAttempt = 0;
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
 
     // Start adaptive sync for TCP_CLIENT devices (4s when active, 60s when idle)
     this.startClientSyncLoop();
@@ -200,87 +332,103 @@ class DeviceBridgeService {
       this.startSpoolReplayLoop();
     }
 
-    return new Promise((resolve) => {
-      this.server = net.createServer((socket) => {
-        const clientInfo = `${socket.remoteAddress}:${socket.remotePort}`;
-        if (this.activeSockets.size >= this.maxConcurrentSockets) {
-          console.warn(
-            `🚫 [Device Bridge] Max concurrent sockets (${this.maxConcurrentSockets}) reached — rejecting ${clientInfo}`
-          );
+    return this._bindTcpServer().then(() => undefined);
+  }
+
+  _createTcpServer() {
+    const srv = net.createServer((socket) => {
+      const remoteIp = this.normalizeRemoteIp(socket.remoteAddress);
+      const clientInfo = `${socket.remoteAddress}:${socket.remotePort}`;
+
+      if (this.activeSockets.size >= this.maxConcurrentSockets) {
+        console.warn(
+          `🚫 [Device Bridge] Max concurrent sockets (${this.maxConcurrentSockets}) reached — rejecting ${clientInfo}`
+        );
+        try { socket.destroy(); } catch (e) {}
+        return;
+      }
+
+      // AUD-04: Early IP allowlist gate when cached devices are already loaded
+      if (remoteIp && !this.isLoopbackIp(remoteIp) && Array.isArray(this.cachedWebDevices) && this.cachedWebDevices.length > 0) {
+        if (!this.isRegisteredAnalyzerIp(remoteIp)) {
+          console.warn(`🚫 [Device Bridge] Dropped unauthorized TCP connection from unregistered IP ${clientInfo}`);
+          this.notifyUnauthorizedInboundAttempt(remoteIp, 'TCP_CONNECT');
           try { socket.destroy(); } catch (e) {}
           return;
         }
+      }
 
-        console.log(`🔌 [Device Bridge] Analyzer connected from ${clientInfo}`);
-        this.activeSockets.add(socket);
+      // Prevent stale socket buildup from the same analyzer IP after power cycles/reboots
+      if (remoteIp && !this.isLoopbackIp(remoteIp)) {
+        const sameIpSockets = Array.from(this.activeSockets).filter((s) => s.__labryoRemoteIp === remoteIp);
+        if (sameIpSockets.length >= MAX_SOCKETS_PER_ANALYZER) {
+          const evictCandidate =
+            sameIpSockets.find((s) => !this.hasPendingSessionData(s.__labryoSession)) || sameIpSockets[0];
+          if (evictCandidate) {
+            this.activeSockets.delete(evictCandidate);
+            try { evictCandidate.destroy(); } catch (e) {}
+          }
+        }
+      }
 
-        socket.setKeepAlive(true, 15000);
-        socket.setNoDelay(true);
-        socket.setTimeout(this.socketIdleTimeoutMs);
+      console.log(`🔌 [Device Bridge] Analyzer connected from ${clientInfo}`);
+      const session = this.createSession(clientInfo, null, null, true);
+      socket.__labryoRemoteIp = remoteIp;
+      socket.__labryoSession = session;
+      this.activeSockets.add(socket);
 
-        const session = this.createSession(clientInfo, null, null, true);
+      socket.setKeepAlive(true, 15000);
+      socket.setNoDelay(true);
+      socket.setTimeout(this.socketIdleTimeoutMs);
 
-        socket.on('timeout', () => {
-          console.warn(
-            `⏱️ [Device Bridge] Closing idle analyzer socket after ${this.socketIdleTimeoutMs}ms: ${clientInfo}`
-          );
-          this.activeSockets.delete(socket);
-          try { socket.destroy(); } catch (e) {}
-        });
-
-        socket.on('data', (chunk) => {
-          session.processingPromise = session.processingPromise
-            .then(async () => {
-              if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
-                console.warn(`⚠️ [Device Bridge] Buffer overflow from ${clientInfo}, closing socket.`);
-                this.resetSessionState(session);
-                session.buffer = Buffer.alloc(0);
-                this.activeSockets.delete(socket);
-                try { socket.destroy(); } catch (e) {}
-                return;
-              }
-              session.buffer = Buffer.concat([session.buffer, chunk]);
-              await this.processSessionBuffer(socket, session);
-            })
-            .catch((err) => {
-              console.error(`❌ [Device Bridge] Chunk processing error:`, err?.message || err);
-            });
-        });
-
-        socket.on('close', () => {
-          console.log(`🔌 [Device Bridge] Analyzer disconnected: ${clientInfo}`);
-          this.activeSockets.delete(socket);
-        });
-
-        socket.on('error', (err) => {
-          console.error(`⚠️ [Device Bridge] Socket error from ${clientInfo}:`, err.message);
-          this.activeSockets.delete(socket);
-          socket.destroy();
-        });
+      socket.on('timeout', () => {
+        // Registered LAN analyzers (e.g. GENEX, Dymind DH33/DH36, Mindray BC-5000) maintain a
+        // persistent idle TCP session between patients so their LIS icon & Comm. button remain active.
+        // Keep cleanly idle registered analyzer sockets open via OS TCP Keep-Alive, while still
+        // closing unverified sockets or stalled partial-frame sessions.
+        if (this.isRegisteredAnalyzerIp(remoteIp) && !this.hasPendingSessionData(session)) {
+          return;
+        }
+        console.warn(
+          `⏱️ [Device Bridge] Closing idle analyzer socket after ${this.socketIdleTimeoutMs}ms: ${clientInfo}`
+        );
+        this.activeSockets.delete(socket);
+        try { socket.destroy(); } catch (e) {}
       });
 
-      this.server.maxConnections = this.maxConcurrentSockets;
-
-      this.server.on('error', (err) => {
-        if (err.code === 'EADDRINUSE') {
-          console.warn(`⚠️ [Device Bridge] Port ${this.tcpPort} in use. Outbound TCP Client mode remains active.`);
-        } else {
-          console.error('❌ [Device Bridge] TCP Server error:', err.message);
-        }
-        this.isRunning = true;
-        resolve();
+      socket.on('data', (chunk) => {
+        session.processingPromise = session.processingPromise
+          .then(async () => {
+            if (session.buffer.length + chunk.length > 2 * 1024 * 1024) {
+              console.warn(`⚠️ [Device Bridge] Buffer overflow from ${clientInfo}, closing socket.`);
+              this.resetSessionState(session);
+              session.buffer = Buffer.alloc(0);
+              this.activeSockets.delete(socket);
+              try { socket.destroy(); } catch (e) {}
+              return;
+            }
+            session.buffer = Buffer.concat([session.buffer, chunk]);
+            await this.processSessionBuffer(socket, session);
+          })
+          .catch((err) => {
+            console.error(`❌ [Device Bridge] Chunk processing error:`, err?.message || err);
+          });
       });
 
-      this.server.listen(this.tcpPort, this.host, () => {
-        this.isRunning = true;
-        const addr = this.server?.address?.();
-        if (addr && typeof addr === 'object' && addr.port) {
-          this.tcpPort = addr.port;
-        }
-        console.log(`📡 [Device Bridge] Medical Analyzer Listener ACTIVE on ${this.host}:${this.tcpPort} (ASTM E1381/HL7)`);
-        resolve();
+      socket.on('close', () => {
+        console.log(`🔌 [Device Bridge] Analyzer disconnected: ${clientInfo}`);
+        this.activeSockets.delete(socket);
+      });
+
+      socket.on('error', (err) => {
+        console.error(`⚠️ [Device Bridge] Socket error from ${clientInfo}:`, err.message);
+        this.activeSockets.delete(socket);
+        socket.destroy();
       });
     });
+
+    srv.maxConnections = this.maxConcurrentSockets;
+    return srv;
   }
 
   createSession(clientInfo, deviceId = null, deviceApiKey = null, isInbound = false) {
@@ -331,9 +479,9 @@ class DeviceBridgeService {
   }
 
   async runClientSyncCycle() {
-    if (!this.isRunning) return;
+    if (this._stopped) return;
     await this.syncClientDevices();
-    if (!this.isRunning) return;
+    if (this._stopped) return;
     const nextDelay = this.getNextClientPollDelayMs();
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
@@ -450,6 +598,23 @@ class DeviceBridgeService {
       }
 
       this.hasConfiguredTcpClients = desiredMap.size > 0;
+      const hasLanTcpIp = this.hasActiveLanTcpServerDevice(devices);
+      this.hasConfiguredLanTcpServers = hasLanTcpIp;
+
+      // AUD-04: Dynamically bind 0.0.0.0 only when >= 1 active LAN TCP_IP analyzer is registered
+      // (unless explicitly forced via DEVICE_BRIDGE_ALLOW_LAN=0 or DEVICE_BRIDGE_HOST)
+      if (
+        this.server &&
+        !this._rebindInProgress &&
+        process.env.DEVICE_BRIDGE_ALLOW_LAN !== '0' &&
+        !process.env.DEVICE_BRIDGE_HOST
+      ) {
+        const desiredHost =
+          hasLanTcpIp || process.env.DEVICE_BRIDGE_ALLOW_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
+        if (desiredHost !== this.host) {
+          this.rebindTcpServer(desiredHost).catch(() => {});
+        }
+      }
 
       // Close removed or reconfigured client connections
       for (const [devId, conn] of this.clientConnections.entries()) {
@@ -492,6 +657,22 @@ class DeviceBridgeService {
       false
     );
 
+    // AUD-108: Enforce connect & stalled-frame timeout on outbound TCP analyzer connections to prevent
+    // hung half-open leaks, while preserving cleanly idle persistent links via OS TCP Keep-Alive.
+    socket.setTimeout(Math.max(15000, this.socketIdleTimeoutMs));
+    socket.on('timeout', () => {
+      if (!state.connecting && !this.hasPendingSessionData(session)) {
+        return;
+      }
+      const current = this.clientConnections.get(target.id);
+      if (current && current.socket === socket) {
+        this.clientConnections.delete(target.id);
+      }
+      try {
+        socket.destroy();
+      } catch (e) {}
+    });
+
     socket.connect(target.port, target.host, () => {
       state.connecting = false;
       socket.setKeepAlive(true, 15000);
@@ -533,8 +714,57 @@ class DeviceBridgeService {
   }
 
   /**
-   * Resolves the matching registered LabDevice for an inbound TCP Server connection (Port 5000)
-   * by remote IP, HL7/ASTM sender header (e.g., Dymind DH33/DH36, Mindray, Swelab), or protocol.
+   * AUD-04: Dynamically switches inbound TCP listener between 127.0.0.1 and 0.0.0.0
+   * when active LAN TCP_IP analyzers are added/removed in LabDevice.
+   */
+  rebindTcpServer(nextHost) {
+    if (!this.isRunning || this._rebindInProgress || nextHost === this.host) {
+      return Promise.resolve();
+    }
+    this._rebindInProgress = true;
+    const oldServer = this.server;
+    const targetPort = this.tcpPort;
+    return new Promise((resolve) => {
+      const finish = () => {
+        this._rebindInProgress = false;
+        resolve();
+      };
+      const startNew = () => {
+        if (!this.isRunning) return finish();
+        this.host = nextHost;
+        const srv = this._createTcpServer();
+        srv.once('error', (err) => {
+          console.warn(`⚠️ [Device Bridge] Rebind to ${nextHost}:${targetPort} notice:`, err?.message || err);
+          finish();
+        });
+        srv.listen(targetPort, nextHost, () => {
+          this.server = srv;
+          console.log(`📡 [Device Bridge] Listener rebound to ${nextHost}:${targetPort}`);
+          finish();
+        });
+      };
+      if (oldServer) {
+        this.server = null;
+        try {
+          oldServer.close(() => startNew());
+        } catch {
+          startNew();
+        }
+      } else {
+        startNew();
+      }
+    });
+  }
+
+  /**
+   * Resolves the matching registered LabDevice for an inbound TCP Server connection (Port 5000).
+   * AUD-04 Security Invariant:
+   * - For any non-loopback LAN connection, an EXACT match between the kernel TCP socket
+   *   `remoteAddress` and an active registered LabDevice's `ipAddress`/`host` is MANDATORY.
+   * - Unregistered LAN IPs are ALWAYS rejected (returns null) — never guesses or falls back
+   *   to the first TCP_IP device or sender-header matching alone.
+   * - Loopback connections (127.0.0.1 / ::1) may match by explicit loopback IP or sender hint
+   *   to support the local simulator / local serial bridge.
    */
   async resolveInboundDevice(rawPayload, protocol, socket) {
     let devices = Array.isArray(this.cachedWebDevices) ? this.cachedWebDevices : [];
@@ -546,58 +776,79 @@ class DeviceBridgeService {
     );
     if (activeDevices.length === 0) return null;
 
-    const remoteIp = String(socket?.remoteAddress || '')
-      .replace(/^::ffff:/i, '')
-      .trim();
+    const remoteIp = this.normalizeRemoteIp(socket?.remoteAddress);
+    if (!remoteIp) return null;
 
-    if (remoteIp && remoteIp !== '127.0.0.1' && remoteIp !== '::1') {
-      const ipMatch =
-        activeDevices.find((d) => d.connectionType === 'TCP_IP' && String(d.ipAddress || '').trim() === remoteIp) ||
-        activeDevices.find((d) => String(d.ipAddress || '').trim() === remoteIp);
-      if (ipMatch) return ipMatch;
-    }
-
-    const lines = String(rawPayload || '').split(/\r\n|\r|\n/);
-    let senderHint = '';
-    for (const line of lines) {
-      const t = line.trim();
-      if (!t) continue;
-      if (t.startsWith('MSH|')) {
-        const parts = t.split('|');
-        senderHint = `${parts[2] || ''} ${parts[3] || ''}`.trim();
-        break;
+    const matchByHint = (candidates) => {
+      const lines = String(rawPayload || '').split(/\r\n|\r|\n/);
+      let senderHint = '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t) continue;
+        if (t.startsWith('MSH|')) {
+          const parts = t.split('|');
+          senderHint = `${parts[2] || ''} ${parts[3] || ''}`.trim();
+          break;
+        }
+        if (/^\d*H\|/i.test(t)) {
+          const parts = t.split('|');
+          senderHint = `${parts[4] || ''}`.trim();
+          break;
+        }
       }
-      if (/^\d*H\|/i.test(t)) {
-        const parts = t.split('|');
-        senderHint = `${parts[4] || ''}`.trim();
-        break;
-      }
-    }
 
-    const upperHint = senderHint.toUpperCase();
-    const signatureGroups = [
-      { test: /DYMIND|DH33|DH36|DH56|DH76|DF50/, devMatch: /DYMIND|DH33|DH36|DH56|DH76|DF50/i },
-      { test: /BC-?5000|BC-?5150|BC-?5180/, devMatch: /BC-?5000|BC-?5150|BC-?5180/i },
-      { test: /BC-?30|BC-?20/, devMatch: /BC-?30|BC-?20/i },
-      { test: /SWELAB|BOULE|LUMI/, devMatch: /SWELAB|BOULE|LUMI/i },
-      { test: /SYSMEX/, devMatch: /SYSMEX/i },
-      { test: /COBAS|ROCHE/, devMatch: /COBAS|ROCHE/i },
-      { test: /MAGLUMI|SNIBE/, devMatch: /MAGLUMI|SNIBE/i },
-    ];
-    for (const sig of signatureGroups) {
-      if (sig.test.test(upperHint)) {
-        const matched = activeDevices.find((d) =>
-          sig.devMatch.test(`${d.brand || ''} ${d.model || ''} ${d.name || ''}`)
+      const upperHint = senderHint.toUpperCase();
+      const signatureGroups = [
+        { test: /DYMIND|DH33|DH36|DH56|DH76|DF50/, devMatch: /DYMIND|DH33|DH36|DH56|DH76|DF50/i },
+        { test: /BC-?5000|BC-?5150|BC-?5180/, devMatch: /BC-?5000|BC-?5150|BC-?5180/i },
+        { test: /BC-?30|BC-?20/, devMatch: /BC-?30|BC-?20/i },
+        { test: /SWELAB|BOULE|LUMI/, devMatch: /SWELAB|BOULE|LUMI/i },
+        { test: /SYSMEX/, devMatch: /SYSMEX/i },
+        { test: /COBAS|ROCHE/, devMatch: /COBAS|ROCHE/i },
+        { test: /MAGLUMI|SNIBE/, devMatch: /MAGLUMI|SNIBE/i },
+      ];
+      for (const sig of signatureGroups) {
+        if (sig.test.test(upperHint)) {
+          const matched = candidates.find((d) =>
+            sig.devMatch.test(`${d.brand || ''} ${d.model || ''} ${d.name || ''}`)
+          );
+          if (matched) return matched;
+        }
+      }
+      return null;
+    };
+
+    // Strict IP Allowlist for all non-loopback LAN analyzers
+    if (!this.isLoopbackIp(remoteIp)) {
+      const ipMatches = activeDevices.filter((d) => {
+        const configuredIp = this.normalizeRemoteIp(d.ipAddress || d.host || '');
+        return configuredIp && configuredIp === remoteIp;
+      });
+      if (ipMatches.length === 0) {
+        console.warn(
+          `🚫 [Device Bridge] Rejected inbound ${protocol || 'TCP'} frame from unregistered IP ${remoteIp}`
         );
-        if (matched) return matched;
+        this.notifyUnauthorizedInboundAttempt(remoteIp, protocol);
+        return null;
       }
+      return (
+        matchByHint(ipMatches) ||
+        ipMatches.find((d) => d.connectionType === 'TCP_IP' && d.protocol === protocol) ||
+        ipMatches.find((d) => d.connectionType === 'TCP_IP') ||
+        ipMatches[0]
+      );
     }
 
-    return (
-      activeDevices.find((d) => d.connectionType === 'TCP_IP' && d.protocol === protocol) ||
-      activeDevices.find((d) => d.connectionType === 'TCP_IP') ||
-      null
-    );
+    // Loopback (127.0.0.1 / ::1): allow explicit loopback device or sender-hint match for local simulator
+    const loopbackMatches = activeDevices.filter((d) => {
+      const configuredIp = this.normalizeRemoteIp(d.ipAddress || d.host || '');
+      return configuredIp && this.isLoopbackIp(configuredIp);
+    });
+    if (loopbackMatches.length > 0) {
+      return matchByHint(loopbackMatches) || loopbackMatches[0];
+    }
+
+    return matchByHint(activeDevices);
   }
 
   /**
@@ -957,6 +1208,17 @@ class DeviceBridgeService {
                 const matchedDev = session.deviceApiKey
                   ? null
                   : await this.resolveInboundDevice(fullMessage, 'ASTM_1394', socket);
+                if (session.isInbound && !session.deviceApiKey && !matchedDev) {
+                  session.hasChecksumError = true;
+                  session.errorReason = 'Unauthorized inbound analyzer IP';
+                  console.warn(`🚫 [Device Bridge] Dropping unauthorized ASTM frame from ${session.clientInfo} -> Sending <NAK>`);
+                  try { socket.write(Buffer.from([NAK])); } catch {}
+                  this.resetSessionState(session);
+                  session.buffer = Buffer.alloc(0);
+                  this.activeSockets.delete(socket);
+                  try { socket.destroy(); } catch {}
+                  return;
+                }
                 const targetApiKey = matchedDev?.apiKey || session.deviceApiKey;
                 const targetDeviceId = matchedDev?.id || session.deviceId;
                 const inboxRes = await this.forwardToLis(fullMessage, 'ASTM_1394', targetApiKey, {
@@ -1036,6 +1298,14 @@ class DeviceBridgeService {
           const matchedDev = session.deviceApiKey
             ? null
             : await this.resolveInboundDevice(hl7Message, 'HL7_V2', socket);
+          if (session.isInbound && !session.deviceApiKey && !matchedDev) {
+            console.warn(`🚫 [Device Bridge] Dropping unauthorized HL7 message from ${session.clientInfo} -> Sending MSA|AE`);
+            try { socket.write(this.buildHl7Ack(hl7Message, 'AE')); } catch {}
+            session.buffer = Buffer.alloc(0);
+            this.activeSockets.delete(socket);
+            try { socket.destroy(); } catch {}
+            return;
+          }
           const targetApiKey = matchedDev?.apiKey || session.deviceApiKey;
           const targetDeviceId = matchedDev?.id || session.deviceId;
 
@@ -1181,7 +1451,13 @@ class DeviceBridgeService {
    * Stop Service cleanly
    */
   stop() {
+    this._stopped = true;
     this.isRunning = false;
+    this.tcpListening = false;
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
     if (this.initialSyncTimer) {
       clearTimeout(this.initialSyncTimer);
       this.initialSyncTimer = null;

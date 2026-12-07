@@ -8,13 +8,15 @@ import {
 import { renderHtmlToImages } from '../../../../../lib/htmlToImageRenderer';
 import { renderHtmlToPdfBuffer } from '../../../../../lib/puppeteerPdfGenerator';
 import { requireRole } from '../../../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const params = await context.params;
   try {
     const authGuard = await requireRole(request, [
       'OWNER',
@@ -134,9 +136,6 @@ export async function GET(
     );
   } catch (err: any) {
     console.error('[DoctorReportAPI] GET error:', err);
-    return NextResponse.json(
-      { message: err?.message || 'فشل إنشاء تقرير نسبة الطبيب' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إنشاء تقرير نسبة الطبيب', { logTag: 'doctors_id_report' });
   }
 }

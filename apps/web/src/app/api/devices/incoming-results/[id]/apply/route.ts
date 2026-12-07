@@ -2,10 +2,31 @@ import { NextResponse } from 'next/server';
 import { applyIncomingResultSql, isSqlitePrimaryEnabled } from '../../../../../../lib/repos';
 import { withAuditActor } from '../../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../../lib/networkDeviceManager';
+import { enforceApiRbac, ROLE_GROUPS } from '../../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../../lib/safeApiError';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const baseGuard = await enforceApiRbac(request, {
+      routePath: `/api/devices/incoming-results/${params.id}/apply`,
+      method: 'POST',
+    });
+    if (!baseGuard.ok) return baseGuard.response;
+
     const body = await request.json().catch(() => ({}));
+    const wantsForceOverwrite = Boolean(body?.forceOverwrite);
+
+    // AUD-02 / AUD-34: forceOverwrite on VERIFIED/DELIVERED results requires OWNER or PATHOLOGIST
+    if (wantsForceOverwrite) {
+      const forceGuard = await enforceApiRbac(request, {
+        routePath: `/api/devices/incoming-results/${params.id}/apply`,
+        method: 'POST',
+        allowedRoles: ROLE_GROUPS.OWNER_OR_PATHOLOGIST,
+      });
+      if (!forceGuard.ok) return forceGuard.response;
+    }
+
     const targetSampleRef =
       body?.sampleId != null && String(body.sampleId).trim() !== ''
         ? String(body.sampleId).trim()
@@ -22,7 +43,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
 
     const res = await withAuditActor(request, () =>
       applyIncomingResultSql(params.id, targetSampleRef, body?.testCatalogId || undefined, {
-        forceOverwrite: Boolean(body?.forceOverwrite),
+        forceOverwrite: wantsForceOverwrite,
         applySiblingBatch: body?.applyBatch !== false,
       })
     );
@@ -55,9 +76,6 @@ export async function POST(request: Request, { params }: { params: { id: string 
       sample: res.sample,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: 'فشل إسناد النتيجة', error: err?.message },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إسناد النتيجة', { logTag: 'DeviceApplyIncoming' });
   }
 }

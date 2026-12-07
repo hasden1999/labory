@@ -11,19 +11,12 @@ import { parseDeviceMessages } from '../../../../lib/deviceEngine';
 import { withSqliteRetry } from '../../../../lib/prisma';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { isVerifiedLoopbackRequestSync } from '../../../../lib/trustedPeerIpNode';
 
 export const dynamic = 'force-dynamic';
 
 const DEDUP_WINDOW_MS = 15 * 60 * 1000;
 const TIMESTAMP_TOKEN_RE = /^\d{8,14}(?:[+-]\d{4})?$/;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', 'localhost']);
-const STRICT_PROXY_HEADERS = [
-  'x-real-ip',
-  'forwarded',
-  'cf-connecting-ip',
-  'true-client-ip',
-] as const;
 
 function safeSecretEquals(expected: string, actual: string): boolean {
   if (!expected || !actual) return false;
@@ -33,92 +26,12 @@ function safeSecretEquals(expected: string, actual: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function extractHostname(rawHost: string | null): string | null {
-  const trimmed = (rawHost || '').trim();
-  if (!trimmed) return null;
-  if (trimmed === '::1') return '::1';
-  try {
-    return new URL(`http://${trimmed}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function extractOriginHostname(rawUrl: string | null): string | null {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return null;
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Strict loopback check for local desktop bridge / local simulator calls.
- * Rejects any spoofed proxy / forwarding headers or non-loopback origin/host/socket.
+ * Strict fail-closed loopback check for local desktop bridge / local simulator calls.
+ * Enforces HMAC-verified trusted proxy peer IP when `LABRYO_TRUSTED_PROXY_ACTIVE=1`.
  */
 function isTrustedLoopbackIngestRequest(request: Request): boolean {
-  const headers = request.headers;
-  for (const h of STRICT_PROXY_HEADERS) {
-    const val = headers.get(h);
-    if (val && val.trim().length > 0) return false;
-  }
-
-  const rawHost = headers.get('host');
-  const hostName = extractHostname(rawHost);
-  if (rawHost !== null && (!hostName || !LOOPBACK_HOSTS.has(hostName))) {
-    return false;
-  }
-
-  const xff = (headers.get('x-forwarded-for') || '').trim();
-  const xfh = (headers.get('x-forwarded-host') || '').trim();
-  if (xff) {
-    const ips = xff
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (ips.length === 0 || ips.some((ip) => !LOOPBACK_IPS.has(ip))) {
-      return false;
-    }
-  }
-  if (xfh) {
-    const xfhHost = extractHostname(xfh);
-    if (!xfhHost || !LOOPBACK_HOSTS.has(xfhHost)) return false;
-    if (rawHost && xfh.toLowerCase() !== rawHost.trim().toLowerCase()) return false;
-  }
-
-  try {
-    const urlHost = new URL(request.url).hostname.toLowerCase();
-    const isUrlLoopback = LOOPBACK_HOSTS.has(urlHost);
-    const isZeroWithLoopbackHost = urlHost === '0.0.0.0' && Boolean(hostName && LOOPBACK_HOSTS.has(hostName));
-    if (!isUrlLoopback && !isZeroWithLoopbackHost) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-
-  const origin = headers.get('origin');
-  if (origin !== null) {
-    const originHost = extractOriginHostname(origin);
-    if (!originHost || !LOOPBACK_HOSTS.has(originHost)) return false;
-  }
-
-  const referer = headers.get('referer');
-  if (referer !== null) {
-    const refererHost = extractOriginHostname(referer);
-    if (!refererHost || !LOOPBACK_HOSTS.has(refererHost)) return false;
-  }
-
-  const socketIp = String((request as any).ip || (request as any).socket?.remoteAddress || '')
-    .trim()
-    .toLowerCase();
-  if (socketIp && !LOOPBACK_IPS.has(socketIp)) {
-    return false;
-  }
-
-  return true;
+  return isVerifiedLoopbackRequestSync(request, { allowMissingHost: true });
 }
 
 function inferProtocolFromPayload(raw: string, explicit?: string): string {

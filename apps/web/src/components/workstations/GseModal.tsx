@@ -23,6 +23,13 @@ import MultiEntryCombobox, { MultiEntryItem, SingleCombobox, generateUniqueId } 
 import { DEFAULT_CLINICAL_TEMPLATES, ClinicalTemplates } from '../../lib/clinicalTemplatesConfig';
 import { applyReplacements } from '../../lib/clinicalIntelligence';
 import { toEnglishDigits } from '../../lib/formatters';
+import {
+  canonicalizeGseFlagKey,
+  evaluateGseParameter,
+  parseGseFlagOverrides,
+  serializeGseFlagOverrides,
+  type GseFieldFlagMap,
+} from '../../lib/gseEvaluation';
 
 export interface ParasiteEntry {
   id: string;
@@ -68,6 +75,9 @@ export interface GseAnalysisData {
 
   // Notes
   notes: string;
+
+  // Per-field manual flag overrides (optional: 'ABNORMAL' | 'NORMAL')
+  _fieldFlags?: GseFieldFlagMap;
 }
 
 export const DEFAULT_GSE_DATA: GseAnalysisData = {
@@ -188,13 +198,22 @@ export function serializeGse(data: GseAnalysisData): string {
     parts.push(`NOTES: ${data.notes.trim()}`);
   }
 
+  const flagsLine = serializeGseFlagOverrides(data._fieldFlags);
+  if (flagsLine) {
+    parts.push(flagsLine);
+  }
+
   return parts.join('\n');
 }
 
 export function parseGse(raw: string): GseAnalysisData {
   if (!raw || !raw.includes('G.S.E')) return { ...DEFAULT_GSE_DATA };
 
-  const parsed = { ...DEFAULT_GSE_DATA, parasites: [] as ParasiteEntry[] };
+  const parsed: GseAnalysisData = {
+    ...DEFAULT_GSE_DATA,
+    parasites: [] as ParasiteEntry[],
+    _fieldFlags: parseGseFlagOverrides(raw),
+  };
   const lines = raw.split('\n');
 
   for (const line of lines) {
@@ -678,18 +697,56 @@ export default function GseModal({
     return parseInt(clean, 10) || 0;
   }
 
+  const cycleGseFieldFlag = (fieldKey: string) => {
+    const canon = canonicalizeGseFlagKey(fieldKey);
+    setData((prev) => {
+      const nextFlags: GseFieldFlagMap = { ...(prev._fieldFlags || {}) };
+      const curr = nextFlags[canon];
+      if (!curr) nextFlags[canon] = 'ABNORMAL';
+      else if (curr === 'ABNORMAL') nextFlags[canon] = 'NORMAL';
+      else delete nextFlags[canon];
+      return { ...prev, _fieldFlags: nextFlags };
+    });
+  };
+
+  const evalGse = (fieldKey: string, val: string) =>
+    evaluateGseParameter(fieldKey, val, data._fieldFlags);
+
+  const isPusAbnormal = evalGse('pusCells', data.pusCells).isAbnormal;
+  const isRbcAbnormal = evalGse('rbcs', data.rbcs).isAbnormal;
+  const isFobtAbnormal = Boolean(data.includeFobt) && evalGse('fobt', data.fobt).isAbnormal;
+  const isSensitivityAbnormal = Boolean(data.includeSensitivity) && evalGse('sensitivity', data.sensitivity).isAbnormal;
+  const isPhAbnormal = evalGse('ph', data.ph).isAbnormal;
+  const isReducingAbnormal =
+    Boolean(data.includeReducingSubstances || data.includePhAndReducing) &&
+    evalGse('reducingSubstances', data.reducingSubstances).isAbnormal;
+  const isColorAbnormal = evalGse('color', data.color).isAbnormal;
+  const isConsistencyAbnormal = evalGse('consistency', data.consistency).isAbnormal;
+  const isMuscleAbnormal = evalGse('muscleFibers', data.muscleFibers).isAbnormal;
+  const isStarchAbnormal = evalGse('starchGranules', data.starchGranules).isAbnormal;
+  const isFatAbnormal = evalGse('fatGlobules', data.fatGlobules).isAbnormal;
+  const isVegAbnormal = evalGse('vegetableCells', data.vegetableCells).isAbnormal;
+  const isYeastAbnormal = evalGse('yeastMonilia', data.yeastMonilia).isAbnormal;
+  const isParasitesAbnormal =
+    data.parasites.length > 0
+      ? evalGse('parasites', data.parasites.map((p) => p.organism).join(', ')).isAbnormal
+      : false;
+
   const isAbnormal =
-    (data.includeFobt && (data.fobt === 'Positive' || data.fobt === 'Weakly Positive')) ||
-    (data.includeSensitivity && data.sensitivity === 'Sensitive') ||
-    data.parasites.length > 0 ||
-    parseRangeMax(data.pusCells) > 5 ||
-    parseRangeMax(data.rbcs) > 2 ||
-    (Boolean(data.yeastMonilia) && !['Not seen', 'Nil'].includes(data.yeastMonilia)) ||
-    data.consistency.includes('Loose') ||
-    data.consistency.includes('Watery') ||
-    data.consistency.includes('Mucoid') ||
-    data.color === 'Reddish Brown' ||
-    data.color === 'Black / Tar-like';
+    isFobtAbnormal ||
+    isSensitivityAbnormal ||
+    isPhAbnormal ||
+    isReducingAbnormal ||
+    isParasitesAbnormal ||
+    isPusAbnormal ||
+    isRbcAbnormal ||
+    isYeastAbnormal ||
+    isConsistencyAbnormal ||
+    isColorAbnormal ||
+    isMuscleAbnormal ||
+    isStarchAbnormal ||
+    isFatAbnormal ||
+    isVegAbnormal;
 
   const handleSaveAndApply = async () => {
     try {
@@ -710,22 +767,41 @@ export default function GseModal({
     }
   };
 
-
-
-
-
-
-
-
-
-  const isPusAbnormal = parseRangeMax(data.pusCells) > 5;
-  const isRbcAbnormal = parseRangeMax(data.rbcs) > 2;
-  const isFobtAbnormal = data.fobt === 'Positive' || data.fobt === 'Weakly Positive';
-  const isColorAbnormal = data.color === 'Reddish Brown' || data.color === 'Black / Tar-like';
-  const isConsistencyAbnormal =
-    data.consistency.includes('Loose') ||
-    data.consistency.includes('Watery') ||
-    data.consistency.includes('Mucoid');
+  const renderGsePreviewVal = (fieldKey: string, valText: string, abnormal: boolean) => {
+    const canon = canonicalizeGseFlagKey(fieldKey);
+    const override = data._fieldFlags?.[canon];
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+        <span style={{ fontWeight: abnormal ? 800 : 700, color: abnormal ? '#dc2626' : '#0f172a' }}>
+          {valText}
+        </span>
+        <button
+          type="button"
+          onClick={() => cycleGseFieldFlag(canon)}
+          title={
+            override === 'ABNORMAL'
+              ? 'تجاوز يدوي: غير طبيعي (أحمر) — انقر للتحويل إلى طبيعي'
+              : override === 'NORMAL'
+                ? 'تجاوز يدوي: طبيعي — انقر للعودة للتلقائي'
+                : 'تغيير تلوين هذا الحقل يدوياً (تلقائي ← أحمر ← طبيعي)'
+          }
+          style={{
+            border: 'none',
+            background: override === 'ABNORMAL' ? 'rgba(220,38,38,0.14)' : override === 'NORMAL' ? 'rgba(16,185,129,0.14)' : 'transparent',
+            color: override === 'ABNORMAL' ? '#dc2626' : override === 'NORMAL' ? '#10b981' : '#94a3b8',
+            borderRadius: '4px',
+            padding: '0 3px',
+            fontSize: '10px',
+            cursor: 'pointer',
+            lineHeight: '14px',
+            opacity: override ? 1 : 0.55,
+          }}
+        >
+          {override === 'ABNORMAL' ? '⚑' : override === 'NORMAL' ? '●' : '⚐'}
+        </button>
+      </span>
+    );
+  };
 
   return (
     <div
@@ -1713,33 +1789,33 @@ export default function GseModal({
                   <tbody>
                     <tr>
                       <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Color:</td>
-                      <td style={{ fontWeight: 700, color: isColorAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.color}</td>
+                      <td style={{ width: '25%', textAlign: 'left' }}>{renderGsePreviewVal('color', data.color, isColorAbnormal)}</td>
                       <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Consistency:</td>
-                      <td style={{ fontWeight: 700, color: isConsistencyAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>{data.consistency}</td>
+                      <td style={{ width: '25%', textAlign: 'left' }}>{renderGsePreviewVal('consistency', data.consistency, isConsistencyAbnormal)}</td>
                     </tr>
                     {data.includeFobt && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>FOBT:</td>
-                        <td colSpan={3} style={{ fontWeight: 800, color: isFobtAbnormal ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
-                          {data.fobt}
+                        <td colSpan={3} style={{ textAlign: 'left' }}>
+                          {renderGsePreviewVal('fobt', data.fobt, isFobtAbnormal)}
                         </td>
                       </tr>
                     )}
                     {data.includeSensitivity && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Sensitivity:</td>
-                        <td colSpan={3} style={{ fontWeight: 800, color: data.sensitivity === 'Sensitive' ? '#dc2626' : '#0f172a', textAlign: 'left' }}>
-                          {data.sensitivity}
+                        <td colSpan={3} style={{ textAlign: 'left' }}>
+                          {renderGsePreviewVal('sensitivity', data.sensitivity, isSensitivityAbnormal)}
                         </td>
                       </tr>
                     )}
                     <tr>
                       <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>pH:</td>
-                      <td style={{ fontWeight: 700, color: '#0f172a', textAlign: 'left' }}>{data.ph || '6.5'}</td>
+                      <td style={{ textAlign: 'left' }}>{renderGsePreviewVal('ph', data.ph || '6.5', isPhAbnormal)}</td>
                       {(data.includeReducingSubstances || data.includePhAndReducing) ? (
                         <>
                           <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Reducing:</td>
-                          <td style={{ fontWeight: 700, color: data.reducingSubstances !== 'Negative' ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.reducingSubstances}</td>
+                          <td style={{ textAlign: 'left' }}>{renderGsePreviewVal('reducingSubstances', data.reducingSubstances, isReducingAbnormal)}</td>
                         </>
                       ) : (
                         <td colSpan={2}></td>
@@ -1758,42 +1834,42 @@ export default function GseModal({
                   <tbody>
                     <tr>
                       <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Pus Cells:</td>
-                      <td style={{ fontWeight: 700, color: isPusAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>
-                        {data.pusCells} /HPF
+                      <td style={{ width: '25%', textAlign: 'left' }}>
+                        {renderGsePreviewVal('pusCells', `${data.pusCells} /HPF`, isPusAbnormal)}
                       </td>
                       <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>RBCs:</td>
-                      <td style={{ fontWeight: 700, color: isRbcAbnormal ? '#dc2626' : '#0f172a', width: '25%', textAlign: 'left' }}>
-                        {data.rbcs} /HPF
+                      <td style={{ width: '25%', textAlign: 'left' }}>
+                        {renderGsePreviewVal('rbcs', `${data.rbcs} /HPF`, isRbcAbnormal)}
                       </td>
                     </tr>
                     {data.muscleFibers && data.muscleFibers !== 'Nil' && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Muscle Fibers:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.muscleFibers) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.muscleFibers}</td>
+                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('muscleFibers', data.muscleFibers, isMuscleAbnormal)}</td>
                       </tr>
                     )}
                     {data.starchGranules && data.starchGranules !== 'Nil' && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Starch Granules:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.starchGranules) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.starchGranules}</td>
+                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('starchGranules', data.starchGranules, isStarchAbnormal)}</td>
                       </tr>
                     )}
                     {data.fatGlobules && data.fatGlobules !== 'Nil' && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Fat Globules:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: ['+++', '++++', 'Full Field'].includes(data.fatGlobules) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.fatGlobules}</td>
+                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('fatGlobules', data.fatGlobules, isFatAbnormal)}</td>
                       </tr>
                     )}
                     {data.vegetableCells && data.vegetableCells !== 'Nil' && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Vegetable:</td>
-                        <td colSpan={3} style={{ fontWeight: 600, color: ['+++', '++++', 'Full Field'].includes(data.vegetableCells) ? '#dc2626' : '#0f172a', textAlign: 'left' }}>{data.vegetableCells}</td>
+                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('vegetableCells', data.vegetableCells, isVegAbnormal)}</td>
                       </tr>
                     )}
                     {data.yeastMonilia && !['Not seen', 'Nil', ''].includes(data.yeastMonilia) && (
                       <tr>
                         <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Yeast / Monilia:</td>
-                        <td colSpan={3} style={{ fontWeight: 700, color: '#dc2626', textAlign: 'left' }}>{data.yeastMonilia}</td>
+                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('yeastMonilia', data.yeastMonilia, isYeastAbnormal)}</td>
                       </tr>
                     )}
                   </tbody>

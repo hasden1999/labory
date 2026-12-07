@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { writeFileAtomicDurable } = require('./desktopFsGuard');
 
 /**
  * Adaptive Display & Viewport Scaling Engine for Labryo Desktop (Electron 22 & 30).
@@ -127,7 +128,7 @@ function saveZoomPreference(filePath, pref) {
       pref && pref.mode === 'manual' && Number.isFinite(Number(pref.zoomFactor))
         ? { mode: 'manual', zoomFactor: roundZoom(clamp(Number(pref.zoomFactor), MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM)) }
         : { mode: 'auto', zoomFactor: null };
-    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+    writeFileAtomicDurable(filePath, JSON.stringify(payload, null, 2), 'utf8');
     return true;
   } catch {
     return false;

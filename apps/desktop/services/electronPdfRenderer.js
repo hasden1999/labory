@@ -4,6 +4,7 @@ const http = require('http');
 const crypto = require('crypto');
 
 const DEFAULT_TIMEOUT_MS = 25000;
+const DEFAULT_IDLE_DESTROY_MS = 5 * 60 * 1000; // Reclaim hidden Chromium renderer RAM after 5m idle
 const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB for reports with embedded logos/letterheads
 const SAFE_LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost)$/i;
 
@@ -147,6 +148,56 @@ function sendJson(res, statusCode, payload) {
  * Pooled hidden Electron BrowserWindow renderer + authenticated loopback HTTP micro-server.
  * Eliminates launching a second headless Chrome/Edge browser via Puppeteer inside desktop builds.
  */
+const RENDER_DOC_CSP =
+  "default-src 'self'; script-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * Strict SSRF URL allowlist for hidden PDF/image render windows (AUD-44).
+ * Permits ONLY:
+ *   - `about:blank`
+ *   - `data:image/(png|jpeg|jpg|webp|gif|svg+xml)` and `data:font/...` / `data:application/font-...`
+ *   - `blob:http://127.0.0.1:<port>/...` or `blob:http://localhost:<port>/...`
+ *   - `http://127.0.0.1:<port>/*` or `http://localhost:<port>/*` matching allowed loopback origins
+ * Blocks ALL external hosts, LAN IPs, metadata IPs (169.254.169.254), `file:///`, `ftp://`, `javascript:`, etc.
+ */
+function isAllowedRenderRequestUrl(rawUrl, allowedOrigins = []) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed === 'about:blank') return true;
+
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml)(?:;charset=[^;,]+)?(?:;base64)?,/i.test(trimmed)) {
+    return true;
+  }
+  if (/^data:(?:font\/(?:woff2?|ttf|otf)|application\/(?:font-woff2?|x-font-ttf|octet-stream))(?:;charset=[^;,]+)?;base64,/i.test(trimmed)) {
+    return true;
+  }
+
+  if (trimmed.startsWith('blob:')) {
+    const inner = trimmed.slice('blob:'.length);
+    try {
+      const parsedInner = new URL(inner);
+      if (parsedInner.protocol !== 'http:') return false;
+      if (parsedInner.hostname !== '127.0.0.1' && parsedInner.hostname !== 'localhost') return false;
+      return allowedOrigins.length === 0 || allowedOrigins.includes(parsedInner.origin);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
+    if (allowedOrigins.length > 0 && !allowedOrigins.includes(parsed.origin)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 class ElectronPdfRenderer {
   constructor(options = {}) {
     this._BrowserWindowCtor = options.BrowserWindow || null;
@@ -156,6 +207,10 @@ class ElectronPdfRenderer {
         : crypto.randomBytes(32).toString('hex');
     this.defaultTimeoutMs = Number(options.defaultTimeoutMs) > 0 ? Number(options.defaultTimeoutMs) : DEFAULT_TIMEOUT_MS;
     this.maxBodyBytes = Number(options.maxBodyBytes) > 0 ? Number(options.maxBodyBytes) : DEFAULT_MAX_BODY_BYTES;
+    this.idleDestroyMs =
+      options.idleDestroyMs !== undefined
+        ? Math.max(0, Number(options.idleDestroyMs) || 0)
+        : DEFAULT_IDLE_DESTROY_MS;
     this.logger = options.logger || console;
 
     this.server = null;
@@ -163,6 +218,7 @@ class ElectronPdfRenderer {
     this.baseUrl = null;
     this.startPromise = null;
     this.hiddenWindow = null;
+    this.idleTimer = null;
     this.destroyed = false;
 
     this.pendingDocs = new Map();
@@ -218,7 +274,32 @@ class ElectronPdfRenderer {
     }
   }
 
+  _clearIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  _scheduleIdleDestroy() {
+    this._clearIdleTimer();
+    if (this.destroyed || this.activeTask || this.taskQueue.length > 0) return;
+    if (!this.idleDestroyMs || this.idleDestroyMs <= 0) return;
+    if (!this.hiddenWindow || this._isWindowDestroyed(this.hiddenWindow)) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.destroyed || this.activeTask || this.taskQueue.length > 0) return;
+      if (this.hiddenWindow && !this._isWindowDestroyed(this.hiddenWindow)) {
+        this._resetWindow(false);
+      }
+    }, this.idleDestroyMs);
+    if (typeof this.idleTimer.unref === 'function') {
+      this.idleTimer.unref();
+    }
+  }
+
   _resetWindow(isCrashRecovery = false) {
+    this._clearIdleTimer();
     const oldWin = this.hiddenWindow;
     this.hiddenWindow = null;
     if (isCrashRecovery) {
@@ -258,6 +339,7 @@ class ElectronPdfRenderer {
       hasShadow: false,
       backgroundColor: '#ffffff',
       webPreferences: {
+        partition: 'temp:labryo-pdf-render',
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -272,7 +354,64 @@ class ElectronPdfRenderer {
           win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         } catch {}
       }
+      // AUD-44: Strict SSRF & navigation firewall on hidden render window session
+      const allowedOriginsResolver = () => {
+        const list = [];
+        if (this.baseUrl) {
+          try {
+            list.push(new URL(this.baseUrl).origin);
+          } catch {}
+        }
+        if (this._activeJobAllowOrigin) {
+          list.push(this._activeJobAllowOrigin);
+        }
+        return list;
+      };
+      const checkUrlAllowed = (targetUrl) => {
+        const origins = allowedOriginsResolver();
+        if (isAllowedRenderRequestUrl(targetUrl, origins)) return true;
+        if (this._activeJobAllowOrigin && typeof targetUrl === 'string') {
+          try {
+            const parsed = new URL(targetUrl);
+            if (
+              (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+              parsed.origin === this._activeJobAllowOrigin
+            ) {
+              return true;
+            }
+          } catch {}
+        }
+        return false;
+      };
+
+      try {
+        const wcSession = win.webContents.session;
+        if (wcSession && wcSession.webRequest && typeof wcSession.webRequest.onBeforeRequest === 'function') {
+          wcSession.webRequest.onBeforeRequest((details, callback) => {
+            const urlStr = String(details?.url || '');
+            if (checkUrlAllowed(urlStr)) {
+              callback({ cancel: false });
+              return;
+            }
+            this.logger?.warn?.(`[ElectronPdfRenderer] Blocked disallowed SSRF request: ${urlStr.slice(0, 160)}`);
+            callback({ cancel: true });
+          });
+        }
+      } catch {}
+
       if (typeof win.webContents.on === 'function') {
+        win.webContents.on('will-navigate', (event, targetUrl) => {
+          if (!checkUrlAllowed(String(targetUrl || ''))) {
+            this.logger?.warn?.(`[ElectronPdfRenderer] Blocked disallowed navigation: ${String(targetUrl || '').slice(0, 160)}`);
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          }
+        });
+        win.webContents.on('will-redirect', (event, targetUrl) => {
+          if (!checkUrlAllowed(String(targetUrl || ''))) {
+            this.logger?.warn?.(`[ElectronPdfRenderer] Blocked disallowed redirect: ${String(targetUrl || '').slice(0, 160)}`);
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          }
+        });
         win.webContents.on('render-process-gone', (_event, details) => {
           this.logger?.warn?.(
             `[ElectronPdfRenderer] Hidden render window crashed (reason=${details?.reason || 'unknown'}); will auto-recover on next job.`
@@ -335,6 +474,7 @@ class ElectronPdfRenderer {
     if (!item) return;
 
     this.activeTask = true;
+    this._clearIdleTimer();
     let timer = null;
     let timedOut = false;
 
@@ -377,6 +517,8 @@ class ElectronPdfRenderer {
       this.activeTask = false;
       if (!this.destroyed && this.taskQueue.length > 0) {
         setImmediate(() => this._drainQueue());
+      } else {
+        this._scheduleIdleDestroy();
       }
     }
   }
@@ -600,6 +742,9 @@ class ElectronPdfRenderer {
       }
 
       try {
+        if (options.allowOrigin) {
+          this._activeJobAllowOrigin = String(options.allowOrigin);
+        }
         await this._loadTargetIntoWindow(win, {
           url,
           allowOrigin: options.allowOrigin,
@@ -620,6 +765,7 @@ class ElectronPdfRenderer {
           });
         });
       } finally {
+        this._activeJobAllowOrigin = null;
         if (hasCustomViewport && !this._isWindowDestroyed(win)) {
           try {
             win.setContentSize(840, 1122);
@@ -645,6 +791,8 @@ class ElectronPdfRenderer {
             'Content-Type': 'text/html; charset=utf-8',
             'Content-Length': buf.length,
             'Cache-Control': 'no-store',
+            'Content-Security-Policy': RENDER_DOC_CSP,
+            'X-Content-Type-Options': 'nosniff',
           });
           res.end(buf);
           return;
@@ -811,4 +959,6 @@ module.exports = {
   timingSafeTokenMatch,
   isAllowedLoopbackUrl,
   normalizeSafeLoopbackBaseUrl,
+  isAllowedRenderRequestUrl,
+  RENDER_DOC_CSP,
 };

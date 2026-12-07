@@ -156,7 +156,7 @@ describe('1. HL7 CBC Histogram Parsing (HISTOGRAM.BINARY & Numeric Arrays)', () 
 });
 
 describe('2. SQLite Storage, Incoming Inbox 1-Click Apply & Raw Logs API (Isolated DB)', () => {
-  it('stores/retrieves SystemKV cbc:histograms:<sampleId>, applies unmatched Inbox rows, protects VERIFIED locks, and lists raw logs + spool count', async () => {
+  it('stores/retrieves SampleHistogram rows (without polluting SystemKV), applies unmatched Inbox rows, protects VERIFIED locks, and lists raw logs + spool count', async () => {
     provisionIsolatedDb();
 
     const { ensureDbReady } = await import('../../apps/web/src/lib/repos/dbMode');
@@ -246,7 +246,7 @@ describe('2. SQLite Storage, Incoming Inbox 1-Click Apply & Raw Logs API (Isolat
       ],
     });
 
-    // A. Ingest HL7 with histograms into MATCHED sample #8801 -> verify SystemKV cbc:histograms:smp-p3-matched
+    // A. Ingest HL7 with histograms into MATCHED sample #8801 -> verify SampleHistogram row (Batch 5B AUD-26)
     const wbcBytes = Buffer.from([0, 10, 45, 110, 80, 40, 95, 150, 90, 30, 5, 0]).toString('base64');
     const rbcBytes = Buffer.from([0, 5, 30, 120, 195, 140, 55, 12, 2, 0]).toString('base64');
     const matchedHl7 = [
@@ -269,11 +269,16 @@ describe('2. SQLite Storage, Incoming Inbox 1-Click Apply & Raw Logs API (Isolat
     });
     assert.strictEqual(matchedRes.success, true);
 
+    const histRow = await client.sampleHistogram.findUnique({
+      where: { sampleId: 'smp-p3-matched' },
+    });
+    assert.ok(histRow, 'SampleHistogram must store histograms for smp-p3-matched');
+    assert.strictEqual(histRow!.sampleId, 'smp-p3-matched');
+
     const kvRow = await client.systemKV.findUnique({
       where: { key: getCbcHistogramKvKey('smp-p3-matched') },
     });
-    assert.ok(kvRow, 'SystemKV must store histograms under exact key cbc:histograms:<sampleId>');
-    assert.strictEqual(kvRow!.key, 'cbc:histograms:smp-p3-matched');
+    assert.strictEqual(kvRow, null, 'New histograms must live in SampleHistogram and not bloat SystemKV');
 
     const fetchedHist = await getSampleCbcHistogramsSql('smp-p3-matched');
     assert.ok(fetchedHist, 'getSampleCbcHistogramsSql must return stored histograms');
@@ -344,7 +349,7 @@ describe('2. SQLite Storage, Incoming Inbox 1-Click Apply & Raw Logs API (Isolat
     assert.deepStrictEqual(
       hist8802?.wbc,
       [0, 15, 70, 135, 95, 45, 18, 4],
-      'Applying unmatched CBC result must also persist its histograms to SystemKV'
+      'Applying unmatched CBC result must also persist its histograms to SampleHistogram'
     );
 
     // C. Verify VERIFIED sample overwrite lock & explicit technician forceOverwrite

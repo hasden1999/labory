@@ -65,7 +65,19 @@ export default function RemoteSupportModal({ isOpen, onClose }: RemoteSupportMod
     `السلام عليكم، أحتاج دعماً فنياً بخصوص برنامج Labryo LIMS.\nاسم المختبر: ${labProfile?.labName || 'مختبر طبي'}\nالإصدار: ${installedVer}\nعنوان الشبكة: ${currentHost}`
   );
 
-  const whatsappSupportUrl = `https://wa.me/9647700000000?text=${supportMessage}`;
+  // AUD-130: Read support phone from settings/env instead of a hardcoded placeholder number
+  const rawSupportPhone = String(
+    (labProfile as any)?.supportPhone || process.env.NEXT_PUBLIC_SUPPORT_WHATSAPP || ''
+  ).replace(/\D/g, '');
+  const normalizedSupportPhone =
+    rawSupportPhone.startsWith('07') && rawSupportPhone.length === 11
+      ? `964${rawSupportPhone.slice(1)}`
+      : rawSupportPhone.length >= 10
+        ? rawSupportPhone
+        : '';
+  const whatsappSupportUrl = normalizedSupportPhone
+    ? `https://wa.me/${normalizedSupportPhone}?text=${supportMessage}`
+    : '';
 
   const copyDiagnosticInfo = () => {
     const supLabel = formatSupervisorsInline(resolveLabSupervisors(labProfile), true) || labProfile?.doctorName || '-';
@@ -274,28 +286,42 @@ export default function RemoteSupportModal({ isOpen, onClose }: RemoteSupportMod
                 </span>
               </div>
               <p style={{ fontSize: '11.5px', color: 'var(--text-muted, #64748b)', margin: '0 0 10px 0', lineHeight: 1.5 }}>
-                تواصل مباشرة مع المشرف الفني عبر واتساب لإرسال لقطات الشاشة أو الاستفسار عن ميزات البرنامج وتحديثاته.
+                تواصل مباشرة مع المشرف الفني عبر واتساب لإرسال حزمة التشخيص الآمنة أو الاستفسار عن ميزات البرنامج.
               </p>
-              <a
-                href={whatsappSupportUrl}
-                target="_blank"
-                rel="noreferrer"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 14px',
-                  borderRadius: '6px',
-                  backgroundColor: '#16a34a',
-                  color: '#ffffff',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  textDecoration: 'none',
-                }}
-              >
-                <MessageSquare size={13} />
-                <span>فتح محادثة واتساب الدعم الفني</span>
-              </a>
+              {whatsappSupportUrl ? (
+                <a
+                  href={whatsappSupportUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 14px',
+                    borderRadius: '6px',
+                    backgroundColor: '#16a34a',
+                    color: '#ffffff',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    textDecoration: 'none',
+                  }}
+                >
+                  <MessageSquare size={13} />
+                  <span>فتح محادثة واتساب الدعم الفني</span>
+                </a>
+              ) : (
+                <div
+                  style={{
+                    fontSize: '11.5px',
+                    color: 'var(--text-muted, #64748b)',
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: '1px dashed var(--border-color, #cbd5e1)',
+                  }}
+                >
+                  يمكنك تصدير حزمة التشخيص الآمنة أدناه أو نسخ بيانات النظام وإرسالها لمهندس الدعم المختص لديكم.
+                </div>
+              )}
             </div>
           </div>
 

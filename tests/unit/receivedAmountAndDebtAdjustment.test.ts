@@ -169,9 +169,28 @@ async function runTests() {
     assert.strictEqual(finAfterZero.totalPaid, 0, 'Cashbox revenue must be 0 after full debt conversion');
     assert.strictEqual(finAfterZero.totalDebt, 50000, 'Total debt must be 50,000');
 
-    const remainingFts = await client.financialTransaction.findMany({ where: { sampleId: s1.id } });
-    assert.strictEqual(remainingFts.length, 0, 'Zeroed FinancialTransaction rows must be deleted');
-    pass('Setting paidAmount to 0 converts sample to full debt and zeroes cashbox cleanly');
+    const remainingFts = await client.financialTransaction.findMany({
+      where: { sampleId: s1.id },
+      orderBy: { voucherNumber: 'asc' },
+    });
+    const netSampleFt = remainingFts.reduce(
+      (sum, ft) =>
+        sum +
+        (ft.type === 'REFUND' || ft.type === 'REVENUE_VOID' || ft.type === 'VOID'
+          ? -Math.abs(Number(ft.amount || 0))
+          : Number(ft.amount || 0)),
+      0
+    );
+    assert.strictEqual(
+      netSampleFt,
+      0,
+      'Immutable FinancialTransaction ledger + REFUND reversals must net to 0 (AUD-20/AUD-103)'
+    );
+    assert.ok(
+      remainingFts.some((ft) => ft.type === 'REFUND'),
+      'Lowering paidAmount to 0 must append immutable REFUND reversal vouchers rather than deleting FinancialTransaction rows'
+    );
+    pass('Setting paidAmount to 0 converts sample to full debt and zeroes cashbox via immutable REFUND reversals');
 
     // Case C: Overpayment attempt via PATCH is clamped to netTotal (50,000)
     const s1Over = await updateSampleSql(s1.id, {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Check,
@@ -14,10 +14,32 @@ import {
   User,
   FileText,
 } from 'lucide-react';
+import { useLab } from '../LabContext';
 import type { SpecializedClinicalFormType } from '../../lib/testClassifier';
 import { formatTestDisplayName, toEnglishDigits } from '../../lib/formatters';
+import {
+  evaluateBloodFilmSection,
+  evaluateBodyFluidParameter,
+  extractClinicalFieldFlags,
+  type ClinicalFieldFlagMap,
+} from '../../lib/bodyFluidEvaluation';
+import type { HvsSwabPayload } from '../../lib/hvsEvaluation';
+import {
+  resolveCoagEffectiveRanges,
+  resolveOgttEffectiveRanges,
+  resolveHvsEffectiveRanges,
+  type SpecializedFormRangeKey,
+} from '../../lib/specializedFormRanges';
+import SpecializedRangeCustomizerModal, {
+  SpecializedRangeTriggerButton,
+} from './SpecializedRangeCustomizerModal';
+import {
+  HvsSwabFormSection,
+  DEFAULT_HVS_SWAB,
+  PRESET_HVS_SWAB_NORMAL,
+} from './HvsSwabFormSection';
 
-export type { SpecializedClinicalFormType };
+export type { SpecializedClinicalFormType, HvsSwabPayload };
 
 export interface ClinicalFormWorkstationModalProps {
   isOpen: boolean;
@@ -39,6 +61,7 @@ export interface BloodFilmPayload {
   parasites: string;
   impression: string;
   notes?: string;
+  _fieldFlags?: ClinicalFieldFlagMap;
 }
 
 export interface BodyFluidPayload {
@@ -49,9 +72,11 @@ export interface BodyFluidPayload {
   appearance: string;
   coagulum: string;
   protein: string;
+  proteinUnit?: 'mg/dL' | 'g/dL';
   glucose: string;
   ldh: string;
   albumin: string;
+  albuminUnit?: 'mg/dL' | 'g/dL';
   globulin: string;
   wbcCount: string;
   neutrophils: string;
@@ -60,6 +85,7 @@ export interface BodyFluidPayload {
   gramStain: string;
   znStain: string;
   notes: string;
+  _fieldFlags?: ClinicalFieldFlagMap;
 }
 
 export interface StoneAnalysisPayload {
@@ -117,7 +143,25 @@ function detectDefaultFluidType(testCode?: string, testName?: string): string {
   return 'CSF';
 }
 
+function getBodyFluidUnits(fluidType?: string): { proteinUnit: 'mg/dL' | 'g/dL'; albuminUnit: 'mg/dL' | 'g/dL' } {
+  const isCsf = /csf|cerebrospinal/i.test(String(fluidType || ''));
+  return isCsf
+    ? { proteinUnit: 'mg/dL', albuminUnit: 'mg/dL' }
+    : { proteinUnit: 'g/dL', albuminUnit: 'g/dL' };
+}
+
+// AUD-39: New/blank specialized clinical forms MUST start empty (presets only via explicit Quick Normal Fill button)
 const DEFAULT_BLOOD_FILM: BloodFilmPayload = {
+  _formType: 'BLOOD_FILM',
+  rbcMorphology: '',
+  wbcMorphology: '',
+  plateletsMorphology: '',
+  parasites: '',
+  impression: '',
+  notes: '',
+};
+
+const PRESET_BLOOD_FILM: BloodFilmPayload = {
   _formType: 'BLOOD_FILM',
   rbcMorphology: 'Normocytic normochromic RBCs',
   wbcMorphology: 'Normal total count & normal differential distribution',
@@ -128,29 +172,52 @@ const DEFAULT_BLOOD_FILM: BloodFilmPayload = {
 };
 
 function createDefaultBodyFluid(testCode?: string, testName?: string): BodyFluidPayload {
+  const fluidType = detectDefaultFluidType(testCode, testName);
+  const units = getBodyFluidUnits(fluidType);
   return {
     _formType: 'BODY_FLUID',
-    fluidType: detectDefaultFluidType(testCode, testName),
-    volume: '3 mL',
-    color: 'Colorless',
-    appearance: 'Clear',
-    coagulum: 'Absent',
-    protein: '28',
-    glucose: '55',
-    ldh: '18',
-    albumin: '1.8',
-    globulin: 'Negative',
-    wbcCount: '2',
-    neutrophils: '0',
-    lymphocytes: '100',
-    rbcCount: '0',
-    gramStain: 'No organisms seen',
-    znStain: 'No AFB seen',
+    fluidType,
+    volume: '',
+    color: '',
+    appearance: '',
+    coagulum: '',
+    protein: '',
+    proteinUnit: units.proteinUnit,
+    glucose: '',
+    ldh: '',
+    albumin: '',
+    albuminUnit: units.albuminUnit,
+    globulin: '',
+    wbcCount: '',
+    neutrophils: '',
+    lymphocytes: '',
+    rbcCount: '',
+    gramStain: '',
+    znStain: '',
     notes: '',
   };
 }
 
 const DEFAULT_STONE: StoneAnalysisPayload = {
+  _formType: 'STONE_ANALYSIS',
+  stoneCount: '',
+  weight: '',
+  size: '',
+  color: '',
+  surface: '',
+  consistency: '',
+  calciumOxalate: '',
+  uricAcid: '',
+  calciumPhosphate: '',
+  struvite: '',
+  cystine: '',
+  ammonium: '',
+  carbonate: '',
+  primaryType: '',
+  notes: '',
+};
+
+const PRESET_STONE: StoneAnalysisPayload = {
   _formType: 'STONE_ANALYSIS',
   stoneCount: '1',
   weight: '120 mg',
@@ -171,29 +238,29 @@ const DEFAULT_STONE: StoneAnalysisPayload = {
 
 const DEFAULT_COAG: CoagProfilePayload = {
   _formType: 'COAG_PROFILE',
-  ptPatient: '12.5',
-  ptControl: '12.0',
-  isi: '1.1',
-  inr: '1.05',
-  aptt: '30.0',
-  bleedingTime: '3.5',
-  clottingTime: '7.0',
+  ptPatient: '',
+  ptControl: '',
+  isi: '',
+  inr: '',
+  aptt: '',
+  bleedingTime: '',
+  clottingTime: '',
   notes: '',
 };
 
 const DEFAULT_OGTT: OgttCurvePayload = {
   _formType: 'OGTT_CURVE',
-  fastingBlood: '88',
-  fastingUrine: 'Nil',
-  hour05Blood: '132',
-  hour05Urine: 'Nil',
-  hour1Blood: '148',
-  hour1Urine: 'Nil',
-  hour2Blood: '112',
-  hour2Urine: 'Nil',
-  hour3Blood: '86',
-  hour3Urine: 'Nil',
-  interpretation: 'Normal Glucose Tolerance Curve',
+  fastingBlood: '',
+  fastingUrine: '',
+  hour05Blood: '',
+  hour05Urine: '',
+  hour1Blood: '',
+  hour1Urine: '',
+  hour2Blood: '',
+  hour2Urine: '',
+  hour3Blood: '',
+  hour3Urine: '',
+  interpretation: '',
   notes: '',
 };
 
@@ -281,6 +348,14 @@ const FORM_META: Record<
     accentColor: '#059669',
     quickFillLabel: 'تعبئة منحنى طبيعي (Quick Normal Curve)',
   },
+  HVS_SWAB: {
+    titleAr: 'فحص المسحة المهبلية المباشر (H.V.Swab)',
+    titleEn: 'High Vaginal Swab — Macroscopic, Wet Mount (H.P.F) & Gram Stain',
+    badge: 'Vaginal Microbiology',
+    gradient: 'linear-gradient(135deg, #9d174d 0%, #be185d 55%, #0f172a 100%)',
+    accentColor: '#be185d',
+    quickFillLabel: 'تعبئة طبيعية سريعة (Quick Normal Fill)',
+  },
 };
 
 const cardStyle: React.CSSProperties = {
@@ -335,11 +410,35 @@ export function ClinicalFormWorkstationModal({
   onSave,
   onClose,
 }: ClinicalFormWorkstationModalProps) {
+  const { labProfile } = useLab();
+  const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
   const [bloodFilm, setBloodFilm] = useState<BloodFilmPayload>({ ...DEFAULT_BLOOD_FILM });
   const [bodyFluid, setBodyFluid] = useState<BodyFluidPayload>(() => createDefaultBodyFluid(testCode, testName));
   const [stone, setStone] = useState<StoneAnalysisPayload>({ ...DEFAULT_STONE });
   const [coag, setCoag] = useState<CoagProfilePayload>({ ...DEFAULT_COAG });
   const [ogtt, setOgtt] = useState<OgttCurvePayload>({ ...DEFAULT_OGTT });
+  const [hvsSwab, setHvsSwab] = useState<HvsSwabPayload>({ ...DEFAULT_HVS_SWAB });
+
+  const customizerFormKey: SpecializedFormRangeKey | null =
+    formType === 'COAG_PROFILE'
+      ? 'coag'
+      : formType === 'OGTT_CURVE'
+        ? 'ogtt'
+        : formType === 'HVS_SWAB'
+          ? 'hvs'
+          : null;
+
+  const coagRefMap = useMemo(() => {
+    const items = resolveCoagEffectiveRanges(labProfile, coag.ptControl || '12.0');
+    return Object.fromEntries(items.map((item) => [item.key, item]));
+  }, [labProfile, coag.ptControl]);
+
+  const ogttRefMap = useMemo(() => {
+    const items = resolveOgttEffectiveRanges(labProfile);
+    return Object.fromEntries(items.map((item) => [item.key, item]));
+  }, [labProfile]);
+
+  const hvsIdealRanges = useMemo(() => resolveHvsEffectiveRanges(labProfile), [labProfile]);
 
   // Load initial JSON value (or reset defaults) when modal opens
   useEffect(() => {
@@ -352,6 +451,7 @@ export function ClinicalFormWorkstationModal({
       else if (formType === 'STONE_ANALYSIS') setStone({ ...DEFAULT_STONE });
       else if (formType === 'COAG_PROFILE') setCoag({ ...DEFAULT_COAG });
       else if (formType === 'OGTT_CURVE') setOgtt({ ...DEFAULT_OGTT });
+      else if (formType === 'HVS_SWAB') setHvsSwab({ ...DEFAULT_HVS_SWAB });
       return;
     }
 
@@ -362,10 +462,14 @@ export function ClinicalFormWorkstationModal({
       if (formType === 'BLOOD_FILM') {
         setBloodFilm({ ...DEFAULT_BLOOD_FILM, ...parsed, _formType: 'BLOOD_FILM' });
       } else if (formType === 'BODY_FLUID') {
+        const effectiveFluidType = parsed.fluidType || detectedFluid;
+        const units = getBodyFluidUnits(effectiveFluidType);
         setBodyFluid({
           ...createDefaultBodyFluid(testCode, testName),
-          fluidType: detectedFluid,
+          fluidType: effectiveFluidType,
           ...parsed,
+          proteinUnit: parsed.proteinUnit || units.proteinUnit,
+          albuminUnit: parsed.albuminUnit || units.albuminUnit,
           _formType: 'BODY_FLUID',
         });
       } else if (formType === 'STONE_ANALYSIS') {
@@ -374,13 +478,15 @@ export function ClinicalFormWorkstationModal({
         setCoag({ ...DEFAULT_COAG, ...parsed, _formType: 'COAG_PROFILE' });
       } else if (formType === 'OGTT_CURVE') {
         setOgtt({ ...DEFAULT_OGTT, ...parsed, _formType: 'OGTT_CURVE' });
+      } else if (formType === 'HVS_SWAB') {
+        setHvsSwab({ ...DEFAULT_HVS_SWAB, ...parsed, _formType: 'HVS_SWAB' });
       }
     } catch {
       // Ignore malformed or plain-text legacy value
     }
   }, [isOpen, formType, initialJsonValue, testCode, testName]);
 
-  // Dynamic INR calculation whenever ptPatient, ptControl, or isi changes
+  // Dynamic INR calculation whenever ptPatient, ptControl, or isi changes (AUD-126: clear stale INR when inputs cleared)
   useEffect(() => {
     const ptP = parseFloat(toEnglishDigits(coag.ptPatient));
     const ptC = parseFloat(toEnglishDigits(coag.ptControl));
@@ -388,6 +494,8 @@ export function ClinicalFormWorkstationModal({
     if (!isNaN(ptP) && ptP > 0 && !isNaN(ptC) && ptC > 0 && !isNaN(isiVal) && isiVal > 0) {
       const computedInr = Math.pow(ptP / ptC, isiVal).toFixed(2);
       setCoag((prev) => (prev.inr === computedInr ? prev : { ...prev, inr: computedInr }));
+    } else if (!coag.ptPatient.trim() || !coag.ptControl.trim() || !coag.isi.trim()) {
+      setCoag((prev) => (prev.inr === '' ? prev : { ...prev, inr: '' }));
     }
   }, [coag.ptPatient, coag.ptControl, coag.isi]);
 
@@ -410,9 +518,10 @@ export function ClinicalFormWorkstationModal({
 
   const handleQuickNormalFill = () => {
     if (formType === 'BLOOD_FILM') {
-      setBloodFilm({ ...DEFAULT_BLOOD_FILM });
+      setBloodFilm({ ...PRESET_BLOOD_FILM });
     } else if (formType === 'BODY_FLUID') {
-      const ft = detectDefaultFluidType(testCode, testName);
+      const ft = bodyFluid.fluidType || detectDefaultFluidType(testCode, testName);
+      const units = getBodyFluidUnits(ft);
       setBodyFluid({
         _formType: 'BODY_FLUID',
         fluidType: ft,
@@ -421,9 +530,11 @@ export function ClinicalFormWorkstationModal({
         appearance: 'Clear',
         coagulum: 'Absent',
         protein: ft === 'CSF' ? '28' : '2.1',
-        glucose: '58',
+        proteinUnit: units.proteinUnit,
+        glucose: ft === 'CSF' ? '58' : '85',
         ldh: ft === 'CSF' ? '18' : '95',
         albumin: ft === 'CSF' ? '15' : '1.4',
+        albuminUnit: units.albuminUnit,
         globulin: 'Negative',
         wbcCount: '2',
         neutrophils: '0',
@@ -434,7 +545,7 @@ export function ClinicalFormWorkstationModal({
         notes: '',
       });
     } else if (formType === 'STONE_ANALYSIS') {
-      setStone({ ...DEFAULT_STONE });
+      setStone({ ...PRESET_STONE });
     } else if (formType === 'COAG_PROFILE') {
       const ptP = '12.4';
       const ptC = '12.0';
@@ -467,6 +578,8 @@ export function ClinicalFormWorkstationModal({
         interpretation: 'Normal Glucose Tolerance Curve',
         notes: '',
       });
+    } else if (formType === 'HVS_SWAB') {
+      setHvsSwab({ ...PRESET_HVS_SWAB_NORMAL });
     }
   };
 
@@ -474,24 +587,122 @@ export function ClinicalFormWorkstationModal({
     if (formType === 'BLOOD_FILM') {
       onSave(JSON.stringify({ ...bloodFilm, _formType: 'BLOOD_FILM' }));
     } else if (formType === 'BODY_FLUID') {
-      onSave(JSON.stringify({ ...bodyFluid, _formType: 'BODY_FLUID' }));
+      const units = getBodyFluidUnits(bodyFluid.fluidType);
+      onSave(
+        JSON.stringify({
+          ...bodyFluid,
+          proteinUnit: bodyFluid.proteinUnit || units.proteinUnit,
+          albuminUnit: bodyFluid.albuminUnit || units.albuminUnit,
+          _formType: 'BODY_FLUID',
+        })
+      );
     } else if (formType === 'STONE_ANALYSIS') {
       onSave(JSON.stringify({ ...stone, _formType: 'STONE_ANALYSIS' }));
     } else if (formType === 'COAG_PROFILE') {
       onSave(JSON.stringify({ ...coag, _formType: 'COAG_PROFILE' }));
     } else if (formType === 'OGTT_CURVE') {
       onSave(JSON.stringify({ ...ogtt, _formType: 'OGTT_CURVE' }));
+    } else if (formType === 'HVS_SWAB') {
+      onSave(JSON.stringify({ ...hvsSwab, _formType: 'HVS_SWAB' }));
     }
     onClose();
   };
 
-  // Coagulation live abnormal status for visual highlight
+  // Coagulation live abnormal status for visual highlight (driven by lab-customizable Coagulation ranges)
   const ptVal = parseFloat(toEnglishDigits(coag.ptPatient));
   const inrValNum = parseFloat(toEnglishDigits(coag.inr));
   const apttVal = parseFloat(toEnglishDigits(coag.aptt));
-  const isPtAbnormal = !isNaN(ptVal) && (ptVal < 11.0 || ptVal > 13.5);
-  const isInrAbnormal = !isNaN(inrValNum) && (inrValNum < 0.8 || inrValNum > 1.2);
-  const isApttAbnormal = !isNaN(apttVal) && (apttVal < 25.0 || apttVal > 35.0);
+  const ptRef = coagRefMap.pt;
+  const inrRef = coagRefMap.inr;
+  const apttRef = coagRefMap.aptt;
+  const btRef = coagRefMap.bleedingTime;
+  const ctRef = coagRefMap.clottingTime;
+  const isPtAbnormal =
+    !isNaN(ptVal) &&
+    ((ptRef?.low !== null && ptRef?.low !== undefined && ptVal < ptRef.low) ||
+      (ptRef?.high !== null && ptRef?.high !== undefined && ptVal > ptRef.high));
+  const isInrAbnormal =
+    !isNaN(inrValNum) &&
+    ((inrRef?.low !== null && inrRef?.low !== undefined && inrValNum < inrRef.low) ||
+      (inrRef?.high !== null && inrRef?.high !== undefined && inrValNum > inrRef.high));
+  const isApttAbnormal =
+    !isNaN(apttVal) &&
+    ((apttRef?.low !== null && apttRef?.low !== undefined && apttVal < apttRef.low) ||
+      (apttRef?.high !== null && apttRef?.high !== undefined && apttVal > apttRef.high));
+  const formatCoagHint = (item?: { low: number | null; high: number | null; ref: string }) => {
+    if (!item) return '';
+    if (item.low !== null && item.high !== null) return `[${item.low} - ${item.high}]`;
+    return `[${item.ref}]`;
+  };
+
+  // Body Fluid & Blood Film unified live clinical evaluation + per-field manual flag toggle
+  const bodyFluidFlags = extractClinicalFieldFlags(bodyFluid);
+  const bloodFilmFlags = extractClinicalFieldFlags(bloodFilm);
+  const bfEvalContext = {
+    fluidType: bodyFluid.fluidType,
+    proteinUnit: bodyFluid.proteinUnit || getBodyFluidUnits(bodyFluid.fluidType).proteinUnit,
+    fieldFlags: bodyFluidFlags,
+  };
+  const cycleBodyFluidFlag = (fieldKey: string) => {
+    setBodyFluid((prev) => {
+      const nextFlags: ClinicalFieldFlagMap = { ...(prev._fieldFlags || {}) };
+      const curr = nextFlags[fieldKey];
+      if (!curr) nextFlags[fieldKey] = 'ABNORMAL';
+      else if (curr === 'ABNORMAL') nextFlags[fieldKey] = 'NORMAL';
+      else delete nextFlags[fieldKey];
+      return { ...prev, _fieldFlags: nextFlags };
+    });
+  };
+  const cycleBloodFilmFlag = (fieldKey: string) => {
+    setBloodFilm((prev) => {
+      const nextFlags: ClinicalFieldFlagMap = { ...(prev._fieldFlags || {}) };
+      const curr = nextFlags[fieldKey];
+      if (!curr) nextFlags[fieldKey] = 'ABNORMAL';
+      else if (curr === 'ABNORMAL') nextFlags[fieldKey] = 'NORMAL';
+      else delete nextFlags[fieldKey];
+      return { ...prev, _fieldFlags: nextFlags };
+    });
+  };
+  const getBodyFluidInputStyle = (fieldKey: string, val: string): React.CSSProperties => {
+    const ev = evaluateBodyFluidParameter(fieldKey, val, bfEvalContext);
+    if (!ev.isAbnormal) return inputStyle;
+    return {
+      ...inputStyle,
+      color: ev.color,
+      borderColor: ev.color,
+      fontWeight: 800,
+    };
+  };
+  const renderFieldFlagBtn = (
+    override: 'ABNORMAL' | 'NORMAL' | undefined,
+    onClick: () => void
+  ) => (
+    <button
+      type="button"
+      onClick={onClick}
+      title={
+        override === 'ABNORMAL'
+          ? 'تجاوز يدوي: غير طبيعي (أحمر) — انقر للتحويل إلى طبيعي'
+          : override === 'NORMAL'
+            ? 'تجاوز يدوي: طبيعي — انقر للعودة للتلقائي'
+            : 'تغيير تلوين هذا الحقل يدوياً (تلقائي ← أحمر ← طبيعي)'
+      }
+      style={{
+        border: '1px solid ' + (override === 'ABNORMAL' ? '#ef4444' : override === 'NORMAL' ? '#10b981' : 'transparent'),
+        background: override === 'ABNORMAL' ? 'rgba(220,38,38,0.12)' : override === 'NORMAL' ? 'rgba(16,185,129,0.12)' : 'transparent',
+        color: override === 'ABNORMAL' ? '#dc2626' : override === 'NORMAL' ? '#10b981' : 'var(--text-muted, #94a3b8)',
+        borderRadius: '4px',
+        padding: '0 4px',
+        fontSize: '10px',
+        fontWeight: 800,
+        cursor: 'pointer',
+        lineHeight: '16px',
+        opacity: override ? 1 : 0.6,
+      }}
+    >
+      {override === 'ABNORMAL' ? '⚑ أحمر' : override === 'NORMAL' ? '● طبيعي' : '⚐'}
+    </button>
+  );
 
   return (
     <div
@@ -565,6 +776,7 @@ export function ClinicalFormWorkstationModal({
               {formType === 'STONE_ANALYSIS' && <Gem size={20} color="#fde68a" />}
               {formType === 'COAG_PROFILE' && <Activity size={20} color="#c7d2fe" />}
               {formType === 'OGTT_CURVE' && <TrendingUp size={20} color="#a7f3d0" />}
+              {formType === 'HVS_SWAB' && <Microscope size={20} color="#fbcfe8" />}
             </div>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -591,7 +803,14 @@ export function ClinicalFormWorkstationModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {customizerFormKey && (
+              <SpecializedRangeTriggerButton
+                formKey={customizerFormKey}
+                variant="darkHeader"
+                onClick={() => setShowRangeCustomizer(true)}
+              />
+            )}
             <button
               type="button"
               onClick={handleQuickNormalFill}
@@ -732,9 +951,17 @@ export function ClinicalFormWorkstationModal({
                   chips: BLOOD_FILM_CHIPS.parasites,
                   placeholder: 'Blood parasites...',
                 },
-              ].map((sec) => (
-                <div key={sec.key} style={cardStyle}>
-                  <label style={{ ...labelStyle, marginBottom: 0 }}>{sec.label}</label>
+              ].map((sec) => {
+                const bfSecEval = evaluateBloodFilmSection(sec.key, bloodFilm[sec.key], bloodFilmFlags);
+                return (
+                <div key={sec.key} style={{
+                  ...cardStyle,
+                  borderColor: bfSecEval.isAbnormal ? '#ef4444' : cardStyle.border ? undefined : undefined,
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <label style={{ ...labelStyle, marginBottom: 0, color: bfSecEval.isAbnormal ? '#dc2626' : labelStyle.color }}>{sec.label}</label>
+                    {renderFieldFlagBtn(bloodFilmFlags[sec.key], () => cycleBloodFilmFlag(sec.key))}
+                  </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                     {sec.chips.map((chip) => {
                       const active = bloodFilm[sec.key] === chip;
@@ -765,11 +992,16 @@ export function ClinicalFormWorkstationModal({
                     dir="ltr"
                     value={bloodFilm[sec.key]}
                     onChange={(e) => setBloodFilm((p) => ({ ...p, [sec.key]: e.target.value }))}
-                    style={inputStyle}
+                    style={
+                      bfSecEval.isAbnormal
+                        ? { ...inputStyle, color: '#dc2626', borderColor: '#ef4444', fontWeight: 800 }
+                        : inputStyle
+                    }
                     placeholder={sec.placeholder}
                   />
                 </div>
-              ))}
+                );
+              })}
 
               {/* Impression / Diagnosis */}
               <div
@@ -849,7 +1081,16 @@ export function ClinicalFormWorkstationModal({
                     <select
                       dir="ltr"
                       value={bodyFluid.fluidType}
-                      onChange={(e) => setBodyFluid((p) => ({ ...p, fluidType: e.target.value }))}
+                      onChange={(e) => {
+                        const nextFt = e.target.value;
+                        const units = getBodyFluidUnits(nextFt);
+                        setBodyFluid((p) => ({
+                          ...p,
+                          fluidType: nextFt,
+                          proteinUnit: units.proteinUnit,
+                          albuminUnit: units.albuminUnit,
+                        }));
+                      }}
                       style={inputStyle}
                     >
                       <option value="CSF">CSF</option>
@@ -871,13 +1112,17 @@ export function ClinicalFormWorkstationModal({
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>اللون (Color)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>اللون (Color)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.color, () => cycleBodyFluidFlag('color'))}
+                    </div>
                     <select
                       dir="ltr"
                       value={bodyFluid.color}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, color: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('color', bodyFluid.color)}
                     >
+                      <option value="">-- Select --</option>
                       <option value="Colorless">Colorless</option>
                       <option value="Straw">Straw</option>
                       <option value="Yellow">Yellow</option>
@@ -886,13 +1131,17 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label style={labelStyle}>المظهر (Appearance)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>المظهر (Appearance)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.appearance, () => cycleBodyFluidFlag('appearance'))}
+                    </div>
                     <select
                       dir="ltr"
                       value={bodyFluid.appearance}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, appearance: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('appearance', bodyFluid.appearance)}
                     >
+                      <option value="">-- Select --</option>
                       <option value="Clear">Clear</option>
                       <option value="Slightly Turbid">Slightly Turbid</option>
                       <option value="Turbid">Turbid</option>
@@ -900,13 +1149,17 @@ export function ClinicalFormWorkstationModal({
                     </select>
                   </div>
                   <div>
-                    <label style={labelStyle}>الخثرة (Coagulum)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>الخثرة (Coagulum)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.coagulum, () => cycleBodyFluidFlag('coagulum'))}
+                    </div>
                     <select
                       dir="ltr"
                       value={bodyFluid.coagulum}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, coagulum: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('coagulum', bodyFluid.coagulum)}
                     >
+                      <option value="">-- Select --</option>
                       <option value="Absent">Absent</option>
                       <option value="Present">Present</option>
                     </select>
@@ -927,37 +1180,50 @@ export function ClinicalFormWorkstationModal({
                   }}
                 >
                   <div>
-                    <label style={labelStyle}>Protein (mg/dL or g/dL)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>
+                        Protein ({bodyFluid.proteinUnit || getBodyFluidUnits(bodyFluid.fluidType).proteinUnit})
+                      </label>
+                      {renderFieldFlagBtn(bodyFluidFlags.protein, () => cycleBodyFluidFlag('protein'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.protein}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, protein: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('protein', bodyFluid.protein)}
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>Glucose (mg/dL)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Glucose (mg/dL)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.glucose, () => cycleBodyFluidFlag('glucose'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.glucose}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, glucose: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('glucose', bodyFluid.glucose)}
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>LDH (U/L)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>LDH (U/L)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.ldh, () => cycleBodyFluidFlag('ldh'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.ldh}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, ldh: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('ldh', bodyFluid.ldh)}
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>Albumin (g/dL)</label>
+                    <label style={labelStyle}>
+                      Albumin ({bodyFluid.albuminUnit || getBodyFluidUnits(bodyFluid.fluidType).albuminUnit})
+                    </label>
                     <input
                       type="text"
                       dir="ltr"
@@ -967,13 +1233,17 @@ export function ClinicalFormWorkstationModal({
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>Globulin (Pandy)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Globulin (Pandy)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.globulin, () => cycleBodyFluidFlag('globulin'))}
+                    </div>
                     <select
                       dir="ltr"
                       value={bodyFluid.globulin}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, globulin: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('globulin', bodyFluid.globulin)}
                     >
+                      <option value="">-- Select --</option>
                       <option value="Negative">Negative</option>
                       <option value="Positive">Positive</option>
                     </select>
@@ -994,13 +1264,16 @@ export function ClinicalFormWorkstationModal({
                   }}
                 >
                   <div>
-                    <label style={labelStyle}>WBC Count (cells/µL)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>WBC Count (cells/µL)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.wbcCount, () => cycleBodyFluidFlag('wbcCount'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.wbcCount}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, wbcCount: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('wbcCount', bodyFluid.wbcCount)}
                     />
                   </div>
                   <div>
@@ -1024,13 +1297,16 @@ export function ClinicalFormWorkstationModal({
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>RBC Count (cells/µL)</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>RBC Count (cells/µL)</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.rbcCount, () => cycleBodyFluidFlag('rbcCount'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.rbcCount}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, rbcCount: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('rbcCount', bodyFluid.rbcCount)}
                     />
                   </div>
                 </div>
@@ -1042,23 +1318,29 @@ export function ClinicalFormWorkstationModal({
                   }}
                 >
                   <div>
-                    <label style={labelStyle}>Gram Stain</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Gram Stain</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.gramStain, () => cycleBodyFluidFlag('gramStain'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.gramStain}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, gramStain: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('gramStain', bodyFluid.gramStain)}
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>Ziehl-Neelsen (ZN) Stain</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Ziehl-Neelsen (ZN) Stain</label>
+                      {renderFieldFlagBtn(bodyFluidFlags.znStain, () => cycleBodyFluidFlag('znStain'))}
+                    </div>
                     <input
                       type="text"
                       dir="ltr"
                       value={bodyFluid.znStain}
                       onChange={(e) => setBodyFluid((p) => ({ ...p, znStain: e.target.value }))}
-                      style={inputStyle}
+                      style={getBodyFluidInputStyle('znStain', bodyFluid.znStain)}
                     />
                   </div>
                   <div>
@@ -1381,7 +1663,7 @@ export function ClinicalFormWorkstationModal({
                   <div>
                     <label style={labelStyle}>
                       PT Patient (sec){' '}
-                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[11.0 - 13.5]</span>
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>{formatCoagHint(ptRef)}</span>
                     </label>
                     <input
                       type="number"
@@ -1432,7 +1714,7 @@ export function ClinicalFormWorkstationModal({
                   <div>
                     <label style={{ ...labelStyle, color: '#4338ca' }}>
                       INR (محسوب تلقائياً){' '}
-                      <span style={{ color: '#6366f1', fontWeight: 500 }}>[0.8 - 1.2]</span>
+                      <span style={{ color: '#6366f1', fontWeight: 500 }}>{formatCoagHint(inrRef)}</span>
                     </label>
                     <input
                       type="text"
@@ -1463,7 +1745,7 @@ export function ClinicalFormWorkstationModal({
                   <div>
                     <label style={labelStyle}>
                       aPTT (sec){' '}
-                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[25.0 - 35.0]</span>
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>{formatCoagHint(apttRef)}</span>
                     </label>
                     <input
                       type="number"
@@ -1484,7 +1766,7 @@ export function ClinicalFormWorkstationModal({
                   <div>
                     <label style={labelStyle}>
                       Bleeding Time - BT (min){' '}
-                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[2 - 7]</span>
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>{formatCoagHint(btRef)}</span>
                     </label>
                     <input
                       type="text"
@@ -1497,7 +1779,7 @@ export function ClinicalFormWorkstationModal({
                   <div>
                     <label style={labelStyle}>
                       Clotting Time - CT (min){' '}
-                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>[5 - 10]</span>
+                      <span style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>{formatCoagHint(ctRef)}</span>
                     </label>
                     <input
                       type="text"
@@ -1569,31 +1851,31 @@ export function ClinicalFormWorkstationModal({
                         label: 'Fasting (0 min)',
                         bloodKey: 'fastingBlood' as const,
                         urineKey: 'fastingUrine' as const,
-                        ref: '70 - 99 mg/dL',
+                        ref: ogttRefMap['0']?.refText || '70 - 99 mg/dL',
                       },
                       {
                         label: '0.5 Hour (30 min)',
                         bloodKey: 'hour05Blood' as const,
                         urineKey: 'hour05Urine' as const,
-                        ref: '< 160 mg/dL',
+                        ref: ogttRefMap['30']?.refText || '< 180 mg/dL',
                       },
                       {
                         label: '1 Hour (60 min)',
                         bloodKey: 'hour1Blood' as const,
                         urineKey: 'hour1Urine' as const,
-                        ref: '< 180 mg/dL',
+                        ref: ogttRefMap['60']?.refText || '< 180 mg/dL',
                       },
                       {
                         label: '2 Hours (120 min)',
                         bloodKey: 'hour2Blood' as const,
                         urineKey: 'hour2Urine' as const,
-                        ref: '< 140 mg/dL',
+                        ref: ogttRefMap['120']?.refText || '< 140 mg/dL',
                       },
                       {
                         label: '3 Hours (180 min)',
                         bloodKey: 'hour3Blood' as const,
                         urineKey: 'hour3Urine' as const,
-                        ref: '< 120 mg/dL',
+                        ref: ogttRefMap['180']?.refText || '< 140 mg/dL',
                       },
                     ].map((row, idx) => (
                       <tr
@@ -1669,6 +1951,20 @@ export function ClinicalFormWorkstationModal({
                 </select>
               </div>
             </div>
+          )}
+
+          {/* 6. HVS_SWAB */}
+          {formType === 'HVS_SWAB' && (
+            <HvsSwabFormSection
+              value={hvsSwab}
+              onChange={setHvsSwab}
+              cardStyle={cardStyle}
+              sectionTitleStyle={sectionTitleStyle}
+              labelStyle={labelStyle}
+              inputStyle={inputStyle}
+              renderFieldFlagBtn={renderFieldFlagBtn}
+              customIdealRanges={hvsIdealRanges}
+            />
           )}
         </div>
 
@@ -1748,6 +2044,14 @@ export function ClinicalFormWorkstationModal({
           </div>
         </div>
       </div>
+
+      {customizerFormKey && (
+        <SpecializedRangeCustomizerModal
+          isOpen={showRangeCustomizer}
+          formKey={customizerFormKey}
+          onClose={() => setShowRangeCustomizer(false)}
+        />
+      )}
     </div>
   );
 }

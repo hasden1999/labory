@@ -35,7 +35,8 @@ console.log('🧪 Starting Canonical Catalog & Reconciliation Unit Tests...');
     assert.notStrictEqual(t.normalRange, 'Normal', `Placeholder normalRange="Normal" forbidden on ${t.id}`);
   }
 
-  assert.strictEqual(INITIAL_TESTS_CATALOG.length, 1371, 'Canonical catalog must have exactly 1371 unique tests');
+  assert.strictEqual(INITIAL_TESTS_CATALOG.length, 1484, 'Canonical catalog must have exactly 1484 unique tests');
+  assert.ok(INITIAL_TESTS_CATALOG.some((t) => t.id === 't-hvs-swab' && t.code === 'HVS-SWAB'), 'Canonical catalog must include H.V.Swab (HVS-SWAB)');
   assert.ok(CATALOG_SYNC_VERSION.length > 0);
   console.log(`✅ 1. Catalog uniqueness invariants passed (${INITIAL_TESTS_CATALOG.length} unique tests).`);
 }

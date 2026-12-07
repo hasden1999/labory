@@ -7,10 +7,15 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const detail = await getDeviceDetailWithLogsSql(params.id);
     if (!detail) {
@@ -25,11 +30,14 @@ export async function GET(request: Request, { params }: { params: { id: string }
       },
     });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل تحميل بيانات الجهاز', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تحميل بيانات الجهاز', { logTag: 'devices_id' });
   }
 }
 
-export async function PUT(request: Request, { params }: { params: { id: string } }) {
+export async function PUT(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]', method: 'PUT' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const updated = await withAuditActor(request, () => updateDeviceSql(params.id, body));
@@ -41,11 +49,14 @@ export async function PUT(request: Request, { params }: { params: { id: string }
     }
     return NextResponse.json({ device: updated, message: 'تم تحديث الجهاز بنجاح' });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل تحديث الجهاز', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تحديث الجهاز', { logTag: 'devices_id' });
   }
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const ok = await withAuditActor(request, () => deleteDeviceSql(params.id));
     if (!ok) {
@@ -56,6 +67,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     }
     return NextResponse.json({ success: true, message: 'تم حذف الجهاز بنجاح' });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل حذف الجهاز', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل حذف الجهاز', { logTag: 'devices_id' });
   }
 }

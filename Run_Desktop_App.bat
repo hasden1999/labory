@@ -4,9 +4,9 @@ title Labryo LIMS Pro - Desktop Edition
 cd /d "%~dp0"
 
 if exist ".\apps\desktop\dist\win-unpacked\Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe" (
-    start "" ".\apps\desktop\dist\win-unpacked\Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe" --no-sandbox
+    start "" ".\apps\desktop\dist\win-unpacked\Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"
 ) else (
-    npm run desktop
+    npm run desktop:dev
 )
 
 exit

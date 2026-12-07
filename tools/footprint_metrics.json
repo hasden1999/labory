@@ -1,40 +1,40 @@
 {
-  "timestamp": "2026-11-30T19:58:41.332Z",
+  "timestamp": "2026-12-07T08:21:06.132Z",
   "engine": {
     "path": "apps/desktop/engine",
     "exists": true,
-    "sizeBytes": 88687906,
-    "sizeFormatted": "84.58 MB",
-    "fileCount": 5850
+    "sizeBytes": 110787943,
+    "sizeFormatted": "105.66 MB",
+    "fileCount": 6071
   },
   "standaloneNodeModules": {
     "path": "apps/desktop/engine/standalone/node_modules",
     "exists": true,
-    "sizeBytes": 71849765,
-    "sizeFormatted": "68.52 MB",
-    "fileCount": 5181
+    "sizeBytes": 80963936,
+    "sizeFormatted": "77.21 MB",
+    "fileCount": 5120
   },
   "latestSetupExe": {
     "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.4.exe",
     "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.4.exe",
-    "sizeBytes": 91317393,
-    "sizeFormatted": "87.09 MB",
-    "modifiedTime": "2026-11-30T19:58:20.162Z"
+    "sizeBytes": 251926361,
+    "sizeFormatted": "240.26 MB",
+    "modifiedTime": "2026-12-07T08:20:09.661Z"
   },
   "topNodeModulesFolders": [
     {
-      "name": ".prisma",
-      "path": "apps/desktop/engine/standalone/node_modules/.prisma",
-      "sizeBytes": 19851045,
-      "sizeFormatted": "18.93 MB",
-      "fileCount": 8
-    },
-    {
       "name": "next",
       "path": "apps/desktop/engine/standalone/node_modules/next",
-      "sizeBytes": 16047139,
-      "sizeFormatted": "15.30 MB",
-      "fileCount": 970
+      "sizeBytes": 26431782,
+      "sizeFormatted": "25.21 MB",
+      "fileCount": 1129
+    },
+    {
+      "name": ".prisma",
+      "path": "apps/desktop/engine/standalone/node_modules/.prisma",
+      "sizeBytes": 19892117,
+      "sizeFormatted": "18.97 MB",
+      "fileCount": 8
     },
     {
       "name": "@whiskeysockets/baileys",
@@ -44,25 +44,25 @@
       "fileCount": 217
     },
     {
-      "name": "puppeteer-core",
-      "path": "apps/desktop/engine/standalone/node_modules/puppeteer-core",
-      "sizeBytes": 4267007,
-      "sizeFormatted": "4.07 MB",
-      "fileCount": 841
+      "name": "puppeteer",
+      "path": "apps/desktop/engine/standalone/node_modules/puppeteer",
+      "sizeBytes": 7452488,
+      "sizeFormatted": "7.11 MB",
+      "fileCount": 819
     },
     {
-      "name": "devtools-protocol",
-      "path": "apps/desktop/engine/standalone/node_modules/devtools-protocol",
-      "sizeBytes": 1878764,
-      "sizeFormatted": "1.79 MB",
-      "fileCount": 7
+      "name": "zod",
+      "path": "apps/desktop/engine/standalone/node_modules/zod",
+      "sizeBytes": 5413055,
+      "sizeFormatted": "5.16 MB",
+      "fileCount": 592
     },
     {
-      "name": "bare-url",
-      "path": "apps/desktop/engine/standalone/node_modules/bare-url",
-      "sizeBytes": 1528214,
-      "sizeFormatted": "1.46 MB",
-      "fileCount": 23
+      "name": "chromium-bidi",
+      "path": "apps/desktop/engine/standalone/node_modules/chromium-bidi",
+      "sizeBytes": 1867938,
+      "sizeFormatted": "1.78 MB",
+      "fileCount": 111
     },
     {
       "name": "axios",
@@ -72,25 +72,25 @@
       "fileCount": 101
     },
     {
-      "name": "chromium-bidi",
-      "path": "apps/desktop/engine/standalone/node_modules/chromium-bidi",
-      "sizeBytes": 1341459,
-      "sizeFormatted": "1.28 MB",
-      "fileCount": 90
-    },
-    {
-      "name": "bare-fs",
-      "path": "apps/desktop/engine/standalone/node_modules/bare-fs",
-      "sizeBytes": 1273740,
-      "sizeFormatted": "1.21 MB",
-      "fileCount": 23
-    },
-    {
       "name": "protobufjs",
       "path": "apps/desktop/engine/standalone/node_modules/protobufjs",
       "sizeBytes": 1253415,
       "sizeFormatted": "1.20 MB",
       "fileCount": 69
+    },
+    {
+      "name": "react-dom",
+      "path": "apps/desktop/engine/standalone/node_modules/react-dom",
+      "sizeBytes": 771966,
+      "sizeFormatted": "753.87 KB",
+      "fileCount": 12
+    },
+    {
+      "name": "pino",
+      "path": "apps/desktop/engine/standalone/node_modules/pino",
+      "sizeBytes": 759675,
+      "sizeFormatted": "741.87 KB",
+      "fileCount": 226
     }
   ]
 }

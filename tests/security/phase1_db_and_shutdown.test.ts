@@ -201,7 +201,12 @@ async function runTests() {
       assert.strictEqual(Number(val(info.foreignKeys, 'foreign_keys')), 1, 'foreign_keys must be ON (1)');
       assert.strictEqual(Number(val(info.busyTimeout, 'timeout')), 15000, 'busy_timeout must be 15000');
       assert.strictEqual(Number(val(info.cacheSize, 'cache_size')), -64000, 'cache_size must be -64000');
-      assert.strictEqual(Number(val(info.mmapSize, 'mmap_size')), 268435456, 'mmap_size must be 268435456');
+      const expectedMmap = process.platform === 'win32' ? 0 : 268435456;
+      assert.strictEqual(
+        Number(val(info.mmapSize, 'mmap_size')),
+        expectedMmap,
+        `mmap_size must be ${expectedMmap} (AUD-95: 0 on Windows)`
+      );
       assert.strictEqual(Number(val(info.tempStore, 'temp_store')), 2, 'temp_store must be MEMORY (2)');
 
       // Attempt 2nd live writer on same DB -> module import must not crash, and initDbWAL() must fail closed with DbWriterLockError
@@ -547,7 +552,10 @@ async function runTests() {
     assert.ok(prismaSrc.includes("params.set('connection_limit', '1')"), 'prisma.ts must enforce connection_limit=1');
     assert.ok(prismaSrc.includes('PRAGMA synchronous = FULL;'), 'prisma.ts must enforce synchronous = FULL');
     assert.ok(prismaSrc.includes('PRAGMA busy_timeout = 15000;'), 'prisma.ts must enforce busy_timeout = 15000');
-    assert.ok(prismaSrc.includes('PRAGMA mmap_size = 268435456;'), 'prisma.ts must enforce mmap_size = 268435456');
+    assert.ok(
+      prismaSrc.includes('PRAGMA mmap_size = ${mmapSize};') && prismaSrc.includes("process.platform === 'win32' ? 0 : 268435456"),
+      'prisma.ts must enforce mmap_size = 0 on Windows (AUD-95) and 268435456 elsewhere'
+    );
     assert.ok(!prismaSrc.includes('$executeRawUnsafe(\'PRAGMA'), 'prisma.ts must never invoke PRAGMA via $executeRawUnsafe');
     console.log('  ✅ [6/6] Passed: main.js shutdown order, ia32 LAN Client mode, and prisma.ts static invariants verified.\n');
 

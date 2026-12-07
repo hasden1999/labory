@@ -44,31 +44,55 @@
   DetailPrint "Starting active Windows Services if installed..."
   nsExec::Exec 'powershell -NoProfile -Command "Get-Service -Name LabryoLIMS, LabryoService, LabManager -ErrorAction SilentlyContinue | Where-Object { $$_.StartType -ne \"Disabled\" } | Start-Service -ErrorAction SilentlyContinue"'
 
-  ; تأكيد عدم المساس بمجلد بيانات المستخدم (%APPDATA%\@lab-manager\desktop\data)
-  ; تأكيد عدم المساس بمجلد بيانات المستخدم (%APPDATA%\@lab-manager\desktop\data)
-  DetailPrint "Customer database and data directories preserved untouched."
+  ; تأكيد عدم المساس بمجلد بيانات المستخدم وتشديد صلاحيات NTFS ACLs على مجلد البيانات والأسرار (AUD-42)
+  DetailPrint "Preserving customer database and applying NTFS ACLs to sensitive lab data directories..."
+  nsExec::Exec 'icacls "$APPDATA\@lab-manager\desktop\data" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "%USERNAME%:(OI)(CI)F"'
+  nsExec::Exec 'icacls "$APPDATA\@lab-manager\desktop\data\secrets" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "%USERNAME%:(OI)(CI)F"'
 
-  ; 4. فتح منافذ الشبكة المحلية تلقائياً في جدار الحماية:
-  ;    - الإبقاء على قواعد الشبكة الخاصة (Private) الأساسية
+  ; 4. فتح منافذ الشبكة المحلية تلقائياً في جدار الحماية (مقيّدة حصراً بالشبكة المحلية remoteip=localsubnet / RFC1918 — AUD-90):
+  ;    - الإبقاء على قواعد الشبكة الخاصة (Private) مقيّدة بـ remoteip=localsubnet
   ;    - إضافة قواعد محصورة بالشبكة الفرعية المحلية فقط (remoteip=localsubnet) عبر (private,public)
   ;      لتفادي حجب الربط عند تصنيف شبكة المختبر كـ Public أو شبكة جهاز التحليل المباشر كـ Unidentified Network
-  DetailPrint "Configuring Windows Firewall (Private + LocalSubnet) for LAN Multi-PC, Discovery & Medical Analyzer connectivity..."
+  DetailPrint "Configuring Windows Firewall (Private + LocalSubnet + RFC1918) for LAN Multi-PC, Discovery & Medical Analyzer connectivity..."
+  ; إزالة أي قواعد حظر (Block) تلقائية ينشئها ويندوز ضد البرنامج على الشبكات العامة (Public) لأن قاعدة Block تتفوق على قواعد السماح وتقطع ربط أجهزة التحليل
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية" dir=in'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة" dir=in'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="LabryoLIMS" dir=in'
+  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-NetFirewallRule -Action Block -ErrorAction SilentlyContinue | Where-Object { $$_.DisplayName -match $\'Labryo|لابريو$\' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server (8080)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)" dir=in action=allow protocol=TCP localport=8080,8085,8088,8090,8180,3080,3880 profile=private,public remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Listener (5000)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Subnet (5000)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Subnet (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private,public remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery (41234)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery Subnet (41234)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery Subnet (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private,public remoteip=localsubnet'
+  ; قواعد دعم تعدد الراوترات والمقويات داخل المختبر (RFC 1918 Private LAN) + منفذ الأجهزة 5000 + قاعدة البرنامج نفسه لمنع حجب Public/Double-Router
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router LAN (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router LAN (RFC1918)" dir=in action=allow protocol=TCP localport=8080,8085,8088,8090,8180,3080,3880 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Analyzers (5000-RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router Analyzers (5000-RFC1918)" dir=in action=allow protocol=TCP localport=5000 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Discovery (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router Discovery (RFC1918)" dir=in action=allow protocol=UDP localport=41234 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Host Program (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Host Program (RFC1918)" dir=in action=allow program="$INSTDIR\Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe" profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  ; 5. إنشاء مهمة إقلاع ويندوز موثوقة (Task Scheduler) للتشغيل التلقائي بعد انقطاع الكهرباء مع تأخير 30 ثانية واسترداد ذاتي (AUD-21)
+  DetailPrint "Registering Windows Task Scheduler auto-start task (LabryoLIMSAutoStart)..."
+  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$exe = Join-Path \"$INSTDIR\" \"Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe\"; if (-not (Test-Path $$exe)) { $$exe = (Get-ChildItem -Path \"$INSTDIR\" -Filter \"*Labryo*.exe\" -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; if ($$exe -and (Test-Path $$exe)) { $$action = New-ScheduledTaskAction -Execute $$exe -Argument \"--hidden\"; $$t1 = New-ScheduledTaskTrigger -AtStartup; $$t1.Delay = \"PT30S\"; $$t2 = New-ScheduledTaskTrigger -AtLogOn; $$t2.Delay = \"PT10S\"; $$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew; Register-ScheduledTask -TaskName \"LabryoLIMSAutoStart\" -Action $$action -Trigger @($$t1,$$t2) -Settings $$settings -Description \"Labryo LIMS 24/7 Server Auto-Start\" -Force -ErrorAction SilentlyContinue | Out-Null }"'
+  nsExec::Exec 'powershell -NoProfile -Command "$$legacy = Join-Path $$env:APPDATA \"Microsoft\Windows\Start Menu\Programs\Startup\Labryo_LIMS.url\"; if (Test-Path $$legacy) { Remove-Item $$legacy -Force -ErrorAction SilentlyContinue }"'
 !macroend
 
 !macro customUnInstall
-  ; عند إلغاء التثبيت: إغلاق العمليات (شاملاً ELECTRON_RUN_AS_NODE=1 والمنفذ 8080 والمنافذ الاحتياطية) والخدمات مع الإبقاء التام على بيانات المختبر
+  ; عند إلغاء التثبيت: إغلاق العمليات (شاملاً ELECTRON_RUN_AS_NODE=1 والمنفذ 8080 والمنافذ الاحتياطية) والخدمات ومهمة الإقلاع مع الإبقاء التام على بيانات المختبر
+  nsExec::Exec 'schtasks /Delete /TN "LabryoLIMSAutoStart" /F'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router LAN (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Analyzers (5000-RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Discovery (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Host Program (RFC1918)"'
   nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
   nsExec::Exec 'taskkill /F /T /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
   nsExec::Exec 'taskkill /F /T /IM "LabryoLIMS.exe"'

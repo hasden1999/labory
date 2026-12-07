@@ -16,6 +16,8 @@ import {
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +36,10 @@ const globalForSpecialties = globalThis as unknown as {
 };
 
 export async function GET(request: Request) {
-  const currentDbUrl = process.env.DATABASE_URL || '';
+  try {
+    const rbacGuard = await enforceApiRbac(request, { routePath: '/api/specialties', method: 'GET' });
+    if (!rbacGuard.ok) return rbacGuard.response;
+    const currentDbUrl = process.env.DATABASE_URL || '';
   const catalogVersion = getCatalogRepoCacheVersion();
   const now = Date.now();
   const ifNoneMatch = request?.headers?.get('if-none-match')?.trim() || '';
@@ -143,9 +148,14 @@ export async function GET(request: Request) {
   }
 
   return NextResponse.json(payload);
+  } catch (err: any) {
+    return safeApiErrorResponse(err, 'تعذر تحميل التخصصات والمجموعات', { logTag: 'SpecialtiesGET' });
+  }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/specialties', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const type = body.type || 'specialty';
@@ -185,11 +195,13 @@ export async function POST(request: Request) {
     if (isSqlitePrimaryEnabled()) broadcastEvent('SETTING', 'CREATE', spec.id);
     return NextResponse.json(spec, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشلت العملية' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشلت العملية', { logTag: 'specialties' });
   }
 }
 
 export async function PUT(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/specialties', method: 'PUT' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const type = body.type || 'specialty';
@@ -241,11 +253,13 @@ export async function PUT(request: Request) {
     if (isSqlitePrimaryEnabled()) broadcastEvent('SETTING', 'UPDATE', body.id);
     return NextResponse.json(updated);
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشلت العملية' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشلت العملية', { logTag: 'specialties' });
   }
 }
 
 export async function DELETE(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/specialties', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
@@ -265,6 +279,6 @@ export async function DELETE(request: Request) {
     if (isSqlitePrimaryEnabled()) broadcastEvent('SETTING', 'DELETE', id);
     return NextResponse.json(res);
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشلت العملية' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشلت العملية', { logTag: 'specialties' });
   }
 }

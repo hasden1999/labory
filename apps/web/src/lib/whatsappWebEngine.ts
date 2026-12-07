@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
@@ -190,18 +191,256 @@ export async function loadNodeModule(modName: string): Promise<any> {
   }
 }
 
-export function getWhatsAppAuthDir(): string {
-  const baseDir = process.env.LABRYO_DATA_DIR
+function resolveWhatsAppBaseDataDir(): string {
+  return process.env.LABRYO_DATA_DIR
     ? path.resolve(process.env.LABRYO_DATA_DIR)
     : path.resolve(
         process.cwd().includes('apps') ? process.cwd() : path.join(process.cwd(), 'apps', 'web'),
         'data'
       );
-  const authDir = path.join(baseDir, 'whatsapp_auth');
+}
+
+export function getWhatsAppAuthDir(): string {
+  const authDir = path.join(resolveWhatsAppBaseDataDir(), 'whatsapp_auth');
   if (!fs.existsSync(authDir)) {
     fs.mkdirSync(authDir, { recursive: true });
   }
   return authDir;
+}
+
+const WA_AUTH_ENVELOPE_MAGIC = 'labryo-wa-gcm-v1';
+
+interface EncryptedWaEnvelope {
+  _enc: typeof WA_AUTH_ENVELOPE_MAGIC;
+  iv: string;
+  tag: string;
+  ct: string;
+}
+
+export function getWhatsAppAuthKeyPath(): string {
+  return path.join(resolveWhatsAppBaseDataDir(), 'secrets', 'wa_auth.key');
+}
+
+export function getOrCreateWhatsAppAuthKey(): Buffer {
+  const keyPath = getWhatsAppAuthKeyPath();
+  try {
+    if (fs.existsSync(keyPath)) {
+      const stored = fs.readFileSync(keyPath, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(stored)) {
+        return Buffer.from(stored, 'hex');
+      }
+    }
+  } catch {}
+
+  const keyBuf = crypto.randomBytes(32);
+  const keyHex = keyBuf.toString('hex');
+  try {
+    const dir = path.dirname(keyPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    const tmpPath = `${keyPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, keyHex, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, keyPath);
+  } catch {}
+  return keyBuf;
+}
+
+function encryptWaJsonString(plaintextJson: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintextJson, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const env: EncryptedWaEnvelope = {
+    _enc: WA_AUTH_ENVELOPE_MAGIC,
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    ct: ct.toString('hex'),
+  };
+  return JSON.stringify(env);
+}
+
+function decryptWaFileRaw(
+  rawText: string,
+  key: Buffer
+): { plaintextJson: string; wasPlaintext: boolean } | null {
+  if (!rawText || !rawText.trim()) return null;
+  let parsedEnvelope: any;
+  try {
+    parsedEnvelope = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+
+  if (
+    parsedEnvelope &&
+    typeof parsedEnvelope === 'object' &&
+    parsedEnvelope._enc === WA_AUTH_ENVELOPE_MAGIC &&
+    typeof parsedEnvelope.iv === 'string' &&
+    typeof parsedEnvelope.tag === 'string' &&
+    typeof parsedEnvelope.ct === 'string'
+  ) {
+    try {
+      const iv = Buffer.from(parsedEnvelope.iv, 'hex');
+      const tag = Buffer.from(parsedEnvelope.tag, 'hex');
+      const ct = Buffer.from(parsedEnvelope.ct, 'hex');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const dec = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+      return { plaintextJson: dec, wasPlaintext: false };
+    } catch {
+      return null;
+    }
+  }
+
+  // Legacy plaintext Baileys JSON — accept seamlessly and signal caller to migrate in place
+  return { plaintextJson: rawText, wasPlaintext: true };
+}
+
+function writeFileAtomicSync(targetPath: string, content: string): void {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
+
+const waFileQueues = new Map<string, Promise<any>>();
+function withWaFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  const prev = waFileQueues.get(filePath) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tracked = next.finally(() => {
+    if (waFileQueues.get(filePath) === tracked) {
+      waFileQueues.delete(filePath);
+    }
+  });
+  waFileQueues.set(filePath, tracked);
+  return next;
+}
+
+/**
+ * AUD-49: Encrypted drop-in replacement for Baileys `useMultiFileAuthState`.
+ * Encrypts all session files in `whatsapp_auth/` with AES-256-GCM using
+ * `<DATA_DIR>/secrets/wa_auth.key`, and seamlessly auto-migrates existing
+ * plaintext JSON files on first load without disconnecting active sessions.
+ */
+export async function encryptedMultiFileAuthState(folder: string, baileysMod: any) {
+  const BufferJSON =
+    baileysMod?.BufferJSON ||
+    baileysMod?.default?.BufferJSON ||
+    baileysMod?.default?.default?.BufferJSON;
+  const initAuthCreds =
+    baileysMod?.initAuthCreds ||
+    baileysMod?.default?.initAuthCreds ||
+    baileysMod?.default?.default?.initAuthCreds;
+  const proto =
+    baileysMod?.proto ||
+    baileysMod?.default?.proto ||
+    baileysMod?.default?.default?.proto;
+
+  if (!fs.existsSync(folder)) {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  }
+
+  const encKey = getOrCreateWhatsAppAuthKey();
+  const fixFileName = (file: string) => file?.replace(/\//g, '__')?.replace(/:/g, '-');
+
+  const writeData = async (data: any, file: string) => {
+    const filePath = path.join(folder, fixFileName(file));
+    return withWaFileLock(filePath, async () => {
+      const jsonStr = JSON.stringify(data, BufferJSON?.replacer);
+      const encrypted = encryptWaJsonString(jsonStr, encKey);
+      writeFileAtomicSync(filePath, encrypted);
+    });
+  };
+
+  const readData = async (file: string) => {
+    const filePath = path.join(folder, fixFileName(file));
+    return withWaFileLock(filePath, async () => {
+      try {
+        if (!fs.existsSync(filePath)) return null;
+        const raw = await fs.promises.readFile(filePath, { encoding: 'utf8' });
+        const dec = decryptWaFileRaw(raw, encKey);
+        if (!dec) return null;
+        const parsed = JSON.parse(dec.plaintextJson, BufferJSON?.reviver);
+        // Auto-migrate legacy plaintext session file in place
+        if (dec.wasPlaintext) {
+          try {
+            const encrypted = encryptWaJsonString(dec.plaintextJson, encKey);
+            writeFileAtomicSync(filePath, encrypted);
+          } catch {}
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    });
+  };
+
+  const removeData = async (file: string) => {
+    const filePath = path.join(folder, fixFileName(file));
+    return withWaFileLock(filePath, async () => {
+      try {
+        await fs.promises.unlink(filePath);
+      } catch {}
+    });
+  };
+
+  // Proactively migrate any remaining legacy plaintext *.json files in whatsapp_auth/
+  try {
+    const existingFiles = fs.readdirSync(folder);
+    for (const f of existingFiles) {
+      if (!f.endsWith('.json')) continue;
+      const full = path.join(folder, f);
+      try {
+        const raw = fs.readFileSync(full, 'utf8');
+        const dec = decryptWaFileRaw(raw, encKey);
+        if (dec && dec.wasPlaintext) {
+          writeFileAtomicSync(full, encryptWaJsonString(dec.plaintextJson, encKey));
+        }
+      } catch {}
+    }
+  } catch {}
+
+  const creds = (await readData('creds.json')) || (typeof initAuthCreds === 'function' ? initAuthCreds() : {});
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type: string, ids: string[]) => {
+          const data: Record<string, any> = {};
+          await Promise.all(
+            ids.map(async (id) => {
+              let value = await readData(`${type}-${id}.json`);
+              if (type === 'app-state-sync-key' && value && proto?.Message?.AppStateSyncKeyData?.fromObject) {
+                value = proto.Message.AppStateSyncKeyData.fromObject(value);
+              }
+              data[id] = value;
+            })
+          );
+          return data;
+        },
+        set: async (data: Record<string, Record<string, any>>) => {
+          const tasks: Promise<void>[] = [];
+          for (const category in data) {
+            for (const id in data[category]) {
+              const value = data[category][id];
+              const file = `${category}-${id}.json`;
+              tasks.push(value ? writeData(value, file) : removeData(file));
+            }
+          }
+          await Promise.all(tasks);
+        },
+      },
+    },
+    saveCreds: async () => writeData(creds, 'creds.json'),
+  };
 }
 
 export type WhatsAppConnectionStatus = 'DISCONNECTED' | 'PAIRING' | 'CONNECTED';
@@ -213,7 +452,6 @@ export interface WhatsAppServiceStatus {
   userName?: string;
   qr?: string;
   qrDataUrl?: string;
-  authDir: string;
   hasSavedSession?: boolean;
   lastError?: string;
   directShareFallbackHint?: string;
@@ -340,6 +578,60 @@ class WhatsAppWebEngine {
   private msgRetryCounterCache = new BaileysMemoryCache();
   private sentMessagesByComposite = new Map<string, { message: any; storedAt: number }>();
   private sentMessagesById = new Map<string, { message: any; storedAt: number }>();
+  private resolvedJidCache = new Map<string, { jid: string; cachedAt: number }>();
+  private baileysBufferJson: any = null;
+  private baileysProto: any = null;
+  private sentCacheLoadedFromDisk = false;
+  private sentCacheSaveTimer: NodeJS.Timeout | null = null;
+
+  private getSentCacheFilePath(): string {
+    return path.join(getWhatsAppAuthDir(), '.sent_cache.enc');
+  }
+
+  private loadPersistedSentCacheOnce(): void {
+    if (this.sentCacheLoadedFromDisk) return;
+    this.sentCacheLoadedFromDisk = true;
+    try {
+      const cachePath = this.getSentCacheFilePath();
+      if (!fs.existsSync(cachePath)) return;
+      const raw = fs.readFileSync(cachePath, 'utf8');
+      const dec = decryptWaFileRaw(raw, getOrCreateWhatsAppAuthKey());
+      if (!dec) return;
+      const parsed = JSON.parse(dec.plaintextJson, this.baileysBufferJson?.reviver);
+      if (!Array.isArray(parsed)) return;
+      const now = Date.now();
+      for (const item of parsed) {
+        if (!item?.id || !item?.message || now - Number(item.storedAt || 0) > SENT_MESSAGE_TTL_MS) continue;
+        const entry = { message: item.message, storedAt: Number(item.storedAt || now) };
+        this.sentMessagesById.set(String(item.id), entry);
+        if (item.jid) {
+          this.sentMessagesByComposite.set(`${item.jid}::${item.id}`, entry);
+        }
+      }
+    } catch {}
+  }
+
+  private schedulePersistSentCache(): void {
+    if (this.sentCacheSaveTimer) return;
+    this.sentCacheSaveTimer = setTimeout(() => {
+      this.sentCacheSaveTimer = null;
+      try {
+        const now = Date.now();
+        const items: Array<{ id: string; jid?: string; message: any; storedAt: number }> = [];
+        this.sentMessagesById.forEach((entry, id) => {
+          if (now - entry.storedAt > SENT_MESSAGE_TTL_MS) return;
+          items.push({ id, message: entry.message, storedAt: entry.storedAt });
+        });
+        const trimmed = items.slice(-200);
+        const jsonStr = JSON.stringify(trimmed, this.baileysBufferJson?.replacer);
+        const enc = encryptWaJsonString(jsonStr, getOrCreateWhatsAppAuthKey());
+        writeFileAtomicSync(this.getSentCacheFilePath(), enc);
+      } catch {}
+    }, 400);
+    if (typeof this.sentCacheSaveTimer?.unref === 'function') {
+      this.sentCacheSaveTimer.unref();
+    }
+  }
 
   public rememberSentMessage(key: { id?: string | null; remoteJid?: string | null } | undefined, message: any): void {
     const id = key?.id ? String(key.id).trim() : '';
@@ -365,33 +657,70 @@ class WhatsAppWebEngine {
       }
       this.sentMessagesByComposite.set(compositeKey, entry);
     }
+    this.schedulePersistSentCache();
   }
 
   public getCachedMessage(key: { id?: string | null; remoteJid?: string | null } | undefined): any | undefined {
+    this.loadPersistedSentCacheOnce();
     const id = key?.id ? String(key.id).trim() : '';
     if (!id) return undefined;
     const now = Date.now();
     const jid = key?.remoteJid ? String(key.remoteJid).trim() : '';
+
+    const normalizeProtoMsg = (msg: any) => {
+      if (!msg) return undefined;
+      try {
+        if (this.baileysProto?.Message?.fromObject) {
+          return this.baileysProto.Message.fromObject(msg);
+        }
+      } catch {}
+      return msg;
+    };
 
     if (jid) {
       const compositeKey = `${jid}::${id}`;
       const compositeEntry = this.sentMessagesByComposite.get(compositeKey);
       if (compositeEntry) {
         if (now - compositeEntry.storedAt <= SENT_MESSAGE_TTL_MS) {
-          return compositeEntry.message;
+          return normalizeProtoMsg(compositeEntry.message);
         }
         this.sentMessagesByComposite.delete(compositeKey);
       }
     }
 
+    // Fallback by message ID alone (critical when WhatsApp sends retry receipts with @lid instead of @s.whatsapp.net)
     const idEntry = this.sentMessagesById.get(id);
     if (idEntry) {
       if (now - idEntry.storedAt <= SENT_MESSAGE_TTL_MS) {
-        return idEntry.message;
+        return normalizeProtoMsg(idEntry.message);
       }
       this.sentMessagesById.delete(id);
     }
     return undefined;
+  }
+
+  private async resolveRecipientJid(sock: any, phone: string): Promise<string> {
+    const fallbackJid = formatToWhatsAppJID(phone);
+    if (!fallbackJid) return '';
+    const cached = this.resolvedJidCache.get(fallbackJid);
+    if (cached && Date.now() - cached.cachedAt < 15 * 60 * 1000) {
+      return cached.jid;
+    }
+    try {
+      if (typeof sock?.onWhatsApp === 'function') {
+        const lookup = await Promise.race([
+          sock.onWhatsApp(fallbackJid),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+        ]);
+        const match = Array.isArray(lookup) ? lookup.find((r: any) => r?.exists && r?.jid) : null;
+        if (match?.jid) {
+          const verifiedJid = String(match.jid);
+          this.resolvedJidCache.set(fallbackJid, { jid: verifiedJid, cachedAt: Date.now() });
+          return verifiedJid;
+        }
+      }
+    } catch {}
+    return fallbackJid;
   }
 
   private cleanupSocket(sockInstance: any) {
@@ -439,7 +768,9 @@ class WhatsAppWebEngine {
       if (!fs.existsSync(credsPath)) return false;
       const raw = fs.readFileSync(credsPath, 'utf8');
       if (!raw || !raw.trim()) return false;
-      const parsed = JSON.parse(raw);
+      const dec = decryptWaFileRaw(raw, getOrCreateWhatsAppAuthKey());
+      if (!dec) return false;
+      const parsed = JSON.parse(dec.plaintextJson);
       return Boolean(parsed?.me?.id || parsed?.registered === true);
     } catch {
       return false;
@@ -472,6 +803,23 @@ class WhatsAppWebEngine {
       clearTimeout(this.slowRecoveryTimer);
       this.slowRecoveryTimer = null;
     }
+  }
+
+  private isOfflineNetworkError(err: any): boolean {
+    const code = String(err?.code || err?.output?.payload?.code || '').toUpperCase();
+    const msg = String(err?.message || err || '').toLowerCase();
+    return (
+      code === 'ENOTFOUND' ||
+      code === 'EAI_AGAIN' ||
+      code === 'ENETUNREACH' ||
+      code === 'EHOSTUNREACH' ||
+      code === 'ECONNREFUSED' ||
+      msg.includes('enotfound') ||
+      msg.includes('eai_again') ||
+      msg.includes('enetunreach') ||
+      msg.includes('getaddrinfo') ||
+      msg.includes('network is unreachable')
+    );
   }
 
   private scheduleSlowRecoveryProbe() {
@@ -595,8 +943,19 @@ class WhatsAppWebEngine {
         const QRCode = qrMod.default || qrMod;
 
         const authDir = getWhatsAppAuthDir();
-        const { state, saveCreds } = await useMultiFileAuthState(authDir);
-        const logger = pino({ level: 'silent' });
+        this.baileysBufferJson =
+          baileysMod?.BufferJSON ||
+          baileysMod?.default?.BufferJSON ||
+          baileysMod?.default?.default?.BufferJSON ||
+          null;
+        this.baileysProto =
+          baileysMod?.proto ||
+          baileysMod?.default?.proto ||
+          baileysMod?.default?.default?.proto ||
+          null;
+        this.loadPersistedSentCacheOnce();
+        const { state, saveCreds } = await encryptedMultiFileAuthState(authDir, baileysMod);
+        const logger = pino({ level: 'warn' });
 
         // Fetch latest WA Web protocol version with a short timeout fallback so offline/slow boots never hang
         let waVersion: [number, number, number] | undefined;
@@ -632,13 +991,14 @@ class WhatsAppWebEngine {
           logger,
           browser: browserFingerprint,
           syncFullHistory: false,
+          shouldSyncHistoryMessage: () => false,
           markOnlineOnConnect: false,
           connectTimeoutMs: 45000,
           keepAliveIntervalMs: 20000,
           defaultQueryTimeoutMs: 60000,
           retryRequestDelayMs: 500,
           msgRetryCounterCache: this.msgRetryCounterCache,
-          // Critical for preventing "Waiting for this message. This may take a while" on the sender's primary phone
+          // Critical for preventing "Waiting for this message. This may take a while" on recipient & linked phones
           getMessage: async (key: any) => {
             return this.getCachedMessage(key);
           },
@@ -811,11 +1171,24 @@ class WhatsAppWebEngine {
         await this.waitForInitialQrOrOpen(forceRestart ? 5000 : 1500);
         return this.getStatus();
       } catch (err: any) {
-        console.error('[WhatsAppWebEngine] initSocket error:', err);
+        const isOffline = this.isOfflineNetworkError(err);
+        if (isOffline) {
+          console.info('[WhatsAppWebEngine] Offline / DNS unreachable (normal in offline lab mode):', err?.message || err);
+        } else {
+          console.warn('[WhatsAppWebEngine] initSocket notice:', err?.message || err);
+        }
         this.status = 'DISCONNECTED';
-        this.lastInitError = err?.message || String(err);
+        this.lastInitError = isOffline
+          ? 'لا يوجد اتصال بالإنترنت حالياً — يعمل النظام بشكل كامل محلياً ويمكنك استخدام المشاركة المباشرة عند عودة الشبكة.'
+          : err?.message || String(err);
         this.lastError = this.lastInitError;
         this.notifyInitialQrOrOpen();
+        if (isOffline && !forceRestart) {
+          if (this.hasSavedCredentials()) {
+            this.scheduleSlowRecoveryProbe();
+          }
+          return this.getStatus();
+        }
         throw err;
       } finally {
         this.isInitializing = false;
@@ -876,7 +1249,6 @@ class WhatsAppWebEngine {
       userName: this.connectedUser?.name,
       qr: this.qrDataUrl || undefined,
       qrDataUrl: this.qrDataUrl || undefined,
-      authDir: getWhatsAppAuthDir(),
       hasSavedSession: this.hasSavedCredentials(),
       lastError: this.lastError || this.lastInitError || undefined,
       directShareFallbackHint: !isEffectivelyConnected ? WHATSAPP_DIRECT_SHARE_HINT : undefined,
@@ -933,6 +1305,8 @@ class WhatsAppWebEngine {
     this.msgRetryCounterCache.flushAll();
     this.sentMessagesByComposite.clear();
     this.sentMessagesById.clear();
+    this.resolvedJidCache.clear();
+    this.sentCacheLoadedFromDisk = false;
 
     const authDir = getWhatsAppAuthDir();
     if (fs.existsSync(authDir)) {
@@ -954,10 +1328,16 @@ class WhatsAppWebEngine {
   public async sendTextMessage(phone: string, text: string): Promise<{ success: boolean; messageId?: string }> {
     const sock = await this.ensureActiveSocket();
 
-    const jid = formatToWhatsAppJID(phone);
+    const jid = await this.resolveRecipientJid(sock, phone);
     if (!jid) {
       throw new Error('رقم هاتف المريض غير صالح لإرسال رسائل واتساب.');
     }
+
+    try {
+      if (typeof sock.assertSessions === 'function') {
+        await sock.assertSessions([jid], false).catch(() => {});
+      }
+    } catch {}
 
     const res = await sock.sendMessage(jid, { text });
     if (res?.key && res?.message) {
@@ -970,8 +1350,8 @@ class WhatsAppWebEngine {
   }
 
   public async sendMedia(params: SendMediaParams): Promise<SendMediaResult> {
-    const jid = formatToWhatsAppJID(params.phone);
-    if (!jid) {
+    const baseJid = formatToWhatsAppJID(params.phone);
+    if (!baseJid) {
       throw new Error('رقم هاتف المريض غير صالح لإرسال رسائل واتساب.');
     }
 
@@ -999,6 +1379,12 @@ class WhatsAppWebEngine {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const sock = await this.ensureActiveSocket(waitMs);
+        const jid = await this.resolveRecipientJid(sock, params.phone);
+        try {
+          if (typeof sock.assertSessions === 'function') {
+            await sock.assertSessions([jid], attempt > 0).catch(() => {});
+          }
+        } catch {}
         let res: any;
         if (params.type === 'image') {
           res = await sock.sendMessage(jid, {

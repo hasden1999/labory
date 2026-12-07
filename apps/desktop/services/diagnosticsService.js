@@ -182,24 +182,25 @@ function redactDiagnosticText(rawText, extraSecrets = []) {
   text = text.replace(/([A-Za-z]:\\Users\\)([^\\/\r\n"'` ]+)/gi, '$1[USER]');
   text = text.replace(/(\/(?:Users|home)\/)([^\\/\r\n"'` ]+)/g, '$1[USER]');
 
-  // 5. Redact auth tokens, JWTs, session tokens, licenses, GitHub tokens, secret key-value pairs
+  // 5. Redact auth tokens, JWTs, session tokens (ls1.*, lbs1.*), device tokens (ldv1.*), licenses, GitHub tokens, secret key-value pairs
   text = text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED_TOKEN]');
   text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
-  text = text.replace(/\blbs1\.[A-Za-z0-9._-]{10,}\b/g, '[REDACTED_SESSION_TOKEN]');
+  text = text.replace(/\b(?:lbs1|ls1)\.[A-Za-z0-9._~+/=-]{6,}/g, '[REDACTED_SESSION_TOKEN]');
+  text = text.replace(/\bldv1\.[A-Za-z0-9._~+/=-]{6,}/g, '[REDACTED_DEVICE_TOKEN]');
   text = text.replace(/\bLIC2?-[A-Z0-9-]{6,}\b/gi, '[REDACTED_LICENSE]');
   text = text.replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED_GH_TOKEN]');
   text = text.replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED_GH_TOKEN]');
   text = text.replace(
-    /(\b(?:GH_TOKEN|LABRYO_DEVICE_SECRET|BACKUP_ADMIN_SECRET|DATABASE_SECRET|JWT_SECRET|x-labryo-bridge-secret|x-backup-token|authorization|password|passwd|secret|apiKey|api_key|token|pinHash)\b\s*[:=]\s*["']?)([^\s"',}\r\n]+)/gi,
+    /(\b(?:GH_TOKEN|LABRYO_DEVICE_SECRET|LABRYO_AUTH_SECRET|LABRYO_ELECTRON_RENDER_TOKEN|LABRYO_PEER_HMAC_KEY|BACKUP_ADMIN_SECRET|BACKUP_ENCRYPTION_KEY|DATABASE_SECRET|JWT_SECRET|x-labryo-bridge-secret|x-labryo-render-token|x-labryo-peer-sig|x-backup-token|authorization|password|passwd|secret|apiKey|api_key|token|pinHash)\b\s*[:=]\s*["']?)([^\s"',}\r\n]+)/gi,
     '$1[REDACTED_SECRET]'
   );
   text = text.replace(/\b[0-9a-f]{64}\b/gi, '[REDACTED_HEX64]');
 
-  // 6. Redact WhatsApp JIDs, connected account lines, Iraqi/international phones, emails
+  // 6. Redact WhatsApp JIDs, connected account lines, Iraqi/international phones (including bare 9647XXXXXXXXX), emails
   text = text.replace(/\b\d{6,16}(?::\d+)?@(?:s\.whatsapp\.net|c\.us|g\.us|lid)\b/gi, '[REDACTED_WA_JID]');
   text = text.replace(/(Connected as:\s*)[^\r\n]+/gi, '$1[REDACTED_ACCOUNT]');
   text = text.replace(
-    /(?:(?:\+|00)964[\s-]?7\d{2}[\s-]?\d{3}[\s-]?\d{4}|\b07[3-9]\d[\s-]?\d{3}[\s-]?\d{4}\b|\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/g,
+    /(?:(?:\+|00)964[\s-]?7\d{2}[\s-]?\d{3}[\s-]?\d{4}|(?<!\d)9647\d{9}(?!\d)|\b07[3-9]\d[\s-]?\d{3}[\s-]?\d{4}\b|\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/g,
     '[REDACTED_PHONE]'
   );
   text = text.replace(/[\u0660-\u0669\u06F0-\u06F9]{10,14}/g, '[REDACTED_PHONE]');
@@ -391,6 +392,8 @@ const FORBIDDEN_BUNDLE_FILENAMES = [
   'lab_store.json',
   '.env',
   'device_seal.key',
+  'backup.key',
+  'wa_auth.key',
   'whatsapp_auth',
   'config_lock_snapshot.json',
   'creds.json',
@@ -401,8 +404,13 @@ const SELF_AUDIT_FORBIDDEN_PATTERNS = [
   { label: 'GH_TOKEN', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
   { label: 'GH_PAT', re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
   { label: 'LICENSE_KEY', re: /\bLIC2?-[A-Z0-9-]{6,}\b/i },
+  { label: 'SESSION_TOKEN', re: /\b(?:lbs1|ls1)\.[A-Za-z0-9._~+/=-]{6,}/ },
+  { label: 'DEVICE_TOKEN', re: /\bldv1\.[A-Za-z0-9._~+/=-]{6,}/ },
   { label: 'WHATSAPP_JID', re: /\b\d{6,16}(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)\b/i },
-  { label: 'IRAQI_PHONE', re: /(?:\+|00)964[\s-]?7\d{2}[\s-]?\d{3}[\s-]?\d{4}|\b07[3-9]\d[\s-]?\d{3}[\s-]?\d{4}\b/ },
+  {
+    label: 'IRAQI_PHONE',
+    re: /(?:\+|00)964[\s-]?7\d{2}[\s-]?\d{3}[\s-]?\d{4}|(?<!\d)9647\d{9}(?!\d)|\b07[3-9]\d[\s-]?\d{3}[\s-]?\d{4}\b/,
+  },
 ];
 
 function assertZeroPhiBundle(entries, extraSecrets = []) {
@@ -442,7 +450,13 @@ async function buildZeroPhiDiagnosticBundle({
   const allSecrets = [
     deviceSecret,
     process.env.LABRYO_DEVICE_SECRET,
+    process.env.LABRYO_AUTH_SECRET,
+    process.env.LABRYO_ELECTRON_RENDER_TOKEN,
+    process.env.LABRYO_PEER_HMAC_KEY,
     process.env.BACKUP_ADMIN_SECRET,
+    process.env.BACKUP_ENCRYPTION_KEY,
+    process.env.DATABASE_SECRET,
+    process.env.JWT_SECRET,
     process.env.GH_TOKEN,
     ...(Array.isArray(extraSecrets) ? extraSecrets : []),
   ].filter((s) => typeof s === 'string' && s.trim().length >= 8);

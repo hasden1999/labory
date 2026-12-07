@@ -14,6 +14,7 @@ import {
   normalizeStaffRole,
   requireRole,
 } from '../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -32,10 +33,7 @@ export async function GET(request: Request) {
     const staff = await listStaffSql();
     return NextResponse.json(staff);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في جلب قائمة الموظفين' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في جلب قائمة الموظفين', { logTag: 'staff' });
   }
 }
 
@@ -100,9 +98,6 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(created, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في إضافة الموظف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في إضافة الموظف', { logTag: 'staff' });
   }
 }

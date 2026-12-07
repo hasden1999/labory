@@ -10,6 +10,7 @@ import {
   isSqlitePrimaryEnabled,
   recordAuditLogSql,
 } from '../../../../lib/repos';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -69,9 +70,6 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[API] Error normalizing catalog sections:', err);
-    return NextResponse.json(
-      { message: err?.message || 'فشل توحيد أسماء أقسام الفحوصات' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل توحيد أسماء أقسام الفحوصات', { logTag: 'tests_normalize_sections' });
   }
 }

@@ -1,0 +1,871 @@
+'use client';
+
+import {
+  HEADER_STYLE_TO_TEMPLATE_MAP,
+  TEMPLATE_TO_HEADER_STYLE_MAP,
+} from '@lab/domain';
+import {
+  DEFAULT_TABLE_COLUMNS,
+  type FormTableColumn,
+  type LabProfile,
+} from '../../LabContext';
+import {
+  type LabSupervisor,
+  normalizeSupervisorsList,
+  resolveLabSupervisors,
+} from '../../../lib/supervisors';
+
+export const CBC_LAYOUT_TEMPLATES_LIST = [
+  {
+    id: 'SWELAB_3PART',
+    nameAr: '1. تصميم جهاز سوي لاب (Swelab / Boule 3-Part)',
+    nameEn: 'Swelab Alfa / Lumi Analyzer Report',
+    badge: 'مطابق لجهاز سوي لاب 100%',
+    descriptionAr:
+      'مطابق تماماً لورقة جهاز سوي لاب مع ترويسة التشغيل (Seq/Asp/Prof) والتفريق الثلاثي ومنحنيات 450/250/30 fL والأسهم ▼/▲.',
+    accentColor: '#0284c7',
+  },
+  {
+    id: 'MINDRAY_3PART',
+    nameAr: '2. تصميم جهاز ميندراي ثلاثي الفئات (Mindray BC 3-Part)',
+    nameEn: 'Mindray BC-Series 3-Part Analyzer Report',
+    badge: 'مطابق لميندراي 3-Part',
+    descriptionAr:
+      'تصميم أجهزة ميندراي BC-3000 Plus / BC-20s مع عمود التنبيه Flag (H/L) والمنحنيات البيانية.',
+    accentColor: '#0f766e',
+  },
+  {
+    id: 'MINDRAY_5PART',
+    nameAr: '3. تصميم جهاز ميندراي خماسي الفئات (Mindray BC 5-Part & Scattergram)',
+    nameEn: 'Mindray 5-Part Laser Scattergram Report',
+    badge: 'خماسي الفئات + ليزر',
+    descriptionAr:
+      'تفريق خماسي كامل مع مخطط التشتت الليزري DIFF Scattergram ومنحنيات التوزيع.',
+    accentColor: '#7c3aed',
+  },
+  {
+    id: 'SYSMEX_3PART',
+    nameAr: '4. تصميم جهاز سيسمكس (Sysmex XP-300 / 3-Part)',
+    nameEn: 'Sysmex Automated Hematology Report',
+    badge: 'مطابق لسيسمكس',
+    descriptionAr:
+      'مطابق لتسلسل معاملات ورسوم أجهزة Sysmex XP-300 / KX-21N.',
+    accentColor: '#1e3a8a',
+  },
+  {
+    id: 'CLASSIC_5PART',
+    nameAr: '5. التصميم الكلاسيكي المعتمد (Classic 5-Part)',
+    nameEn: 'Classic 5-Part Clinical Grid',
+    badge: 'الافتراضي المعتمد',
+    descriptionAr:
+      'تخطيط ثنائي الأعمدة مع التفريق الخماسي ومنحنيات التوزيع ومؤشرات الدم المعتمدة.',
+    accentColor: '#be123c',
+  },
+];
+
+export const CURATED_PALETTES = [
+  { name: 'كحلي ملوكي (Royal Navy)', primary: '#1e3a8a', secondary: '#3b82f6', bg: '#f8fafc' },
+  { name: 'فيروزي متروبوليس (Metropolis Teal)', primary: '#0d9488', secondary: '#14b8a6', bg: '#f0fdfa' },
+  { name: 'سماوي أزور سريري (Azure Cyan)', primary: '#0284c7', secondary: '#38bdf8', bg: '#f0f9ff' },
+  { name: 'زمردي استشاري (Consultant Emerald)', primary: '#059669', secondary: '#10b981', bg: '#f0fdf4' },
+  { name: 'عنابي دياجنوستيك (Hematology Crimson)', primary: '#be123c', secondary: '#f43f5e', bg: '#fff1f2' },
+  { name: 'ذهبي بغدادي رسمي (Baghdad Gold)', primary: '#1e3a8a', secondary: '#b45309', bg: '#fffbeb' },
+  { name: 'بنفسجي تخصصي (Imperial Purple)', primary: '#7c3aed', secondary: '#a855f7', bg: '#faf5ff' },
+  { name: 'برتقالي أسرة وأطفال (Family Orange)', primary: '#ea580c', secondary: '#fb923c', bg: '#fff7ed' },
+  { name: 'كربوني داكن أنيق (Clinical Charcoal)', primary: '#0f172a', secondary: '#475569', bg: '#f8fafc' },
+  { name: 'ياقوتي عميق (Deep Sapphire)', primary: '#4338ca', secondary: '#818cf8', bg: '#eef2ff' },
+  { name: 'رصاصي طبي معتدل (Slate Steel)', primary: '#334155', secondary: '#64748b', bg: '#f1f5f9' },
+  { name: '🖨️ وضع طابعة الليزر أبيض وأسود 100%', primary: '#000000', secondary: '#475569', bg: '#ffffff' },
+];
+
+export const DEFAULT_REPORT_FOOTER =
+  'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).';
+
+export function stripPlaceholderLicense(val: unknown): string {
+  const s = String(val ?? '').trim();
+  if (!s || s.toUpperCase() === 'MOH-IQ-2026-8842' || s.toUpperCase() === 'MOH-2026') {
+    return '';
+  }
+  return s;
+}
+
+export interface DesignerSnapshot {
+  // Identity & Contacts
+  labName: string;
+  labNameEn: string;
+  labSubtitle: string;
+  labTagline: string;
+  supervisors: LabSupervisor[];
+  labLicense: string;
+  accreditationBadge: string;
+  phone: string;
+  whatsappNumber: string;
+  address: string;
+  workingHours: string;
+  currency: string;
+  reportFooter: string;
+
+  // Template & Header Mode
+  headerStyle: string;
+  reportTemplate: string;
+  headerMode: 'DIGITAL' | 'PREPRINTED';
+  customLetterheadUrl: string;
+  useLetterheadBackground: boolean;
+  letterheadMode: 'PREPRINTED' | 'DIGITAL_BACKGROUND';
+  headerPaddingY: number;
+
+  // Colors
+  primaryColor: string;
+  secondaryColor: string;
+  formBgColor: string;
+  headerBgColor: string;
+  headerTextColor: string;
+  textColor: string;
+  borderColor: string;
+
+  // Logo, Emblem & Motif
+  logoUrl: string;
+  logoSource: 'library' | 'upload' | 'none';
+  emblemId: string;
+  emblemColorMode: 'auto' | 'brand' | 'gold' | 'white' | 'mono';
+  monogramText: string;
+  logoFrame: 'auto' | 'none' | 'white_badge' | 'frosted' | 'circle' | 'shield';
+  logoWidthMm: number | null;
+  logoAlign: 'left' | 'center' | 'right' | null;
+  logoOffsetXMm: number | null;
+  logoOffsetYMm: number | null;
+  headerMotif: 'dna' | 'hex' | 'ecg' | 'rings' | 'dots' | 'none';
+  motifOpacity: number;
+  showEdgeArt: boolean;
+  labEmblem: 'microscope' | 'tubes' | 'dna' | 'badge' | 'blood' | 'none';
+  emblemPlacement: 'header_corner' | 'with_logo' | 'watermark' | 'both';
+
+  // Paper & Margins
+  paperSize: 'A4' | 'A5';
+  topMarginMm: number;
+  bottomMarginMm: number;
+  leftMarginMm: number;
+  rightMarginMm: number;
+
+  // Visibility Switches
+  showLabName: boolean;
+  showLabNameEn: boolean;
+  showLabSubtitle: boolean;
+  showTagline: boolean;
+  showLabLicense: boolean;
+  showContactInfo: boolean;
+  showDoctorInfo: boolean;
+  showPatientBox: boolean;
+  showReportBorder: boolean;
+  showFooter: boolean;
+  showFooterSignature: boolean;
+
+  // Footer Contact & Owner/Signature/Stamp
+  contactPlacement?: 'header' | 'footer' | 'both' | 'none';
+  footerContactStyle: 'editorial_sweep' | 'ribbon' | 'framed' | 'minimal';
+  contactFontSize: number;
+  showAddress: boolean;
+  showPhone: boolean;
+  showWhatsapp: boolean;
+  showWorkingHours: boolean;
+  ownerPlacement?: 'header' | 'footer' | 'both' | 'none';
+  ownerAlign: 'right' | 'center' | 'left';
+  ownerCardStyle: 'editorial_clean' | 'signature_card' | 'double_frame' | 'classic_clean';
+  showSignLine: boolean;
+  showStamp: boolean;
+  customStampUrl: string;
+
+  // Header Lab Name Typography
+  labNameFontSize: number;
+  labNameColor: string;
+  labNameAlignment: 'RIGHT' | 'CENTER' | 'LEFT';
+  labNameStyle: 'DEFAULT' | 'BOLD' | 'MODERN_BADGE' | 'ELEGANT_BORDER';
+
+  // Body & Per-Element Typography
+  fontFamily: string;
+  headerFontFamily: string;
+  fontSize: 'SMALL' | 'MEDIUM' | 'LARGE';
+  reportTitleFontSize: number;
+  testNameFontSize: number;
+  resultValueFontSize: number;
+  unitFontSize: number;
+  refRangeFontSize: number;
+  specialFormFontSize: number;
+  patientNameFontSize: number;
+  patientInfoFontSize: number;
+  testNameFontWeight: 'normal' | 'bold';
+  resultValueFontWeight: 'normal' | 'bold';
+
+  // Patient Box & Results Table
+  patientLayout: 'grid' | 'cards' | 'compact' | 'classic_box' | 'editorial_ribbon';
+  tableStyle: 'zebra' | 'grid' | 'clean_lines' | 'compact';
+  tableHeadStyle: 'editorial_tint' | 'gradient' | 'journal_rules' | 'solid_dark';
+  tableColumns: FormTableColumn[];
+  groupByCategory: boolean;
+  groupingStyle: 'category' | 'specialty';
+  tableRowBorders: boolean;
+  tableZebraStriping: boolean;
+  tableFullGrid: boolean;
+  tableRowSpacing: 'COMPACT' | 'COMFORTABLE' | 'RELAXED';
+  showRangeBar: boolean;
+  printRangeScope: 'ALL' | 'APPLICABLE_ONLY';
+
+  // Security: Watermark, QR Code & Barcode
+  enableWatermark: boolean;
+  watermarkType: 'TEXT' | 'IMAGE' | 'EMBLEM';
+  watermarkImage: string;
+  watermarkText: string;
+  watermarkOpacity: number;
+  watermarkAngle: number;
+  watermarkSize: number;
+  watermarkColor: string;
+  enableQrCode: boolean;
+  qrCodePosition: 'HEADER' | 'FOOTER';
+  qrCodeMode: 'OFFLINE_CARD' | 'WHATSAPP_LINK' | 'VERIFY_URL';
+  showBarcode: boolean;
+  barcodePosition: 'HEADER' | 'PATIENT_BOX' | 'FOOTER';
+
+  // Clinical & Analyzer Reports
+  cbcLayoutTemplate: string;
+  showPreviousResults: boolean;
+  enableCbcDiagnosticReport: boolean;
+  enableSfaDiagnosticReport: boolean;
+  sfaReportTemplate: 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
+}
+
+export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot {
+  const initialHeaderStyle =
+    labProfile.headerStyle ||
+    (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) ||
+    'suspended_wave_orb';
+  const initialReportTemplate =
+    labProfile.reportTemplate || HEADER_STYLE_TO_TEMPLATE_MAP[initialHeaderStyle] || 'SUSPENDED_WAVE_ORB';
+
+  return {
+    labName: labProfile.labName || '',
+    labNameEn: labProfile.labNameEn || '',
+    labSubtitle: labProfile.labSubtitle || '',
+    labTagline: labProfile.labTagline || '',
+    supervisors: resolveLabSupervisors(labProfile),
+    labLicense: stripPlaceholderLicense(labProfile.labLicense),
+    accreditationBadge: labProfile.accreditationBadge || 'ISO 15189 Certified Lab',
+    phone: labProfile.phone || '',
+    whatsappNumber: labProfile.whatsappNumber || '',
+    address: labProfile.address || '',
+    workingHours: labProfile.workingHours || '',
+    currency: labProfile.currency || 'د.ع',
+    reportFooter: labProfile.reportFooter || DEFAULT_REPORT_FOOTER,
+
+    headerStyle: initialHeaderStyle,
+    reportTemplate: initialReportTemplate,
+    headerMode: (labProfile.headerMode as 'DIGITAL' | 'PREPRINTED') || 'DIGITAL',
+    customLetterheadUrl: labProfile.customLetterheadUrl || '',
+    useLetterheadBackground: Boolean(labProfile.useLetterheadBackground),
+    letterheadMode:
+      (labProfile.letterheadMode as 'PREPRINTED' | 'DIGITAL_BACKGROUND') ||
+      (labProfile.headerMode === 'PREPRINTED' ? 'PREPRINTED' : 'DIGITAL_BACKGROUND'),
+    headerPaddingY: labProfile.headerPaddingY ?? 6,
+
+    primaryColor: labProfile.primaryColor || '#1e3a8a',
+    secondaryColor: labProfile.secondaryColor || '#b45309',
+    formBgColor: labProfile.formBgColor || '#ffffff',
+    headerBgColor: labProfile.headerBgColor || labProfile.primaryColor || '#1e3a8a',
+    headerTextColor: labProfile.headerTextColor || '#ffffff',
+    textColor: labProfile.textColor || '#0f172a',
+    borderColor: labProfile.borderColor || '#e2e8f0',
+
+    logoUrl: labProfile.logoUrl || '',
+    logoSource: labProfile.logoSource || (labProfile.logoUrl ? 'upload' : 'library'),
+    emblemId: labProfile.emblemId || 'atomic_flask',
+    emblemColorMode: labProfile.emblemColorMode || 'auto',
+    monogramText: labProfile.monogramText || 'LB',
+    logoFrame: labProfile.logoFrame || 'auto',
+    logoWidthMm: labProfile.logoWidthMm ?? null,
+    logoAlign: labProfile.logoAlign ?? null,
+    logoOffsetXMm: labProfile.logoOffsetXMm ?? null,
+    logoOffsetYMm: labProfile.logoOffsetYMm ?? null,
+    headerMotif: labProfile.headerMotif || 'dna',
+    motifOpacity: labProfile.motifOpacity ?? 22,
+    showEdgeArt: labProfile.showEdgeArt ?? true,
+    labEmblem: labProfile.labEmblem || 'microscope',
+    emblemPlacement: labProfile.emblemPlacement || 'header_corner',
+
+    paperSize: labProfile.paperSize === 'A5' ? 'A5' : 'A4',
+    topMarginMm: labProfile.topMarginMm ?? 6,
+    bottomMarginMm: labProfile.bottomMarginMm ?? 5,
+    leftMarginMm: labProfile.leftMarginMm ?? 3,
+    rightMarginMm: labProfile.rightMarginMm ?? 3,
+
+    showLabName: labProfile.showLabName ?? true,
+    showLabNameEn: labProfile.showLabNameEn ?? true,
+    showLabSubtitle: labProfile.showLabSubtitle ?? true,
+    showTagline: labProfile.showTagline ?? true,
+    showLabLicense: labProfile.showLabLicense ?? true,
+    showContactInfo: labProfile.showContactInfo ?? true,
+    showDoctorInfo: labProfile.showDoctorInfo ?? true,
+    showPatientBox: labProfile.showPatientBox ?? true,
+    showReportBorder: labProfile.showReportBorder ?? true,
+    showFooter: labProfile.showFooter ?? false,
+    showFooterSignature: labProfile.showFooterSignature ?? false,
+
+    contactPlacement: labProfile.contactPlacement,
+    footerContactStyle: labProfile.footerContactStyle || 'editorial_sweep',
+    contactFontSize: labProfile.contactFontSize ?? 9.6,
+    showAddress: labProfile.showAddress ?? true,
+    showPhone: labProfile.showPhone ?? true,
+    showWhatsapp: labProfile.showWhatsapp ?? true,
+    showWorkingHours: labProfile.showWorkingHours ?? true,
+    ownerPlacement: labProfile.ownerPlacement,
+    ownerAlign: labProfile.ownerAlign || 'right',
+    ownerCardStyle: labProfile.ownerCardStyle || 'editorial_clean',
+    showSignLine: labProfile.showSignLine ?? true,
+    showStamp: labProfile.showStamp ?? true,
+    customStampUrl: labProfile.customStampUrl || '',
+
+    labNameFontSize: labProfile.labNameFontSize ?? 25,
+    labNameColor: labProfile.labNameColor || labProfile.primaryColor || '#1e3a8a',
+    labNameAlignment: labProfile.labNameAlignment || 'CENTER',
+    labNameStyle: labProfile.labNameStyle || 'BOLD',
+
+    fontFamily: labProfile.fontFamily || 'Almarai',
+    headerFontFamily: labProfile.headerFontFamily || 'SAME',
+    fontSize: (labProfile.fontSize as 'SMALL' | 'MEDIUM' | 'LARGE') || 'LARGE',
+    reportTitleFontSize: labProfile.reportTitleFontSize ?? 20,
+    testNameFontSize: labProfile.testNameFontSize ?? 13.5,
+    resultValueFontSize: labProfile.resultValueFontSize ?? 13.5,
+    unitFontSize: labProfile.unitFontSize ?? 12,
+    refRangeFontSize: labProfile.refRangeFontSize ?? 12,
+    specialFormFontSize: labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 14,
+    patientNameFontSize: labProfile.patientNameFontSize ?? 14.5,
+    patientInfoFontSize: labProfile.patientInfoFontSize ?? 12,
+    testNameFontWeight: labProfile.testNameFontWeight || 'bold',
+    resultValueFontWeight: labProfile.resultValueFontWeight || 'bold',
+
+    patientLayout: (labProfile.patientLayout as DesignerSnapshot['patientLayout']) || 'cards',
+    tableStyle: ((labProfile as any).tableStyle as DesignerSnapshot['tableStyle']) || 'clean_lines',
+    tableHeadStyle: labProfile.tableHeadStyle || 'editorial_tint',
+    tableColumns:
+      labProfile.tableColumns && Array.isArray(labProfile.tableColumns) && labProfile.tableColumns.length > 0
+        ? labProfile.tableColumns
+        : DEFAULT_TABLE_COLUMNS,
+    groupByCategory: labProfile.groupByCategory ?? false,
+    groupingStyle: labProfile.groupingStyle || 'category',
+    tableRowBorders: labProfile.tableRowBorders ?? true,
+    tableZebraStriping: labProfile.tableZebraStriping ?? false,
+    tableFullGrid: labProfile.tableFullGrid ?? false,
+    tableRowSpacing: labProfile.tableRowSpacing || 'RELAXED',
+    showRangeBar: labProfile.showRangeBar ?? false,
+    printRangeScope: labProfile.printRangeScope || 'APPLICABLE_ONLY',
+
+    enableWatermark: labProfile.enableWatermark ?? true,
+    watermarkType:
+      (labProfile.watermarkType as 'TEXT' | 'IMAGE' | 'EMBLEM') || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'),
+    watermarkImage: labProfile.watermarkImage || '',
+    watermarkText: labProfile.watermarkText || '',
+    watermarkOpacity: labProfile.watermarkOpacity ?? 0.23,
+    watermarkAngle: labProfile.watermarkAngle ?? -30,
+    watermarkSize: labProfile.watermarkSize ?? 75,
+    watermarkColor: labProfile.watermarkColor || '#0f172a',
+    enableQrCode: labProfile.enableQrCode ?? false,
+    qrCodePosition: labProfile.qrCodePosition || 'HEADER',
+    qrCodeMode: ((labProfile as any).qrCodeMode as DesignerSnapshot['qrCodeMode']) || 'OFFLINE_CARD',
+    showBarcode: Boolean((labProfile as any).showBarcode ?? false),
+    barcodePosition: ((labProfile as any).barcodePosition as DesignerSnapshot['barcodePosition']) || 'HEADER',
+
+    cbcLayoutTemplate: (labProfile as any).cbcLayoutTemplate || 'CLASSIC_5PART',
+    showPreviousResults: labProfile.showPreviousResults !== false,
+    enableCbcDiagnosticReport: labProfile.enableCbcDiagnosticReport === true,
+    enableSfaDiagnosticReport: labProfile.enableSfaDiagnosticReport === true,
+    sfaReportTemplate: labProfile.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE',
+  };
+}
+
+/**
+ * Exact authoritative server hydration snapshot (preserves all fallback behavior
+ * from the original PaperDesignerV2 server sync).
+ */
+export function hydrateSnapshotFromServerProfile(
+  labProfile: LabProfile,
+  prev: DesignerSnapshot
+): DesignerSnapshot {
+  const rawHeaderStyle =
+    labProfile.headerStyle ||
+    (labProfile.reportTemplate ? TEMPLATE_TO_HEADER_STYLE_MAP[labProfile.reportTemplate] : undefined) ||
+    'default';
+  const mappedTemplateFromRaw = HEADER_STYLE_TO_TEMPLATE_MAP[rawHeaderStyle] || labProfile.reportTemplate || 'CLASSIC';
+  const resolvedHeaderStyle = TEMPLATE_TO_HEADER_STYLE_MAP[mappedTemplateFromRaw] || rawHeaderStyle;
+  const syncedTemplate = HEADER_STYLE_TO_TEMPLATE_MAP[resolvedHeaderStyle] || mappedTemplateFromRaw || 'CLASSIC';
+
+  const hydratedWatermarkEnabled =
+    labProfile.enableWatermark !== undefined
+      ? Boolean(labProfile.enableWatermark)
+      : Boolean((labProfile as any).watermarkEnabled);
+
+  const isZebraSaved = Boolean(labProfile.tableZebraStriping || (labProfile as any).tableStyle === 'zebra');
+  const validCbcIds = new Set(CBC_LAYOUT_TEMPLATES_LIST.map((x) => x.id));
+  const savedCbcTpl = (labProfile as any).cbcLayoutTemplate;
+  const resolvedCbcTpl = savedCbcTpl
+    ? validCbcIds.has(savedCbcTpl)
+      ? savedCbcTpl
+      : 'SWELAB_3PART'
+    : prev.cbcLayoutTemplate;
+
+  return {
+    labName: labProfile.labName || '',
+    labNameEn: labProfile.labNameEn || '',
+    labSubtitle: labProfile.labSubtitle || '',
+    labTagline: labProfile.labTagline || '',
+    supervisors: resolveLabSupervisors(labProfile),
+    labLicense: stripPlaceholderLicense(labProfile.labLicense),
+    accreditationBadge: labProfile.accreditationBadge || 'ISO 15189 Certified Lab',
+    phone: labProfile.phone || '',
+    whatsappNumber: labProfile.whatsappNumber || '',
+    address: labProfile.address || '',
+    workingHours: labProfile.workingHours || '',
+    currency: labProfile.currency || 'د.ع',
+    reportFooter: labProfile.reportFooter || DEFAULT_REPORT_FOOTER,
+
+    headerStyle: resolvedHeaderStyle,
+    reportTemplate: syncedTemplate,
+    headerMode: (labProfile.headerMode as 'DIGITAL' | 'PREPRINTED') || prev.headerMode,
+    customLetterheadUrl:
+      labProfile.customLetterheadUrl !== undefined ? labProfile.customLetterheadUrl || '' : prev.customLetterheadUrl,
+    useLetterheadBackground:
+      labProfile.useLetterheadBackground !== undefined
+        ? Boolean(labProfile.useLetterheadBackground)
+        : prev.useLetterheadBackground,
+    letterheadMode: (labProfile.letterheadMode as 'PREPRINTED' | 'DIGITAL_BACKGROUND') || prev.letterheadMode,
+    headerPaddingY: labProfile.headerPaddingY !== undefined ? labProfile.headerPaddingY : prev.headerPaddingY,
+
+    primaryColor: labProfile.primaryColor || prev.primaryColor,
+    secondaryColor: labProfile.secondaryColor || prev.secondaryColor,
+    formBgColor: labProfile.formBgColor || '#ffffff',
+    headerBgColor: labProfile.headerBgColor || labProfile.primaryColor || '#0284c7',
+    headerTextColor: labProfile.headerTextColor || '#ffffff',
+    textColor: labProfile.textColor || '#0f172a',
+    borderColor: labProfile.borderColor || '#e2e8f0',
+
+    logoUrl: labProfile.logoUrl || '',
+    logoSource: labProfile.logoSource || (labProfile.logoUrl ? 'upload' : 'library'),
+    emblemId: labProfile.emblemId || 'atomic_flask',
+    emblemColorMode: labProfile.emblemColorMode || 'auto',
+    monogramText: labProfile.monogramText || 'LB',
+    logoFrame: labProfile.logoFrame || 'auto',
+    logoWidthMm: labProfile.logoWidthMm ?? null,
+    logoAlign: labProfile.logoAlign ?? null,
+    logoOffsetXMm: labProfile.logoOffsetXMm ?? null,
+    logoOffsetYMm: labProfile.logoOffsetYMm ?? null,
+    headerMotif: labProfile.headerMotif || 'dna',
+    motifOpacity: labProfile.motifOpacity ?? 22,
+    showEdgeArt: labProfile.showEdgeArt ?? true,
+    labEmblem: labProfile.labEmblem || prev.labEmblem,
+    emblemPlacement: labProfile.emblemPlacement || prev.emblemPlacement,
+
+    paperSize: labProfile.paperSize === 'A5' || labProfile.paperSize === 'A4' ? labProfile.paperSize : prev.paperSize,
+    topMarginMm: labProfile.topMarginMm ?? 15,
+    bottomMarginMm: labProfile.bottomMarginMm ?? 15,
+    leftMarginMm: labProfile.leftMarginMm ?? 12,
+    rightMarginMm: labProfile.rightMarginMm ?? 12,
+
+    showLabName: labProfile.showLabName ?? true,
+    showLabNameEn: labProfile.showLabNameEn ?? true,
+    showLabSubtitle: labProfile.showLabSubtitle ?? true,
+    showTagline: labProfile.showTagline ?? true,
+    showLabLicense: labProfile.showLabLicense ?? true,
+    showContactInfo: labProfile.showContactInfo ?? true,
+    showDoctorInfo: labProfile.showDoctorInfo ?? true,
+    showPatientBox: labProfile.showPatientBox ?? true,
+    showReportBorder: labProfile.showReportBorder ?? true,
+    showFooter: labProfile.showFooter ?? true,
+    showFooterSignature: labProfile.showFooterSignature ?? true,
+
+    contactPlacement: labProfile.contactPlacement,
+    footerContactStyle: labProfile.footerContactStyle || 'editorial_sweep',
+    contactFontSize: labProfile.contactFontSize ?? 9.6,
+    showAddress: labProfile.showAddress ?? true,
+    showPhone: labProfile.showPhone ?? true,
+    showWhatsapp: labProfile.showWhatsapp ?? true,
+    showWorkingHours: labProfile.showWorkingHours ?? true,
+    ownerPlacement: labProfile.ownerPlacement,
+    ownerAlign: labProfile.ownerAlign || 'right',
+    ownerCardStyle: labProfile.ownerCardStyle || 'editorial_clean',
+    showSignLine: labProfile.showSignLine ?? true,
+    showStamp: labProfile.showStamp ?? true,
+    customStampUrl: labProfile.customStampUrl || '',
+
+    labNameFontSize: labProfile.labNameFontSize ?? 22,
+    labNameColor: labProfile.labNameColor || labProfile.primaryColor || '#0284c7',
+    labNameAlignment: labProfile.labNameAlignment || 'RIGHT',
+    labNameStyle: labProfile.labNameStyle || 'DEFAULT',
+
+    fontFamily: labProfile.fontFamily || prev.fontFamily,
+    headerFontFamily: labProfile.headerFontFamily || 'SAME',
+    fontSize: (labProfile.fontSize as 'SMALL' | 'MEDIUM' | 'LARGE') || prev.fontSize,
+    reportTitleFontSize: labProfile.reportTitleFontSize ?? 20,
+    testNameFontSize: labProfile.testNameFontSize ?? 12,
+    resultValueFontSize: labProfile.resultValueFontSize ?? 12,
+    unitFontSize: labProfile.unitFontSize ?? 11,
+    refRangeFontSize: labProfile.refRangeFontSize ?? 11,
+    specialFormFontSize: labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 13,
+    patientNameFontSize: labProfile.patientNameFontSize ?? 13,
+    patientInfoFontSize: labProfile.patientInfoFontSize ?? 11,
+    testNameFontWeight: labProfile.testNameFontWeight || prev.testNameFontWeight,
+    resultValueFontWeight: labProfile.resultValueFontWeight || prev.resultValueFontWeight,
+
+    patientLayout: (labProfile.patientLayout as DesignerSnapshot['patientLayout']) || prev.patientLayout,
+    tableStyle: (labProfile as any).tableStyle
+      ? ((labProfile as any).tableStyle as DesignerSnapshot['tableStyle'])
+      : isZebraSaved
+        ? 'zebra'
+        : prev.tableStyle,
+    tableHeadStyle: labProfile.tableHeadStyle || 'editorial_tint',
+    tableColumns:
+      labProfile.tableColumns && Array.isArray(labProfile.tableColumns) && labProfile.tableColumns.length > 0
+        ? labProfile.tableColumns
+        : prev.tableColumns,
+    groupByCategory: labProfile.groupByCategory ?? false,
+    groupingStyle: labProfile.groupingStyle || 'category',
+    tableRowBorders: labProfile.tableRowBorders ?? true,
+    tableZebraStriping: isZebraSaved,
+    tableFullGrid: labProfile.tableFullGrid ?? false,
+    tableRowSpacing: labProfile.tableRowSpacing || prev.tableRowSpacing,
+    showRangeBar: labProfile.showRangeBar !== undefined ? labProfile.showRangeBar : prev.showRangeBar,
+    printRangeScope: labProfile.printRangeScope || prev.printRangeScope,
+
+    enableWatermark: hydratedWatermarkEnabled,
+    watermarkType:
+      (labProfile.watermarkType as 'TEXT' | 'IMAGE' | 'EMBLEM') || (labProfile.watermarkImage ? 'IMAGE' : 'TEXT'),
+    watermarkImage: labProfile.watermarkImage || '',
+    watermarkText: labProfile.watermarkText || '',
+    watermarkOpacity: labProfile.watermarkOpacity ?? 0.08,
+    watermarkAngle: labProfile.watermarkAngle ?? -30,
+    watermarkSize: labProfile.watermarkSize ?? 46,
+    watermarkColor: labProfile.watermarkColor || '#0f172a',
+    enableQrCode: labProfile.enableQrCode ?? true,
+    qrCodePosition: labProfile.qrCodePosition || prev.qrCodePosition,
+    qrCodeMode: ((labProfile as any).qrCodeMode as DesignerSnapshot['qrCodeMode']) || prev.qrCodeMode,
+    showBarcode: (labProfile as any).showBarcode !== undefined ? Boolean((labProfile as any).showBarcode) : prev.showBarcode,
+    barcodePosition: ((labProfile as any).barcodePosition as DesignerSnapshot['barcodePosition']) || prev.barcodePosition,
+
+    cbcLayoutTemplate: resolvedCbcTpl,
+    showPreviousResults: labProfile.showPreviousResults !== false,
+    enableCbcDiagnosticReport: labProfile.enableCbcDiagnosticReport === true,
+    enableSfaDiagnosticReport: labProfile.enableSfaDiagnosticReport === true,
+    sfaReportTemplate: labProfile.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE',
+  };
+}
+
+export function snapshotToSettingsPayload(s: DesignerSnapshot): Record<string, any> {
+  const cleanedSupervisors = normalizeSupervisorsList(s.supervisors);
+  return {
+    labName: s.labName,
+    labSubtitle: s.labSubtitle,
+    doctorName: cleanedSupervisors.length > 0 ? cleanedSupervisors[0].name : '',
+    doctorTitle: cleanedSupervisors.length > 0 ? cleanedSupervisors[0].title : '',
+    supervisors: cleanedSupervisors,
+    labLicense: stripPlaceholderLicense(s.labLicense),
+    whatsappNumber: s.whatsappNumber,
+    currency: s.currency,
+    address: s.address,
+    phone: s.phone,
+    reportFooter: s.reportFooter,
+    accreditationBadge: s.accreditationBadge,
+    reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[s.headerStyle] || s.reportTemplate,
+    headerMode: s.headerMode,
+    paperSize: s.paperSize,
+    topMarginMm: Number(s.topMarginMm),
+    bottomMarginMm: Number(s.bottomMarginMm),
+    leftMarginMm: Number(s.leftMarginMm),
+    rightMarginMm: Number(s.rightMarginMm),
+    primaryColor: s.primaryColor,
+    logoUrl: s.logoUrl || '',
+    logoWidthMm: s.logoWidthMm,
+    logoAlign: s.logoAlign,
+    logoOffsetXMm: s.logoOffsetXMm,
+    logoOffsetYMm: s.logoOffsetYMm,
+
+    // 8 Element Switches
+    showLabName: s.showLabName,
+    showLabSubtitle: s.showLabSubtitle,
+    showContactInfo: s.showContactInfo,
+    showDoctorInfo: s.showDoctorInfo,
+    showPatientBox: s.showPatientBox,
+    showReportBorder: s.showReportBorder,
+    showFooter: s.showFooter,
+    showFooterSignature: s.showFooterSignature,
+
+    // QR Code & 1D Barcode
+    enableQrCode: s.enableQrCode,
+    qrCodePosition: s.qrCodePosition,
+    qrCodeMode: s.qrCodeMode,
+    showBarcode: s.showBarcode,
+    barcodePosition: s.barcodePosition,
+
+    // Watermark
+    enableWatermark: s.enableWatermark,
+    watermarkType: s.watermarkType,
+    watermarkImage: s.watermarkImage || '',
+    watermarkText: s.watermarkText.trim(),
+    watermarkOpacity: Number(s.watermarkOpacity),
+    watermarkAngle: Number(s.watermarkAngle),
+    watermarkSize: Number(s.watermarkSize),
+    watermarkColor: s.watermarkColor,
+
+    // Header Typography
+    labNameFontSize: Number(s.labNameFontSize),
+    labNameColor: s.labNameColor,
+    labNameAlignment: s.labNameAlignment,
+    labNameStyle: s.labNameStyle,
+
+    // Visual Design
+    formBgColor: s.formBgColor,
+    headerBgColor: s.headerBgColor,
+    headerTextColor: s.headerTextColor,
+    textColor: s.textColor,
+    borderColor: s.borderColor,
+    fontFamily: s.fontFamily,
+    headerFontFamily: s.headerFontFamily && s.headerFontFamily !== 'SAME' ? s.headerFontFamily : '',
+    fontSize: s.fontSize,
+    reportTitleFontSize: Number(s.reportTitleFontSize),
+    testNameFontSize: Number(s.testNameFontSize),
+    resultValueFontSize: Number(s.resultValueFontSize),
+    unitFontSize: Number(s.unitFontSize),
+    refRangeFontSize: Number(s.refRangeFontSize),
+    specialFormFontSize: Number(s.specialFormFontSize),
+    print_special_form_font_size: Number(s.specialFormFontSize),
+    patientNameFontSize: Number(s.patientNameFontSize),
+    patientInfoFontSize: Number(s.patientInfoFontSize),
+    testNameFontWeight: s.testNameFontWeight,
+    resultValueFontWeight: s.resultValueFontWeight,
+
+    // Results & Columns Layout
+    tableColumns: s.tableColumns,
+    groupByCategory: s.groupByCategory,
+    groupingStyle: s.groupingStyle,
+    tableRowBorders: s.tableRowBorders,
+    tableZebraStriping: s.tableZebraStriping,
+    tableRowSpacing: s.tableRowSpacing,
+    printRangeScope: s.printRangeScope,
+
+    // Flexible Clinical Architecture & Lego Block Extensions
+    labEmblem: s.labEmblem,
+    emblemPlacement: s.emblemPlacement,
+    secondaryColor: s.secondaryColor,
+    showRangeBar: s.showRangeBar,
+    patientLayout: s.patientLayout,
+    headerStyle: s.headerStyle,
+    tableStyle: s.tableStyle,
+    cbcLayoutTemplate: s.cbcLayoutTemplate,
+    customLetterheadUrl: s.customLetterheadUrl,
+    useLetterheadBackground: s.useLetterheadBackground,
+    letterheadMode: s.letterheadMode,
+    headerPaddingY: Number(s.headerPaddingY),
+
+    // Atelier Pro Optional Extensions
+    labNameEn: s.labNameEn,
+    labTagline: s.labTagline,
+    workingHours: s.workingHours,
+    showLabNameEn: s.showLabNameEn,
+    showTagline: s.showTagline,
+    showLabLicense: s.showLabLicense,
+    showEdgeArt: s.showEdgeArt,
+    logoSource: s.logoSource,
+    emblemId: s.emblemId,
+    emblemColorMode: s.emblemColorMode,
+    monogramText: s.monogramText,
+    logoFrame: s.logoFrame,
+    headerMotif: s.headerMotif,
+    motifOpacity: Number(s.motifOpacity),
+    ...(s.contactPlacement !== undefined ? { contactPlacement: s.contactPlacement } : {}),
+    footerContactStyle: s.footerContactStyle,
+    contactFontSize: Number(s.contactFontSize),
+    showAddress: s.showAddress,
+    showPhone: s.showPhone,
+    showWhatsapp: s.showWhatsapp,
+    showWorkingHours: s.showWorkingHours,
+    ...(s.ownerPlacement !== undefined ? { ownerPlacement: s.ownerPlacement } : {}),
+    ownerAlign: s.ownerAlign,
+    ownerCardStyle: s.ownerCardStyle,
+    showSignLine: s.showSignLine,
+    showStamp: s.showStamp,
+    customStampUrl: s.customStampUrl,
+    tableHeadStyle: s.tableHeadStyle,
+    tableFullGrid: s.tableFullGrid,
+
+    // Clinical Report Options (unified from /settings header)
+    showPreviousResults: s.showPreviousResults,
+    enableCbcDiagnosticReport: s.enableCbcDiagnosticReport,
+    enableSfaDiagnosticReport: s.enableSfaDiagnosticReport,
+    sfaReportTemplate: s.sfaReportTemplate,
+  };
+}
+
+export function buildResetDesignSnapshot(current: DesignerSnapshot): DesignerSnapshot {
+  return {
+    ...current,
+    headerStyle: 'sana_editorial_sweep',
+    reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP['sana_editorial_sweep'] || 'SANA_EDITORIAL_SWEEP',
+    headerMode: 'DIGITAL',
+    useLetterheadBackground: false,
+    letterheadMode: 'DIGITAL_BACKGROUND',
+    headerPaddingY: 6,
+    primaryColor: '#1d4b8f',
+    secondaryColor: '#3b82f6',
+    formBgColor: '#ffffff',
+    headerBgColor: '#1d4b8f',
+    headerTextColor: '#ffffff',
+    textColor: '#0f172a',
+    borderColor: '#e2e8f0',
+    labNameColor: '#1d4b8f',
+    labNameFontSize: 22,
+    labNameAlignment: 'RIGHT',
+    labNameStyle: 'BOLD',
+    paperSize: 'A4',
+    topMarginMm: 10,
+    bottomMarginMm: 12,
+    rightMarginMm: 10,
+    leftMarginMm: 10,
+    showLabName: true,
+    showLabNameEn: true,
+    showLabSubtitle: true,
+    showTagline: true,
+    showLabLicense: true,
+    showContactInfo: true,
+    showDoctorInfo: true,
+    showPatientBox: true,
+    showReportBorder: true,
+    showFooter: true,
+    showFooterSignature: true,
+    showEdgeArt: true,
+    contactPlacement: 'footer',
+    footerContactStyle: 'editorial_sweep',
+    ownerPlacement: 'footer',
+    ownerAlign: 'right',
+    ownerCardStyle: 'editorial_clean',
+    patientLayout: 'editorial_ribbon',
+    tableStyle: 'clean_lines',
+    tableHeadStyle: 'editorial_tint',
+    tableColumns: DEFAULT_TABLE_COLUMNS,
+    groupByCategory: false,
+    groupingStyle: 'category',
+    tableRowBorders: true,
+    tableZebraStriping: false,
+    tableFullGrid: false,
+    tableRowSpacing: 'COMFORTABLE',
+    showRangeBar: false,
+    printRangeScope: 'APPLICABLE_ONLY',
+    fontFamily: 'Readex Pro',
+    headerFontFamily: 'SAME',
+    fontSize: 'MEDIUM',
+    testNameFontSize: 12,
+    resultValueFontSize: 12,
+    unitFontSize: 11,
+    refRangeFontSize: 11,
+    specialFormFontSize: 13,
+    patientNameFontSize: 13,
+    patientInfoFontSize: 11,
+    reportTitleFontSize: 20,
+    testNameFontWeight: 'bold',
+    resultValueFontWeight: 'bold',
+  };
+}
+
+export function mergeImportedSnapshot(raw: unknown, current: DesignerSnapshot): DesignerSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, any>;
+  const allowedKeys = new Set(Object.keys(current));
+  const next: Record<string, any> = { ...current };
+  let appliedCount = 0;
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (!allowedKeys.has(k) || v === undefined) continue;
+    if (k === 'supervisors' && Array.isArray(v)) {
+      next[k] = normalizeSupervisorsList(v);
+      appliedCount++;
+      continue;
+    }
+    if (k === 'tableColumns' && Array.isArray(v) && v.length > 0) {
+      next[k] = v;
+      appliedCount++;
+      continue;
+    }
+    const curVal = (current as any)[k];
+    if (typeof curVal === 'boolean') {
+      next[k] = Boolean(v);
+      appliedCount++;
+    } else if (typeof curVal === 'number') {
+      const n = Number(v);
+      if (Number.isFinite(n)) {
+        next[k] = n;
+        appliedCount++;
+      }
+    } else if (typeof curVal === 'string') {
+      next[k] = String(v);
+      appliedCount++;
+    } else {
+      next[k] = v;
+      appliedCount++;
+    }
+  }
+
+  if (appliedCount === 0) return null;
+  if (next.headerStyle && HEADER_STYLE_TO_TEMPLATE_MAP[next.headerStyle]) {
+    next.reportTemplate = HEADER_STYLE_TO_TEMPLATE_MAP[next.headerStyle];
+  }
+  return next as DesignerSnapshot;
+}
+
+export function compressImageFileToDataUrl(file: File, maxDim: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('فشل قراءة ملف الصورة'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('ملف صورة غير صالح'));
+        return;
+      }
+      if (file.type === 'image/svg+xml' || rawDataUrl.startsWith('data:image/svg+xml')) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve(rawDataUrl);
+            return;
+          }
+          const needsScale = w > maxDim || h > maxDim;
+          if (!needsScale && rawDataUrl.length < 350_000) {
+            resolve(rawDataUrl);
+            return;
+          }
+          const ratio = Math.min(1, maxDim / Math.max(w, h));
+          const targetW = Math.max(1, Math.round(w * ratio));
+          const targetH = Math.max(1, Math.round(h * ratio));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+          ctx.clearRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const isJpeg = file.type === 'image/jpeg' || file.type === 'image/jpg';
+          const outUrl = isJpeg ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png');
+          resolve(outUrl.length < rawDataUrl.length || needsScale ? outUrl : rawDataUrl);
+        } catch {
+          resolve(rawDataUrl);
+        }
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}

@@ -12,6 +12,7 @@ export interface SemenIllustrationThemeOptions {
   compact?: boolean;
   darkUi?: boolean;
   monochrome?: boolean;
+  maxHeight?: number;
 }
 
 export interface SemenPieMetrics {
@@ -181,7 +182,7 @@ export function renderSemenMorphologyBarChartSvg(
 
   const w = 235;
   const h = 175;
-  const maxH = compact ? 132 : 172;
+  const maxH = options?.maxHeight ?? (compact ? 132 : 172);
   const padL = 28;
   const padR = 12;
   const padT = 24;
@@ -256,7 +257,7 @@ export function renderSemenMorphologyDiagramSvg(
   const pctStr = `${fmtClean(clampPctVal(percentageValue), 1)} %`;
 
   const gradId = `spermGrad_${category}_${mono ? 'm' : 'c'}`;
-  const maxH = compact ? 92 : 114;
+  const maxH = options?.maxHeight ?? (compact ? 92 : 114);
 
   let bodySvg = '';
   if (category === 'HEAD') {

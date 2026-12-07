@@ -10,6 +10,8 @@ import { PrismaClient } from '@prisma/client';
 import { getOrCreateBackupSecret } from './backupAuth';
 import { withSqliteRetry } from './sqliteLock';
 import {
+  dropAuditLogImmutabilityTriggers,
+  ensureAuditLogImmutabilityTriggers,
   normalizeArabic,
   normalizePhone,
   recomputeDailyFinancialSummaries,
@@ -31,6 +33,8 @@ import {
 import { hydrateSettingsFromRow, readLicenseFromKvWithClient } from './repos/settingsLicenseRepo';
 import { broadcastEvent } from './networkDeviceManager';
 import { captureConfigLockSnapshot } from './configLockSnapshot';
+import { writeFileAtomicDurable } from './atomicFile';
+import { assertSufficientSpaceForBackup } from './diskSpaceMonitor';
 
 export const LABBAK_MAGIC = Buffer.from('LABRYOBK', 'ascii');
 export const LABBAK_FORMAT_VERSION = 1;
@@ -38,6 +42,9 @@ export const LABBAK_FLAG_ENCRYPTED = 0x01;
 export const LABBAK_FLAG_GZIP = 0x02;
 export const MAX_BACKUP_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming limit
 export const DEFAULT_BACKUP_MAX_KEEP = 15;
+export const DEFAULT_MAX_TOTAL_BACKUP_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB cap (AUD-109)
+export const MIN_PROTECTED_LABBAK_COUNT = 3;
+export const MAX_SAFETY_RESTORE_KEEP = 2;
 
 export interface BackupCoreCounts {
   Patient: number;
@@ -59,7 +66,7 @@ export interface BackupSnapshotInfo {
 export interface BackupJobInfo {
   id: string;
   label: string;
-  trigger: 'manual' | 'shift_close' | 'export' | 'api';
+  trigger: 'manual' | 'shift_close' | 'export' | 'api' | 'auto_daily' | 'shutdown';
   status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'SKIPPED';
   startedAt: string;
   finishedAt?: string;
@@ -76,11 +83,12 @@ export interface BackupJobInfo {
 
 export interface CreateBackupOptions {
   label?: string;
-  trigger?: 'manual' | 'shift_close' | 'export' | 'api';
+  trigger?: 'manual' | 'shift_close' | 'export' | 'api' | 'auto_daily' | 'shutdown';
   encrypt?: boolean;
   password?: string;
   maxKeep?: number;
   compress?: boolean;
+  secondaryBackupDir?: string | null;
 }
 
 export interface CreateBackupResult {
@@ -96,6 +104,12 @@ export interface CreateBackupResult {
   counts: BackupCoreCounts;
   sourceCounts: BackupCoreCounts;
   prunedCount: number;
+  secondaryMirror?: {
+    attempted: boolean;
+    copied: boolean;
+    destPath?: string;
+    warning?: string;
+  };
 }
 
 export interface RestoreBackupResult {
@@ -216,7 +230,8 @@ function escapeSqliteString(value: string): string {
 
 function toPrismaSqliteUrl(filePath: string): string {
   const normalized = path.resolve(filePath).replace(/\\/g, '/');
-  return `file:${normalized}?connection_limit=1&socket_timeout=15000&busy_timeout=15000`;
+  // Batch 4 (AUD-10): 10-minute socket timeout so 5-10 year (>1GB) quick_check & restore never abort prematurely
+  return `file:${normalized}?connection_limit=1&socket_timeout=600000&busy_timeout=15000`;
 }
 
 export async function getLiveSqliteDbPath(client: PrismaClient): Promise<string | null> {
@@ -518,7 +533,8 @@ export async function sealSqliteToLabbakFile(
   } = {}
 ): Promise<{ encrypted: boolean; sha256Plain: string; sizeBytes: number; compression: 'gzip' | 'none' }> {
   const password = options.password?.trim() || undefined;
-  const encrypt = Boolean(options.encrypt || password);
+  // Batch 4 (AUD-13): Default AES-256-GCM encryption ON unless explicitly disabled (`encrypt: false` without password)
+  const encrypt = options.encrypt !== false || Boolean(password);
   const useGzip = options.compress !== false;
 
   const kdf: LabbakHeaderMeta['kdf'] = encrypt
@@ -654,8 +670,19 @@ export async function sealSqliteToLabbakFile(
       await pipeline(inp, cipherTransform, out);
     }
 
-    if (fs.existsSync(destLabbakPath)) {
-      fs.unlinkSync(destLabbakPath);
+    // Batch 4 (AUD-55 / AUD-16): Fsync temp file before atomic rename without pre-unlinking destination
+    let tmpFd: number | null = null;
+    try {
+      tmpFd = fs.openSync(tmpDest, 'r+');
+      fs.fsyncSync(tmpFd);
+    } catch {
+      // Best-effort fsync on platforms restricting r+ sync
+    } finally {
+      if (tmpFd !== null) {
+        try {
+          fs.closeSync(tmpFd);
+        } catch {}
+      }
     }
     fs.renameSync(tmpDest, destLabbakPath);
     const stat = fs.statSync(destLabbakPath);
@@ -854,7 +881,8 @@ export const unsealLabbakFile = extractLabbakToTempDb;
 
 function toDedicatedVacuumSqliteUrl(filePath: string): string {
   const normalized = path.resolve(filePath).replace(/\\/g, '/');
-  return `file:${normalized}?connection_limit=1&socket_timeout=120000&busy_timeout=15000`;
+  // Batch 4 (AUD-10): 10-minute socket timeout for multi-year VACUUM INTO operations
+  return `file:${normalized}?connection_limit=1&socket_timeout=600000&busy_timeout=15000`;
 }
 
 async function createVerifiedVacuumTemp(
@@ -867,12 +895,16 @@ async function createVerifiedVacuumTemp(
   sourceCounts: BackupCoreCounts;
   schemaVersion: number;
 }> {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const tempDbPath = path.join(workDir, 'snapshot.db');
-
   // Open a dedicated short-lived PrismaClient so `VACUUM INTO` runs on its own WAL read snapshot
   // connection and NEVER blocks the singleton `prisma` (?connection_limit=1) API pool!
   const liveDbPath = await getLiveSqliteDbPath(client);
+
+  // Batch 4 (AUD-10 / AUD-18): Stage VACUUM INTO inside backupDir/.tmp-vacuum after verifying disk space
+  const vacuumBaseDir = path.join(resolveBackupDir(), '.tmp-vacuum');
+  assertSufficientSpaceForBackup(vacuumBaseDir, liveDbPath);
+  fs.mkdirSync(vacuumBaseDir, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(vacuumBaseDir, prefix));
+  const tempDbPath = path.join(workDir, 'snapshot.db');
   let dedicatedClient: PrismaClient | null = null;
 
   try {
@@ -940,8 +972,47 @@ async function createVerifiedVacuumTemp(
   }
 }
 
-export function pruneBackupSnapshotsUnified(maxKeep?: number): number {
+function allocateMonotonicBackupSeq(backupDir: string): number {
+  const seqPath = path.join(backupDir, '.backup_seq');
+  let prev = 0;
+  try {
+    if (fs.existsSync(seqPath)) {
+      const parsed = Number.parseInt(fs.readFileSync(seqPath, 'utf8').trim(), 10);
+      if (Number.isFinite(parsed) && parsed > 0) prev = parsed;
+    }
+  } catch {}
+  const next = prev + 1;
+  try {
+    writeFileAtomicDurable(seqPath, String(next), 'utf8');
+  } catch {}
+  return next;
+}
+
+function extractBackupSeqFromFileName(fileName: string): number | null {
+  const m = /_s(\d{4,12})(?:_|\.)/i.exec(fileName);
+  if (!m) return null;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function getActiveMaxTotalBackupBytes(override?: number): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  const envVal = Number(process.env.LABRYO_MAX_TOTAL_BACKUP_BYTES);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return Math.trunc(envVal);
+  }
+  return DEFAULT_MAX_TOTAL_BACKUP_BYTES;
+}
+
+export function pruneBackupSnapshotsUnified(
+  maxKeep?: number,
+  options?: { protectedFileName?: string; maxTotalBytes?: number }
+): number {
   const keepLimit = getActiveBackupMaxKeep(maxKeep);
+  const maxTotalBytes = getActiveMaxTotalBackupBytes(options?.maxTotalBytes);
+  const protectedName = options?.protectedFileName ? path.basename(options.protectedFileName) : null;
   const backupDir = resolveBackupDir();
   if (!fs.existsSync(backupDir)) return 0;
 
@@ -963,6 +1034,43 @@ export function pruneBackupSnapshotsUnified(maxKeep?: number): number {
       }
     }
 
+    // Clean stale .tmp-vacuum directories older than 1 hour
+    const tmpVacDir = path.join(backupDir, '.tmp-vacuum');
+    if (fs.existsSync(tmpVacDir)) {
+      try {
+        for (const sub of fs.readdirSync(tmpVacDir)) {
+          const fullSub = path.join(tmpVacDir, sub);
+          try {
+            const st = fs.statSync(fullSub);
+            if (now - st.mtimeMs > 60 * 60 * 1000) {
+              fs.rmSync(fullSub, { recursive: true, force: true });
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+
+    // Prune safety_restore_* artifacts keeping at most MAX_SAFETY_RESTORE_KEEP (2) newest (AUD-109)
+    const safetyArtifacts = entries
+      .filter((f) => f.toLowerCase().startsWith('safety_restore_'))
+      .map((f) => {
+        const fullPath = path.join(backupDir, f);
+        try {
+          const st = fs.statSync(fullPath);
+          return { name: f, path: fullPath, time: st.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter((x): x is { name: string; path: string; time: number } => x !== null)
+      .sort((a, b) => b.time - a.time);
+    for (const oldSafety of safetyArtifacts.slice(MAX_SAFETY_RESTORE_KEEP)) {
+      try {
+        fs.rmSync(oldSafety.path, { recursive: true, force: true });
+        removed += 1;
+      } catch {}
+    }
+
     const snapshots = entries
       .filter((f) => {
         const lower = f.toLowerCase();
@@ -975,21 +1083,66 @@ export function pruneBackupSnapshotsUnified(maxKeep?: number): number {
         const fullPath = path.join(backupDir, f);
         try {
           const stat = fs.statSync(fullPath);
-          return { name: f, path: fullPath, time: stat.mtimeMs };
+          return {
+            name: f,
+            path: fullPath,
+            time: stat.mtimeMs,
+            size: stat.size,
+            seq: extractBackupSeqFromFileName(f),
+            isProtected: Boolean(protectedName && f === protectedName),
+          };
         } catch {
           return null;
         }
       })
-      .filter((x): x is { name: string; path: string; time: number } => x !== null)
-      .sort((a, b) => b.time - a.time);
+      .filter(
+        (
+          x
+        ): x is {
+          name: string;
+          path: string;
+          time: number;
+          size: number;
+          seq: number | null;
+          isProtected: boolean;
+        } => x !== null
+      )
+      .sort((a, b) => {
+        // Protected freshly-created snapshot ALWAYS ranks #1 even if CMOS clock rolled back (AUD-109)
+        if (a.isProtected !== b.isProtected) return a.isProtected ? -1 : 1;
+        // Prefer monotonic sequence number when both snapshots have one (clock-rollback immune)
+        if (a.seq !== null && b.seq !== null && a.seq !== b.seq) {
+          return b.seq - a.seq;
+        }
+        return b.time - a.time;
+      });
 
-    if (snapshots.length > keepLimit) {
-      for (const old of snapshots.slice(keepLimit)) {
+    // 1. Count-based pruning (`keepLimit`)
+    const kept: typeof snapshots = [];
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const item = snapshots[i];
+      if (i < keepLimit || item.isProtected) {
+        kept.push(item);
+      } else {
         try {
-          fs.unlinkSync(old.path);
+          fs.unlinkSync(item.path);
           removed += 1;
         } catch {}
       }
+    }
+
+    // 2. Total-size-cap pruning (`MAX_TOTAL_BACKUP_BYTES`), preserving at least MIN_PROTECTED_LABBAK_COUNT (3)
+    const minKeepCount = Math.min(keepLimit, MIN_PROTECTED_LABBAK_COUNT);
+    let totalBytes = kept.reduce((acc, s) => acc + s.size, 0);
+    while (kept.length > minKeepCount && totalBytes > maxTotalBytes) {
+      const oldest = kept[kept.length - 1];
+      if (oldest.isProtected) break;
+      kept.pop();
+      try {
+        fs.unlinkSync(oldest.path);
+        totalBytes -= oldest.size;
+        removed += 1;
+      } catch {}
     }
   } catch {
     return removed;
@@ -1066,11 +1219,18 @@ export async function createBackupSnapshotUnified(
 
     try {
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const seq = allocateMonotonicBackupSeq(backupDir);
+      const seqTag = `_s${String(seq).padStart(6, '0')}`;
       const cleanLabel = options.label
         ? `_${String(options.label).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`
         : '_manual';
-      const prefix = options.trigger === 'shift_close' ? 'shift_backup' : 'backup';
-      const fileName = `${prefix}_${ts}${cleanLabel}.labbak`;
+      const prefix =
+        options.trigger === 'shift_close'
+          ? 'shift_backup'
+          : options.trigger === 'auto_daily'
+            ? 'auto_daily'
+            : 'backup';
+      const fileName = `${prefix}_${ts}${seqTag}${cleanLabel}.labbak`;
       const destPath = path.join(backupDir, fileName);
 
       const sealed = await sealSqliteToLabbakFile(
@@ -1088,8 +1248,46 @@ export async function createBackupSnapshotUnified(
         }
       );
 
-      const prunedCount = pruneBackupSnapshotsUnified(options.maxKeep);
+      const prunedCount = pruneBackupSnapshotsUnified(options.maxKeep, {
+        protectedFileName: fileName,
+      });
       const stat = fs.statSync(destPath);
+
+      // Batch 4 (AUD-43): Best-effort secondary backup directory mirror (e.g. D:\LabBackups or USB)
+      let secondaryMirror: CreateBackupResult['secondaryMirror'];
+      let secondaryDir =
+        (typeof options.secondaryBackupDir === 'string' && options.secondaryBackupDir.trim()) ||
+        (process.env.LABRYO_SECONDARY_BACKUP_DIR && process.env.LABRYO_SECONDARY_BACKUP_DIR.trim()) ||
+        '';
+      if (!secondaryDir) {
+        try {
+          const settingsRow = await client.settings.findUnique({ where: { id: 'singleton' } });
+          const hydrated = hydrateSettingsFromRow(settingsRow);
+          if (typeof hydrated?.secondaryBackupDir === 'string' && hydrated.secondaryBackupDir.trim()) {
+            secondaryDir = hydrated.secondaryBackupDir.trim();
+          }
+        } catch {}
+      }
+      if (secondaryDir) {
+        const resolvedSecondary = path.resolve(secondaryDir);
+        if (resolvedSecondary.toLowerCase() !== path.resolve(backupDir).toLowerCase()) {
+          try {
+            fs.mkdirSync(resolvedSecondary, { recursive: true });
+            const secDest = path.join(resolvedSecondary, fileName);
+            const secTmp = `${secDest}.${process.pid}.${Date.now()}.tmp`;
+            fs.copyFileSync(destPath, secTmp);
+            fs.renameSync(secTmp, secDest);
+            secondaryMirror = { attempted: true, copied: true, destPath: secDest };
+          } catch (mirrorErr: any) {
+            secondaryMirror = {
+              attempted: true,
+              copied: false,
+              warning: `تعذر نسخ النسخة الاحتياطية إلى الوجهة الثانوية (${resolvedSecondary}): ${mirrorErr?.message || mirrorErr}`,
+            };
+            console.warn('[Backup] Secondary mirror warning:', secondaryMirror.warning);
+          }
+        }
+      }
 
       await recordAuditLogSql({
         action: 'CREATE',
@@ -1102,6 +1300,7 @@ export async function createBackupSnapshotUnified(
           quickCheck: vacuum.quickCheck,
           counts: vacuum.counts,
           sizeBytes: stat.size,
+          ...(secondaryMirror ? { secondaryMirrorCopied: secondaryMirror.copied } : {}),
         },
       });
 
@@ -1118,6 +1317,7 @@ export async function createBackupSnapshotUnified(
         counts: vacuum.counts,
         sourceCounts: vacuum.sourceCounts,
         prunedCount,
+        ...(secondaryMirror ? { secondaryMirror } : {}),
       };
     } finally {
       try {
@@ -1293,7 +1493,8 @@ export async function exportFullStoreJsonFromSqlite(): Promise<{
     shifts,
     inventoryItems,
     expenses,
-    staff,
+    // Batch 4 (AUD-15): NEVER expose staff passwordHash in legacy JSON exports
+    staff: staff.map(({ passwordHash: _redacted, ...safeStaff }) => safeStaff),
     exportedAt: new Date().toISOString(),
   };
 
@@ -1312,9 +1513,12 @@ const RESTORE_DELETE_ORDER = [
   'FinancialTransaction',
   'DebtRecord',
   'Debtor',
+  'SampleHistogram',
+  'SampleAmendment',
   'SampleTube',
   'SampleTest',
   'Sample',
+  'PatientArchiveIndex',
   'Patient',
   'ReferringDoctor',
   'IncomingResult',
@@ -1330,6 +1534,7 @@ const RESTORE_DELETE_ORDER = [
   'CashDrawerShift',
   'Expense',
   'OutboxJob',
+  'DailyTestUsageSummary',
   'DailyFinancialSummary',
   'ResultArchive',
   'AuditLog',
@@ -1349,6 +1554,7 @@ const RESTORE_INSERT_ORDER = [
   'AuditLog',
   'ResultArchive',
   'DailyFinancialSummary',
+  'DailyTestUsageSummary',
   'OutboxJob',
   'Expense',
   'CashDrawerShift',
@@ -1360,9 +1566,12 @@ const RESTORE_INSERT_ORDER = [
   'TestPanelItem',
   'ReferringDoctor',
   'Patient',
+  'PatientArchiveIndex',
   'Sample',
   'SampleTest',
   'SampleTube',
+  'SampleAmendment',
+  'SampleHistogram',
   'LabDevice',
   'DeviceTestMapping',
   'IncomingResult',
@@ -1437,8 +1646,17 @@ async function restoreSqliteDbFileIntoLiveDb(
       () =>
         client.$transaction(
           async (tx) => {
+            // Batch 4 (AUD-16): Defer FK checks until all tables finish copying, then verify with PRAGMA foreign_key_check
+            await tx.$queryRawUnsafe('PRAGMA defer_foreign_keys = ON;');
+            // Temporarily drop AuditLog immutability triggers inside the atomic restore
+            // transaction and re-arm them immediately after restore_src rows are copied.
+            if (mainTables.has('AuditLog')) {
+              await dropAuditLogImmutabilityTriggers(tx);
+            }
+            // Batch 4 (AUD-16): Wipe ALL tables present in `mainTables` (even if absent from an older `srcTables`)
+            // so restoring an older backup never leaves ghost rows in newer tables (e.g. SampleTube/InventoryLot/Session).
             for (const table of RESTORE_DELETE_ORDER) {
-              if (mainTables.has(table) && srcTables.has(table)) {
+              if (mainTables.has(table)) {
                 await tx.$executeRawUnsafe(`DELETE FROM main."${table}";`);
               }
             }
@@ -1449,6 +1667,17 @@ async function restoreSqliteDbFileIntoLiveDb(
               await tx.$executeRawUnsafe(
                 `INSERT INTO main."${table}" (${colList}) SELECT ${colList} FROM restore_src."${table}";`
               );
+            }
+            const fkViolations = await tx.$queryRawUnsafe<Array<Record<string, unknown>>>(
+              'PRAGMA foreign_key_check;'
+            );
+            if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+              throw new Error(
+                `فشل فحص سلامة العلاقات المرجعية (foreign_key_check) بعد الاستعادة (${fkViolations.length} مخالفة)`
+              );
+            }
+            if (mainTables.has('AuditLog')) {
+              await ensureAuditLogImmutabilityTriggers(tx);
             }
           },
           { maxWait: 15000, timeout: 30 * 60 * 1000 }

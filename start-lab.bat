@@ -1,19 +1,10 @@
 @echo off
 chcp 65001 >nul
-title تشغيل نظام مختبر الرضا الطبي الفائق (Labryo LIMS Pro)
-color 0b
+title Labryo LIMS - Local Development Server
+cd /d "%~dp0"
 echo ========================================================
-echo   تشغيل نظام إدارة المختبرات الطبية (النمط فائق السرعة)
+echo   Labryo LIMS - Starting Unified Next.js App (Port 8080)
 echo ========================================================
 echo.
-echo [1/2] جاري تشغيل خادم النظام بنمط الأداء الفائق...
-cd /d "d:\lab"
-start /b cmd /c "npm run dev"
-timeout /t 2 /nobreak >nul
-echo [2/2] فتح واجهة النظام في المتصفح...
-:: تم تعطيل الفتح التلقائي للمتصفح الخارجي بناءً على إعدادات سطح المكتب
-echo.
-echo ========================================================
-echo  النظام يعمل الآن بنجاح على الرابط: http://localhost:8080
-echo ========================================================
+npm run dev:web
 pause

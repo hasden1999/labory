@@ -47,6 +47,10 @@ import {
   renderSemenMorphologyBarChartSvg,
   renderSemenMorphologyDiagramSvg,
 } from '../../lib/semenReportModel';
+import { resolveSfaEffectiveRanges } from '../../lib/specializedFormRanges';
+import SpecializedRangeCustomizerModal, {
+  SpecializedRangeTriggerButton,
+} from './SpecializedRangeCustomizerModal';
 
 export type { SemenAnalysisData };
 export { DEFAULT_SEMEN_DATA, serializeSemen, parseSemen };
@@ -173,6 +177,8 @@ export default function SemenFormModal({
     normalizeSfaReportTemplate(labProfile?.sfaReportTemplate, 'ADVANCED_3PAGE')
   );
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
+  const sfaRef = useMemo(() => resolveSfaEffectiveRanges(labProfile), [labProfile]);
 
   useEffect(() => {
     setSelectedSfaTemplate(
@@ -221,7 +227,7 @@ export default function SemenFormModal({
     }
   }, [isOpen, initialData]);
 
-  const metrics = useMemo(() => computeSemenDerivedMetrics(data), [data]);
+  const metrics = useMemo(() => computeSemenDerivedMetrics(data, sfaRef), [data, sfaRef]);
 
   const globalSfaDiagEnabled = labProfile?.enableSfaDiagnosticReport === true;
   const isSfaDiagEnabled =
@@ -717,6 +723,13 @@ export default function SemenFormModal({
               <RotateCcw size={12} />
             </button>
           </div>
+          <div style={{ marginLeft: 'auto', flexShrink: 0 }}>
+            <SpecializedRangeTriggerButton
+              formKey="sfa"
+              variant="amber"
+              onClick={() => setShowRangeCustomizer(true)}
+            />
+          </div>
         </div>
 
         {/* NAVIGATION TABS */}
@@ -808,7 +821,7 @@ export default function SemenFormModal({
 
                   <PillSelector
                     label="Abstinence period"
-                    refRange="2 - 7 days"
+                    refRange={sfaRef.abstinenceText}
                     value={data.abstinenceDays}
                     onChange={(val) => setField('abstinenceDays', val)}
                     options={['2 days', '3 days', '3-5 days', '4 days', '5 days', '6-7 days', '> 7 days']}
@@ -872,7 +885,7 @@ export default function SemenFormModal({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                       <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}>Volume (mL)</span>
                       <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                        Ref: <span style={{ color: 'var(--accent-cyan)' }}>≥ 1.5 mL</span>
+                        Ref: <span style={{ color: 'var(--accent-cyan)' }}>≥ {sfaRef.volumeMin} mL</span>
                       </span>
                     </div>
                     <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -911,7 +924,7 @@ export default function SemenFormModal({
 
                   <PillSelector
                     label="Liquefaction time"
-                    refRange="≤ 60 minutes"
+                    refRange={`≤ ${sfaRef.liquefactionMax} minutes`}
                     value={data.liquefactionTime}
                     onChange={(val) => setField('liquefactionTime', val)}
                     options={['15 minutes', '20 minutes', '30 minutes', '45 minutes', '60 minutes', 'Delayed (> 60 min)']}
@@ -976,7 +989,7 @@ export default function SemenFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Reaction"
-                    refRange="Alkaline (pH ≥ 7.2)"
+                    refRange={`Alkaline (pH ≥ ${sfaRef.phMin})`}
                     value={data.reactionPh}
                     onChange={(val) => setField('reactionPh', val)}
                     options={['Alkaline', 'Slightly Alkaline', 'Neutral', 'Acidic', '7.4', '7.6', '7.8', '8.0']}
@@ -1021,7 +1034,7 @@ export default function SemenFormModal({
                       </strong>
                     </div>
                     <span style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: 'var(--accent-cyan)' }}>≥ 16 million/mL | ≥ 39 million/ejaculate</strong>
+                      Ref: <strong style={{ color: 'var(--accent-cyan)' }}>≥ {sfaRef.concentrationMin} million/mL | ≥ {sfaRef.totalCountMin} million/ejaculate</strong>
                     </span>
                   </div>
 
@@ -1092,7 +1105,7 @@ export default function SemenFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Pus (/HPF)"
-                    refRange="< 5 /HPF"
+                    refRange={`≤ ${sfaRef.pusMax} /HPF`}
                     value={data.pusCells}
                     onChange={(val) => setField('pusCells', val)}
                     options={['Nil', '0-2', '2-4', '4-6', '6-8', '8-10', '10-15', '15-20', '> 20']}
@@ -1103,7 +1116,7 @@ export default function SemenFormModal({
 
                   <PillSelector
                     label="RBCs (/HPF)"
-                    refRange="0-1 /HPF"
+                    refRange={`≤ ${sfaRef.rbcMax} /HPF`}
                     value={data.rbcs}
                     onChange={(val) => setField('rbcs', val)}
                     options={['Nil', '0-1', '1-2', '2-4', '4-6', 'Packed']}
@@ -1199,7 +1212,7 @@ export default function SemenFormModal({
                         After 1 hour (% Live Sperm):
                       </strong>
                       <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                        Normal &gt;60% • Calculated: <strong style={{ color: 'var(--accent-cyan)' }}>{metrics.vitality1stMillion}</strong>
+                        Normal ≥ {sfaRef.vitalityMin}% • Calculated: <strong style={{ color: 'var(--accent-cyan)' }}>{metrics.vitality1stMillion}</strong>
                       </span>
                     </div>
 
@@ -2068,11 +2081,11 @@ export default function SemenFormModal({
                         <span style={metrics.abnormal.volume ? { color: '#b91c1c', fontWeight: 800, fontStyle: 'italic', textDecoration: 'underline' } : { fontWeight: 600 }}>
                           {data.volume} mL
                         </span>
-                        {!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥1.5)</span>}
+                        {!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥{sfaRef.volumeMin})</span>}
                       </div>
-                      <div><strong>Liquefaction:</strong> {data.liquefactionTime}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≤60m)</span>}</div>
+                      <div><strong>Liquefaction:</strong> {data.liquefactionTime}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≤{sfaRef.liquefactionMax}m)</span>}</div>
                       <div><strong>Color:</strong> {data.color}</div>
-                      <div><strong>Reaction:</strong> {data.reactionPh}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥7.2)</span>}</div>
+                      <div><strong>Reaction:</strong> {data.reactionPh}{!isClassicTemplate && <span style={{ fontSize: '8px', color: '#64748b' }}> (≥{sfaRef.phMin})</span>}</div>
                       <div>
                         <strong>Viscosity:</strong>{' '}
                         <span style={metrics.abnormal.viscosity ? { color: '#b91c1c', fontWeight: 700 } : {}}>
@@ -2181,8 +2194,8 @@ export default function SemenFormModal({
 
                       <div style={{ margin: '4px 0 3px', fontSize: '8.2px', fontWeight: 800, fontStyle: 'italic', color: '#1e293b' }}>
                         {isClassicTemplate
-                          ? 'Normal: Grade A > 25%, or Grade (A+B) > 50%'
-                          : 'Normal: Grade A > 25%, or Grade (A+B) > 50% (WHO 6th: PR ≥ 30%)'}
+                          ? `Normal: Progressive Motility (Grade A+B) ≥ ${sfaRef.progressiveABMin}%, Total Motility (A+B+C) ≥ ${sfaRef.totalMotilityMin}%`
+                          : `Normal: Progressive Motility (Grade A+B) ≥ ${sfaRef.progressiveABMin}%, Total Motility (A+B+C) ≥ ${sfaRef.totalMotilityMin}% (WHO 6th Ed. 2021)`}
                       </div>
 
                       <div style={{ fontSize: '8.8px', display: 'flex', gap: '6px', alignItems: 'baseline' }}>
@@ -2202,37 +2215,41 @@ export default function SemenFormModal({
                     </div>
                   )}
 
-                  {/* Comment Preview */}
-                  <div style={{ marginTop: '8px' }}>
-                    <div style={{ fontSize: '10px', fontWeight: 900, fontStyle: 'italic', textDecoration: 'underline', marginBottom: '3px' }}>
-                      Comment:
-                    </div>
-                    <div style={{ paddingLeft: '14px', fontSize: '9.5px', lineHeight: 1.55 }}>
-                      <div>Normal sperm <strong>{formatCleanDecimal(metrics.normalFormsNum, 1)} %</strong></div>
-                      <div>Abnormal sperm <strong>{formatCleanDecimal(metrics.abnormalFormsNum, 1)} %</strong></div>
-                      {data.pathologistNotes.trim() && (
-                        <div style={{ marginTop: '3px', color: '#334155', whiteSpace: 'pre-wrap' }}>{data.pathologistNotes.trim()}</div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Diagnostic Report Preview (STRICTLY HIDDEN WHEN OFF) */}
-                  {isSfaDiagEnabled && effectiveSfaDiagText.trim() && (
-                    <div style={{
-                      marginTop: '8px',
-                      padding: '7px 9px',
-                      borderRadius: '5px',
-                      border: `1px solid ${primaryAccent}`,
-                      borderLeft: `3.5px solid ${primaryAccent}`,
-                      background: '#f8fafc',
-                      fontSize: '9px',
-                      lineHeight: 1.45,
-                    }}>
-                      <div style={{ fontWeight: 900, color: primaryAccent, marginBottom: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
-                        Diagnostic Interpretation (WHO 6th Ed. 2021):
+                  {/* Comment & Diagnostic Report Preview — rendered at end of Page 2 only in 2-page mode */}
+                  {!showPage3InPreview && (
+                    <>
+                      <div style={{ marginTop: '8px' }}>
+                        <div style={{ fontSize: '10px', fontWeight: 900, fontStyle: 'italic', textDecoration: 'underline', marginBottom: '3px' }}>
+                          Comment:
+                        </div>
+                        <div style={{ paddingLeft: '14px', fontSize: '9.5px', lineHeight: 1.55 }}>
+                          <div>Normal sperm <strong>{formatCleanDecimal(metrics.normalFormsNum, 1)} %</strong></div>
+                          <div>Abnormal sperm <strong>{formatCleanDecimal(metrics.abnormalFormsNum, 1)} %</strong></div>
+                          {data.pathologistNotes.trim() && (
+                            <div style={{ marginTop: '3px', color: '#334155', whiteSpace: 'pre-wrap' }}>{data.pathologistNotes.trim()}</div>
+                          )}
+                        </div>
                       </div>
-                      <div style={{ color: '#0f172a', fontWeight: 600 }}>{effectiveSfaDiagText.trim()}</div>
-                    </div>
+
+                      {/* Diagnostic Report Preview (STRICTLY HIDDEN WHEN OFF) */}
+                      {isSfaDiagEnabled && effectiveSfaDiagText.trim() && (
+                        <div style={{
+                          marginTop: '8px',
+                          padding: '7px 9px',
+                          borderRadius: '5px',
+                          border: `1px solid ${primaryAccent}`,
+                          borderLeft: `3.5px solid ${primaryAccent}`,
+                          background: '#f8fafc',
+                          fontSize: '9px',
+                          lineHeight: 1.45,
+                        }}>
+                          <div style={{ fontWeight: 900, color: primaryAccent, marginBottom: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                            Diagnostic Interpretation (WHO 6th Ed. 2021):
+                          </div>
+                          <div style={{ color: '#0f172a', fontWeight: 600 }}>{effectiveSfaDiagText.trim()}</div>
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
@@ -2259,7 +2276,7 @@ export default function SemenFormModal({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', fontSize: '9px', background: '#f8fafc', padding: '4px 8px', borderRadius: '4px', border: '1px solid #e2e8f0' }}>
                       <span><strong>Normal Sperms:</strong> {formatCleanDecimal(metrics.normalFormsNum, 1)}%</span>
                       <span><strong>Terato / Abnormal:</strong> {formatCleanDecimal(metrics.abnormalFormsNum, 1)}%</span>
-                      <span style={{ color: '#64748b', fontWeight: 700 }}>≥ 4% accepted</span>
+                      <span style={{ color: '#64748b', fontWeight: 700 }}>≥ {sfaRef.normalMorphologyMin}% accepted</span>
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', alignItems: 'center', marginBottom: '7px' }}>
@@ -2291,6 +2308,42 @@ export default function SemenFormModal({
                       <div dangerouslySetInnerHTML={{ __html: tailDiagramSvg }} />
                       <div dangerouslySetInnerHTML={{ __html: microDiagramSvg }} />
                     </div>
+
+                    {/* Comment Preview — rendered at end of Page 3 (final page of 3-page report) */}
+                    <div style={{ marginTop: '8px' }}>
+                      <div style={{ fontSize: '9.5px', fontWeight: 900, fontStyle: 'italic', textDecoration: 'underline', marginBottom: '2px' }}>
+                        Comment:
+                      </div>
+                      <div style={{ paddingLeft: '10px', fontSize: '9px', lineHeight: 1.45 }}>
+                        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                          <span>Normal sperm <strong>{formatCleanDecimal(metrics.normalFormsNum, 1)} %</strong></span>
+                          <span style={{ color: '#94a3b8' }}>|</span>
+                          <span>Abnormal sperm <strong>{formatCleanDecimal(metrics.abnormalFormsNum, 1)} %</strong></span>
+                        </div>
+                        {data.pathologistNotes.trim() && (
+                          <div style={{ marginTop: '3px', color: '#334155', whiteSpace: 'pre-wrap' }}>{data.pathologistNotes.trim()}</div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Diagnostic Report Preview (STRICTLY HIDDEN WHEN OFF — rendered at end of Page 3) */}
+                    {isSfaDiagEnabled && effectiveSfaDiagText.trim() && (
+                      <div style={{
+                        marginTop: '7px',
+                        padding: '6px 8px',
+                        borderRadius: '5px',
+                        border: `1px solid ${primaryAccent}`,
+                        borderLeft: `3.5px solid ${primaryAccent}`,
+                        background: '#f8fafc',
+                        fontSize: '8.8px',
+                        lineHeight: 1.4,
+                      }}>
+                        <div style={{ fontWeight: 900, color: primaryAccent, marginBottom: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                          Diagnostic Interpretation (WHO 6th Ed. 2021):
+                        </div>
+                        <div style={{ color: '#0f172a', fontWeight: 600 }}>{effectiveSfaDiagText.trim()}</div>
+                      </div>
+                    )}
 
                     <div style={{ textAlign: 'right', fontSize: '8.5px', color: '#64748b', marginTop: '6px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
                       page 3 from 3
@@ -2372,6 +2425,12 @@ export default function SemenFormModal({
           </div>
         </div>
       </div>
+
+      <SpecializedRangeCustomizerModal
+        isOpen={showRangeCustomizer}
+        formKey="sfa"
+        onClose={() => setShowRangeCustomizer(false)}
+      />
     </div>
   );
 }

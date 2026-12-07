@@ -122,10 +122,10 @@ export function renderEmblemSvg(type: string, color = 'currentColor', size = 28)
 }
 
 export function generateBarcodePatternSvg(
-  code = 'LAB-2026-001',
+  code = `LAB-${new Date().getFullYear()}-001`,
   options?: { compact?: boolean; maxWidth?: string; lightBg?: boolean }
 ): string {
-  const safeCode = toEnglishDigits(code).trim() || 'LAB-2026-001';
+  const safeCode = toEnglishDigits(code).trim() || `LAB-${new Date().getFullYear()}-001`;
   const compact = Boolean(options?.compact);
   const maxWidth = options?.maxWidth || (compact ? '115px' : '155px');
   const barHeight = compact ? 20 : 26;
@@ -441,8 +441,8 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   const barcodeEnabled = params.showBarcode ?? (settings?.showBarcode !== false);
   const barcodePosition = String(params.barcodePosition || settings?.barcodePosition || 'HEADER').toUpperCase();
   const resolvedSampleCode = toEnglishDigits(
-    String(params.sampleNumber ?? settings?.sampleNumber ?? 'LAB-2026-001')
-  ).trim() || 'LAB-2026-001';
+    String(params.sampleNumber ?? settings?.sampleNumber ?? `LAB-${new Date().getFullYear()}-001`)
+  ).trim() || `LAB-${new Date().getFullYear()}-001`;
 
   const rawPadY = Number(settings?.headerPaddingY ?? 12);
   const padY = Number.isFinite(rawPadY) ? Math.max(4, Math.min(36, rawPadY)) : 12;
@@ -2810,6 +2810,33 @@ export interface PatientMetaBoxParams {
   createdAt: string;
   settings?: any;
   paperSize?: 'A4' | 'A5';
+  reportVersion?: number;
+  lastAmendmentReason?: string | null;
+  amendedAt?: string | null;
+}
+
+export function renderAmendedReportBanner(params: {
+  reportVersion?: number;
+  lastAmendmentReason?: string | null;
+  amendedAt?: string | null;
+  paperSize?: 'A4' | 'A5';
+}): string {
+  const ver = Number(params.reportVersion || 1);
+  if (!Number.isFinite(ver) || ver <= 1) return '';
+  const isA5 = params.paperSize === 'A5';
+  const safeReason = escapeHtml(
+    String(params.lastAmendmentReason || 'Clinical revision').trim()
+  );
+  const safeDate = params.amendedAt ? escapeHtml(formatEnglishDate(params.amendedAt)) : '';
+  return `
+    <div class="amended-report-banner" style="width: 100%; max-width: 100%; box-sizing: border-box; background: #fffbeb; border: 1.5px solid #d97706; border-left: 5px solid #b45309; border-radius: 5px; padding: ${isA5 ? '4px 8px' : '6px 10px'}; margin-bottom: ${isA5 ? '7px' : '10px'}; color: #78350f; font-size: ${isA5 ? '9.5px' : '10.5px'}; line-height: 1.35; position: relative; z-index: 2;" dir="ltr">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+        <strong style="color: #92400e; letter-spacing: 0.3px;">&#9888; AMENDED / REVISED REPORT (Rev #${Math.trunc(ver)})</strong>
+        ${safeDate ? `<span style="font-family: monospace; font-size: ${isA5 ? '8.5px' : '9.5px'}; color: #92400e;">Revised: ${safeDate}</span>` : ''}
+      </div>
+      <div style="margin-top: 2px; color: #78350f;"><strong>Reason:</strong> ${safeReason}</div>
+    </div>
+  `;
 }
 
 export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
@@ -2825,9 +2852,19 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
     createdAt,
     settings,
     paperSize,
+    reportVersion,
+    lastAmendmentReason,
+    amendedAt,
   } = params;
 
-  if (!showPatientBox) return '';
+  const amendedBannerHtml = renderAmendedReportBanner({
+    reportVersion,
+    lastAmendmentReason,
+    amendedAt,
+    paperSize: (paperSize || settings?.paperSize) === 'A5' ? 'A5' : 'A4',
+  });
+
+  if (!showPatientBox) return amendedBannerHtml;
 
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
   const baseNameNum = Number(settings?.patientNameFontSize) || 12;
@@ -2843,7 +2880,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   const barcodeEnabled = settings?.showBarcode !== false;
   const barcodePosition = String(settings?.barcodePosition || 'HEADER').toUpperCase();
   const showPatientBarcode = barcodeEnabled && barcodePosition === 'PATIENT_BOX';
-  const resolvedBarcodeCode = toEnglishDigits(String(sampleNumber ?? settings?.sampleNumber ?? 'LAB-2026-001')).trim() || 'LAB-2026-001';
+  const resolvedBarcodeCode = toEnglishDigits(String(sampleNumber ?? settings?.sampleNumber ?? `LAB-${new Date().getFullYear()}-001`)).trim() || `LAB-${new Date().getFullYear()}-001`;
   const patientBarcodeHtml = showPatientBarcode
     ? generateBarcodePatternSvg(resolvedBarcodeCode, { compact: true, maxWidth: isA5 ? '88px' : '124px', lightBg: true })
     : '';
@@ -2851,6 +2888,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   // Layout 0: Single-Line Editorial Ribbon (Sana Albarq Print-House Style)
   if (layout === 'editorial_ribbon') {
     return `
+      ${amendedBannerHtml}
       <div class="patient-meta-box" style="width: 100%; max-width: 100%; box-sizing: border-box; border-top: 1.5px solid ${safePrimaryCol}55; border-bottom: 1.5px solid ${safePrimaryCol}55; background: ${safePrimaryCol}07; padding: ${isA5 ? '5px 8px' : '7px 12px'}; margin-bottom: ${isA5 ? '8px' : '13px'}; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: ${infoSize}; color: #0f172a; position: relative; z-index: 1;" dir="ltr">
         <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; flex: 1;">
           <div><span style="font-size: 8.5px; color: #64748b; font-weight: 700; letter-spacing: 0.4px;">PATIENT NAME </span><strong style="font-size: ${nameSize}; color: #0f172a;">${safePatientName}</strong></div>
@@ -2867,6 +2905,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   // Layout 1: 3-Row Comprehensive Grid (Default & Indian Standard)
   if (layout === 'grid') {
     return `
+      ${amendedBannerHtml}
       <div class="patient-meta-box" style="width: 100%; max-width: 100%; box-sizing: border-box; border: 1px solid ${boxBorder}; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '8px' : '14px'}; font-size: ${infoSize}; background: #f8fafc; position: relative; z-index: 1; ${showPatientBarcode ? 'display: flex; align-items: stretch;' : ''}" dir="ltr">
         <table style="width: 100%; min-width: 0; border-collapse: collapse; text-align: left; font-size: ${infoSize}; ${showPatientBarcode ? 'flex: 1;' : ''}">
           <tbody>
@@ -2898,6 +2937,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   // Layout 2: Modern 3 Floating Cards
   if (layout === 'cards') {
     return `
+      ${amendedBannerHtml}
       <div class="patient-meta-box" style="width: 100%; max-width: 100%; box-sizing: border-box; display: grid; grid-template-columns: ${showPatientBarcode ? (isA5 ? 'minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.95fr) auto' : 'minmax(0, 1.35fr) minmax(0, 1.1fr) minmax(0, 1fr) auto') : 'minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1.2fr)'}; gap: ${isA5 ? '5px' : '8px'}; margin-bottom: ${isA5 ? '8px' : '14px'}; font-size: ${infoSize}; position: relative; z-index: 1;" dir="ltr">
         <div style="min-width: 0; overflow-wrap: anywhere; background: #f8fafc; border: 1px solid ${boxBorder}; border-radius: 6px; padding: ${isA5 ? '5px 7px' : '6px 10px'};">
           <div style="color: #64748b; font-size: 9.5px; font-weight: 600;">Patient Name:</div>
@@ -2928,14 +2968,15 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   // Layout 3: Compact 2-Line Ribbon
   if (layout === 'compact') {
     return `
+      ${amendedBannerHtml}
       <div class="patient-meta-box" style="background: #f8fafc; border: 1px solid ${boxBorder}; border-radius: 6px; padding: ${isA5 ? '4px 8px' : '5px 10px'}; margin-bottom: ${isA5 ? '8px' : '12px'}; font-size: ${infoSize}; position: relative; z-index: 1; ${showPatientBarcode ? 'display: flex; align-items: center; gap: 10px;' : ''}" dir="ltr">
-        <div style="${showPatientBarcode ? 'flex: 1;' : ''}">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px dashed ${boxBorder}; padding-bottom: 3px;">
+        <div style="${showPatientBarcode ? 'flex: 1; min-width: 0;' : ''}">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px dashed ${boxBorder}; padding-bottom: 3px;">
             <div><span style="color: #64748b;">Patient Name: </span><strong style="color: #0f172a; font-size: ${nameSize};">${safePatientName}</strong> (${clinicalAge} / ${gender === 'FEMALE' ? 'Female' : 'Male'})</div>
-            <div><span style="color: #64748b;">Sample ID: </span><strong style="color: ${sampleIdColor}; font-family: monospace;">#${toEnglishDigits(sampleNumber)}</strong></div>
+            <div style="white-space: nowrap;"><span style="color: #64748b;">Sample ID: </span><strong style="color: ${sampleIdColor}; font-family: monospace;">#${toEnglishDigits(sampleNumber)}</strong></div>
           </div>
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 3px; font-size: ${infoSize};">
-            <div><span style="color: #64748b;">Referred By: </span><strong style="color: #334155;">${safeDoctorName}</strong> | Age / Sex: <strong>${clinicalAge} / ${gender === 'FEMALE' ? 'Female' : 'Male'}</strong></div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 3px; font-size: ${infoSize};">
+            <div><span style="color: #64748b;">Referred By: </span><strong style="color: #334155;">${safeDoctorName}</strong></div>
             <div><span style="color: #64748b;">Date: </span>${formatEnglishDate(createdAt)} | <strong style="color: #16a34a;">Verified (Final)</strong></div>
           </div>
         </div>
@@ -2946,6 +2987,7 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
 
   // Layout 4: Classic Boxed Grid
   return `
+    ${amendedBannerHtml}
     <div class="patient-meta-box" style="background: #ffffff; border: 1.5px solid ${classicBoxBorder}; border-radius: 4px; padding: ${isA5 ? '5px 8px' : '8px 12px'}; margin-bottom: ${isA5 ? '8px' : '14px'}; font-size: ${infoSize}; position: relative; z-index: 1; ${showPatientBarcode ? 'display: flex; align-items: center; gap: 10px;' : ''}" dir="ltr">
       <div style="${showPatientBarcode ? 'flex: 1;' : ''}">
         <div style="display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; border-bottom: 1px solid ${boxBorder}; padding-bottom: 4px;">

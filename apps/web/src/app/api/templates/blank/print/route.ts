@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSettingsSql } from '../../../../../lib/repos';
-import { renderPrintHeader, renderPatientMetaBox, generateQrSvg, generateBarcodePatternSvg, escapeHtml, getA5CompactHeaderCss, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from '../../../samples/[id]/print/PrintHeader';
+import { renderPrintHeader, renderPatientMetaBox, generateQrSvg, generateBarcodePatternSvg, escapeHtml, sanitizeCssColor, getA5CompactHeaderCss, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, renderReportWatermarkLayer, getReportWatermarkCss } from '../../../samples/[id]/print/PrintHeader';
+import { sanitizeSafeImageUrl } from '../../../../../lib/imageUploadValidator';
 import {
   buildUnifiedFontSystemCss,
   buildUnifiedTemplateThemeCss,
@@ -13,8 +15,26 @@ import {
 import { resolveLabSupervisors } from '../../../../../lib/supervisors';
 import { buildReportQrPayload } from '../../../../../lib/barcodeQr';
 import { renderHtmlToPdfBuffer } from '../../../../../lib/puppeteerPdfGenerator';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
+
+const ALLOWED_TEMPLATE_IDS = new Set<string>([
+  ...Object.keys(TEMPLATE_TO_HEADER_STYLE_MAP),
+  ...Object.values(HEADER_STYLE_TO_TEMPLATE_MAP),
+  'CLASSIC',
+  'PREPRINTED_STATIONERY',
+  'BLACK_WHITE',
+]);
+
+const ALLOWED_HEADER_STYLE_IDS = new Set<string>([
+  ...Object.keys(HEADER_STYLE_TO_TEMPLATE_MAP),
+  ...Object.values(TEMPLATE_TO_HEADER_STYLE_MAP),
+]);
+
+function buildBlankPrintCsp(nonce: string): string {
+  return `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'`;
+}
 
 function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
   if (val === null || val === undefined) return defaultVal;
@@ -24,10 +44,61 @@ function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
 }
 
 export async function GET(request: NextRequest) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/templates/blank/print', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
+  const cspNonce = crypto.randomBytes(16).toString('base64');
+  const cspHeader = buildBlankPrintCsp(cspNonce);
+
   try {
     const { searchParams } = new URL(request.url);
-    const templateParam = searchParams.get('template');
-    const headerStyleParam = searchParams.get('headerStyle');
+    const rawTemplateParam = searchParams.get('template');
+    const rawHeaderStyleParam = searchParams.get('headerStyle');
+
+    // AUD-05: Strict whitelist validation on ?template= and ?headerStyle= to prevent reflected XSS
+    let templateParam: string | null = null;
+    if (rawTemplateParam !== null && rawTemplateParam.trim() !== '') {
+      const trimmed = rawTemplateParam.trim();
+      const upper = trimmed.toUpperCase();
+      const lower = trimmed.toLowerCase();
+      if (ALLOWED_TEMPLATE_IDS.has(upper)) {
+        templateParam = upper;
+      } else if (ALLOWED_HEADER_STYLE_IDS.has(lower) && HEADER_STYLE_TO_TEMPLATE_MAP[lower]) {
+        templateParam = HEADER_STYLE_TO_TEMPLATE_MAP[lower];
+      } else {
+        return NextResponse.json(
+          { success: false, error: 'INVALID_TEMPLATE', message: 'معرّف القالب المطلوب غير صالح.' },
+          {
+            status: 400,
+            headers: {
+              'Content-Security-Policy': cspHeader,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+    }
+
+    let headerStyleParam: string | null = null;
+    if (rawHeaderStyleParam !== null && rawHeaderStyleParam.trim() !== '') {
+      const lower = rawHeaderStyleParam.trim().toLowerCase();
+      if (ALLOWED_HEADER_STYLE_IDS.has(lower)) {
+        headerStyleParam = lower;
+      } else {
+        return NextResponse.json(
+          { success: false, error: 'INVALID_HEADER_STYLE', message: 'نمط الترويسة المطلوب غير صالح.' },
+          {
+            status: 400,
+            headers: {
+              'Content-Security-Policy': cspHeader,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+    }
+
     const paperSizeParam = searchParams.get('paperSize')?.toUpperCase();
     const modeParam = (searchParams.get('mode') || searchParams.get('type') || 'blank').toLowerCase();
     const isSampleMode = modeParam === 'sample';
@@ -48,12 +119,23 @@ export async function GET(request: NextRequest) {
       ? paperSizeParam
       : (settings.paperSize === 'A5' ? 'A5' : 'A4');
     const isA5 = paperSize === 'A5';
-    const activeHeaderStyle = headerStyleParam || settings.headerStyle;
-    const rawBlankTemplate = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || settings.reportTemplate || 'CLASSIC';
+    const storedHeaderStyle =
+      typeof settings.headerStyle === 'string' && ALLOWED_HEADER_STYLE_IDS.has(settings.headerStyle.trim().toLowerCase())
+        ? settings.headerStyle.trim().toLowerCase()
+        : undefined;
+    const storedTemplate =
+      typeof settings.reportTemplate === 'string' && ALLOWED_TEMPLATE_IDS.has(settings.reportTemplate.trim().toUpperCase())
+        ? settings.reportTemplate.trim().toUpperCase()
+        : 'CLASSIC';
+    const activeHeaderStyle = headerStyleParam || storedHeaderStyle;
+    const rawBlankTemplate = templateParam || (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) || storedTemplate || 'CLASSIC';
     const remappedBlankStyle = TEMPLATE_TO_HEADER_STYLE_MAP[rawBlankTemplate];
-    const effectiveTemplate = templateParam
+    const candidateEffectiveTemplate = templateParam
       ? (remappedBlankStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle] ? HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle] : rawBlankTemplate)
       : (activeHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle]) || (remappedBlankStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedBlankStyle]) || rawBlankTemplate;
+    const effectiveTemplate = ALLOWED_TEMPLATE_IDS.has(String(candidateEffectiveTemplate).toUpperCase())
+      ? String(candidateEffectiveTemplate).toUpperCase()
+      : 'CLASSIC';
 
     const safeLabName = escapeHtml(settings.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
     const safeLabSubtitle = escapeHtml(settings.labSubtitle || 'فحوصات مرضية وسريرية متطورة - جودة تشخيصية معتمدة');
@@ -70,9 +152,10 @@ export async function GET(request: NextRequest) {
     const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
     const safeFooter = escapeHtml(settings.reportFooter || 'This report has been electronically verified and clinically validated.');
 
+    const safeLetterheadUrl = sanitizeSafeImageUrl(settings.customLetterheadUrl);
     const hasLetterheadBg = Boolean(
       settings.useLetterheadBackground &&
-      settings.customLetterheadUrl
+      safeLetterheadUrl
     );
 
     const isPreprinted = Boolean(
@@ -90,12 +173,12 @@ export async function GET(request: NextRequest) {
     const leftMm = clampMargin(settings.leftMarginMm, 0, 50, 12);
     const rightMm = clampMargin(settings.rightMarginMm, 0, 50, 12);
 
-    const formBgColor = settings.formBgColor || '#ffffff';
-    const headerBgColor = settings.headerBgColor || settings.primaryColor || '#0284c7';
-    const headerTextColor = settings.headerTextColor || '#ffffff';
-    const textColor = settings.textColor || '#0f172a';
-    const borderColor = settings.borderColor || '#cbd5e1';
-    const primaryCol = settings.headerBgColor || settings.primaryColor || '#0284c7';
+    const formBgColor = sanitizeCssColor(settings.formBgColor, '#ffffff');
+    const primaryCol = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, '#0284c7');
+    const headerBgColor = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, '#0284c7');
+    const headerTextColor = sanitizeCssColor(settings.headerTextColor, '#ffffff');
+    const textColor = sanitizeCssColor(settings.textColor, '#0f172a');
+    const borderColor = sanitizeCssColor(settings.borderColor, '#cbd5e1');
     const showReportBorder = settings.showReportBorder !== false;
     const showPatientBox = settings.showPatientBox !== false;
     const showFooter = settings.showFooter !== false;
@@ -105,12 +188,12 @@ export async function GET(request: NextRequest) {
     const showContactInfo = settings.showContactInfo ?? true;
     const showDoctorInfo = settings.showDoctorInfo ?? true;
     const labNameFontSize = Number(settings.labNameFontSize) || 22;
-    const labNameColor = settings.labNameColor || primaryCol;
+    const labNameColor = sanitizeCssColor(settings.labNameColor, primaryCol);
     const labNameAlignment = settings.labNameAlignment || 'RIGHT';
     const labNameStyle = settings.labNameStyle || 'DEFAULT';
     const showBarcode = settings.showBarcode !== false;
     const barcodePosition = String(settings.barcodePosition || 'HEADER').toUpperCase();
-    const blankSampleNumber = isSampleMode ? '10024' : 'LAB-2026-001';
+    const blankSampleNumber = isSampleMode ? '10024' : `LAB-${new Date().getFullYear()}-001`;
 
     const fontSize = settings.fontSize || 'MEDIUM';
     const testNameFontSize = Number(settings.testNameFontSize) || (fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12);
@@ -670,7 +753,7 @@ export async function GET(request: NextRequest) {
       box-sizing: border-box;
       border-radius: 8px;
       overflow: visible;
-      ${hasLetterheadBg ? `background-image: url('${escapeHtml(settings.customLetterheadUrl || '')}'); background-size: 100% 100%; background-repeat: no-repeat;` : ''}
+      ${hasLetterheadBg ? `background-image: url('${safeLetterheadUrl}'); background-size: 100% 100%; background-repeat: no-repeat;` : ''}
     }
     .report-main-content {
       flex: 1 0 auto;
@@ -742,11 +825,11 @@ export async function GET(request: NextRequest) {
       <a href="?mode=${isSampleMode ? 'sample' : isLetterheadMode ? 'letterhead' : 'blank'}${!isSampleMode && !isLetterheadMode && !showRuledLines ? '&unlined=1' : ''}&template=${effectiveTemplate}&paperSize=${paperSize}&format=pdf&download=1" class="btn btn-secondary" style="background: #0f766e; border-color: #0f766e;">
         ⬇️ تصدير PDF
       </a>
-      <button onclick="window.print()" class="btn btn-print">
+      <button type="button" id="labryo-btn-print" class="btn btn-print">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
         <span>طباعة فورية (Print ${paperSize})</span>
       </button>
-      <button onclick="window.close()" class="btn btn-secondary">إغلاق</button>
+      <button type="button" id="labryo-btn-close" class="btn btn-secondary">إغلاق</button>
     </div>
   </div>
   ` : ''}
@@ -768,12 +851,18 @@ export async function GET(request: NextRequest) {
     ${footerHtml}
   </div>
 
-  <script>
-    if (new URLSearchParams(window.location.search).get('autoprint') === '1') {
-      window.onload = function() {
-        setTimeout(function() { window.print(); }, 300);
-      };
-    }
+  <script nonce="${cspNonce}">
+    (function() {
+      var printBtn = document.getElementById('labryo-btn-print');
+      if (printBtn) printBtn.addEventListener('click', function() { window.print(); });
+      var closeBtn = document.getElementById('labryo-btn-close');
+      if (closeBtn) closeBtn.addEventListener('click', function() { window.close(); });
+      if (new URLSearchParams(window.location.search).get('autoprint') === '1') {
+        window.onload = function() {
+          setTimeout(function() { window.print(); }, 300);
+        };
+      }
+    })();
   </script>
 </body>
 </html>`;
@@ -802,6 +891,8 @@ export async function GET(request: NextRequest) {
         headers: {
           'Content-Type': 'application/pdf',
           'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          'Content-Security-Policy': cspHeader,
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store, must-revalidate',
         },
       });
@@ -811,13 +902,20 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': cspHeader,
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store, must-revalidate',
       },
     });
   } catch (error: any) {
-    return new NextResponse(`Error rendering blank template: ${error?.message || error}`, {
+    console.error('[BlankTemplatePrint] Error:', error?.message || error);
+    return new NextResponse('تعذر توليد القالب الفارغ للطباعة', {
       status: 500,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Security-Policy': cspHeader,
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   }
 }

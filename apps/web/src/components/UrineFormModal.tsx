@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, 
   Check, 
@@ -19,10 +19,24 @@ import {
   Printer
 } from 'lucide-react';
 import { useToast } from './Toast';
+import { useLab } from './LabContext';
 import MultiEntryCombobox, { MultiEntryItem, generateUniqueId } from './common/MultiEntryCombobox';
 import { DEFAULT_CLINICAL_TEMPLATES, ClinicalTemplates } from '../lib/clinicalTemplatesConfig';
 import { applyReplacements } from '../lib/clinicalIntelligence';
-import { evaluateGueParameter, formatGueMicroscopicHpf, type GueSection } from '../lib/gueEvaluation';
+import {
+  canonicalizeGueFlagKey,
+  evaluateGueParameter,
+  formatGueMicroscopicHpf,
+  parseGueFlagOverrides,
+  serializeGueFlagOverrides,
+  type GueCustomRangesMap,
+  type GueFieldFlagMap,
+  type GueSection,
+} from '../lib/gueEvaluation';
+import { resolveGueEffectiveRanges } from '../lib/specializedFormRanges';
+import SpecializedRangeCustomizerModal, {
+  SpecializedRangeTriggerButton,
+} from './workstations/SpecializedRangeCustomizerModal';
 
 /**
  * Item 1: Normalize graded chemical options 1+ -> +, 2+ -> ++, 3+ -> +++
@@ -120,6 +134,9 @@ export interface UrineAnalysisData {
   // Free-text Other (Item 2)
   microscopicOther: string;
 
+  // Per-field manual flag overrides (optional: 'ABNORMAL' | 'NORMAL')
+  _fieldFlags?: GueFieldFlagMap;
+
   // Backward compatibility legacy fields
   crystals?: string;
   calciumOxalate?: string;
@@ -207,6 +224,7 @@ export const PillSelector = ({
   isNumericOnly = false,
   evalKey,
   evalSection,
+  customRanges,
 }: {
   label: string;
   refRange?: string;
@@ -219,10 +237,11 @@ export const PillSelector = ({
   isNumericOnly?: boolean;
   evalKey?: string;
   evalSection?: GueSection;
+  customRanges?: GueCustomRangesMap;
 }) => {
   const getValEval = (candidate: string) => {
     if (evalKey) {
-      return evaluateGueParameter(evalKey, candidate, evalSection);
+      return evaluateGueParameter(evalKey, candidate, evalSection, undefined, customRanges);
     }
     if (abnormalValues.includes(candidate)) {
       return { flag: 'HIGH' as const, isAbnormal: true, isHigh: true, isLow: false, color: '#dc2626', arrow: '↑' as const };
@@ -430,6 +449,9 @@ export default function UrineFormModal({
   sampleNumber = '---',
 }: UrineFormModalProps) {
   const toast = useToast();
+  const { labProfile } = useLab();
+  const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
+  const gueCustomRanges = useMemo(() => resolveGueEffectiveRanges(labProfile), [labProfile]);
 
   // Tab State: 'PHYSICAL' | 'CHEMICAL' | 'MICROSCOPIC'
   const [activeTab, setActiveTab] = useState<'PHYSICAL' | 'CHEMICAL' | 'MICROSCOPIC'>('PHYSICAL');
@@ -608,6 +630,7 @@ export default function UrineFormModal({
         parsed.microscopicOther = otherVal;
 
         parsed.otherNotes = matchVal('Notes', initialData) || '';
+        parsed._fieldFlags = parseGueFlagOverrides(initialData);
 
         setData(parsed);
       }
@@ -736,12 +759,14 @@ export default function UrineFormModal({
       microParts.push(`Other: ${normalizedData.microscopicOther.trim()}`);
     }
 
+    const flagsLine = serializeGueFlagOverrides(normalizedData._fieldFlags);
     const formatted = [
       '[GENERAL URINE EXAMINATION - G.U.E]',
       `PHYSICAL: Color: ${normalizedData.color} | Clarity: ${normalizedData.appearance} | Sp.Gr: ${normalizedData.spGravity} | pH: ${normalizedData.reactionPh} | Volume: ${normalizedData.volume} | Odor: ${normalizedData.odor}`,
       `CHEMICAL: Protein: ${normalizedData.protein} | Sugar: ${normalizedData.glucose} | Ketones: ${normalizedData.ketones} | Bilirubin: ${normalizedData.bilirubin} | Urob: ${normalizedData.urobilinogen} | Blood: ${normalizedData.blood} | Nitrite: ${normalizedData.nitrite} | Leukocytes: ${normalizedData.leukocyteEsterase}`,
       `MICROSCOPIC: ${microParts.join(' | ')}`,
-      normalizedData.otherNotes ? `Notes: ${normalizedData.otherNotes}` : ''
+      normalizedData.otherNotes ? `Notes: ${normalizedData.otherNotes}` : '',
+      flagsLine
     ].filter(Boolean).join('\n');
 
     onApply(formatted, normalizedData);
@@ -749,21 +774,59 @@ export default function UrineFormModal({
     onClose();
   };
 
-
+  const cycleGueFieldFlag = (evalKey: string) => {
+    const canon = canonicalizeGueFlagKey(evalKey);
+    setData((prev) => {
+      const nextFlags: GueFieldFlagMap = { ...(prev._fieldFlags || {}) };
+      const curr = nextFlags[canon];
+      if (!curr) nextFlags[canon] = 'ABNORMAL';
+      else if (curr === 'ABNORMAL') nextFlags[canon] = 'NORMAL';
+      else delete nextFlags[canon];
+      return { ...prev, _fieldFlags: nextFlags };
+    });
+  };
 
   // Unified result renderer for Live Preview matching Ready/General & PrintBody (Black=Normal, Red+↑=High/Abnormal, Blue+↓=Low, no pills)
   const renderPreviewValue = (evalKey: string, rawVal: string, section: GueSection, displayText?: string) => {
-    const evalRes = evaluateGueParameter(evalKey, rawVal, section);
+    const canon = canonicalizeGueFlagKey(evalKey);
+    const override = data._fieldFlags?.[canon];
+    const evalRes = evaluateGueParameter(evalKey, rawVal, section, data._fieldFlags, gueCustomRanges);
     const shown = displayText ?? rawVal;
     const textColor = evalRes.isAbnormal ? evalRes.color : '#0f172a';
     return (
-      <span style={{ fontWeight: evalRes.isAbnormal ? 900 : 700, color: textColor }}>
-        {shown}
-        {evalRes.isAbnormal && evalRes.arrow && (
-          <strong style={{ color: evalRes.color, fontWeight: 900, marginLeft: '4px', fontFamily: 'Arial, sans-serif' }}>
-            {evalRes.arrow}
-          </strong>
-        )}
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+        <span style={{ fontWeight: evalRes.isAbnormal ? 900 : 700, color: textColor }}>
+          {shown}
+          {evalRes.isAbnormal && evalRes.arrow && (
+            <strong style={{ color: evalRes.color, fontWeight: 900, marginLeft: '4px', fontFamily: 'Arial, sans-serif' }}>
+              {evalRes.arrow}
+            </strong>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={() => cycleGueFieldFlag(canon)}
+          title={
+            override === 'ABNORMAL'
+              ? 'تجاوز يدوي: غير طبيعي (أحمر) — انقر للتحويل إلى طبيعي'
+              : override === 'NORMAL'
+                ? 'تجاوز يدوي: طبيعي — انقر للعودة للتلقائي'
+                : 'تغيير تلوين هذا الحقل يدوياً (تلقائي ← أحمر ← طبيعي)'
+          }
+          style={{
+            border: 'none',
+            background: override === 'ABNORMAL' ? 'rgba(220,38,38,0.14)' : override === 'NORMAL' ? 'rgba(16,185,129,0.14)' : 'transparent',
+            color: override === 'ABNORMAL' ? '#dc2626' : override === 'NORMAL' ? '#10b981' : '#94a3b8',
+            borderRadius: '4px',
+            padding: '0 3px',
+            fontSize: '10px',
+            cursor: 'pointer',
+            lineHeight: '14px',
+            opacity: override ? 1 : 0.5,
+          }}
+        >
+          {override === 'ABNORMAL' ? '⚑' : override === 'NORMAL' ? '●' : '⚐'}
+        </button>
       </span>
     );
   };
@@ -845,7 +908,12 @@ export default function UrineFormModal({
           </div>
 
           {/* Clinical Presets */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <SpecializedRangeTriggerButton
+              formKey="gue"
+              variant="amber"
+              onClick={() => setShowRangeCustomizer(true)}
+            />
             <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', marginRight: '4px' }}>
               One-Click Presets:
             </span>
@@ -1061,13 +1129,13 @@ export default function UrineFormModal({
                       Color
                     </span>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Ref: <strong style={{ color: 'var(--text-main)' }}>Yellow / Pale Yellow</strong>
+                      Ref: <strong style={{ color: 'var(--text-main)' }}>{gueCustomRanges.color.normalRange}</strong>
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
                     {COLOR_OPTIONS.map((c) => {
                       const isSelected = data.color === c.name;
-                      const colorEval = evaluateGueParameter('color', c.name, 'physical');
+                      const colorEval = evaluateGueParameter('color', c.name, 'physical', undefined, gueCustomRanges);
                       return (
                         <button
                           key={c.name}
@@ -1116,20 +1184,21 @@ export default function UrineFormModal({
                 {/* Clarity / Appearance */}
                 <PillSelector
                   label="Clarity / Appearance"
-                  refRange="Clear"
+                  refRange={gueCustomRanges.appearance.normalRange}
                   value={data.appearance}
                   onChange={(v) => setField('appearance', v)}
                   options={['Clear', 'Slightly Turbid', 'Turbid', 'Milky']}
                   abnormalValues={['Slightly Turbid', 'Turbid', 'Milky']}
                   evalKey="appearance"
                   evalSection="physical"
+                  customRanges={gueCustomRanges}
                 />
 
                 {/* Specific Gravity & pH */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Specific Gravity"
-                    refRange="1.005 - 1.030"
+                    refRange={gueCustomRanges.spGravity.normalRange}
                     value={data.spGravity}
                     onChange={(v) => setField('spGravity', v)}
                     options={['1.005', '1.010', '1.015', '1.020', '1.025', '1.030']}
@@ -1137,11 +1206,12 @@ export default function UrineFormModal({
                     customInputPlaceholder="مثال: 1.002 أو 1.035..."
                     evalKey="spGravity"
                     evalSection="physical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Reaction / pH"
-                    refRange="4.5 - 8.0 (Normal: ~6.0)"
+                    refRange={gueCustomRanges.reactionPh.normalRange}
                     value={data.reactionPh}
                     onChange={(v) => setField('reactionPh', v)}
                     options={['5.0', '5.5', '6.0', '6.5', '7.0', '7.5', '8.0']}
@@ -1149,6 +1219,7 @@ export default function UrineFormModal({
                     customInputPlaceholder="مثال: 4.0 أو 8.5..."
                     evalKey="ph"
                     evalSection="physical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1156,23 +1227,25 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Volume"
-                    refRange="Random"
+                    refRange={gueCustomRanges.volume.normalRange}
                     value={data.volume}
                     onChange={(v) => setField('volume', v)}
                     options={['Random', 'Morning', '24 Hours']}
                     evalKey="volume"
                     evalSection="physical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Odor"
-                    refRange="Normal"
+                    refRange={gueCustomRanges.odor.normalRange}
                     value={data.odor}
                     onChange={(v) => setField('odor', v)}
                     options={['Normal', 'Aromatic', 'Ammoniacal', 'Foul / Offensive']}
                     abnormalValues={['Ammoniacal', 'Foul / Offensive']}
                     evalKey="odor"
                     evalSection="physical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1187,24 +1260,26 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Protein / Albumin"
-                    refRange="Nil (Negative)"
+                    refRange={gueCustomRanges.protein.normalRange}
                     value={data.protein}
                     onChange={(v) => setField('protein', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
                     evalKey="protein"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Glucose / Sugar"
-                    refRange="Nil (Negative)"
+                    refRange={gueCustomRanges.glucose.normalRange}
                     value={data.glucose}
                     onChange={(v) => setField('glucose', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
                     evalKey="glucose"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1212,24 +1287,26 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Ketones / Acetone"
-                    refRange="Nil (Negative)"
+                    refRange={gueCustomRanges.ketones.normalRange}
                     value={data.ketones}
                     onChange={(v) => setField('ketones', normalizeGradedChemical(v))}
                     options={['Nil', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
                     evalKey="ketones"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Blood / Hemoglobin"
-                    refRange="Negative"
+                    refRange={gueCustomRanges.blood.normalRange}
                     value={data.blood}
                     onChange={(v) => setField('blood', normalizeGradedChemical(v))}
                     options={['Negative', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
                     evalKey="blood"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1237,24 +1314,26 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Nitrite"
-                    refRange="Negative"
+                    refRange={gueCustomRanges.nitrite.normalRange}
                     value={data.nitrite}
                     onChange={(v) => setField('nitrite', v)}
                     options={['Negative', 'Positive (+)']}
                     abnormalValues={['Positive (+)']}
                     evalKey="nitrite"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Leukocyte Esterase"
-                    refRange="Negative"
+                    refRange={gueCustomRanges.leukocyteEsterase.normalRange}
                     value={data.leukocyteEsterase}
                     onChange={(v) => setField('leukocyteEsterase', normalizeGradedChemical(v))}
                     options={['Negative', 'Trace', '+', '++', '+++']}
                     abnormalValues={['Trace', '+', '++', '+++']}
                     evalKey="leukocytes"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1262,24 +1341,26 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Bilirubin"
-                    refRange={clinicalTemplates.urine.bilirubin.refRange || "Negative"}
+                    refRange={gueCustomRanges.bilirubin.normalRange}
                     value={data.bilirubin}
                     onChange={(v) => setField('bilirubin', v)}
                     options={clinicalTemplates.urine.bilirubin.options}
                     abnormalValues={clinicalTemplates.urine.bilirubin.abnormalValues}
                     evalKey="bilirubin"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Urobilinogen"
-                    refRange={clinicalTemplates.urine.urobilinogen.refRange || "Normal"}
+                    refRange={gueCustomRanges.urobilinogen.normalRange}
                     value={data.urobilinogen}
                     onChange={(v) => setField('urobilinogen', v)}
                     options={clinicalTemplates.urine.urobilinogen.options}
                     abnormalValues={clinicalTemplates.urine.urobilinogen.abnormalValues}
                     evalKey="urobilinogen"
                     evalSection="chemical"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1294,7 +1375,7 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Pus Cells / WBCs"
-                    refRange={clinicalTemplates.urine.pusCells.refRange || "0 - 5 /HPF"}
+                    refRange={gueCustomRanges.pusCells.normalRange}
                     value={data.pusCells}
                     onChange={(v) => setField('pusCells', v)}
                     options={clinicalTemplates.urine.pusCells.options}
@@ -1304,11 +1385,12 @@ export default function UrineFormModal({
                     isNumericOnly={clinicalTemplates.urine.pusCells.isNumericOnly ?? false}
                     evalKey="pus"
                     evalSection="microscopic"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="RBCs / Erythrocytes"
-                    refRange={clinicalTemplates.urine.rbcs.refRange || "0 - 2 /HPF"}
+                    refRange={gueCustomRanges.rbcs.normalRange}
                     value={data.rbcs}
                     onChange={(v) => setField('rbcs', v)}
                     options={clinicalTemplates.urine.rbcs.options}
@@ -1318,6 +1400,7 @@ export default function UrineFormModal({
                     isNumericOnly={clinicalTemplates.urine.rbcs.isNumericOnly ?? false}
                     evalKey="rbc"
                     evalSection="microscopic"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1325,7 +1408,7 @@ export default function UrineFormModal({
                 <div>
                   <PillSelector
                     label="Epithelial Cells"
-                    refRange="Few /HPF"
+                    refRange={gueCustomRanges.epithelialCells.normalRange}
                     value={data.epithelialCells}
                     onChange={(v) => setField('epithelialCells', v)}
                     options={['Nil', 'Few', 'Moderate', 'Many', '+', '++', '+++', '++++', '+++++']}
@@ -1334,6 +1417,7 @@ export default function UrineFormModal({
                     customInputPlaceholder="كتابة يدوية (مثال: Few أو + أو 2-4)..."
                     evalKey="epith"
                     evalSection="microscopic"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1358,7 +1442,7 @@ export default function UrineFormModal({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <PillSelector
                     label="Bacteria (البكتيريا)"
-                    refRange="Nil"
+                    refRange={gueCustomRanges.bacteria.normalRange}
                     value={data.bacteria}
                     onChange={(v) => setField('bacteria', v)}
                     options={['Nil', 'Few', '+', '++', '+++']}
@@ -1367,11 +1451,12 @@ export default function UrineFormModal({
                     customInputPlaceholder="كتابة يدوية (مثال: Few rods / Occasional)..."
                     evalKey="bacteria"
                     evalSection="microscopic"
+                    customRanges={gueCustomRanges}
                   />
 
                   <PillSelector
                     label="Mucus Threads (المخاط)"
-                    refRange="Nil"
+                    refRange={gueCustomRanges.mucus.normalRange}
                     value={data.mucus}
                     onChange={(v) => setField('mucus', v)}
                     options={['Nil', 'Few', '+', '++', '+++']}
@@ -1380,6 +1465,7 @@ export default function UrineFormModal({
                     customInputPlaceholder="كتابة يدوية (مثال: Strands / Strips)..."
                     evalKey="mucus"
                     evalSection="microscopic"
+                    customRanges={gueCustomRanges}
                   />
                 </div>
 
@@ -1555,12 +1641,12 @@ export default function UrineFormModal({
                       </td>
                     </tr>
                     {[
-                      { key: 'color', label: 'Color', val: data.color, norm: 'Pale - Yellow' },
-                      { key: 'appearance', label: 'Appearance / Clarity', val: data.appearance, norm: 'Clear' },
-                      { key: 'spGravity', label: 'Specific Gravity', val: data.spGravity, norm: '1.005 - 1.030' },
-                      { key: 'ph', label: 'Reaction (pH)', val: data.reactionPh, norm: '4.5 - 8.0' },
-                      { key: 'volume', label: 'Volume', val: data.volume, norm: 'Random / Morning' },
-                      { key: 'odor', label: 'Odor', val: data.odor, norm: 'Normal' },
+                      { key: 'color', label: 'Color', val: data.color, norm: gueCustomRanges.color.normalRange },
+                      { key: 'appearance', label: 'Appearance / Clarity', val: data.appearance, norm: gueCustomRanges.appearance.normalRange },
+                      { key: 'spGravity', label: 'Specific Gravity', val: data.spGravity, norm: gueCustomRanges.spGravity.normalRange },
+                      { key: 'ph', label: 'Reaction (pH)', val: data.reactionPh, norm: gueCustomRanges.reactionPh.normalRange },
+                      { key: 'volume', label: 'Volume', val: data.volume, norm: gueCustomRanges.volume.normalRange },
+                      { key: 'odor', label: 'Odor', val: data.odor, norm: gueCustomRanges.odor.normalRange },
                     ].map((row, idx) => (
                       <tr key={row.key} style={{ background: idx % 2 === 1 ? '#f8fafc' : '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
                         <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>{row.label}</td>
@@ -1576,14 +1662,14 @@ export default function UrineFormModal({
                       </td>
                     </tr>
                     {[
-                      { key: 'protein', label: 'Protein (Albumin)', val: data.protein, norm: 'Nil' },
-                      { key: 'glucose', label: 'Glucose (Sugar)', val: data.glucose, norm: 'Nil' },
-                      { key: 'ketones', label: 'Ketone Bodies', val: data.ketones, norm: 'Negative' },
-                      { key: 'bilirubin', label: 'Bilirubin', val: data.bilirubin, norm: 'Negative' },
-                      { key: 'urobilinogen', label: 'Urobilinogen', val: data.urobilinogen, norm: 'Normal' },
-                      { key: 'nitrite', label: 'Nitrite', val: data.nitrite, norm: 'Negative' },
-                      { key: 'blood', label: 'Blood', val: data.blood, norm: 'Negative' },
-                      { key: 'leukocytes', label: 'Leukocyte Esterase', val: data.leukocyteEsterase, norm: 'Negative' },
+                      { key: 'protein', label: 'Protein (Albumin)', val: data.protein, norm: gueCustomRanges.protein.normalRange },
+                      { key: 'glucose', label: 'Glucose (Sugar)', val: data.glucose, norm: gueCustomRanges.glucose.normalRange },
+                      { key: 'ketones', label: 'Ketone Bodies', val: data.ketones, norm: gueCustomRanges.ketones.normalRange },
+                      { key: 'bilirubin', label: 'Bilirubin', val: data.bilirubin, norm: gueCustomRanges.bilirubin.normalRange },
+                      { key: 'urobilinogen', label: 'Urobilinogen', val: data.urobilinogen, norm: gueCustomRanges.urobilinogen.normalRange },
+                      { key: 'nitrite', label: 'Nitrite', val: data.nitrite, norm: gueCustomRanges.nitrite.normalRange },
+                      { key: 'blood', label: 'Blood', val: data.blood, norm: gueCustomRanges.blood.normalRange },
+                      { key: 'leukocytes', label: 'Leukocyte Esterase', val: data.leukocyteEsterase, norm: gueCustomRanges.leukocyteEsterase.normalRange },
                     ].map((row, idx) => (
                       <tr key={row.key} style={{ background: idx % 2 === 1 ? '#f8fafc' : '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
                         <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>{row.label}</td>
@@ -1603,21 +1689,21 @@ export default function UrineFormModal({
                       <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                         {renderPreviewValue('pus', data.pusCells, 'microscopic', formatGueMicroscopicHpf(data.pusCells))}
                       </td>
-                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 5 /HPF</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.pusCells.normalRange}</td>
                     </tr>
                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                       <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Red Blood Cells (RBCs)</td>
                       <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                         {renderPreviewValue('rbc', data.rbcs, 'microscopic', formatGueMicroscopicHpf(data.rbcs))}
                       </td>
-                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>0 - 2 /HPF</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.rbcs.normalRange}</td>
                     </tr>
                     <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
                       <td style={{ padding: '4px 8px', fontWeight: 600, color: '#1e293b' }}>Epithelial Cells</td>
                       <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                         {renderPreviewValue('epith', data.epithelialCells, 'microscopic')}
                       </td>
-                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Few /HPF</td>
+                      <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.epithelialCells.normalRange}</td>
                     </tr>
 
                     {data.bacteria !== 'Nil' && (
@@ -1626,7 +1712,7 @@ export default function UrineFormModal({
                         <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                           {renderPreviewValue('bacteria', data.bacteria, 'microscopic')}
                         </td>
-                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.bacteria.normalRange}</td>
                       </tr>
                     )}
 
@@ -1642,7 +1728,7 @@ export default function UrineFormModal({
                           <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                             {renderPreviewValue('crystals', formattedCrystals, 'microscopic')}
                           </td>
-                          <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                          <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.crystals.normalRange}</td>
                         </tr>
                       );
                     })()}
@@ -1653,7 +1739,7 @@ export default function UrineFormModal({
                         <td style={{ padding: '4px 8px', textAlign: 'center' }}>
                           {renderPreviewValue('mucus', data.mucus, 'microscopic')}
                         </td>
-                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.mucus.normalRange}</td>
                       </tr>
                     )}
 
@@ -1667,7 +1753,7 @@ export default function UrineFormModal({
                             'microscopic'
                           )}
                         </td>
-                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.casts.normalRange}</td>
                       </tr>
                     )}
 
@@ -1681,7 +1767,7 @@ export default function UrineFormModal({
                             'microscopic'
                           )}
                         </td>
-                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>Nil</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'center', color: '#64748b', fontSize: '9.5px' }}>{gueCustomRanges.yeast.normalRange}</td>
                       </tr>
                     )}
 
@@ -1808,6 +1894,12 @@ export default function UrineFormModal({
         </div>
 
       </div>
+
+      <SpecializedRangeCustomizerModal
+        isOpen={showRangeCustomizer}
+        formKey="gue"
+        onClose={() => setShowRangeCustomizer(false)}
+      />
     </div>
   );
 }

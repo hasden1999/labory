@@ -369,11 +369,11 @@ async function runTests() {
     console.log('   ✅ Quick PIN login verified for both OWNER and RECEPTION');
 
     // -----------------------------------------------------------------
-    // 5. Brute-Force Rate Limiting (10 failed attempts -> 11th returns 429)
+    // 5. Brute-Force Rate Limiting (8 failed attempts -> 9th returns 429, persisted in SQLite SystemKV)
     // -----------------------------------------------------------------
     console.log('▶ [5/9] Verifying brute-force login rate limiter (HTTP 429)...');
-    authSession.resetLoginRateLimiter();
-    for (let i = 1; i <= 10; i++) {
+    await authSession.resetLoginRateLimiterSql();
+    for (let i = 1; i <= 8; i++) {
       const failRes = await loginRoute.POST(
         new Request('http://127.0.0.1:8080/api/auth/login', {
           method: 'POST',
@@ -381,23 +381,23 @@ async function runTests() {
           body: JSON.stringify({ username: 'brute_target', password: `wrong_${i}` }),
         })
       );
-      assert.strictEqual(failRes.status, 401, `Attempt ${i}/10 should return 401`);
+      assert.strictEqual(failRes.status, 401, `Attempt ${i}/8 should return 401`);
     }
-    const eleventhRes = await loginRoute.POST(
+    const ninthRes = await loginRoute.POST(
       new Request('http://127.0.0.1:8080/api/auth/login', {
         method: 'POST',
         headers: { host: '127.0.0.1:8080', 'content-type': 'application/json' },
-        body: JSON.stringify({ username: 'brute_target', password: 'wrong_11' }),
+        body: JSON.stringify({ username: 'brute_target', password: 'wrong_9' }),
       })
     );
-    assert.strictEqual(eleventhRes.status, 429, '11th failed attempt must return HTTP 429');
-    assert.ok(Number(eleventhRes.headers.get('retry-after')) >= 1, '429 must include Retry-After header');
+    assert.strictEqual(ninthRes.status, 429, '9th failed attempt must return HTTP 429');
+    assert.ok(Number(ninthRes.headers.get('retry-after')) >= 1, '429 must include Retry-After header');
     const failedAuditCount = await prisma.auditLog.count({
       where: { entity: 'AUTH', action: 'LOGIN_FAILED' },
     });
-    assert.ok(failedAuditCount >= 10, 'Failed logins must be recorded in AuditLog');
-    authSession.resetLoginRateLimiter();
-    console.log('   ✅ Brute-force rate limiter (10 attempts -> 429 + Retry-After + AuditLog) verified');
+    assert.ok(failedAuditCount >= 8, 'Failed logins must be recorded in AuditLog');
+    await authSession.resetLoginRateLimiterSql();
+    console.log('   ✅ Brute-force rate limiter (8 attempts -> 429 + Retry-After + AuditLog) verified');
 
     // -----------------------------------------------------------------
     // 6. MULTI_USER RBAC Enforcement (Staff, Backup Session, WhatsApp Send)

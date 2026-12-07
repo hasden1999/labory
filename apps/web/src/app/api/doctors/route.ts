@@ -10,6 +10,9 @@ import {
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
+import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,9 +22,10 @@ interface DoctorsCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
+  gzipBody: Buffer | null;
 }
 
-const DOCTORS_CACHE_TTL_MS = 60 * 1000;
+const DOCTORS_CACHE_TTL_MS = 5 * 60 * 1000;
 const globalForDoctorsCache = globalThis as unknown as {
   __labryoDoctorsPayloadCache?: Map<string, DoctorsCacheEntry>;
 };
@@ -34,77 +38,83 @@ function getDoctorsCache(): Map<string, DoctorsCacheEntry> {
 }
 
 export async function GET(request: Request) {
-  const url = request?.url ? new URL(request.url) : null;
-  const lite = url?.searchParams.get('lite');
-  const isLite = lite === '1' || lite === 'true';
-  const currentDbUrl = process.env.DATABASE_URL || '';
-  const versionKey = isLite
-    ? `f:${getFinancialCacheVersion()}`
-    : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;
-  const cacheKey = isLite ? 'lite' : 'stats';
-  const ifNoneMatch = request?.headers?.get('if-none-match')?.trim() || '';
-  const cache = getDoctorsCache();
+  try {
+    const rbacGuard = await enforceApiRbac(request, { routePath: '/api/doctors', method: 'GET' });
+    if (!rbacGuard.ok) return rbacGuard.response;
+    const url = request?.url ? new URL(request.url) : null;
+    const lite = url?.searchParams.get('lite');
+    const isLite = lite === '1' || lite === 'true';
+    const currentDbUrl = process.env.DATABASE_URL || '';
+    const versionKey = isLite
+      ? `f:${getFinancialCacheVersion()}`
+      : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;
+    const cacheKey = isLite ? 'lite' : 'stats';
+    const ifNoneMatch = request?.headers?.get('if-none-match')?.trim() || '';
+    const cache = getDoctorsCache();
 
-  if (isSqlitePrimaryEnabled()) {
-    const hit = cache.get(cacheKey);
-    if (hit && hit.dbUrl === currentDbUrl && hit.versionKey === versionKey && Date.now() < hit.expiresAt) {
-      if (ifNoneMatch && ifNoneMatch === hit.etag) {
+    if (isSqlitePrimaryEnabled()) {
+      const hit = cache.get(cacheKey);
+      if (hit && hit.dbUrl === currentDbUrl && hit.versionKey === versionKey && Date.now() < hit.expiresAt) {
+        if (ifNoneMatch && ifNoneMatch === hit.etag) {
+          return new NextResponse(null, {
+            status: 304,
+            headers: {
+              ETag: hit.etag,
+              'Cache-Control': 'private, max-age=0, must-revalidate',
+              Vary: 'Accept-Encoding',
+            },
+          });
+        }
+        return buildCachedJsonResponse(request, {
+          jsonBody: hit.jsonBody,
+          gzipBody: hit.gzipBody,
+          etag: hit.etag,
+        });
+      }
+    }
+
+    const payload = isLite ? await getDoctorsLiteSql() : await getDoctorsWithStatsSql();
+    if (isSqlitePrimaryEnabled()) {
+      const jsonBody = JSON.stringify(payload);
+      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
+      const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
+      const etag = `W/"doctors-${getServerBootId()}-${cacheKey}-${hash}"`;
+      const latestVersionKey = isLite
+        ? `f:${getFinancialCacheVersion()}`
+        : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;
+      cache.set(cacheKey, {
+        dbUrl: currentDbUrl,
+        versionKey: latestVersionKey,
+        expiresAt: Date.now() + DOCTORS_CACHE_TTL_MS,
+        etag,
+        jsonBody,
+        gzipBody,
+      });
+      if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
           status: 304,
           headers: {
-            ETag: hit.etag,
+            ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
+            Vary: 'Accept-Encoding',
           },
         });
       }
-      return new NextResponse(hit.jsonBody, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          ETag: hit.etag,
-          'Cache-Control': 'private, max-age=0, must-revalidate',
-        },
+      return buildCachedJsonResponse(request, {
+        jsonBody,
+        gzipBody,
+        etag,
       });
     }
+    return NextResponse.json(payload);
+  } catch (err: any) {
+    return safeApiErrorResponse(err, 'تعذر تحميل قائمة الأطباء', { logTag: 'DoctorsGET' });
   }
-
-  const payload = isLite ? await getDoctorsLiteSql() : await getDoctorsWithStatsSql();
-  if (isSqlitePrimaryEnabled()) {
-    const jsonBody = JSON.stringify(payload);
-    const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-    const etag = `W/"doctors-${getServerBootId()}-${cacheKey}-${hash}"`;
-    const latestVersionKey = isLite
-      ? `f:${getFinancialCacheVersion()}`
-      : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;
-    cache.set(cacheKey, {
-      dbUrl: currentDbUrl,
-      versionKey: latestVersionKey,
-      expiresAt: Date.now() + DOCTORS_CACHE_TTL_MS,
-      etag,
-      jsonBody,
-    });
-    if (ifNoneMatch && ifNoneMatch === etag) {
-      return new NextResponse(null, {
-        status: 304,
-        headers: {
-          ETag: etag,
-          'Cache-Control': 'private, max-age=0, must-revalidate',
-        },
-      });
-    }
-    return new NextResponse(jsonBody, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        ETag: etag,
-        'Cache-Control': 'private, max-age=0, must-revalidate',
-      },
-    });
-  }
-  return NextResponse.json(payload);
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/doctors', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     if (!body.name || !body.name.trim()) {
@@ -136,6 +146,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json(newDoctor, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ message: err.message || 'فشل إضافة الطبيب' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل إضافة الطبيب', { logTag: 'doctors' });
   }
 }

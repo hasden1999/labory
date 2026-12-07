@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ListFilter, PenLine } from 'lucide-react';
 import {
   getQualitativeVisualTokens,
+  getQualitativeVisualTokensForTest,
   hasStructuredAntibodySubfields,
   parseAntibodySubfieldValues,
   serializeAntibodySubfieldValues,
@@ -16,6 +17,7 @@ export interface QualitativeResultInputProps {
   onChange: (value: string) => void;
   options: string[];
   kind?: QualitativeTestKind;
+  test?: any;
   isHybrid?: boolean;
   subfields?: string[];
   visualTokens?: QualitativeVisualTokens;
@@ -43,6 +45,7 @@ export default function QualitativeResultInput({
   onChange,
   options,
   kind = 'infectious_screen',
+  test,
   isHybrid = false,
   subfields,
   visualTokens,
@@ -98,7 +101,11 @@ export default function QualitativeResultInput({
         )}
         {subfields.map((sf, idx) => {
           const sfVal = parsedMap[sf] || '';
-          const sfTokens = sfVal ? getQualitativeVisualTokens(sfVal, kind) : undefined;
+          const sfTokens = sfVal
+            ? test
+              ? getQualitativeVisualTokensForTest(sfVal, test, { subfield: sf })
+              : getQualitativeVisualTokens(sfVal, kind)
+            : undefined;
           return (
             <div
               key={sf}

@@ -7,6 +7,8 @@ import {
   isSqlitePrimaryEnabled,
 } from '../../../../lib/repos';
 import { getServerBootId } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +39,8 @@ function getLocalTodayKey(): string {
 }
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/financials/summary', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const rawTimeframe = (searchParams.get('timeframe') || 'all').toLowerCase();
@@ -114,9 +118,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json(summary);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'فشل في حساب الملخص المالي' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في حساب الملخص المالي', { logTag: 'financials_summary' });
   }
 }

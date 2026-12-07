@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { addDeviceMappingSql, isSqlitePrimaryEnabled } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]/mappings', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     if (!body.deviceTestCode || !body.testCatalogId) {
@@ -20,6 +25,6 @@ export async function POST(request: Request, { params }: { params: { id: string 
 
     return NextResponse.json({ mapping, message: 'تم حفظ ربط الفحص بنجاح' }, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل حفظ ربط الفحص', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل حفظ ربط الفحص', { logTag: 'devices_id_mappings' });
   }
 }

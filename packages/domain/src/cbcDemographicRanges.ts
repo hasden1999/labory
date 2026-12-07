@@ -14,6 +14,7 @@
  */
 
 import { computeAgeBreakdown } from './ageUtils';
+import { normalizeClinicalGender } from './clinicalNumberParser';
 
 export type CbcRangeMode = 'DEMOGRAPHIC' | 'GENERAL';
 
@@ -397,14 +398,14 @@ export function resolveCbcDemographicBracket(
     birthDate?: string | Date | null;
     gender?: string | null;
   } | null,
-  rangeMode?: CbcRangeMode | null
+  rangeMode?: CbcRangeMode | null,
+  referenceDate?: string | Date | number | null
 ): CbcDemographicBracketId {
   if (normalizeCbcRangeMode(rangeMode) === 'GENERAL') {
     return 'GENERAL';
   }
 
-  const g = String(patient?.gender || '').toUpperCase();
-  const isFemale = g === 'FEMALE' || g === 'أنثى' || g === 'F';
+  const isFemale = normalizeClinicalGender(patient?.gender) === 'FEMALE';
 
   let years = patient?.ageYears !== undefined && patient?.ageYears !== null
     ? Number(patient.ageYears)
@@ -415,19 +416,26 @@ export function resolveCbcDemographicBracket(
 
   if (patient?.birthDate) {
     try {
-      const breakdown = computeAgeBreakdown(patient.birthDate);
+      const refAt = referenceDate ? new Date(referenceDate) : new Date();
+      const breakdown = computeAgeBreakdown(
+        patient.birthDate,
+        isNaN(refAt.getTime()) ? new Date() : refAt
+      );
       years = breakdown.years;
       months = breakdown.months;
       days = breakdown.days;
     } catch {}
   }
 
-  // 1. Neonatal check (Days 1 - 28)
-  if (!isNaN(days) && days > 0 && days <= 28 && (isNaN(years) || years === 0) && (isNaN(months) || months === 0)) {
+  // 1. Neonatal check (Days 0 - 28, including day-of-birth newborns)
+  if (!isNaN(days) && days >= 0 && days <= 28 && (isNaN(years) || years === 0) && (isNaN(months) || months === 0)) {
     return 'NEWBORN';
   }
 
-  // 2. Infancy check (1 Month to 23 Months)
+  // 2. Infancy check (29+ days when only days provided, or 1 Month to 23 Months)
+  if (!isNaN(days) && days > 28 && (isNaN(years) || years === 0) && (isNaN(months) || months === 0)) {
+    return 'INFANT';
+  }
   if (!isNaN(months) && months > 0 && months <= 23 && (isNaN(years) || years === 0)) {
     return 'INFANT';
   }
@@ -547,9 +555,12 @@ export function getCbcParamDemographicRange(
   const min = typeof customParam?.min === 'number' && !isNaN(customParam.min) ? customParam.min : def.min;
   const max = typeof customParam?.max === 'number' && !isNaN(customParam.max) ? customParam.max : def.max;
 
-  const minDec = min % 1 === 0 ? 0 : (normKey === 'rbc' ? 2 : 1);
-  const maxDec = max % 1 === 0 ? 0 : (normKey === 'rbc' ? 2 : 1);
-  const text = `${min.toFixed(minDec)} - ${max.toFixed(maxDec)}`;
+  const formatBoundNumber = (val: number): string => {
+    if (!Number.isFinite(val)) return '0';
+    if (val % 1 === 0) return String(Math.round(val));
+    return String(Number(val.toFixed(3)));
+  };
+  const text = `${formatBoundNumber(min)} - ${formatBoundNumber(max)}`;
 
   return { min, max, text, formatted: text };
 }
@@ -568,7 +579,8 @@ export function getPatientCbcDemographicRanges(
     gender?: string | null;
   } | null,
   customDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>> | null,
-  rangeMode?: CbcRangeMode | null
+  rangeMode?: CbcRangeMode | null,
+  referenceDate?: string | Date | number | null
 ): {
   rangeMode: CbcRangeMode;
   isGeneralMode: boolean;
@@ -578,7 +590,7 @@ export function getPatientCbcDemographicRanges(
   getRange: (paramKey: string) => CbcRangeBounds;
 } {
   const effectiveMode = normalizeCbcRangeMode(rangeMode);
-  const bracketId = resolveCbcDemographicBracket(patient, effectiveMode);
+  const bracketId = resolveCbcDemographicBracket(patient, effectiveMode, referenceDate);
   const bracketMeta = getCbcDemographicBracketMeta(bracketId);
 
   return {

@@ -58,6 +58,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
   const eventSourceRef = useRef<EventSource | null>(null);
   const wasDisconnectedRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+  const isUnloadingRef = useRef<boolean>(false);
   const connectSeqRef = useRef<number>(0);
   const consecutiveReachFailRef = useRef<number>(0);
 
@@ -292,11 +293,16 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
               invalidateApiCache('/inventory');
             } else if (evtType === 'setting') {
               invalidateApiCache('/settings');
-              invalidateApiCache('/doctors');
-              invalidateApiCache('/tests');
-              invalidateApiCache('/specialties');
-              invalidateApiCache('/panels');
-              void catalogCache.invalidate().catch(() => {});
+              // Plain lab_settings edits (favorites, designer colors, quick bundles) must NOT wipe
+              // and re-download the entire 1.7 MB catalog from /api/tests on every click.
+              const isLabSettingsOnly = String(parsed.recordId || '') === 'lab_settings';
+              if (!isLabSettingsOnly) {
+                invalidateApiCache('/doctors');
+                invalidateApiCache('/tests');
+                invalidateApiCache('/specialties');
+                invalidateApiCache('/panels');
+                void catalogCache.invalidate().catch(() => {});
+              }
             }
             window.dispatchEvent(new CustomEvent(`labryo:${evtType}`, { detail: parsed }));
           }
@@ -304,7 +310,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       });
 
       es.onerror = async () => {
-        if (!isMountedRef.current || seq !== connectSeqRef.current) return;
+        if (!isMountedRef.current || isUnloadingRef.current || seq !== connectSeqRef.current) return;
         wasDisconnectedRef.current = true;
         try {
           es.close();
@@ -370,7 +376,31 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
 
   useEffect(() => {
     isMountedRef.current = true;
+    isUnloadingRef.current = false;
     connectSSE();
+
+    const closeSseForUnload = () => {
+      isUnloadingRef.current = true;
+      connectSeqRef.current += 1;
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (eventSourceRef.current) {
+        try {
+          eventSourceRef.current.close();
+        } catch {}
+        eventSourceRef.current = null;
+      }
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || isUnloadingRef.current) {
+        isUnloadingRef.current = false;
+        backoffRef.current = 1000;
+        connectSSE();
+      }
+    };
 
     const handleOnline = () => {
       wasDisconnectedRef.current = true;
@@ -424,6 +454,9 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('pagehide', closeSseForUnload);
+    window.addEventListener('beforeunload', closeSseForUnload);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('labryo:device-paired', handleDevicePaired);
     window.addEventListener('labryo:power-resume', handlePowerResume);
     window.addEventListener(VERSION_MISMATCH_EVENT, handleVersionMismatch);
@@ -454,6 +487,9 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       connectSeqRef.current += 1;
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('pagehide', closeSseForUnload);
+      window.removeEventListener('beforeunload', closeSseForUnload);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('labryo:device-paired', handleDevicePaired);
       window.removeEventListener('labryo:power-resume', handlePowerResume);
       window.removeEventListener(VERSION_MISMATCH_EVENT, handleVersionMismatch);

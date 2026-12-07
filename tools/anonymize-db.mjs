@@ -622,6 +622,8 @@ export async function anonymizeDatabase({
         { col: 'notes', expr: 'NULL' },
         { col: 'rejectionNotes', expr: `CASE WHEN "rejectionNotes" IS NOT NULL THEN 'ملاحظة رفض مجهولة' ELSE NULL END` },
         { col: 'rejectedBy', expr: `CASE WHEN "rejectedBy" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'lastAmendmentReason', expr: `CASE WHEN "lastAmendmentReason" IS NOT NULL THEN 'تعديل سريري مجهول الهوية' ELSE NULL END` },
+        { col: 'verifiedById', expr: `CASE WHEN "verifiedById" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
       ]);
 
       const TX_OPTS = { maxWait: 15000, timeout: 60000 };
@@ -914,17 +916,58 @@ export async function anonymizeDatabase({
       markProcessed('Settings');
     }
 
-    // 19. AuditLog
-    await runTableSqlUpdate('AuditLog', [
-      { col: 'details', expr: `'{"redacted":true}'` },
-      { col: 'userName', expr: `CASE WHEN "userName" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
-      { col: 'ipAddress', expr: `CASE WHEN "ipAddress" IS NOT NULL THEN '127.0.0.1' ELSE NULL END` },
-    ]);
+    // 19. AuditLog (temporarily drop immutability triggers ONLY on the offline anonymized copy, then re-arm)
+    if (tables.has('AuditLog')) {
+      await client.$executeRawUnsafe('DROP TRIGGER IF EXISTS "audit_log_no_update";');
+      await client.$executeRawUnsafe('DROP TRIGGER IF EXISTS "audit_log_no_delete";');
+      await runTableSqlUpdate('AuditLog', [
+        { col: 'details', expr: `'{"redacted":true}'` },
+        { col: 'userName', expr: `CASE WHEN "userName" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'ipAddress', expr: `CASE WHEN "ipAddress" IS NOT NULL THEN '127.0.0.1' ELSE NULL END` },
+        { col: 'prevHash', expr: 'NULL' },
+        { col: 'rowHash', expr: 'NULL' },
+      ]);
+      await client.$executeRawUnsafe(`
+        CREATE TRIGGER IF NOT EXISTS "audit_log_no_update"
+        BEFORE UPDATE ON "AuditLog"
+        BEGIN
+          SELECT RAISE(ABORT, 'AuditLog is immutable and cannot be updated');
+        END;
+      `);
+      await client.$executeRawUnsafe(`
+        CREATE TRIGGER IF NOT EXISTS "audit_log_no_delete"
+        BEFORE DELETE ON "AuditLog"
+        BEGIN
+          SELECT RAISE(ABORT, 'AuditLog is immutable and cannot be deleted');
+        END;
+      `);
+    }
 
     // 20. Session (delete all ephemeral auth sessions)
     if (tables.has('Session')) {
       await client.$executeRawUnsafe('DELETE FROM "Session";');
       markProcessed('Session');
+    }
+
+    // 20b. SampleHistogram, SampleAmendment & PatientArchiveIndex (scrub optional free-text fields, preserve structure)
+    if (tables.has('SampleHistogram')) {
+      await runTableSqlUpdate('SampleHistogram', [
+        { col: 'payloadJson', expr: `'{"wbc":[],"rbc":[],"plt":[]}'` },
+      ]);
+    }
+    if (tables.has('SampleAmendment')) {
+      await runTableSqlUpdate('SampleAmendment', [
+        { col: 'reason', expr: `'سبب تعديل مجهول الهوية'` },
+        { col: 'previousSnapshotJson', expr: `'{"redacted":true}'` },
+        { col: 'changesJson', expr: `'[]'` },
+        { col: 'amendedById', expr: `CASE WHEN "amendedById" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+        { col: 'amendedByName', expr: `CASE WHEN "amendedByName" IS NOT NULL THEN 'staff_anon' ELSE NULL END` },
+      ]);
+    }
+    if (tables.has('PatientArchiveIndex')) {
+      await runTableSqlUpdate('PatientArchiveIndex', [
+        { col: 'summaryPreview', expr: `'ANON-TESTS'` },
+      ]);
     }
 
     // 21. OutboxJob (batched by rowid with 60s tx timeout)

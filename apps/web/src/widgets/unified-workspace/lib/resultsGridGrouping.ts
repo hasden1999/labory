@@ -13,7 +13,8 @@ export interface ResultsGridGroupedView<T extends GroupableTest> {
  * UREA / CREAT / Lipid / VITD / CRP / custom lab-created tests, and ungrouped tests).
  */
 export function buildResultsGridGroupedView<T extends GroupableTest>(
-  selectedTests: T[]
+  selectedTests: T[],
+  groupingMode: 'category' | 'specialty' = 'specialty'
 ): ResultsGridGroupedView<T> {
   if (!Array.isArray(selectedTests) || selectedTests.length === 0) {
     return {
@@ -23,7 +24,8 @@ export function buildResultsGridGroupedView<T extends GroupableTest>(
     };
   }
 
-  const grouped = groupTests(selectedTests, 'specialty');
+  const effectiveMode = groupingMode === 'category' ? 'category' : 'specialty';
+  const grouped = groupTests(selectedTests, effectiveMode);
   const sections: GroupBucket<T>[] = grouped.sections.map((sec) => ({
     ...sec,
     groups: Array.isArray(sec.groups) ? sec.groups : [],

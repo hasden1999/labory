@@ -11,6 +11,13 @@ import {
   ArrowDown,
   Minus
 } from 'lucide-react';
+import {
+  encodeQualitativeRuleInNote,
+  evaluateQualitativeClinicalResult,
+  parseQualitativeRuleFromNote,
+  type QualitativePolicy,
+  type QualitativeRuleConfig,
+} from '@lab-manager/domain';
 
 export interface ReferenceRangeItem {
   id?: string;
@@ -114,6 +121,7 @@ export default function ReferenceRangesEditor({
           low: null,
           high: null,
           text: 'Negative',
+          note: encodeQualitativeRuleInNote({ policy: 'NEGATIVE_IS_NORMAL' }),
           valueType: 'text',
           unit: unit || null,
           isUserEdited: true,
@@ -132,6 +140,7 @@ export default function ReferenceRangesEditor({
           low: null,
           high: null,
           text: 'A / B / AB / O (Rh: Pos/Neg)',
+          note: encodeQualitativeRuleInNote({ policy: 'NEUTRAL' }),
           valueType: 'text',
           unit: unit || null,
           isUserEdited: true,
@@ -150,6 +159,7 @@ export default function ReferenceRangesEditor({
           low: null,
           high: null,
           text: 'Negative: Non-pregnant | Positive: Pregnant',
+          note: encodeQualitativeRuleInNote({ policy: 'NEUTRAL' }),
           valueType: 'text',
           unit: unit || null,
           isUserEdited: true,
@@ -168,6 +178,7 @@ export default function ReferenceRangesEditor({
           low: null,
           high: null,
           text: 'Positive: Immune | Negative: Non-immune',
+          note: encodeQualitativeRuleInNote({ policy: 'POSITIVE_IS_NORMAL' }),
           valueType: 'text',
           unit: unit || null,
           isUserEdited: true,
@@ -318,6 +329,17 @@ export default function ReferenceRangesEditor({
     onChange(updated);
   };
 
+  const handleUpdateQualitativeRule = (index: number, nextRule: QualitativeRuleConfig) => {
+    const updated = [...ranges];
+    const current = updated[index];
+    updated[index] = {
+      ...current,
+      note: encodeQualitativeRuleInNote(nextRule, current.note),
+      isUserEdited: true,
+    };
+    onChange(updated);
+  };
+
   const handleRemoveRow = (index: number) => {
     const updated = ranges.filter((_, i) => i !== index);
     onChange(updated);
@@ -421,34 +443,31 @@ export default function ReferenceRangesEditor({
 
     const val = parseFloat(simResult);
     if (isNaN(val)) {
-      if (simMatchedRange?.text) {
-        const cleanResult = simResult.trim().toLowerCase();
-        const cleanRef = simMatchedRange.text.trim().toLowerCase();
-        if (cleanResult === cleanRef || cleanRef.includes(cleanResult) || cleanResult.includes(cleanRef)) {
-          return { flag: 'NORMAL', status: 'NORMAL', text: 'طبيعي / متطابق مع المدى (Normal)' };
-        } else if ((cleanResult.includes('pos') && cleanRef.includes('neg')) || (cleanResult.includes('react') && cleanRef.includes('non'))) {
-          const isNonPathological =
-            cleanRef.includes('pos/neg') ||
-            cleanRef.includes('a / b') ||
-            cleanRef.includes('pregnant') ||
-            cleanRef.includes('حامل') ||
-            cleanRef.includes('phenotype') ||
-            cleanRef.includes('immune') ||
-            cleanRef.includes('محصن') ||
-            testName.toLowerCase().includes('blood group') ||
-            testName.toLowerCase().includes('abo') ||
-            testName.toLowerCase().includes('rh') ||
-            testName.toLowerCase().includes('pregnancy') ||
-            testName.toLowerCase().includes('anti-hbs') ||
-            testName.toLowerCase().includes('rubella') ||
-            testName.includes('فصيلة') ||
-            testName.includes('حمل') ||
-            testName.includes('مناعة');
-          if (isNonPathological) {
-            return { flag: 'NORMAL', status: 'NORMAL', text: 'طبيعي / حالة مقبولة سريرياً (Normal)' };
-          }
-          return { flag: 'HIGH', status: 'ABNORMAL', text: 'إيجابي / غير طبيعي (Abnormal)' };
+      const qualEval = evaluateQualitativeClinicalResult(simResult, {
+        name: testName,
+        referenceRanges: simMatchedRange ? [simMatchedRange] : ranges,
+        refRangeText: simMatchedRange?.text ?? null,
+      });
+      if (qualEval) {
+        if (qualEval.isAbnormal) {
+          return {
+            flag: qualEval.printArrow === '↓' ? 'LOW' : 'HIGH',
+            status: 'ABNORMAL',
+            text: qualEval.statusLabel || 'غير طبيعي (Abnormal)',
+          };
         }
+        if (qualEval.status === 'BORDERLINE') {
+          return {
+            flag: 'BORDERLINE',
+            status: 'BORDERLINE',
+            text: qualEval.statusLabel || 'حدّي / تنبيه (Borderline)',
+          };
+        }
+        return {
+          flag: 'NORMAL',
+          status: 'NORMAL',
+          text: qualEval.statusLabel || 'طبيعي / مقبول سريرياً (Normal)',
+        };
       }
       return { flag: 'TEXT', status: 'TEXT', text: 'قيمة وصفية' };
     }
@@ -467,7 +486,7 @@ export default function ReferenceRangesEditor({
       return { flag: 'HIGH', status: 'HIGH', text: 'مرتفع (High)' };
     }
     return { flag: 'NORMAL', status: 'NORMAL', text: 'طبيعي (Normal)' };
-  }, [simResult, simMatchedRange]);
+  }, [simResult, simMatchedRange, ranges, testName]);
 
   return (
     <div
@@ -751,6 +770,7 @@ export default function ReferenceRangesEditor({
                                 ...updated[idx],
                                 valueType: 'numeric',
                                 text: null,
+                                note: encodeQualitativeRuleInNote(null, updated[idx].note),
                                 isUserEdited: true,
                               };
                               onChange(updated);
@@ -803,13 +823,21 @@ export default function ReferenceRangesEditor({
                     {(() => {
                       const isTextType = row.valueType === 'text' || (Boolean(row.text) && row.low == null && row.high == null);
                       if (isTextType) {
+                        const activeRule: QualitativeRuleConfig = parseQualitativeRuleFromNote(row.note) || {
+                          policy: 'AUTO',
+                        };
+                        const splitCsv = (raw: string): string[] =>
+                          raw
+                            .split(/[,،|]/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
                         return (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                             <input
                               type="text"
                               value={row.text || ''}
                               onChange={(e) => handleUpdateRow(idx, 'text', e.target.value)}
-                              placeholder="مثال: Negative أو Positive"
+                              placeholder="مثال: Negative أو Positive أو < 1:160"
                               className="input-control"
                               style={{ fontSize: '11.5px', padding: '4px 8px', height: '32px' }}
                             />
@@ -834,6 +862,106 @@ export default function ReferenceRangesEditor({
                                   {preset}
                                 </button>
                               ))}
+                            </div>
+                            {/* Per-Test Qualitative Abnormal Coloring Policy */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
+                              <select
+                                aria-label="قاعدة تلوين النتيجة غير الطبيعية"
+                                title="قاعدة تلوين النتيجة الكتابية (تحدد متى يُلوّن Positive أو Negative بالأحمر)"
+                                value={activeRule.policy}
+                                onChange={(e) => {
+                                  const nextPolicy = e.target.value as QualitativePolicy;
+                                  handleUpdateQualitativeRule(idx, {
+                                    ...activeRule,
+                                    policy: nextPolicy,
+                                    ...(nextPolicy === 'CUSTOM' && !activeRule.normalValues?.length && !activeRule.abnormalValues?.length
+                                      ? { normalValues: ['Negative'], abnormalValues: ['Positive'] }
+                                      : {}),
+                                  });
+                                }}
+                                className="input-control"
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  padding: '2px 6px',
+                                  height: '28px',
+                                  borderColor:
+                                    activeRule.policy === 'POSITIVE_IS_NORMAL'
+                                      ? '#10b981'
+                                      : activeRule.policy === 'NEUTRAL'
+                                        ? '#64748b'
+                                        : activeRule.policy === 'NEGATIVE_IS_NORMAL'
+                                          ? '#f87171'
+                                          : activeRule.policy === 'CUSTOM'
+                                            ? '#06b6d4'
+                                            : undefined,
+                                }}
+                              >
+                                <option value="AUTO">تلوين تلقائي (حسب المدى/الاسم)</option>
+                                <option value="NEGATIVE_IS_NORMAL">الطبيعي سلبي — الموجب أحمر (Positive ↑)</option>
+                                <option value="POSITIVE_IS_NORMAL">الطبيعي موجب — السالب أحمر (Negative ↓)</option>
+                                <option value="NEUTRAL">محايد — بدون تلوين أحمر (فصائل/حمل)</option>
+                                <option value="CUSTOM">قواعد مخصّصة (تحديد القيم يدوياً)</option>
+                              </select>
+                              {activeRule.policy === 'CUSTOM' && (
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '4px',
+                                    padding: '6px',
+                                    borderRadius: '6px',
+                                    background: 'rgba(6, 182, 212, 0.06)',
+                                    border: '1px dashed rgba(6, 182, 212, 0.35)',
+                                  }}
+                                >
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={(activeRule.normalValues || []).join(', ')}
+                                    onChange={(e) =>
+                                      handleUpdateQualitativeRule(idx, {
+                                        ...activeRule,
+                                        policy: 'CUSTOM',
+                                        normalValues: splitCsv(e.target.value),
+                                      })
+                                    }
+                                    placeholder="القيم الطبيعية (مثال: Negative, 1:40, 1:80)"
+                                    className="input-control"
+                                    style={{ fontSize: '10.5px', padding: '2px 6px', height: '26px', borderColor: '#10b981' }}
+                                  />
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={(activeRule.borderlineValues || []).join(', ')}
+                                    onChange={(e) =>
+                                      handleUpdateQualitativeRule(idx, {
+                                        ...activeRule,
+                                        policy: 'CUSTOM',
+                                        borderlineValues: splitCsv(e.target.value),
+                                      })
+                                    }
+                                    placeholder="قيم حدّية - برتقالي (اختياري: Borderline, Trace)"
+                                    className="input-control"
+                                    style={{ fontSize: '10.5px', padding: '2px 6px', height: '26px', borderColor: '#f59e0b' }}
+                                  />
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={(activeRule.abnormalValues || []).join(', ')}
+                                    onChange={(e) =>
+                                      handleUpdateQualitativeRule(idx, {
+                                        ...activeRule,
+                                        policy: 'CUSTOM',
+                                        abnormalValues: splitCsv(e.target.value),
+                                      })
+                                    }
+                                    placeholder="القيم غير الطبيعية - أحمر (مثال: Positive, 1:160, 1:320)"
+                                    className="input-control"
+                                    style={{ fontSize: '10.5px', padding: '2px 6px', height: '26px', borderColor: '#ef4444' }}
+                                  />
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -1144,8 +1272,10 @@ export default function ReferenceRangesEditor({
                   fontSize: '15px',
                   fontWeight: 900,
                   color:
-                    simEvaluation.status === 'HIGH'
+                    simEvaluation.status === 'HIGH' || simEvaluation.status === 'ABNORMAL'
                       ? 'var(--accent-rose, #ef4444)'
+                      : simEvaluation.status === 'BORDERLINE'
+                      ? '#d97706'
                       : simEvaluation.status === 'LOW'
                       ? 'var(--accent-cyan, #06b6d4)'
                       : 'var(--text-main)',
@@ -1181,7 +1311,7 @@ export default function ReferenceRangesEditor({
               </span>
 
               {/* Status Flag Badge */}
-              {simEvaluation.status === 'HIGH' && (
+              {(simEvaluation.status === 'HIGH' || simEvaluation.status === 'ABNORMAL') && (
                 <span
                   style={{
                     display: 'inline-flex',
@@ -1196,7 +1326,26 @@ export default function ReferenceRangesEditor({
                     fontWeight: 900,
                   }}
                 >
-                  <ArrowUp size={12} /> مرتفع (H)
+                  {simEvaluation.flag === 'LOW' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}{' '}
+                  {simEvaluation.status === 'ABNORMAL' ? simEvaluation.text : 'مرتفع (H)'}
+                </span>
+              )}
+              {simEvaluation.status === 'BORDERLINE' && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '3px 9px',
+                    borderRadius: '5px',
+                    background: 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid #f59e0b',
+                    color: '#d97706',
+                    fontSize: '11px',
+                    fontWeight: 900,
+                  }}
+                >
+                  <AlertTriangle size={12} /> {simEvaluation.text}
                 </span>
               )}
               {simEvaluation.status === 'LOW' && (
@@ -1231,7 +1380,7 @@ export default function ReferenceRangesEditor({
                     fontWeight: 800,
                   }}
                 >
-                  <Minus size={12} /> طبيعي
+                  <Minus size={12} /> {simEvaluation.text || 'طبيعي'}
                 </span>
               )}
               {simEvaluation.status === 'EMPTY' && (

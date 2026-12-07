@@ -260,12 +260,29 @@ public class WaMasterAutomator {
           }
         }
 
-        // 3. Find main visible WhatsApp Desktop window (supports WhatsApp.Root WebView2 & ApplicationFrameHost)
+        // 3. Find main WhatsApp Desktop window (supports WhatsApp.Root WebView2 & ApplicationFrameHost)
+        //    Wait up to 18s; if minimized/hidden in tray after 4s, re-nudge via whatsapp://send?phone=
         IntPtr root = IntPtr.Zero;
-        for (int i = 0; i < 40; i++) {
+        bool nudged = false;
+        for (int i = 0; i < 72; i++) {
           Thread.Sleep(250);
           root = FindWhatsAppWindow(hDesk);
           if (root != IntPtr.Zero) break;
+          if (!nudged && i == 16 && !string.IsNullOrEmpty(phone)) {
+            nudged = true;
+            try {
+              bool digitsOnly = true;
+              for (int k = 0; k < phone.Length; k++) {
+                if (phone[k] < '0' || phone[k] > '9') { digitsOnly = false; break; }
+              }
+              if (digitsOnly && phone.Length >= 7 && phone.Length <= 15) {
+                Process.Start(new ProcessStartInfo {
+                  FileName = "whatsapp://send?phone=" + phone,
+                  UseShellExecute = true
+                });
+              }
+            } catch {}
+          }
         }
 
         if (root == IntPtr.Zero) return;

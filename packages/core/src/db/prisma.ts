@@ -42,7 +42,7 @@ export function resolveDatabaseUrl(): string {
   }
 
   const normalized = dbFile.replace(/\\/g, '/');
-  return `file:${normalized}?connection_limit=1&busy_timeout=5000`;
+  return `file:${normalized}?connection_limit=1&busy_timeout=10000`;
 }
 
 export function getPrismaClient(): PrismaClient {
@@ -60,16 +60,23 @@ export function getPrismaClient(): PrismaClient {
 
 export const prisma = getPrismaClient();
 
+/**
+ * AUD-129: Synchronized with the primary SQLite PRAGMA setup (Prisma 5 `$queryRawUnsafe` for PRAGMAs,
+ * durable `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 10000`, Win32 `mmap_size = 0`).
+ */
 export async function initDbWAL(): Promise<void> {
   if (walConfigured) return;
   const p = getPrismaClient();
   try {
-    await p.$executeRawUnsafe('PRAGMA journal_mode = WAL;');
-    await p.$executeRawUnsafe('PRAGMA synchronous = NORMAL;');
-    await p.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
-    await p.$executeRawUnsafe('PRAGMA busy_timeout = 5000;');
-    await p.$executeRawUnsafe('PRAGMA cache_size = -64000;');
-    await p.$executeRawUnsafe('PRAGMA temp_store = MEMORY;');
+    await p.$queryRawUnsafe('PRAGMA journal_mode = WAL;');
+    await p.$queryRawUnsafe('PRAGMA synchronous = FULL;');
+    await p.$queryRawUnsafe('PRAGMA foreign_keys = ON;');
+    await p.$queryRawUnsafe('PRAGMA busy_timeout = 10000;');
+    await p.$queryRawUnsafe('PRAGMA cache_size = -64000;');
+    await p.$queryRawUnsafe('PRAGMA temp_store = MEMORY;');
+    if (process.platform === 'win32') {
+      await p.$queryRawUnsafe('PRAGMA mmap_size = 0;');
+    }
     walConfigured = true;
   } catch (error) {
     console.error('[Core DB] Failed to configure SQLite Pragmas:', error);
@@ -79,7 +86,7 @@ export async function initDbWAL(): Promise<void> {
 export async function checkpointDbWAL(): Promise<void> {
   const p = getPrismaClient();
   try {
-    await p.$executeRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
+    await p.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
   } catch (error) {
     console.error('[Core DB] Failed to checkpoint WAL journal:', error);
   }

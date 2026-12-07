@@ -5,22 +5,57 @@ import {
   ensureSampleTubesSql,
   isSqlitePrimaryEnabled,
   lookupSampleByIdOrNumber,
+  recordAuditLogInTx,
   removeSampleTestSql,
   updateSampleTestIncludePreviousSql,
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
-import { withSqliteRetry } from '../../../../../lib/sqliteLock';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../../../../../lib/sqliteLock';
+import { enforceApiRbac, ROLE_GROUPS } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}/tests`,
+      method: 'POST',
+    });
+    if (!guard.ok) return guard.response;
+
     const body = await request.json();
-    const { testIds, paymentMode = 'DEBT', discountPercent, extraDiscount, priceOverrides } = body || {};
+    const {
+      testIds,
+      paymentMode = 'DEBT',
+      discountPercent,
+      extraDiscount,
+      priceOverrides,
+      allowAddOnAfterPrint,
+    } = body || {};
 
     if (!testIds || !Array.isArray(testIds) || testIds.length === 0) {
       return NextResponse.json({ message: 'يرجى اختيار فحص واحد على الأقل لإضافته' }, { status: 400 });
+    }
+
+    const wantsAddOnAfterPrint = allowAddOnAfterPrint === true;
+    if (wantsAddOnAfterPrint) {
+      const canAddOnAfterPrint =
+        guard.authMode === 'SINGLE_USER' ||
+        guard.user.role === 'OWNER' ||
+        guard.user.role === 'PATHOLOGIST';
+      if (!canAddOnAfterPrint) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FORBIDDEN_ADD_ON_AFTER_PRINT',
+            message: 'إضافة فحوصات إلحاقية (Add-On) بعد طباعة التقرير تتطلب صلاحية المالك أو اختصاصي المختبر.',
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const resolvedPaymentMode: 'CASH' | 'DEBT' = paymentMode === 'CASH' ? 'CASH' : 'DEBT';
@@ -34,6 +69,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
         paymentMode: resolvedPaymentMode,
         rejectAllDuplicates: true,
         includeDeltaCheck: false,
+        allowAddOnAfterPrint: wantsAddOnAfterPrint,
       })
     );
 
@@ -47,10 +83,9 @@ export async function POST(request: Request, { params }: { params: { id: string 
     }
 
     if (isSqlitePrimaryEnabled()) {
-      try {
+      // Tubes are already synchronized atomically inside addSampleTestsSql (AUD-98); fallback only if absent
+      if (!Array.isArray((updated as any).tubes)) {
         await ensureSampleTubesSql(String(updated.id), { syncNewTests: true });
-      } catch (tubeErr) {
-        console.warn('[API /samples/[id]/tests POST] Tube sync note:', tubeErr);
       }
       broadcastEvent('SAMPLE', 'UPDATE', updated.id, {
         sampleNumber: updated.sampleNumber,
@@ -69,12 +104,19 @@ export async function POST(request: Request, { params }: { params: { id: string 
         { status: 409 }
       );
     }
-    return NextResponse.json({ message: err.message || 'فشل إضافة الفحوصات' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل إضافة الفحوصات', { logTag: 'SampleTestsPOST' });
   }
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}/tests`,
+      method: 'DELETE',
+    });
+    if (!guard.ok) return guard.response;
+
     const { searchParams } = new URL(request.url, 'http://localhost');
     let sampleTestId = searchParams.get('sampleTestId') || searchParams.get('testId');
 
@@ -111,16 +153,30 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
       return NextResponse.json({ message: 'الفحص غير موجود ضمن هذه العينة' }, { status: 404 });
     }
 
+    // AUD-02: Removing a verified/completed test or any test on a verified/delivered sample requires OWNER/PATHOLOGIST
+    if (
+      sample.status === 'VERIFIED' ||
+      sample.status === 'DELIVERED' ||
+      target.status === 'VERIFIED' ||
+      (target.resultValue != null && String(target.resultValue).trim() !== '')
+    ) {
+      const strictGuard = await enforceApiRbac(request, {
+        routePath: `/api/samples/${params.id}/tests`,
+        method: 'DELETE',
+        allowedRoles: ROLE_GROUPS.OWNER_OR_PATHOLOGIST,
+      });
+      if (!strictGuard.ok) return strictGuard.response;
+    }
+
     const updated = await withAuditActor(request, () => removeSampleTestSql(sample.id, target.id));
     if (!updated) {
       return NextResponse.json({ message: 'الفحص غير موجود ضمن هذه العينة' }, { status: 404 });
     }
 
     if (isSqlitePrimaryEnabled()) {
-      try {
+      // Tubes are already synchronized atomically inside addSampleTestsSql (AUD-98); fallback only if absent
+      if (!Array.isArray((updated as any).tubes)) {
         await ensureSampleTubesSql(String(updated.id), { syncNewTests: true });
-      } catch (tubeErr) {
-        console.warn('[API /samples/[id]/tests POST] Tube sync note:', tubeErr);
       }
       broadcastEvent('SAMPLE', 'UPDATE', updated.id, {
         sampleNumber: updated.sampleNumber,
@@ -134,12 +190,19 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
       sample: updated,
     });
   } catch (err: any) {
-    return NextResponse.json({ message: err.message || 'فشل حذف الفحص' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل حذف الفحص', { logTag: 'SampleTestsDELETE' });
   }
 }
 
-export async function PATCH(request: Request, { params }: { params: { id: string } }) {
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   try {
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/samples/${params.id}/tests`,
+      method: 'PATCH',
+    });
+    if (!guard.ok) return guard.response;
+
     const body = await request.json();
     const { sampleTestId, testId, includePrevious } = body || {};
     const sample = await lookupSampleByIdOrNumber(params.id);
@@ -152,17 +215,32 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     if (sampleTestId === 'ALL' || testId === 'ALL') {
       if (isSqlitePrimaryEnabled()) {
         const client = await ensureDbReady();
-        await withSqliteRetry(
-          () =>
-            client.sampleTest.updateMany({
-              where: { sampleId: sample.id },
-              data: { includePrevious: nextVal },
-            }),
-          'sample-tests-include-prev-all'
+        await withAuditActor(request, () =>
+          withSqliteRetry(
+            () =>
+              client.$transaction(async (tx) => {
+                await tx.sampleTest.updateMany({
+                  where: { sampleId: sample.id, status: { not: 'CANCELLED' } },
+                  data: { includePrevious: nextVal },
+                });
+                await recordAuditLogInTx(tx, {
+                  action: 'UPDATE',
+                  entity: 'SAMPLE',
+                  entityId: sample.id,
+                  details: {
+                    summary: `تعديل إظهار النتائج السابقة لجميع فحوصات العينة #${sample.sampleNumber}`,
+                    sampleNumber: sample.sampleNumber,
+                    scope: 'ALL',
+                    newData: { includePrevious: nextVal },
+                  },
+                });
+              }, SQLITE_TX_OPTIONS),
+            'sample-tests-include-prev-all'
+          )
         );
       } else {
         for (const t of sample.tests || []) {
-          await updateSampleTestIncludePreviousSql(sample.id, t.id, nextVal);
+          await withAuditActor(request, () => updateSampleTestIncludePreviousSql(sample.id, t.id, nextVal));
         }
       }
     } else {
@@ -176,7 +254,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
         return NextResponse.json({ message: 'الفحص غير موجود ضمن هذه العينة' }, { status: 404 });
       }
 
-      await updateSampleTestIncludePreviousSql(sample.id, targetTest.id, nextVal);
+      await withAuditActor(request, () => updateSampleTestIncludePreviousSql(sample.id, targetTest.id, nextVal));
     }
 
     const updated = await lookupSampleByIdOrNumber(sample.id);
@@ -189,6 +267,6 @@ export async function PATCH(request: Request, { params }: { params: { id: string
 
     return NextResponse.json(updated || sample);
   } catch (err: any) {
-    return NextResponse.json({ message: err.message || 'فشل تحديث إعدادات النتائج السابقة' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تحديث إعدادات النتائج السابقة', { logTag: 'SampleTestsPATCH' });
   }
 }

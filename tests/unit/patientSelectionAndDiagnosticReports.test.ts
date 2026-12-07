@@ -414,22 +414,34 @@ const ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
     },
   });
 
-  // 3-page adaptive report with diagnostic ON
+  // 3-page adaptive report with diagnostic ON -> Comment & Diagnostic Interpretation appear at end of Page 3 (not Page 2)
   const pages3 = renderPrintBodyPages(makeSfaPrintParams(serializedSfa, false, 'ADVANCED_3PAGE'));
   assert.strictEqual(pages3.length, 3, 'Advanced 3-page template must produce 3 pages');
   assert.ok(pages3[0].includes('7:40 PM') && pages3[0].includes('Fructose') && pages3[0].includes('page 1 from 3'));
   assert.ok(pages3[1].includes('24.8 million/ejac') && pages3[1].includes('Motility Distribution'));
-  assert.ok(pages3[1].includes('Diagnostic Interpretation (WHO 6th Ed. 2021):') && pages3[1].includes('Normozoospermia'));
+  assert.ok(!pages3[1].includes('Comment:'), '3-page SFA must NOT place Comment on Page 2');
+  assert.ok(!pages3[1].includes('Diagnostic Interpretation'), '3-page SFA must NOT place Diagnostic Interpretation on Page 2');
   assert.ok(pages3[1].includes('page 2 from 3'));
   assert.ok(pages3[2].includes('Detailed Sperm Morphology &amp; Illustrations'));
   assert.ok(pages3[2].includes('Head Abnormality') && pages3[2].includes('Neck / Midpiece') && pages3[2].includes('Tail Abnormality') && pages3[2].includes('Micro Spermia'));
+  assert.ok(pages3[2].includes('Comment:'), '3-page SFA must place Comment at the end of Page 3');
+  assert.ok(
+    pages3[2].includes('Diagnostic Interpretation (WHO 6th Ed. 2021):') && pages3[2].includes('Normozoospermia'),
+    '3-page SFA must place Diagnostic Interpretation at the end of Page 3'
+  );
   assert.ok(pages3[2].includes('page 3 from 3'));
   assert.ok(!ARABIC_REGEX.test(pages3.join('')), 'All 3 SFA pages must remain strictly English');
 
   // Explicit CLASSIC_2PAGE selection -> strictly Classic 2-page report even when sub-defects exist (no Page 3, no Pie Chart, no Total No. column)
+  // In 2-page mode, Page 2 IS the end of the report so Comment & Diagnostic Interpretation remain at end of Page 2
   const pagesClassicForced = renderPrintBodyPages(makeSfaPrintParams(serializedSfa, false, 'CLASSIC_2PAGE'));
   assert.strictEqual(pagesClassicForced.length, 2, 'CLASSIC_2PAGE template must always produce exactly 2 pages');
   assert.ok(pagesClassicForced[0].includes('page 1 from 2'));
+  assert.ok(pagesClassicForced[1].includes('Comment:'), 'CLASSIC_2PAGE must place Comment at end of Page 2');
+  assert.ok(
+    pagesClassicForced[1].includes('Diagnostic Interpretation (WHO 6th Ed. 2021):') && pagesClassicForced[1].includes('Normozoospermia'),
+    'CLASSIC_2PAGE must place Diagnostic Interpretation at end of Page 2'
+  );
   assert.ok(pagesClassicForced[1].includes('page 2 from 2'));
   assert.ok(!pagesClassicForced[1].includes('Motility Distribution'), 'Classic 2-page report must not include Advanced Pie Chart');
   assert.ok(!pagesClassicForced[1].includes('WHO Motility Reference Definitions'), 'Classic 2-page report must not include Advanced WHO Definitions box');
@@ -440,17 +452,18 @@ const ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
   assert.strictEqual(pagesAdvancedSimple.length, 3, 'ADVANCED_3PAGE template must include Page 3 illustrations by default');
   assert.ok(pagesAdvancedSimple[1].includes('Motility Distribution'));
   assert.ok(pagesAdvancedSimple[2].includes('Detailed Sperm Morphology &amp; Illustrations'));
-  assert.ok(!pagesAdvancedSimple[1].includes('Diagnostic Interpretation'), 'Default OFF must hide SFA diagnostic box');
+  assert.ok(!pagesAdvancedSimple.join('').includes('Diagnostic Interpretation'), 'Default OFF must hide SFA diagnostic box across all pages');
 
   // Toggle OFF -> ZERO diagnostic box printed
   const offRaw = serializeSemen({ ...sfaState, diagnosticReportEnabled: false });
   const pagesOff = renderPrintBodyPages(makeSfaPrintParams(offRaw, true, 'ADVANCED_3PAGE'));
-  assert.ok(!pagesOff[1].includes('Diagnostic Interpretation'), 'Per-result OFF must completely hide SFA diagnostic box');
+  assert.ok(!pagesOff.join('').includes('Diagnostic Interpretation'), 'Per-result OFF must completely hide SFA diagnostic box across all pages');
 
   // Legacy omitted template with simple data -> 2 pages, ZERO diagnostic box
   const pages2 = renderPrintBodyPages(makeSfaPrintParams(simpleRaw, false));
   assert.strictEqual(pages2.length, 2, 'Simple SFA without explicit template or defects must remain 2 pages');
-  assert.ok(!pages2[1].includes('Diagnostic Interpretation'), 'Default OFF must hide SFA diagnostic box');
+  assert.ok(pages2[1].includes('Comment:'), '2-page SFA must keep Comment at end of Page 2');
+  assert.ok(!pages2.join('').includes('Diagnostic Interpretation'), 'Default OFF must hide SFA diagnostic box');
 
   console.log('✅ 3. S.F.A diagnostic engine, dual template switcher (CLASSIC_2PAGE vs ADVANCED_3PAGE), Page 3 SVGs, and ON/OFF gating verified.');
 }

@@ -27,6 +27,7 @@ import {
 import { useToast } from '../Toast';
 import { useConfirmDialog } from '../common/ConfirmModal';
 import { formatEnglishTime } from '../../lib/formatters';
+import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
 
 interface NetworkSettingsPanelProps {
   labProfile: any;
@@ -55,6 +56,59 @@ export default function NetworkSettingsPanel({
   const [whatsappAutoSendEnabled, setWhatsappAutoSendEnabled] = useState<boolean>(Boolean(labProfile?.whatsappAutoSendEnabled));
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(labProfile?.autoUpdateEnabled !== false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [desktopAutostart, setDesktopAutostart] = useState<{
+    available: boolean;
+    enabled: boolean;
+    mode: string;
+    loading: boolean;
+  }>({ available: false, enabled: false, mode: '', loading: false });
+  const [thinClientInfo, setThinClientInfo] = useState<{
+    available: boolean;
+    onlineAvailable?: boolean;
+    localAvailable?: boolean;
+    modern: {
+      fileName: string;
+      sizeMb: string;
+      version: string;
+      downloadUrl: string;
+      onlineDownloadUrl?: string | null;
+      localDownloadUrl?: string | null;
+    } | null;
+    win7: {
+      fileName: string;
+      sizeMb: string;
+      version: string;
+      downloadUrl: string;
+      onlineDownloadUrl?: string | null;
+      localDownloadUrl?: string | null;
+    } | null;
+  } | null>(null);
+  const [firewallStatus, setFirewallStatus] = useState<{
+    rulesPresent: boolean;
+    hasThirdPartyFirewall: boolean;
+    thirdPartyFirewalls: Array<{ name: string; vendor: string; hintAr: string }>;
+    repairing: boolean;
+  } | null>(null);
+
+  const fetchDesktopAutostartStatus = async () => {
+    if (typeof window === 'undefined') return;
+    const bridge = (window as any).electronDesktop?.autostart;
+    if (!bridge || typeof bridge.getStatus !== 'function') {
+      setDesktopAutostart((prev) => ({ ...prev, available: false }));
+      return;
+    }
+    try {
+      const res = await bridge.getStatus();
+      if (res && res.success) {
+        setDesktopAutostart({
+          available: !res.isLanClientMode,
+          enabled: Boolean(res.enabled),
+          mode: String(res.mode || ''),
+          loading: false,
+        });
+      }
+    } catch {}
+  };
 
   const fetchStatus = async () => {
     try {
@@ -79,10 +133,37 @@ export default function NetworkSettingsPanel({
 
   const fetchDiagnostics = async () => {
     try {
+      const fwBridge = typeof window !== 'undefined' ? (window as any).electronDesktop?.firewall : null;
+      if (fwBridge && typeof fwBridge.getStatus === 'function') {
+        fwBridge
+          .getStatus()
+          .then((fw: any) => {
+            if (fw && fw.success) {
+              setFirewallStatus((prev) => ({
+                rulesPresent: Boolean(fw.rulesPresent),
+                hasThirdPartyFirewall: Boolean(fw.hasThirdPartyFirewall),
+                thirdPartyFirewalls: Array.isArray(fw.thirdPartyFirewalls) ? fw.thirdPartyFirewalls : [],
+                repairing: Boolean(prev?.repairing),
+              }));
+            }
+          })
+          .catch(() => {});
+      }
+
       const res = await fetch('/api/network/diagnostics');
       const data = await res.json();
       if (data.success) {
         setDiagnostics(data);
+        if (data.firewall) {
+          setFirewallStatus((prev) => ({
+            rulesPresent: Boolean(data.firewall.rulesPresent),
+            hasThirdPartyFirewall: Boolean(data.firewall.hasThirdPartyFirewall),
+            thirdPartyFirewalls: Array.isArray(data.firewall.thirdPartyFirewalls)
+              ? data.firewall.thirdPartyFirewalls
+              : [],
+            repairing: Boolean(prev?.repairing),
+          }));
+        }
       }
     } catch (e) {}
   };
@@ -91,6 +172,19 @@ export default function NetworkSettingsPanel({
     fetchStatus();
     fetchDevices();
     fetchDiagnostics();
+    fetchDesktopAutostartStatus();
+    fetch('/api/network/shortcut?format=thin_client_status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.success) {
+          setThinClientInfo({
+            available: Boolean(d.available),
+            modern: d.modern || null,
+            win7: d.win7 || null,
+          });
+        }
+      })
+      .catch(() => {});
 
     const interval = setInterval(() => {
       fetchStatus();
@@ -101,19 +195,54 @@ export default function NetworkSettingsPanel({
     return () => clearInterval(interval);
   }, [subTab]);
 
-  const downloadStandaloneAppInstaller = () => {
+  const downloadThinClientInstaller = (variant: 'modern' | 'win7' = 'modern') => {
+    const fallbackUrl =
+      variant === 'win7'
+        ? `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
+        : `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+    const fallbackName =
+      variant === 'win7'
+        ? `Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
+        : `Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+    const target = variant === 'win7' ? thinClientInfo?.win7 : thinClientInfo?.modern;
+    const href = target?.onlineDownloadUrl || target?.downloadUrl || fallbackUrl;
+    const fileName = target?.fileName || fallbackName;
     const a = document.createElement('a');
-    a.href = '/api/network/shortcut?format=app';
+    a.href = href;
+    a.rel = 'noopener noreferrer';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     toast.success(
-      'تم تحميل مثبّت الأيقونة الرسمية (Install_Labryo_LIMS.exe)! شغّله على أي حاسبة فرعية لإنشاء أيقونة Labryo على سطح المكتب وشريط المهام بشعار البرنامج الرسمي.',
-      'أيقونة التطبيق الرسمية'
+      `جاري تحميل تطبيق العميل النحيف الرسمي من الإنترنت (${fileName})! شغّله على أي حاسبة فرعية للعمل بدون متصفح ومع طباعة باركود صامتة واكتشاف تلقائي للشبكة.`,
+      'تطبيق الحواسيب الفرعية (Thin Client)'
     );
   };
 
-  const downloadFirewallFixTool = () => {
+  const downloadFirewallFixTool = async () => {
+    const fwBridge = typeof window !== 'undefined' ? (window as any).electronDesktop?.firewall : null;
+    if (fwBridge && typeof fwBridge.repairNow === 'function') {
+      setFirewallStatus((prev) => (prev ? { ...prev, repairing: true } : { rulesPresent: false, hasThirdPartyFirewall: false, thirdPartyFirewalls: [], repairing: true }));
+      try {
+        const res = await fwBridge.repairNow();
+        if (res && res.success) {
+          setFirewallStatus({
+            rulesPresent: Boolean(res.rulesPresent),
+            hasThirdPartyFirewall: Boolean(res.hasThirdPartyFirewall),
+            thirdPartyFirewalls: Array.isArray(res.thirdPartyFirewalls) ? res.thirdPartyFirewalls : [],
+            repairing: false,
+          });
+          toast.success(
+            res.message || 'تم فتح منافذ الشبكة المحلية ودعم تعدد الراوترات تلقائياً بنجاح!',
+            'جدار الحماية للشبكة'
+          );
+          fetchDiagnostics();
+          return;
+        }
+      } catch {}
+      setFirewallStatus((prev) => (prev ? { ...prev, repairing: false } : null));
+    }
+
     const a = document.createElement('a');
     a.href = '/api/network/shortcut?format=firewall_fix';
     a.download = 'Labryo_Fix_LAN_Firewall.cmd';
@@ -121,7 +250,7 @@ export default function NetworkSettingsPanel({
     a.click();
     document.body.removeChild(a);
     toast.info(
-      'تم تحميل أداة إصلاح جدار الحماية! شغّلها على الحاسبة الرئيسية لفتح منافذ الشبكة المحلية بأمان دون المساس بكيبل أجهزة التحليل.',
+      'تم تحميل أداة إصلاح جدار الحماية! شغّلها على الحاسبة الرئيسية لفتح منافذ الشبكة المحلية ودعم تعدد الراوترات بأمان.',
       'إصلاح جدار الحماية'
     );
   };
@@ -145,19 +274,6 @@ export default function NetworkSettingsPanel({
     }
   };
 
-  const downloadClientDesktopShortcut = () => {
-    const targetUrl = serverInfo?.lanUrl || `http://${serverInfo?.ip || '192.168.1.100'}:${serverInfo?.port || 8080}`;
-    const shortcutContent = `[InternetShortcut]\r\nURL=${targetUrl}\r\nIconFile=${targetUrl}/favicon.ico\r\nIconIndex=0\r\n`;
-    const blob = new Blob([shortcutContent], { type: 'application/internet-shortcut' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'فتح نظام المختبر (Labryo Client).url';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    toast.success('تم تحميل ملف الاختصار! انقله لسطح المكتب في أي كمبيوتر فرعي بالمختبر ليفتح النظام بضغطة واحدة.', 'أيقونة الحواسيب الفرعية');
-  };
-
   const copyLanUrl = (url: string) => {
     navigator.clipboard.writeText(url);
     setCopied(true);
@@ -166,18 +282,36 @@ export default function NetworkSettingsPanel({
   };
 
   const handleToggleStartup = async () => {
+    // AUD-63: Manage real Windows auto-start via Electron Desktop IPC (Task Scheduler / Login Item), never broken .url shortcuts
+    const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop?.autostart : null;
+    if (!bridge || typeof bridge.setEnabled !== 'function') {
+      toast.info(
+        'يُضبط التشغيل التلقائي من نافذة تطبيق لابريو على الحاسوب الرئيسي أو عبر أيقونة شريط النظام.',
+        'التشغيل التلقائي'
+      );
+      return;
+    }
+    setDesktopAutostart((prev) => ({ ...prev, loading: true }));
     try {
-      const res = await fetch('/api/network/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggle_startup' }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setServerInfo((prev: any) => ({ ...prev, hasStartupShortcut: data.hasStartupShortcut }));
-        toast.success(data.message, 'التشغيل التلقائي');
+      const nextEnabled = !desktopAutostart.enabled;
+      const res = await bridge.setEnabled(nextEnabled);
+      if (res?.success) {
+        setDesktopAutostart({
+          available: !res.isLanClientMode,
+          enabled: Boolean(res.enabled),
+          mode: String(res.mode || ''),
+          loading: false,
+        });
+        toast.success(
+          res.message || (res.enabled ? 'تم تفعيل التشغيل التلقائي مع بدء الويندوز' : 'تم إيقاف التشغيل التلقائي'),
+          'التشغيل التلقائي'
+        );
+      } else {
+        setDesktopAutostart((prev) => ({ ...prev, loading: false }));
+        toast.error(res?.error || 'تعذر تغيير إعداد التشغيل التلقائي', 'خطأ');
       }
     } catch {
+      setDesktopAutostart((prev) => ({ ...prev, loading: false }));
       toast.error('تعذر تغيير إعداد التشغيل التلقائي', 'خطأ');
     }
   };
@@ -456,6 +590,74 @@ export default function NetworkSettingsPanel({
       {subTab === 'STATUS' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           {/* Static IP Warning Alert */}
+          {firewallStatus && !firewallStatus.rulesPresent && serverInfo?.isWindows && (
+            <div
+              style={{
+                background: 'rgba(239, 68, 68, 0.09)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                borderRadius: '12px',
+                padding: '15px 16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: 1, minWidth: '240px' }}>
+                <ShieldAlert size={21} color="#f87171" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div style={{ fontSize: '12.5px', color: 'var(--text-main)', lineHeight: '1.6' }}>
+                  <strong style={{ color: '#f87171', display: 'block', fontSize: '13.5px' }}>
+                    قواعد الشبكة متعددة الراوترات غير مفعّلة بعد في جدار حماية ويندوز
+                  </strong>
+                  لتجنب حجب الأجهزة المتصلة عبر راوتر ثانٍ أو مقوّي إشارة (أو عند تشغيل نسخة Portable)، اضغط الزر المقابل لتفعيلها تلقائياً بضغطة واحدة.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={firewallStatus.repairing}
+                onClick={downloadFirewallFixTool}
+                style={{
+                  background: '#ef4444',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '8px 14px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: firewallStatus.repairing ? 'wait' : 'pointer',
+                }}
+              >
+                {firewallStatus.repairing ? 'جاري التفعيل...' : 'تفعيل قواعد الشبكة الآن'}
+              </button>
+            </div>
+          )}
+
+          {firewallStatus?.hasThirdPartyFirewall && (
+            <div
+              style={{
+                background: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.32)',
+                borderRadius: '12px',
+                padding: '15px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              {firewallStatus.thirdPartyFirewalls.map((fw) => (
+                <div key={fw.name} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+                  <ShieldCheck size={20} color="#38bdf8" style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-main)', lineHeight: '1.65' }}>
+                    <strong style={{ color: '#38bdf8', display: 'block', fontSize: '13.5px' }}>
+                      تم رصد جدار حماية خارجي نشط على السيرفر: {fw.name}
+                    </strong>
+                    <span>{fw.hintAr}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div
             style={{
               background: 'rgba(245, 158, 11, 0.08)',
@@ -509,12 +711,28 @@ export default function NetworkSettingsPanel({
 
             <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '16px' }}>
               <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>التشغيل التلقائي مع الويندوز</div>
-              <div style={{ fontSize: '14px', fontWeight: 800, color: serverInfo?.hasStartupShortcut ? '#10b981' : 'var(--text-muted)', marginTop: '4px' }}>
-                {serverInfo?.hasStartupShortcut ? 'مفعّل (يعمل مع الإقلاع)' : 'معطل'}
+              <div
+                style={{
+                  fontSize: '14px',
+                  fontWeight: 800,
+                  color: desktopAutostart.available
+                    ? desktopAutostart.enabled
+                      ? '#10b981'
+                      : 'var(--text-muted)'
+                    : 'var(--text-muted)',
+                  marginTop: '4px',
+                }}
+              >
+                {desktopAutostart.available
+                  ? desktopAutostart.enabled
+                    ? 'مفعّل (يعمل تلقائياً بعد الكهرباء)'
+                    : 'معطل'
+                  : 'يُدار من تطبيق السيرفر الرئيسي'}
               </div>
-              {serverInfo?.isWindows && (
+              {desktopAutostart.available ? (
                 <button
                   type="button"
+                  disabled={desktopAutostart.loading}
                   onClick={handleToggleStartup}
                   style={{
                     background: 'transparent',
@@ -524,12 +742,16 @@ export default function NetworkSettingsPanel({
                     fontSize: '11px',
                     color: 'var(--accent-cyan)',
                     fontWeight: 700,
-                    cursor: 'pointer',
+                    cursor: desktopAutostart.loading ? 'wait' : 'pointer',
                     marginTop: '6px',
                   }}
                 >
-                  {serverInfo?.hasStartupShortcut ? 'إلغاء التفعيل' : 'تفعيل مع بدء التشغيل'}
+                  {desktopAutostart.enabled ? 'إلغاء التفعيل' : 'تفعيل مع بدء التشغيل'}
                 </button>
+              ) : (
+                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '6px' }}>
+                  افتح الإعدادات على الحاسوب الرئيسي أو من أيقونة شريط النظام
+                </div>
               )}
             </div>
           </div>
@@ -565,14 +787,36 @@ export default function NetworkSettingsPanel({
                 </a>
                 <button
                   type="button"
-                  onClick={downloadStandaloneAppInstaller}
+                  onClick={() => downloadThinClientInstaller('modern')}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
-                    background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                    background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
                     color: '#fff',
                     border: 'none',
+                    padding: '6px 14px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Laptop size={14} />
+                  <span>
+                    تحميل تطبيق الأجهزة الفرعية Win 10/11 (من الإنترنت)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadThinClientInstaller('win7')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    color: 'var(--accent-cyan)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
                     padding: '6px 12px',
                     borderRadius: '6px',
                     fontSize: '12px',
@@ -581,7 +825,7 @@ export default function NetworkSettingsPanel({
                   }}
                 >
                   <Laptop size={14} />
-                  <span>تثبيت أيقونة التطبيق المستقل (بدون متصفح)</span>
+                  <span>نسخة Win 7/8</span>
                 </button>
                 {serverInfo?.isWindows && (
                   <button
@@ -629,22 +873,6 @@ export default function NetworkSettingsPanel({
                 {lanUrl}/connect
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={downloadClientDesktopShortcut}
-                  style={{
-                    background: 'transparent',
-                    color: 'var(--text-muted)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: '6px',
-                    padding: '5px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  اختصار (.url)
-                </button>
                 <button
                   type="button"
                   onClick={() => copyLanUrl(`${lanUrl}/connect`)}

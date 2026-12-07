@@ -2,6 +2,14 @@ import { normalizeArabic } from './dbMigration';
 import type { LabSupervisor } from './supervisors';
 export { getLocalIpAddress } from './networkDeviceManager';
 
+export type AntibioticCategory = 'gram_negative' | 'gram_positive' | 'broad_spectrum' | 'antifungal';
+
+export interface CustomAntibioticItem {
+  name: string;
+  disk: string;
+  category: AntibioticCategory;
+}
+
 export interface LabSettings {
   labName: string;
   labSubtitle?: string;
@@ -40,6 +48,7 @@ export interface LabSettings {
   isConfigured?: boolean;
   serverBaseUrl?: string;
   authMode?: 'SINGLE_USER' | 'MULTI_USER';
+  lockReportsAfterPrint?: boolean;
   cbcLayoutTemplate?: string;
   cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
@@ -150,8 +159,11 @@ export interface LabSettings {
   tableFullGrid?: boolean;
   favoriteTestIds?: string[];
   hiddenQuickBundles?: string[];
+  customAntibiotics?: CustomAntibioticItem[];
   settingsRevision?: number;
+  secondaryBackupDir?: string;
   cbcConfig?: Record<string, any>;
+  specializedFormRanges?: Record<string, any>;
   printerPrefs?: Record<string, any>;
   // Tube Barcode & Thermal Label Settings
   barcodePrinterName?: string;

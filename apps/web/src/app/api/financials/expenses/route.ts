@@ -8,10 +8,14 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/financials/expenses', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const isPaged = searchParams.has('page') || searchParams.get('paged') === '1';
@@ -24,14 +28,13 @@ export async function GET(request: Request) {
     const result = await listExpensesSql({ page, limit, category, search, timeframe });
     return NextResponse.json(isPaged ? result : result.expenses);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'فشل في جلب سجل المصاريف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في جلب سجل المصاريف', { logTag: 'financials_expenses' });
   }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/financials/expenses', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const { description, amount, category, paymentMethod, staffName, date } = body || {};
@@ -59,9 +62,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json(expense, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err.message || 'خطأ أثناء تسجيل المصروف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'خطأ أثناء تسجيل المصروف', { logTag: 'financials_expenses' });
   }
 }

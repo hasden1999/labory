@@ -9,8 +9,13 @@ import {
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
 import { generateAnalyzerSimulation, ClinicalProfileKey } from '../../../../../lib/deviceEngine';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/[id]/test-simulate', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     if (process.env.NODE_ENV === 'production') {
       return NextResponse.json(
@@ -109,6 +114,6 @@ export async function POST(request: Request, { params }: { params: { id: string 
       message: `تم تشغيل المحاكاة بنجاح: تم إرسال (${simulation.parsed.items.length}) فحص ومطابقة (${(ingestSummary as any).appliedItems}) نتيجة بالعينة #${targetSampleNumber}`,
     });
   } catch (err: any) {
-    return NextResponse.json({ message: 'فشل تشغيل محاكاة الجهاز', error: err?.message }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل تشغيل محاكاة الجهاز', { logTag: 'devices_id_test_simulate' });
   }
 }

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLab } from '../../components/LabContext';
 import { formatSupervisorsInline, resolveLabSupervisors } from '../../lib/supervisors';
+import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
 import {
   Wifi,
   Smartphone,
@@ -43,6 +44,40 @@ export default function ConnectPage() {
   const [pinging, setPinging] = useState(false);
   const [originUrl, setOriginUrl] = useState<string>('');
   const [enterLabNotice, setEnterLabNotice] = useState<string>('');
+  const [isThinClientDesktop, setIsThinClientDesktop] = useState<boolean>(false);
+  const [thinClientAvailability, setThinClientAvailability] = useState<{
+    available: boolean;
+    onlineAvailable?: boolean;
+    localAvailable?: boolean;
+    modern: {
+      fileName: string;
+      sizeMb: string;
+      version: string;
+      downloadUrl: string;
+      onlineDownloadUrl?: string | null;
+      localDownloadUrl?: string | null;
+      source?: 'remote' | 'local';
+    } | null;
+    win7: {
+      fileName: string;
+      sizeMb: string;
+      version: string;
+      downloadUrl: string;
+      onlineDownloadUrl?: string | null;
+      localDownloadUrl?: string | null;
+      source?: 'remote' | 'local';
+    } | null;
+    win7Ia32: {
+      fileName: string;
+      sizeMb: string;
+      version: string;
+      downloadUrl: string;
+      onlineDownloadUrl?: string | null;
+      localDownloadUrl?: string | null;
+      source?: 'remote' | 'local';
+    } | null;
+  } | null>(null);
+  const [isLegacyWindows, setIsLegacyWindows] = useState<boolean>(false);
   const pairingCardRef = useRef<HTMLDivElement | null>(null);
 
   const isLocalHostBrowser = () => {
@@ -84,6 +119,9 @@ export default function ConnectPage() {
     } else {
       setActiveTab('WINDOWS');
       detectedPlatform = 'windows';
+      if (/windows nt 6\.[123]/i.test(ua)) {
+        setIsLegacyWindows(true);
+      }
     }
 
     const defaultName =
@@ -212,9 +250,22 @@ export default function ConnectPage() {
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
 
-    // Check if running in standalone mode (already installed)
+    // Check if running in standalone mode (already installed) or inside Labryo Electron Thin Client
     if (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone) {
       setIsInstalled(true);
+    }
+
+    const desktopLanClient = (window as any).electronDesktop?.lanClient;
+    if (desktopLanClient && typeof desktopLanClient.getState === 'function') {
+      desktopLanClient
+        .getState()
+        .then((st: any) => {
+          if (st && st.success && st.isLanClientMode) {
+            setIsThinClientDesktop(true);
+            setIsInstalled(true);
+          }
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -238,8 +289,45 @@ export default function ConnectPage() {
     }
   };
 
+  const defaultOnlineModernUrl = `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+  const defaultOnlineWin7Url = `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`;
+
+  const resolvedModernDownloadUrl =
+    thinClientAvailability?.modern?.onlineDownloadUrl ||
+    thinClientAvailability?.modern?.downloadUrl ||
+    defaultOnlineModernUrl;
+  const resolvedWin7DownloadUrl =
+    thinClientAvailability?.win7?.onlineDownloadUrl ||
+    thinClientAvailability?.win7?.downloadUrl ||
+    defaultOnlineWin7Url;
+  const resolvedPrimaryWindowsDownloadUrl = isLegacyWindows
+    ? resolvedWin7DownloadUrl
+    : resolvedModernDownloadUrl;
+  const resolvedPrimaryWindowsFileName = isLegacyWindows
+    ? thinClientAvailability?.win7?.fileName || `Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
+    : thinClientAvailability?.modern?.fileName || `Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+  const resolvedLocalOfflineUrl =
+    (isLegacyWindows
+      ? thinClientAvailability?.win7?.localDownloadUrl || thinClientAvailability?.modern?.localDownloadUrl
+      : thinClientAvailability?.modern?.localDownloadUrl || thinClientAvailability?.win7?.localDownloadUrl) || null;
+
   useEffect(() => {
     fetchServerStatus();
+    fetch('/api/network/shortcut?format=thin_client_status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.success) {
+          setThinClientAvailability({
+            available: Boolean(d.available),
+            onlineAvailable: Boolean(d.onlineAvailable),
+            localAvailable: Boolean(d.localAvailable),
+            modern: d.modern || null,
+            win7: d.win7 || null,
+            win7Ia32: d.win7Ia32 || null,
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // 3. Pairing Request Flow (Manual Fallback)
@@ -369,8 +457,23 @@ export default function ConnectPage() {
     pairingCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  // 6. Trigger PWA Install or Open Interactive Visual Guide / Windows Shortcut
+  // 6. Trigger Direct Internet Download on Windows or PWA Install / Visual Guide on Mobile
   const handleInstallAction = async () => {
+    if (activeTab === 'WINDOWS') {
+      // Strictly download the dedicated standalone Electron Thin Client directly from GitHub Releases
+      const targetHref = resolvedPrimaryWindowsDownloadUrl;
+      if (targetHref) {
+        const a = document.createElement('a');
+        a.href = targetHref;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+      setShowInstallGuideModal(true);
+      return;
+    }
+
     if (installPromptEvent) {
       try {
         await installPromptEvent.prompt();
@@ -385,15 +488,6 @@ export default function ConnectPage() {
       }
     }
 
-    if (activeTab === 'WINDOWS') {
-      // Download official native Client App Installer (Install_Labryo_LIMS.exe with embedded official icon, fallback .cmd)
-      const a = document.createElement('a');
-      a.href = '/api/network/shortcut?format=app';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    }
-
     setShowInstallGuideModal(true);
   };
 
@@ -402,15 +496,15 @@ export default function ConnectPage() {
     try {
       setPinging(true);
       const t0 = performance.now();
-      const res = await fetch('/api/network/diagnostics', {
-        method: 'POST',
+      const res = await fetch('/api/network/status', {
+        method: 'GET',
+        cache: 'no-store',
         headers: {
-          'Content-Type': 'application/json',
           ...(deviceToken ? { 'x-device-token': deviceToken } : {}),
         },
-        body: JSON.stringify({ action: 'ping' }),
       });
       const t1 = performance.now();
+      if (!res.ok) throw new Error('Ping failed');
       await res.json();
       setPingLatency(Math.round(t1 - t0));
     } catch {
@@ -550,6 +644,51 @@ export default function ConnectPage() {
             </button>
           </div>
         </div>
+
+        {isThinClientDesktop && (
+          <div
+            style={{
+              background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(6, 182, 212, 0.12) 100%)',
+              border: '1px solid rgba(52, 211, 153, 0.45)',
+              borderRadius: '14px',
+              padding: '14px 18px',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <CheckCircle2 size={20} color="#34d399" style={{ flexShrink: 0 }} />
+              <div>
+                <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#ecfdf5' }}>
+                  تطبيق سطح المكتب الرسمي (Labryo Thin Client) يعمل الآن بنجاح
+                </div>
+                <div style={{ fontSize: '12px', color: '#a7f3d0', marginTop: '2px' }}>
+                  بدون متصفح • طباعة صامتة للباركود والتقارير • اكتشاف تلقائي للسيرفر عند تغيّر عنوان الشبكة
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => (window as any).electronDesktop?.lanClient?.openSetup?.()}
+              style={{
+                background: 'rgba(15, 23, 42, 0.75)',
+                color: '#38bdf8',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                borderRadius: '8px',
+                padding: '7px 13px',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              تغيير خادم المختبر
+            </button>
+          </div>
+        )}
 
         {enterLabNotice && (
           <div
@@ -823,52 +962,84 @@ export default function ConnectPage() {
           )}
 
           {activeTab === 'WINDOWS' && (
-            <div style={{ background: 'rgba(15, 23, 42, 0.7)', padding: '14px 16px', borderRadius: '10px', fontSize: '13px', lineHeight: '1.7', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ background: 'rgba(15, 23, 42, 0.7)', padding: '14px 16px', borderRadius: '10px', fontSize: '13px', lineHeight: '1.7', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '10px', padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
-                  <strong style={{ color: '#38bdf8', display: 'block' }}>تثبيت الأيقونة الرسمية للكمبيوتر الفرعي (يفتح كتطبيق مستقل بدون متصفح):</strong>
-                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                    قم بتحميل الأداة وتشغيلها مرة واحدة لإنشاء أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب بوضع التطبيق الكامل (بدون شريط عنوان وبملف تعريف مستقل، ويعمل بالواي فاي المحلي بدون إنترنت):
+                  <strong style={{ color: '#34d399', display: 'block', fontSize: '13.5px' }}>
+                    ⭐ تطبيق سطح المكتب المستقل للأجهزة الفرعية (Labryo Thin Client)
+                  </strong>
+                  <span style={{ fontSize: '12px', color: '#cbd5e1' }}>
+                    يُحمّل مباشرة من الإنترنت (GitHub Releases) ويعمل كتطبيق ويندوز مستقل بالكامل مع طباعة صامتة للباركود والتقارير واكتشاف تلقائي للسيرفر على الشبكة المحلية.
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <a
-                    href="/api/network/shortcut?format=app"
+                    href={resolvedModernDownloadUrl}
+                    rel="noopener noreferrer"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '6px',
-                      background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                      background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
                       color: '#fff',
                       borderRadius: '8px',
-                      padding: '8px 16px',
+                      padding: '9px 16px',
                       fontSize: '12.5px',
+                      fontWeight: 900,
+                      textDecoration: 'none',
+                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
+                    }}
+                  >
+                    <Download size={14} />
+                    <span>
+                      تحميل لـ Win 10/11 (v{thinClientAvailability?.modern?.version || APP_RUNTIME_VERSION}
+                      {thinClientAvailability?.modern?.sizeMb ? ` — ${thinClientAvailability.modern.sizeMb} MB` : ' — من الإنترنت'})
+                    </span>
+                  </a>
+                  <a
+                    href={resolvedWin7DownloadUrl}
+                    rel="noopener noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'rgba(56, 189, 248, 0.15)',
+                      color: '#38bdf8',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      borderRadius: '8px',
+                      padding: '8px 13px',
+                      fontSize: '12px',
                       fontWeight: 800,
                       textDecoration: 'none',
                     }}
                   >
-                    <Download size={14} />
-                    <span>تثبيت أيقونة التطبيق الرسمية (بدون متصفح)</span>
+                    <Download size={13} />
+                    <span>
+                      نسخة Windows 7/8 (64-bit)
+                      {thinClientAvailability?.win7?.sizeMb ? ` (${thinClientAvailability.win7.sizeMb} MB)` : ' من الإنترنت'}
+                    </span>
                   </a>
-                  <a
-                    href="/api/network/shortcut"
-                    download="Labryo_LIMS.url"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      background: 'rgba(255, 255, 255, 0.08)',
-                      color: '#cbd5e1',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
-                      borderRadius: '8px',
-                      padding: '8px 12px',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      textDecoration: 'none',
-                    }}
-                  >
-                    <span>اختصار متصفح (.url)</span>
-                  </a>
+                  {resolvedLocalOfflineUrl && (
+                    <a
+                      href={resolvedLocalOfflineUrl}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        color: '#e2e8f0',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                      }}
+                    >
+                      <Download size={13} />
+                      <span>تحميل محلي (بدون إنترنت)</span>
+                    </a>
+                  )}
                 </div>
               </div>
               {serverInfo?.hostUrl && (
@@ -1282,13 +1453,78 @@ export default function ConnectPage() {
             {activeTab === 'WINDOWS' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '13px', lineHeight: '1.7' }}>
                 <p style={{ margin: 0 }}>
-                  تم تحميل مثبّت أيقونة التطبيق الرسمي <code>Install_Labryo_LIMS.exe</code> (بشعار Labryo)!
+                  تم بدء تحميل تطبيق العميل النحيف المستقل مباشرة من الإنترنت:{' '}
+                  <code dir="ltr">{resolvedPrimaryWindowsFileName}</code>
                 </p>
                 <ol style={{ margin: 0, paddingRight: '20px' }}>
-                  <li>افتح الملف الذي تم تنزيله (<code>Install_Labryo_LIMS.exe</code>) بنقرة مزدوجة. إن ظهر تنبيه أمان من المتصفح أو Windows اختر <strong>&quot;الاحتفاظ&quot; (Keep)</strong> ثم <strong>&quot;مزيد من المعلومات&quot; ← &quot;تشغيل على أي حال&quot;</strong>.</li>
-                  <li>سيقوم تلقائياً في ثانية واحدة بتثبيت أيقونة <strong>Labryo LIMS</strong> الرسمية على سطح المكتب وفي قائمة ابدأ وفتح النظام مباشرة كـ <strong>تطبيق مستقل بدون شريط متصفح</strong> (يعمل على شبكة الواي فاي المحلية بدون إنترنت).</li>
-                  <li>لتثبيت البرنامج على شريط المهام: انقر بزر الفأرة الأيمن على أيقونة <strong>Labryo LIMS</strong> على سطح المكتب (أو في شريط المهام بالأسفل) واختر <strong>&quot;تثبيت على شريط المهام&quot;</strong> — سيبقى بشعار Labryo الرسمي ولن يتحول لشعار Edge أبداً.</li>
+                  <li>شغّل ملف التثبيت بعد اكتمال التنزيل (يعمل كتطبيق سطح مكتب مستقل بالكامل ولا يفتح أي متصفح).</li>
+                  <li>بعد التثبيت سيفتح تطبيق <strong>Labryo LIMS Client</strong> تلقائياً ويكتشف الخادم الرئيسي على الشبكة المحلية بالواي فاي بدون إنترنت.</li>
+                  <li>اضغط «تثبيت على شريط المهام» على أيقونة <strong>Labryo LIMS</strong> على سطح المكتب للوصول الفوري دائماً.</li>
                 </ol>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+                  <a
+                    href={resolvedPrimaryWindowsDownloadUrl}
+                    rel="noopener noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'linear-gradient(135deg, #0284c7 0%, #06b6d4 100%)',
+                      color: '#fff',
+                      borderRadius: '8px',
+                      padding: '8px 14px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <Download size={14} />
+                    <span>إعادة بدء التحميل من الإنترنت</span>
+                  </a>
+                  {!isLegacyWindows && (
+                    <a
+                      href={resolvedWin7DownloadUrl}
+                      rel="noopener noreferrer"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        background: 'rgba(56, 189, 248, 0.14)',
+                        color: '#38bdf8',
+                        border: '1px solid rgba(56, 189, 248, 0.35)',
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                      }}
+                    >
+                      <Download size={13} />
+                      <span>نسخة Windows 7/8</span>
+                    </a>
+                  )}
+                  {resolvedLocalOfflineUrl && (
+                    <a
+                      href={resolvedLocalOfflineUrl}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        color: '#e2e8f0',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                      }}
+                    >
+                      <Download size={13} />
+                      <span>بديل محلي (بدون إنترنت)</span>
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 

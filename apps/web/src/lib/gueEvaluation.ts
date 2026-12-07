@@ -11,6 +11,101 @@
 
 export type GueSection = 'physical' | 'chemical' | 'microscopic';
 export type GueResultFlag = 'NORMAL' | 'HIGH' | 'LOW';
+export type FormFieldFlagOverride = 'AUTO' | 'ABNORMAL' | 'NORMAL';
+export type GueFieldFlagMap = Record<string, 'ABNORMAL' | 'NORMAL'>;
+
+/**
+ * Canonicalizes any G.U.E parameter key (modal property name or printed label)
+ * into a stable override key so screen & print share identical manual flags.
+ */
+export function canonicalizeGueFlagKey(rawKey: string): string {
+  const k = String(rawKey || '').trim().toLowerCase();
+  if (k === 'color' || k.includes('color')) return 'color';
+  if (k === 'clarity' || k.includes('appear') || k.includes('aspect')) return 'appearance';
+  if (k.includes('sp.gr') || k.includes('spgravity') || k.includes('specific') || k.includes('gravity')) return 'spGravity';
+  if (k === 'ph' || k.includes('reaction')) return 'reactionPh';
+  if (k.includes('vol')) return 'volume';
+  if (k.includes('odor')) return 'odor';
+  if (k.includes('protein') || k.includes('albumin')) return 'protein';
+  if (k.includes('sugar') || k.includes('glucose')) return 'glucose';
+  if (k.includes('ketone')) return 'ketones';
+  if (k.includes('bilirubin')) return 'bilirubin';
+  if (k.includes('urob')) return 'urobilinogen';
+  if (k.includes('nitrite')) return 'nitrite';
+  if (k.includes('blood')) return 'blood';
+  if (k.includes('leuk')) return 'leukocyteEsterase';
+  if (k.includes('pus') || k.includes('wbc')) return 'pusCells';
+  if (k.includes('rbc')) return 'rbcs';
+  if (k.includes('epith')) return 'epithelialCells';
+  if (k.includes('crystal')) return 'crystals';
+  if (k.includes('cast')) return 'casts';
+  if (k.includes('bacter')) return 'bacteria';
+  if (k.includes('yeast')) return 'yeast';
+  if (k.includes('mucus')) return 'mucus';
+  if (k.includes('other')) return 'microscopicOther';
+  return k;
+}
+
+/**
+ * Parses an optional hidden "FLAGS: {...}" metadata line from a serialized G.U.E string (or _fieldFlags in JSON).
+ */
+export function parseGueFlagOverrides(rawVal?: string | null): GueFieldFlagMap {
+  if (!rawVal || typeof rawVal !== 'string') return {};
+  const trimmed = rawVal.trim();
+  const result: GueFieldFlagMap = {};
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj._fieldFlags === 'object' && obj._fieldFlags) {
+        for (const [k, v] of Object.entries(obj._fieldFlags)) {
+          const upper = String(v || '').toUpperCase();
+          if (upper === 'ABNORMAL' || upper === 'NORMAL') {
+            result[canonicalizeGueFlagKey(k)] = upper;
+          }
+        }
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  }
+  const lines = trimmed.split(/\r?\n/);
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^FLAGS\s*:/i.test(t)) {
+      const jsonPart = t.replace(/^FLAGS\s*:/i, '').trim();
+      try {
+        const parsed = JSON.parse(jsonPart);
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const upper = String(v || '').toUpperCase();
+            if (upper === 'ABNORMAL' || upper === 'NORMAL') {
+              result[canonicalizeGueFlagKey(k)] = upper;
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed metadata
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Serializes active non-AUTO G.U.E field flag overrides into a clean metadata line ("FLAGS: {...}"), or empty string if none.
+ */
+export function serializeGueFlagOverrides(flags?: GueFieldFlagMap | null): string {
+  if (!flags || typeof flags !== 'object') return '';
+  const cleaned: GueFieldFlagMap = {};
+  for (const [k, v] of Object.entries(flags)) {
+    if (v === 'ABNORMAL' || v === 'NORMAL') {
+      cleaned[canonicalizeGueFlagKey(k)] = v;
+    }
+  }
+  const keys = Object.keys(cleaned);
+  return keys.length > 0 ? `FLAGS: ${JSON.stringify(cleaned)}` : '';
+}
 
 export interface GueEvaluationResult {
   flag: GueResultFlag;
@@ -27,6 +122,15 @@ export interface GueDisplayMeta {
   label: string;
   normalRange: string;
 }
+
+export interface GueCustomRangeEntry {
+  normalRange?: string;
+  low?: number | null;
+  high?: number | null;
+  maxCount?: number | null;
+}
+
+export type GueCustomRangesMap = Record<string, GueCustomRangeEntry>;
 
 const GUE_COLOR_HIGH = '#dc2626';
 const GUE_COLOR_LOW = '#2563eb';
@@ -171,54 +275,79 @@ function isNegativeOrEmpty(v: string): boolean {
 
 /**
  * Resolves standardized English display label & normal reference range for a G.U.E parameter key.
+ * Honors optional lab-customized normalRange overrides from Settings.extendedJson.specializedFormRanges.gue.
  */
-export function parseGueDisplayMeta(rawKey: string, section: GueSection): GueDisplayMeta {
+export function parseGueDisplayMeta(
+  rawKey: string,
+  section: GueSection,
+  customRanges?: GueCustomRangesMap | null
+): GueDisplayMeta {
   const k = rawKey.trim().toLowerCase();
+  const applyOverride = (canonKey: string, def: GueDisplayMeta): GueDisplayMeta => {
+    const customText = customRanges?.[canonKey]?.normalRange;
+    if (typeof customText === 'string' && customText.trim() !== '') {
+      return { label: def.label, normalRange: customText.trim() };
+    }
+    return def;
+  };
   if (section === 'physical') {
-    if (k === 'color' || k.includes('color')) return { label: 'Color', normalRange: 'Pale - Yellow' };
-    if (k === 'clarity' || k.includes('appear') || k.includes('aspect')) return { label: 'Appearance / Clarity', normalRange: 'Clear' };
-    if (k.includes('sp.gr') || k.includes('specific') || k.includes('gravity')) return { label: 'Specific Gravity', normalRange: '1.005 - 1.030' };
-    if (k === 'ph' || k.includes('reaction')) return { label: 'Reaction (pH)', normalRange: '4.5 - 8.0' };
-    if (k.includes('vol')) return { label: 'Volume', normalRange: 'Random / Morning' };
-    if (k.includes('odor')) return { label: 'Odor', normalRange: 'Normal' };
+    if (k === 'color' || k.includes('color')) return applyOverride('color', { label: 'Color', normalRange: 'Pale - Yellow' });
+    if (k === 'clarity' || k.includes('appear') || k.includes('aspect')) return applyOverride('appearance', { label: 'Appearance / Clarity', normalRange: 'Clear' });
+    if (k.includes('sp.gr') || k.includes('specific') || k.includes('gravity')) return applyOverride('spGravity', { label: 'Specific Gravity', normalRange: '1.005 - 1.030' });
+    if (k === 'ph' || k.includes('reaction')) return applyOverride('reactionPh', { label: 'Reaction (pH)', normalRange: '4.5 - 8.0' });
+    if (k.includes('vol')) return applyOverride('volume', { label: 'Volume', normalRange: 'Random / Morning' });
+    if (k.includes('odor')) return applyOverride('odor', { label: 'Odor', normalRange: 'Normal' });
     return { label: rawKey.trim(), normalRange: '-' };
   }
   if (section === 'chemical') {
-    if (k.includes('protein') || k.includes('albumin')) return { label: 'Protein (Albumin)', normalRange: 'Nil' };
-    if (k.includes('sugar') || k.includes('glucose')) return { label: 'Glucose (Sugar)', normalRange: 'Nil' };
-    if (k.includes('ketone')) return { label: 'Ketone Bodies', normalRange: 'Negative' };
-    if (k.includes('bilirubin')) return { label: 'Bilirubin', normalRange: 'Negative' };
-    if (k.includes('urob')) return { label: 'Urobilinogen', normalRange: 'Normal' };
-    if (k.includes('nitrite')) return { label: 'Nitrite', normalRange: 'Negative' };
-    if (k.includes('blood')) return { label: 'Blood', normalRange: 'Negative' };
-    if (k.includes('leuk')) return { label: 'Leukocyte Esterase', normalRange: 'Negative' };
+    if (k.includes('protein') || k.includes('albumin')) return applyOverride('protein', { label: 'Protein (Albumin)', normalRange: 'Nil' });
+    if (k.includes('sugar') || k.includes('glucose')) return applyOverride('glucose', { label: 'Glucose (Sugar)', normalRange: 'Nil' });
+    if (k.includes('ketone')) return applyOverride('ketones', { label: 'Ketone Bodies', normalRange: 'Negative' });
+    if (k.includes('bilirubin')) return applyOverride('bilirubin', { label: 'Bilirubin', normalRange: 'Negative' });
+    if (k.includes('urob')) return applyOverride('urobilinogen', { label: 'Urobilinogen', normalRange: 'Normal' });
+    if (k.includes('nitrite')) return applyOverride('nitrite', { label: 'Nitrite', normalRange: 'Negative' });
+    if (k.includes('blood')) return applyOverride('blood', { label: 'Blood', normalRange: 'Negative' });
+    if (k.includes('leuk')) return applyOverride('leukocyteEsterase', { label: 'Leukocyte Esterase', normalRange: 'Negative' });
     return { label: rawKey.trim(), normalRange: 'Negative' };
   }
-  if (k.includes('pus') || k.includes('wbc')) return { label: 'Pus Cells (WBCs)', normalRange: '0 - 5 /HPF' };
-  if (k.includes('rbc')) return { label: 'Red Blood Cells (RBCs)', normalRange: '0 - 2 /HPF' };
-  if (k.includes('epith')) return { label: 'Epithelial Cells', normalRange: 'Few /HPF' };
-  if (k.includes('crystal')) return { label: 'Crystals', normalRange: 'Nil' };
-  if (k.includes('cast')) return { label: 'Casts', normalRange: 'Nil' };
-  if (k.includes('bacter')) return { label: 'Bacteria', normalRange: 'Nil' };
-  if (k.includes('yeast')) return { label: 'Yeast Cells', normalRange: 'Nil' };
-  if (k.includes('mucus')) return { label: 'Mucus Threads', normalRange: 'Nil' };
+  if (k.includes('pus') || k.includes('wbc')) return applyOverride('pusCells', { label: 'Pus Cells (WBCs)', normalRange: '0 - 5 /HPF' });
+  if (k.includes('rbc')) return applyOverride('rbcs', { label: 'Red Blood Cells (RBCs)', normalRange: '0 - 2 /HPF' });
+  if (k.includes('epith')) return applyOverride('epithelialCells', { label: 'Epithelial Cells', normalRange: 'Few /HPF' });
+  if (k.includes('crystal')) return applyOverride('crystals', { label: 'Crystals', normalRange: 'Nil' });
+  if (k.includes('cast')) return applyOverride('casts', { label: 'Casts', normalRange: 'Nil' });
+  if (k.includes('bacter')) return applyOverride('bacteria', { label: 'Bacteria', normalRange: 'Nil' });
+  if (k.includes('yeast')) return applyOverride('yeast', { label: 'Yeast Cells', normalRange: 'Nil' });
+  if (k.includes('mucus')) return applyOverride('mucus', { label: 'Mucus Threads', normalRange: 'Nil' });
   if (k.includes('other')) return { label: 'Other Findings', normalRange: '-' };
   return { label: rawKey.trim(), normalRange: 'Nil' };
 }
 
 /**
  * Classifies a single G.U.E parameter key/value into NORMAL (black), HIGH (red ↑), or LOW (blue ↓).
+ * Supports optional technician manual per-field override ('ABNORMAL' | 'NORMAL')
+ * and optional lab-customized numeric reference thresholds.
  */
 export function evaluateGueParameter(
   rawKey: string,
   rawValue: string | null | undefined,
-  section?: GueSection
+  section?: GueSection,
+  override?: FormFieldFlagOverride | GueFieldFlagMap | null,
+  customRanges?: GueCustomRangesMap | null
 ): GueEvaluationResult {
   const k = String(rawKey || '').trim().toLowerCase();
   const normalizedVal = normalizeDigits(String(rawValue || '')).trim();
   const v = normalizedVal.toLowerCase();
 
   if (!v || v === '-' || v === 'pending') return NORMAL_RESULT;
+
+  const resolvedOverride: FormFieldFlagOverride =
+    typeof override === 'string'
+      ? override
+      : override && typeof override === 'object'
+        ? override[canonicalizeGueFlagKey(rawKey)] || 'AUTO'
+        : 'AUTO';
+  if (resolvedOverride === 'ABNORMAL') return HIGH_RESULT;
+  if (resolvedOverride === 'NORMAL') return NORMAL_RESULT;
 
   // --- Physical Examination ---
   if (k === 'color' || k.includes('color')) {
@@ -236,11 +365,15 @@ export function evaluateGueParameter(
   }
 
   if (k.includes('sp.gr') || k.includes('specific') || k.includes('gravity')) {
-    return evaluateNumericBounds(normalizedVal, 1.005, 1.030);
+    const spLow = typeof customRanges?.spGravity?.low === 'number' ? customRanges.spGravity.low : 1.005;
+    const spHigh = typeof customRanges?.spGravity?.high === 'number' ? customRanges.spGravity.high : 1.030;
+    return evaluateNumericBounds(normalizedVal, spLow, spHigh);
   }
 
   if (k === 'ph' || k.includes('reaction')) {
-    return evaluateNumericBounds(normalizedVal, 4.5, 8.0);
+    const phLow = typeof customRanges?.reactionPh?.low === 'number' ? customRanges.reactionPh.low : 4.5;
+    const phHigh = typeof customRanges?.reactionPh?.high === 'number' ? customRanges.reactionPh.high : 8.0;
+    return evaluateNumericBounds(normalizedVal, phLow, phHigh);
   }
 
   if (k.includes('vol')) {
@@ -289,9 +422,10 @@ export function evaluateGueParameter(
     const base = stripHpfSuffix(v);
     if (isNegativeOrEmpty(base)) return NORMAL_RESULT;
     const nums = normalizedVal.match(/\d+(?:\.\d+)?/g);
+    const pusLimit = typeof customRanges?.pusCells?.maxCount === 'number' ? customRanges.pusCells.maxCount : 5;
     if (nums && nums.length > 0) {
       const maxVal = Math.max(...nums.map(Number));
-      return maxVal > 5 ? HIGH_RESULT : NORMAL_RESULT;
+      return maxVal > pusLimit ? HIGH_RESULT : NORMAL_RESULT;
     }
     if (!/\+|many|numerous|full|packed|moderate/i.test(base) && /rare|occasional/i.test(base)) {
       return NORMAL_RESULT;
@@ -303,9 +437,10 @@ export function evaluateGueParameter(
     const base = stripHpfSuffix(v);
     if (isNegativeOrEmpty(base)) return NORMAL_RESULT;
     const nums = normalizedVal.match(/\d+(?:\.\d+)?/g);
+    const rbcLimit = typeof customRanges?.rbcs?.maxCount === 'number' ? customRanges.rbcs.maxCount : 2;
     if (nums && nums.length > 0) {
       const maxVal = Math.max(...nums.map(Number));
-      return maxVal > 2 ? HIGH_RESULT : NORMAL_RESULT;
+      return maxVal > rbcLimit ? HIGH_RESULT : NORMAL_RESULT;
     }
     if (!/\+|many|numerous|full|packed|moderate/i.test(base) && /rare|occasional/i.test(base)) {
       return NORMAL_RESULT;
@@ -367,10 +502,15 @@ export function evaluateGueParameter(
 /**
  * Convenience helper for "Key: Value" pipe-delimited G.U.E entries used in PrintBody.
  */
-export function evaluateGueEntry(entry: string, section?: GueSection): GueEvaluationResult {
+export function evaluateGueEntry(
+  entry: string,
+  section?: GueSection,
+  overrideMap?: GueFieldFlagMap | null,
+  customRanges?: GueCustomRangesMap | null
+): GueEvaluationResult {
   const colonIdx = entry.indexOf(':');
   if (colonIdx < 0) return NORMAL_RESULT;
   const k = entry.substring(0, colonIdx).trim();
   const v = entry.substring(colonIdx + 1).trim();
-  return evaluateGueParameter(k, v, section);
+  return evaluateGueParameter(k, v, section, overrideMap, customRanges);
 }

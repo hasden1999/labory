@@ -3,13 +3,16 @@ import { PrismaClient } from '@prisma/client';
 import {
   normalizeArabic,
   normalizePhone,
-  recomputeDailyFinancialSummaries,
+  recomputeDailyFinancialSummariesInTx,
+  recomputeDailyTestUsageSummariesInTx,
   toEpochMs,
   toLocalDayString,
 } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { requireClinicalAuditInTx } from '../auditContext';
 import { recordAuditLogSql } from './auditRepo';
 import {
+  bumpFinancialCacheVersion,
   bumpSampleRepoCacheVersion,
   clampLimit,
   clampPage,
@@ -17,6 +20,8 @@ import {
   isPatientFtsAvailable,
   toIsoString,
 } from './dbMode';
+import { refundReagentsForSampleTestsInTx } from './inventoryRepo';
+import { allocateNextVoucherInTx } from './sampleRepo';
 import {
   buildFtsMatchStringFromTokens,
   escapeFts5TrigramQuery,
@@ -418,12 +423,18 @@ export async function searchPatientsSql(
   };
 
   if (rawQ.toLowerCase().startsWith('pat-')) {
+    // AUD-79: Bounded primary-key range subquery prevents Patient_isDeleted_createdAt_idx scan
     const idPrefixRows = await withSqliteRetry(
       () =>
         client.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT "id" FROM "Patient"
+          `SELECT "id" FROM (
+             SELECT "id", "isDeleted"
+             FROM "Patient"
+             WHERE "id" >= ? AND "id" < ?
+             ORDER BY "id" ASC
+             LIMIT 50
+           )
            WHERE "isDeleted" = 0
-             AND "id" >= ? AND "id" < ?
            LIMIT 10;`,
           rawQ,
           nextLexPrefix(rawQ)
@@ -709,8 +720,9 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
   }
 
   if (filter.onlyWithDebt) {
+    // AUD-75: Inverted partial-index subquery hits Sample_unpaid_debt_idx instead of correlated EXISTS per patient
     baseClauses.push(
-      'EXISTS (SELECT 1 FROM "Sample" s WHERE s."patientId" = p."id" AND s."isDeleted" = 0 AND s."remainingAmount" > 0)'
+      `p."id" IN (SELECT DISTINCT s."patientId" FROM "Sample" s WHERE s."isDeleted" = 0 AND s."remainingAmount" > 0 AND s."status" != 'REJECTED' AND s."patientId" IS NOT NULL)`
     );
   }
 
@@ -758,14 +770,50 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
       digitsQ.length >= 2 && digitsQ.length >= rawQ.replace(/[\s\-+()]/g, '').length;
 
     if (rawQ.toLowerCase().startsWith('pat-')) {
-      const clauses = [...baseClauses, 'p."id" >= ? AND p."id" < ?'];
-      const res = await runPagedWhere(clauses.join(' AND '), [
-        ...baseParams,
-        rawQ,
-        nextLexPrefix(rawQ),
-      ]);
-      total = res.total;
-      pageIds = res.pageIds;
+      // AUD-79: Materialized primary-key prefix range avoids scanning Patient_isDeleted_createdAt_idx
+      const pkWhere = baseClauses.join(' AND ');
+      const [countRows, idRows] = await withSqliteRetry(
+        () =>
+          Promise.all([
+            client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+              `WITH pk_hits AS MATERIALIZED (
+                 SELECT "id" FROM "Patient"
+                 WHERE "id" >= ? AND "id" < ?
+                 ORDER BY "id" ASC
+                 LIMIT 500
+               )
+               SELECT COUNT(*) AS total
+               FROM pk_hits h
+               JOIN "Patient" p ON p."id" = h."id"
+               WHERE ${pkWhere};`,
+              rawQ,
+              nextLexPrefix(rawQ),
+              ...baseParams
+            ),
+            client.$queryRawUnsafe<Array<{ id: string }>>(
+              `WITH pk_hits AS MATERIALIZED (
+                 SELECT "id" FROM "Patient"
+                 WHERE "id" >= ? AND "id" < ?
+                 ORDER BY "id" ASC
+                 LIMIT 500
+               )
+               SELECT p."id"
+               FROM pk_hits h
+               JOIN "Patient" p ON p."id" = h."id"
+               WHERE ${pkWhere}
+               ORDER BY p."createdAt" DESC, p."id" DESC
+               LIMIT ? OFFSET ?;`,
+              rawQ,
+              nextLexPrefix(rawQ),
+              ...baseParams,
+              limit,
+              offset
+            ),
+          ]),
+        'patient-paged-pk-prefix'
+      );
+      total = Number(countRows?.[0]?.total || 0);
+      pageIds = (idRows || []).map((r) => String(r.id));
     } else if (isPureDigits) {
       // Indexed prefix range on normalizedPhone first (uses Patient_isDeleted_normalizedPhone_idx)
       const phoneClauses = [...baseClauses];
@@ -962,82 +1010,155 @@ export async function createPatientSql(data: Record<string, any>): Promise<any> 
 export async function updatePatientSql(id: string, data: Record<string, any>): Promise<any | null> {
   const client = await ensureDbReady();
   const updated = await withSqliteRetry(
-    async () => {
-      const existing = await client.patient.findFirst({ where: { id: String(id), isDeleted: false } });
-      if (!existing) return null;
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.patient.findFirst({ where: { id: String(id), isDeleted: false } });
+        if (!existing) return null;
 
-      const patch: Record<string, any> = {};
-      if (data.name !== undefined) {
-        const nextName = String(data.name).trim();
-        patch.name = nextName;
-        patch.normalizedName = normalizeArabic(nextName);
-      }
-      if (data.phone !== undefined) {
-        const nextPhone = data.phone ? String(data.phone).trim() : null;
-        patch.phone = nextPhone;
-        patch.normalizedPhone = normalizePhone(nextPhone);
-      }
-      if (data.age !== undefined) patch.age = data.age != null && data.age !== '' ? Math.trunc(Number(data.age)) : null;
-      if (data.ageMonths !== undefined) {
-        patch.ageMonths = data.ageMonths != null && data.ageMonths !== '' ? Math.trunc(Number(data.ageMonths)) : null;
-      }
-      if (data.ageDays !== undefined) {
-        patch.ageDays = data.ageDays != null && data.ageDays !== '' ? Math.trunc(Number(data.ageDays)) : null;
-      }
-      if (data.birthDate !== undefined) {
-        const bMs = toEpochMs(data.birthDate);
-        patch.birthDate = bMs != null ? new Date(bMs) : null;
-      }
-      if (data.birthDateEstimated !== undefined) patch.birthDateEstimated = Boolean(data.birthDateEstimated);
-      if (data.gender !== undefined) patch.gender = data.gender ? String(data.gender) : 'ذكر';
-      if (data.referringDoctorId !== undefined) patch.referringDoctorId = data.referringDoctorId || null;
-      if (data.referringDoctorName !== undefined) patch.referringDoctorName = data.referringDoctorName ?? null;
-      if (data.companyName !== undefined) patch.companyName = data.companyName ?? null;
-      if (data.address !== undefined) patch.address = data.address ?? null;
-      if (data.notes !== undefined) patch.notes = data.notes ?? null;
+        const patch: Record<string, any> = {};
+        if (data.name !== undefined) {
+          const nextName = String(data.name).trim();
+          patch.name = nextName;
+          patch.normalizedName = normalizeArabic(nextName);
+        }
+        if (data.phone !== undefined) {
+          const nextPhone = data.phone ? String(data.phone).trim() : null;
+          patch.phone = nextPhone;
+          patch.normalizedPhone = normalizePhone(nextPhone);
+        }
+        if (data.age !== undefined) patch.age = data.age != null && data.age !== '' ? Math.trunc(Number(data.age)) : null;
+        if (data.ageMonths !== undefined) {
+          patch.ageMonths = data.ageMonths != null && data.ageMonths !== '' ? Math.trunc(Number(data.ageMonths)) : null;
+        }
+        if (data.ageDays !== undefined) {
+          patch.ageDays = data.ageDays != null && data.ageDays !== '' ? Math.trunc(Number(data.ageDays)) : null;
+        }
+        if (data.birthDate !== undefined) {
+          const bMs = toEpochMs(data.birthDate);
+          patch.birthDate = bMs != null ? new Date(bMs) : null;
+        }
+        if (data.birthDateEstimated !== undefined) patch.birthDateEstimated = Boolean(data.birthDateEstimated);
+        if (data.gender !== undefined) patch.gender = data.gender ? String(data.gender) : 'ذكر';
+        if (data.referringDoctorId !== undefined) patch.referringDoctorId = data.referringDoctorId || null;
+        if (data.referringDoctorName !== undefined) patch.referringDoctorName = data.referringDoctorName ?? null;
+        if (data.companyName !== undefined) patch.companyName = data.companyName ?? null;
+        if (data.address !== undefined) patch.address = data.address ?? null;
+        if (data.notes !== undefined) patch.notes = data.notes ?? null;
 
-      return client.patient.update({
-        where: { id: existing.id },
-        data: patch,
-        include: { referringDoctor: true },
-      });
-    },
+        const saved = await tx.patient.update({
+          where: { id: existing.id },
+          data: patch,
+          include: { referringDoctor: true },
+        });
+
+        const trackedFields = [
+          'name',
+          'phone',
+          'age',
+          'ageMonths',
+          'ageDays',
+          'birthDate',
+          'birthDateEstimated',
+          'gender',
+          'referringDoctorId',
+          'referringDoctorName',
+          'companyName',
+          'address',
+          'notes',
+        ] as const;
+        const oldData: Record<string, any> = {};
+        const newData: Record<string, any> = {};
+        for (const field of trackedFields) {
+          const prevRaw = (existing as any)[field];
+          const nextRaw = (saved as any)[field];
+          const prevVal = prevRaw instanceof Date ? prevRaw.toISOString() : prevRaw ?? null;
+          const nextVal = nextRaw instanceof Date ? nextRaw.toISOString() : nextRaw ?? null;
+          if (prevVal !== nextVal) {
+            oldData[field] = prevVal;
+            newData[field] = nextVal;
+          }
+        }
+
+        await requireClinicalAuditInTx(tx, {
+          action: 'UPDATE',
+          entity: 'PATIENT',
+          entityId: saved.id,
+          details: {
+            summary: `تعديل بيانات المريض: ${saved.name}`,
+            oldData,
+            newData,
+          },
+        });
+
+        return saved;
+      }, SQLITE_TX_OPTIONS),
     'patient-update'
   );
 
   if (!updated) return null;
   bumpSampleRepoCacheVersion();
 
-  await recordAuditLogSql({
-    action: 'UPDATE',
-    entity: 'PATIENT',
-    entityId: updated.id,
-    details: `تعديل بيانات المريض: ${updated.name}`,
-  });
-
   const hydrated = await hydratePatientsBatch(client, [updated]);
   return hydrated[0] || formatPatientBase(updated);
 }
 
+/**
+ * AUD-56 / AUD-60 / AUD-99: Atomically soft-deletes a patient and all active samples, refunds
+ * deducted reagents for every active sample, appends immutable `REFUND` reversals for any paid
+ * samples, updates `DailyFinancialSummary` + `DailyTestUsageSummary`, and writes `AuditLog`
+ * inside ONE SQLite transaction.
+ */
 export async function deletePatientSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
-  const affectedDays = new Set<string>();
-  let deletedName = '';
 
   const deleted = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
         const existing = await tx.patient.findFirst({ where: { id: String(id), isDeleted: false } });
         if (!existing) return false;
-        deletedName = existing.name;
 
         const now = new Date();
+        const nowDay = toLocalDayString(now);
+        const affectedDays = new Set<string>();
         const activeSamples = await tx.sample.findMany({
           where: { patientId: existing.id, isDeleted: false },
-          select: { id: true, createdAt: true },
+          include: { tests: { select: { id: true } } },
         });
+
+        let reversedTotal = 0;
         for (const s of activeSamples) {
           affectedDays.add(toLocalDayString(s.createdAt));
+          const stIds = (s.tests || []).map((t) => t.id);
+          if (stIds.length > 0) {
+            await refundReagentsForSampleTestsInTx(
+              tx,
+              { sampleId: s.id, sampleNumber: s.sampleNumber },
+              stIds,
+              'استرجاع تلقائي عند حذف ملف المريض'
+            );
+          }
+
+          const paid = Math.max(0, Number(s.paidAmount || 0));
+          if (paid > 0) {
+            affectedDays.add(nowDay);
+            const voucherNumber = await allocateNextVoucherInTx(tx);
+            await tx.financialTransaction.create({
+              data: {
+                voucherNumber,
+                type: 'REFUND',
+                category: 'إلغاء عينة (حذف مريض)',
+                amount: paid,
+                paymentMethod: s.paymentMethod || 'نقداً',
+                patientId: existing.id,
+                sampleId: s.id,
+                doctorId: s.doctorId ?? null,
+                description: `عكس إيراد العينة #${s.sampleNumber} عند حذف المريض ${existing.name}`,
+                notes: `VOID_SAMPLE_DELETE:${s.id} | سند عكس #${voucherNumber}`,
+                createdAt: now,
+              },
+            });
+            reversedTotal += paid;
+          }
         }
 
         await tx.sample.updateMany({
@@ -1049,6 +1170,25 @@ export async function deletePatientSql(id: string): Promise<boolean> {
           where: { id: existing.id },
           data: { isDeleted: true, deletedAt: now },
         });
+
+        const daysArr = Array.from(affectedDays).filter(Boolean);
+        if (daysArr.length > 0) {
+          await recomputeDailyFinancialSummariesInTx(tx, daysArr);
+          await recomputeDailyTestUsageSummariesInTx(tx, daysArr);
+        }
+
+        await requireClinicalAuditInTx(tx, {
+          action: 'DELETE',
+          entity: 'PATIENT',
+          entityId: existing.id,
+          details: {
+            summary: `حذف ملف المريض: ${existing.name} (${activeSamples.length} عينة)`,
+            patientName: existing.name,
+            affectedSampleCount: activeSamples.length,
+            reversedPaidTotal: reversedTotal,
+          },
+        });
+
         return true;
       }, SQLITE_TX_OPTIONS),
     'patient-soft-delete'
@@ -1056,17 +1196,7 @@ export async function deletePatientSql(id: string): Promise<boolean> {
 
   if (!deleted) return false;
   bumpSampleRepoCacheVersion();
-
-  if (affectedDays.size > 0) {
-    await recomputeDailyFinancialSummaries(client, Array.from(affectedDays));
-  }
-
-  await recordAuditLogSql({
-    action: 'DELETE',
-    entity: 'PATIENT',
-    entityId: String(id),
-    details: `حذف ملف المريض: ${deletedName}`,
-  });
+  bumpFinancialCacheVersion();
 
   return true;
 }

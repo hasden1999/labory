@@ -4,6 +4,35 @@
  * and generates appropriate quick-selection options and clinical visual tokens.
  */
 
+import {
+  detectQualitativeClinicalKind,
+  encodeManualFlagOverride,
+  encodeQualitativeRuleInNote,
+  evaluateQualitativeClinicalResult,
+  extractQualitativeRuleFromTest,
+  parseManualFlagOverride,
+  parseQualitativeRuleFromNote,
+  stripManualFlagFromTechnicianNotes,
+  stripQualitativeRuleFromNote,
+  type ManualFlagOverride,
+  type QualitativePolicy,
+  type QualitativeRuleConfig,
+} from '@lab-manager/domain';
+
+export {
+  encodeManualFlagOverride,
+  encodeQualitativeRuleInNote,
+  evaluateQualitativeClinicalResult,
+  extractQualitativeRuleFromTest,
+  parseManualFlagOverride,
+  parseQualitativeRuleFromNote,
+  stripManualFlagFromTechnicianNotes,
+  stripQualitativeRuleFromNote,
+  type ManualFlagOverride,
+  type QualitativePolicy,
+  type QualitativeRuleConfig,
+};
+
 export type QualitativeTestKind =
   | 'blood_group'       // Phenotype variants: ABO, Rh, Du, Kell (Both pos & neg are normal)
   | 'pregnancy'         // Physiological status: Urine hCG, Serum qualitative hCG (Positive = Pregnant, Negative = Non-pregnant)
@@ -249,99 +278,10 @@ export function isHybridQualitativeNumericTest(test?: any): boolean {
 }
 
 /**
- * Categorizes a test into its clinical qualitative kind.
+ * Categorizes a test into its clinical qualitative kind (delegating to @lab-manager/domain).
  */
-export function getQualitativeTestKind(test?: any): QualitativeTestKind {
-  if (!test) return 'general_qualitative';
-
-  const code = String(test.code || test.testCode || test.id || '').toUpperCase().trim();
-  const name = String(test.name || test.testName || '').toLowerCase().trim();
-  const arName = String(test.arabicName || '').toLowerCase().trim();
-
-  // 1. Blood Group & Rh (Phenotypes)
-  if (
-    code === 'ABO' ||
-    code === 'BG' ||
-    code === 'RH' ||
-    code === 'WEAKD' ||
-    code.includes('BLOOD_GROUP') ||
-    code.includes('BLOOD GROUP') ||
-    name.includes('blood group') ||
-    name.includes('abo') ||
-    name.includes('rhesus') ||
-    name.includes('rh factor') ||
-    name.includes('weak d') ||
-    name.includes('du test') ||
-    name.includes('cord blood group') ||
-    arName.includes('فصيلة الدم') ||
-    arName.includes('زمرة الدم') ||
-    arName.includes('عامل ريس')
-  ) {
-    return 'blood_group';
-  }
-
-  // 2. Pregnancy Tests (Physiological state)
-  if (
-    !isPregnancyExcluded(code, name, arName, test) &&
-    (code === 'PREG' ||
-      code === 'PREGNANCY' ||
-      code === 'PREG-QUAL' ||
-      code === 'LATEX-PREG' ||
-      code === 'HCG-U' ||
-      code === 'HCG-S' ||
-      code === 'URINE-PREG' ||
-      code === 'HCG_QUAL' ||
-      (code === 'PT' && !hasNumericBounds(test) && (!name || name.includes('pregnancy') || arName.includes('حمل'))) ||
-      name.includes('pregnancy test') ||
-      name.includes('urine hcg') ||
-      name.includes('serum qualitative') ||
-      name.includes('gravindex') ||
-      name.includes('upt') ||
-      (name.includes('pregnancy') && !name.includes('panel') && !name.includes('pre-pregnancy')) ||
-      arName.includes('فحص الحمل') ||
-      arName.includes('اختبار الحمل'))
-  ) {
-    return 'pregnancy';
-  }
-
-  // 3. Immunity / Vaccination protective antibodies
-  if (
-    code === 'HBSAB' ||
-    code.includes('ANTI-HBS') ||
-    code === 'RUBIGG' ||
-    code.includes('RUB-G') ||
-    code === 'TOXIGG' ||
-    code.includes('TOXO-G') ||
-    code === 'CMVIGG' ||
-    code.includes('CMV-G') ||
-    code === 'VZVIGG' ||
-    code === 'MEAS-IGG' ||
-    code === 'MUMP-IGG' ||
-    code === 'TETANUS' ||
-    name.includes('anti-hbs') ||
-    name.includes('rubella igg') ||
-    name.includes('toxoplasma igg') ||
-    name.includes('cmv igg') ||
-    name.includes('tetanus antibody') ||
-    name.includes('protective antibody') ||
-    arName.includes('الأضداد السطحية لالتهاب الكبد') ||
-    (name.includes('igg') && (name.includes('rubella') || name.includes('toxo') || name.includes('cmv')))
-  ) {
-    return 'immunity';
-  }
-
-  // 4. Compatibility / Crossmatch
-  if (
-    code.includes('CROSSMATCH') ||
-    name.includes('crossmatch') ||
-    name.includes('compatibility') ||
-    arName.includes('مطابقة الدم') ||
-    arName.includes('توافق')
-  ) {
-    return 'compatibility';
-  }
-
-  return 'infectious_screen';
+export function getQualitativeTestKind(test?: any, subfield?: string | null): QualitativeTestKind {
+  return detectQualitativeClinicalKind(test, subfield);
 }
 
 /**
@@ -542,6 +482,21 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
     return null;
   }
 
+  // 0. If the user configured a CUSTOM qualitative rule with explicit option values, expose them directly
+  const explicitRule = extractQualitativeRuleFromTest(test);
+  if (explicitRule?.policy === 'CUSTOM') {
+    const customOptions = Array.from(
+      new Set([
+        ...(explicitRule.normalValues || []),
+        ...(explicitRule.borderlineValues || []),
+        ...(explicitRule.abnormalValues || []),
+      ].filter(Boolean))
+    );
+    if (customOptions.length > 0) {
+      return customOptions;
+    }
+  }
+
   const kind = getQualitativeTestKind(test);
 
   // 1. Blood Group / ABO / Rh
@@ -616,14 +571,23 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
     return LATEX_SEMI_QUANT_OPTIONS;
   }
 
-  // 6. Inspect structured reference ranges for explicit valueType === 'text'
+  // 6. Inspect structured reference ranges for explicit text-only rows or explicit qualitative rule
   if (Array.isArray(test.referenceRanges) && test.referenceRanges.length > 0) {
-    const textRange = test.referenceRanges.find((r: any) => r.valueType === 'text' || r.type === 'text');
+    const textRange = test.referenceRanges.find(
+      (r: any) =>
+        r.valueType === 'text' ||
+        r.type === 'text' ||
+        (r.low == null && r.high == null && Boolean(r.text || parseQualitativeRuleFromNote(r.note)))
+    );
     if (textRange) {
       if (textRange.options && Array.isArray(textRange.options) && textRange.options.length > 0) {
         return textRange.options;
       }
       const rawText = String(textRange.text || textRange.label || '').trim();
+      const rawRule = parseQualitativeRuleFromNote(textRange.note);
+      if (rawRule?.policy === 'POSITIVE_IS_NORMAL') {
+        return ['Positive', 'Negative', 'Borderline'];
+      }
       if (rawText.toLowerCase().includes('non-reactive') || rawText.toLowerCase().includes('non reactive')) {
         return NON_REACTIVE_OPTIONS;
       }
@@ -635,7 +599,9 @@ export function getQualitativeOptionsForTest(test?: any): string[] | null {
       ) {
         return STANDARD_SEROLOGY_OPTIONS;
       }
-      return ['Negative', 'Positive', 'Normal', 'Nil', 'Borderline'];
+      if (textRange.valueType === 'text' || textRange.type === 'text' || (rawRule && rawRule.policy !== 'AUTO')) {
+        return ['Negative', 'Positive', 'Normal', 'Nil', 'Borderline'];
+      }
     }
   }
 
@@ -840,12 +806,48 @@ export function formatAntibodySubtestName(baseName: string, subfield: string): s
 }
 
 /**
+ * Resolves visual styling tokens for a value using the full unified domain engine
+ * (respecting explicit catalog rules, reference range inference, subfield IgG/IgM rules, and manual overrides).
+ */
+export function getQualitativeVisualTokensForTest(
+  value: string,
+  test?: any,
+  options?: {
+    manualOverride?: ManualFlagOverride | null;
+    technicianNotes?: string | null;
+    subfield?: string | null;
+  }
+): QualitativeVisualTokens {
+  const domainEval = evaluateQualitativeClinicalResult(value, test, options);
+  if (!domainEval) {
+    return {
+      color: 'var(--text-main)',
+      borderColor: 'var(--border-color)',
+      backgroundColor: 'var(--bg-input)',
+      isAbnormal: false,
+    };
+  }
+  return {
+    color: domainEval.uiColor,
+    borderColor: domainEval.uiBorderColor,
+    backgroundColor: domainEval.uiBgColor,
+    statusLabel: domainEval.statusLabel,
+    isAbnormal: domainEval.isAbnormal,
+  };
+}
+
+/**
  * Shared qualitative evaluation helper used across UI and save handlers.
- * Returns null when the test is strictly numeric OR when a hybrid test currently holds a pure number.
+ * Returns null when the test is strictly numeric OR when a hybrid test currently holds a pure number
+ * (unless a manual flag override is active).
  */
 export function evaluateQualitativeResult(
   value: string | number | null | undefined,
-  test?: any
+  test?: any,
+  evalOptions?: {
+    manualOverride?: ManualFlagOverride | null;
+    technicianNotes?: string | null;
+  }
 ): {
   kind: QualitativeTestKind;
   options: string[];
@@ -853,18 +855,30 @@ export function evaluateQualitativeResult(
   visualTokens: QualitativeVisualTokens;
   isAbnormal: boolean;
   statusLabel?: string;
+  manualOverrideApplied?: boolean;
+  policy?: QualitativePolicy;
 } | null {
   const options = getQualitativeOptionsForTest(test);
-  if (!options) return null;
+  const explicitRule = extractQualitativeRuleFromTest(test);
+  const effectiveOverride: ManualFlagOverride =
+    evalOptions?.manualOverride && evalOptions.manualOverride !== 'AUTO'
+      ? evalOptions.manualOverride
+      : parseManualFlagOverride(evalOptions?.technicianNotes ?? test?.technicianNotes);
+
   const valStr = String(value ?? '').trim();
   const isPureNumeric = valStr !== '' && Number.isFinite(Number(valStr));
-  if (isPureNumeric) return null;
+  if (isPureNumeric && effectiveOverride === 'AUTO') return null;
 
+  if (!options && !explicitRule && effectiveOverride === 'AUTO') {
+    return null;
+  }
+
+  const effectiveOptions = options || ['Negative', 'Positive', 'Normal', 'Borderline'];
   const kind = getQualitativeTestKind(test);
   const isHybrid = isHybridQualitativeNumericTest(test);
 
   const subfields = getAntibodySubfields(test);
-  if (subfields && hasStructuredAntibodySubfields(valStr, subfields)) {
+  if (subfields && hasStructuredAntibodySubfields(valStr, subfields) && effectiveOverride === 'AUTO') {
     const parsedMap = parseAntibodySubfieldValues(valStr, subfields);
     const subResults = subfields
       .map((sf) => ({ sf, val: parsedMap[sf] || '' }))
@@ -887,10 +901,11 @@ export function evaluateQualitativeResult(
             },
           };
         }
+        // Subfield-aware evaluation (e.g. Rubella IgG = immunity vs Rubella IgM = infectious_screen!)
         return {
           sf: entry.sf,
           val: entry.val,
-          tokens: getQualitativeVisualTokens(entry.val, kind),
+          tokens: getQualitativeVisualTokensForTest(entry.val, test, { subfield: entry.sf }),
         };
       });
       const abnormalEntries = tokenEntries.filter((e) => e.tokens.isAbnormal);
@@ -913,23 +928,40 @@ export function evaluateQualitativeResult(
 
       return {
         kind,
-        options,
+        options: effectiveOptions,
         isHybrid,
         visualTokens: repTokens,
         isAbnormal: isAnyAbnormal,
         statusLabel: repTokens.statusLabel,
+        manualOverrideApplied: false,
+        policy: explicitRule?.policy || 'AUTO',
       };
     }
   }
 
-  const visualTokens = getQualitativeVisualTokens(valStr, kind);
+  const domainEval = evaluateQualitativeClinicalResult(valStr, test, {
+    manualOverride: effectiveOverride,
+    technicianNotes: evalOptions?.technicianNotes,
+  });
+  const visualTokens: QualitativeVisualTokens = domainEval
+    ? {
+        color: domainEval.uiColor,
+        borderColor: domainEval.uiBorderColor,
+        backgroundColor: domainEval.uiBgColor,
+        statusLabel: domainEval.statusLabel,
+        isAbnormal: domainEval.isAbnormal,
+      }
+    : getQualitativeVisualTokens(valStr, kind);
+
   return {
     kind,
-    options,
+    options: effectiveOptions,
     isHybrid,
     visualTokens,
     isAbnormal: Boolean(visualTokens.isAbnormal),
     statusLabel: visualTokens.statusLabel,
+    manualOverrideApplied: Boolean(domainEval?.manualOverrideApplied),
+    policy: domainEval?.policy || explicitRule?.policy || 'AUTO',
   };
 }
 

@@ -1,6 +1,7 @@
-import { getSharedBrowser } from './puppeteerLauncher';
+import { attachStrictPrintSsrfGuard, withPooledPage } from './puppeteerLauncher';
 import { lookupSampleByIdOrNumber } from './repos';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
+import { markInternalAuthorizedRequest } from './authSession';
 import {
   postLoopbackJson,
   resolveElectronRenderConfig,
@@ -22,6 +23,7 @@ export interface GenerateReportImagesOptions {
   testIds?: string[];
   paperSize?: 'A4' | 'A5' | string;
   hidePrevious?: boolean;
+  reportDate?: string;
 }
 
 export async function renderImagesViaElectron(
@@ -131,12 +133,17 @@ export async function generateReportImages(
   if (options?.hidePrevious) {
     printUrl.searchParams.set('hidePrevious', 'true');
   }
+  if (options?.reportDate && options.reportDate.trim()) {
+    printUrl.searchParams.set('reportDate', options.reportDate.trim());
+  }
 
-  const customRequest = new Request(printUrl.toString(), {
-    headers: { 'host': new URL(safeBaseUrl).host },
-  });
+  const customRequest = markInternalAuthorizedRequest(
+    new Request(printUrl.toString(), {
+      headers: { 'host': new URL(safeBaseUrl).host },
+    })
+  );
 
-  const printResponse = await getPrintReport(customRequest, { params: { id: sample.id } });
+  const printResponse = await getPrintReport(customRequest, { params: Promise.resolve({ id: sample.id }) });
   const blockedReason = printResponse.headers.get('X-Report-Blocked');
   if (blockedReason) {
     throw new Error('لا توجد نتائج مدخلة للفحوصات المحددة لتوليد صورة التقرير.');
@@ -149,32 +156,39 @@ export async function generateReportImages(
 
   // Fast path: when running inside Electron desktop, delegate directly to pooled hidden BrowserWindow
   // over authenticated loopback micro-server (zero 2nd Chromium launch, <300-600ms warm).
+  // AUD-70: Retry ElectronPdfRenderer once after brief pause on transient hidden-window crash recovery.
   const electronCfg = resolveElectronRenderConfig();
   if (electronCfg) {
-    try {
-      return await renderImagesViaElectron(html, {
-        baseUrl: safeBaseUrl,
-        format: (options?.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png',
-        pageIndex: options?.pageIndex,
-        quality: 92,
-        width: 840,
-        timeoutMs: 25000,
-        config: electronCfg,
-      });
-    } catch (electronErr: any) {
-      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
-        throw electronErr;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await renderImagesViaElectron(html, {
+          baseUrl: safeBaseUrl,
+          format: (options?.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png',
+          pageIndex: options?.pageIndex,
+          quality: 92,
+          width: 840,
+          timeoutMs: 25000,
+          config: electronCfg,
+        });
+      } catch (electronErr: any) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+          throw electronErr;
+        }
+        console.warn(
+          '[ImageGenerator] Electron pooled renderer unavailable after retry, falling back to Puppeteer:',
+          electronErr?.message || electronErr
+        );
       }
-      console.warn(
-        '[ImageGenerator] Electron pooled renderer unavailable, falling back to Puppeteer:',
-        electronErr?.message || electronErr
-      );
     }
   }
 
-  const browser = await getSharedBrowser();
-  const page = await browser.newPage();
-  try {
+  // AUD-67 / AUD-44: Strictly enforce bounded concurrency, timeout & SSRF request allowlist
+  return await withPooledPage(async (page) => {
+    await attachStrictPrintSsrfGuard(page, safeBaseUrl ? [safeBaseUrl] : []);
     await page.setViewport({
       width: 840,
       height: 1100,
@@ -239,7 +253,5 @@ export async function generateReportImages(
     }
 
     return results;
-  } finally {
-    await page.close().catch(() => {});
-  }
+  }, 25000);
 }

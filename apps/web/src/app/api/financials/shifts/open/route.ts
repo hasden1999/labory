@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server';
 import { isSqlitePrimaryEnabled, openShiftSql } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export async function POST(req: Request) {
+  const rbacGuard = await enforceApiRbac(req, { routePath: '/api/financials/shifts/open', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await req.json();
     const newShift = await withAuditActor(req, () =>

@@ -59,7 +59,7 @@ export default function ShowcasePage() {
       <section style={{ maxWidth: '1100px', margin: '0 auto', padding: '60px 20px 40px 20px', textAlign: 'center' }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(6, 182, 212, 0.12)', border: '1px solid rgba(6, 182, 212, 0.3)', padding: '6px 16px', borderRadius: '30px', color: '#06b6d4', fontSize: '13px', fontWeight: 800, marginBottom: '20px' }}>
           <Sparkles size={16} />
-          <span>الجيل الجديد من أنظمة المختبرات الطبية الذكية 2026</span>
+          <span>الجيل الجديد من أنظمة المختبرات الطبية الذكية {new Date().getFullYear()}</span>
         </div>
 
         <h1 style={{ fontSize: 'clamp(26px, 4.5vw, 44px)', fontWeight: 900, lineHeight: 1.3, marginBottom: '18px', letterSpacing: '-0.5px' }}>

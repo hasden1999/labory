@@ -42,6 +42,7 @@ export interface ReportPdfParams {
   paperSize?: 'A4' | 'A5';
   hidePrevious?: boolean;
   download?: boolean;
+  reportDate?: string;
 }
 
 export function buildReportPdfUrl(params: ReportPdfParams): string {
@@ -52,6 +53,7 @@ export function buildReportPdfUrl(params: ReportPdfParams): string {
   }
   if (params.paperSize) qs.set('paperSize', params.paperSize);
   if (params.hidePrevious) qs.set('hidePrevious', 'true');
+  if (params.reportDate && params.reportDate.trim()) qs.set('reportDate', params.reportDate.trim());
   if (params.download) qs.set('download', '1');
   qs.set('_t', String(Date.now()));
   const qStr = qs.toString();
@@ -391,6 +393,18 @@ export async function autoSendReportViaWhatsAppWeb({
   }
 }
 
+function notifySampleDeliveredBestEffort(sampleId: string, channel: string): void {
+  if (!sampleId || typeof fetch !== 'function') return;
+  try {
+    void fetch(`/api/samples/${encodeURIComponent(sampleId)}/mark-delivered`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
 export async function shareReportToWhatsApp({
   sampleId,
   phone,
@@ -443,6 +457,7 @@ export async function shareReportToWhatsApp({
         } catch {
           window.open(desktopUrl, '_blank');
         }
+        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
         return {
           ok: true,
           mode: 'desktop',
@@ -470,6 +485,7 @@ export async function shareReportToWhatsApp({
         caption,
       });
       if (res?.success) {
+        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
         return {
           ok: true,
           mode: 'desktop',
@@ -479,7 +495,17 @@ export async function shareReportToWhatsApp({
               : 'تم فتح محادثة المريض في واتساب وإرفاق صورة التقرير والنص — اضغط إرسال ✓',
         };
       }
-      return { ok: false, mode: 'desktop', message: `تعذر فتح تطبيق واتساب لسطح المكتب (${res?.error || 'سبب غير معروف'}).` };
+      if (res?.opened) {
+        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
+        return {
+          ok: true,
+          mode: 'desktop',
+          message:
+            res?.error ||
+            'تم فتح محادثة المريض في واتساب ونسخ صور التقرير في الحافظة — اضغط Ctrl+V للإرفاق والإرسال.',
+        };
+      }
+      return { ok: false, mode: 'desktop', message: res?.error || 'تعذر فتح تطبيق واتساب لسطح المكتب.' };
     } catch (err: any) {
       console.warn('[WhatsAppShare] bridge error:', err);
       return { ok: false, mode: 'desktop', message: 'تعذر الاتصال بخدمة سطح المكتب لفتح واتساب.' };
@@ -512,6 +538,7 @@ export async function shareReportToWhatsApp({
       }),
     });
     if (res.ok) {
+      notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
       return {
         ok: true,
         mode: 'desktop',
@@ -532,6 +559,7 @@ export async function shareReportToWhatsApp({
   } catch {
     window.open(desktopUrl, '_blank');
   }
+  notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_LINK');
 
   return {
     ok: true,

@@ -5,15 +5,15 @@ import { setKvValueSql } from '../../../../lib/repos/settingsLicenseRepo';
 import { withSqliteRetry } from '../../../../lib/sqliteLock';
 import {
   attachSessionCookie,
-  checkLoginRateLimit,
-  clearFailedLoginAttempts,
+  checkLoginRateLimitSql,
+  clearFailedLoginAttemptsSql,
   createSessionSql,
   getClientIpForAuth,
   getPermissionsForRole,
-  hashPassword,
+  hashPasswordAsync,
   isValidPinFormat,
   normalizeStaffRole,
-  recordFailedLoginAttempt,
+  recordFailedLoginAttemptSql,
   STAFF_PIN_KV_PREFIX,
   verifyPassword,
 } from '../../../../lib/authSession';
@@ -80,8 +80,8 @@ export async function POST(request: Request) {
       : '__pin__'
     : rawUsername || '__unknown__';
 
-  // Enforce brute-force rate limiting BEFORE credential verification
-  const rateCheck = checkLoginRateLimit(clientIp, rateLimitIdentifier);
+  // Enforce persistent SQLite brute-force rate limiting BEFORE credential verification (AUD-45 / AUD-89)
+  const rateCheck = await checkLoginRateLimitSql(clientIp, rateLimitIdentifier, { isPin: isPinMode });
   if (!rateCheck.allowed) {
     await recordAuditLogSql({
       action: 'LOGIN_FAILED',
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
 
     if (isPinMode) {
       if (!isValidPinFormat(rawPin)) {
-        recordFailedLoginAttempt(clientIp, rateLimitIdentifier);
+        await recordFailedLoginAttemptSql(clientIp, rateLimitIdentifier, { isPin: true });
         await recordAuditLogSql({
           action: 'LOGIN_FAILED',
           entity: 'AUTH',
@@ -170,7 +170,7 @@ export async function POST(request: Request) {
         const winner = matches[0];
         matchedStaff = winner.staff;
         if (winner.needsRehash) {
-          const upgraded = hashPassword(rawPin);
+          const upgraded = await hashPasswordAsync(rawPin);
           if (winner.source === 'KV') {
             await setKvValueSql(`${STAFF_PIN_KV_PREFIX}${winner.staff.id}`, upgraded, client).catch(() => {});
           } else {
@@ -180,7 +180,7 @@ export async function POST(request: Request) {
           }
         }
       } else {
-        recordFailedLoginAttempt(clientIp, rateLimitIdentifier);
+        await recordFailedLoginAttemptSql(clientIp, rateLimitIdentifier, { isPin: true });
         await recordAuditLogSql({
           action: 'LOGIN_FAILED',
           entity: 'AUTH',
@@ -229,7 +229,7 @@ export async function POST(request: Request) {
       );
 
       if (!staff || staff.active !== true) {
-        recordFailedLoginAttempt(clientIp, rateLimitIdentifier);
+        await recordFailedLoginAttemptSql(clientIp, rateLimitIdentifier, { isPin: false });
         await recordAuditLogSql({
           action: 'LOGIN_FAILED',
           entity: 'AUTH',
@@ -247,7 +247,7 @@ export async function POST(request: Request) {
 
       const check = await verifyPassword(rawPassword, staff.passwordHash);
       if (!check.valid) {
-        recordFailedLoginAttempt(clientIp, rateLimitIdentifier);
+        await recordFailedLoginAttemptSql(clientIp, rateLimitIdentifier, { isPin: false });
         await recordAuditLogSql({
           action: 'LOGIN_FAILED',
           entity: 'AUTH',
@@ -264,8 +264,8 @@ export async function POST(request: Request) {
       }
 
       if (check.needsRehash) {
-        // Transparent migration from legacy bcrypt hash to Node scrypt$
-        const upgraded = hashPassword(rawPassword);
+        // Transparent migration from legacy bcrypt hash to Node async scrypt$
+        const upgraded = await hashPasswordAsync(rawPassword);
         await withSqliteRetry(
           () => client.staff.update({ where: { id: staff.id }, data: { passwordHash: upgraded } }),
           'auth-rehash-password'
@@ -296,7 +296,7 @@ export async function POST(request: Request) {
       );
     }
 
-    clearFailedLoginAttempts(clientIp, rateLimitIdentifier);
+    await clearFailedLoginAttemptsSql(clientIp, rateLimitIdentifier);
 
     const session = await createSessionSql({
       userId: matchedStaff.id,
@@ -330,7 +330,6 @@ export async function POST(request: Request) {
     const response = NextResponse.json({
       success: true,
       authenticated: true,
-      token: session.signedToken,
       expiresAt: session.expiresAt.toISOString(),
       user: safeUser,
       permissions: getPermissionsForRole(normalizedRole),

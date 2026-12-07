@@ -13,12 +13,20 @@
  */
 
 import { isAgeWithinRange } from './ageUtils';
+import {
+  normalizeArabicClinicalDigits,
+  normalizeClinicalGender,
+  parseClinicalNumericValue,
+} from './clinicalNumberParser';
 
 export type RangeFlag = 'NORMAL' | 'HIGH' | 'LOW' | 'NONE';
 
 export interface PatientRangeContext {
   gender?: string | null;
   age?: number | string | null;
+  ageYears?: number | string | null;
+  ageMonths?: number | string | null;
+  ageDays?: number | string | null;
   birthDate?: string | Date | null;
   targetDate?: string | Date | null;
   selectedCategoryLabel?: string | null;
@@ -93,14 +101,26 @@ export const ARROW_SVG_LOW = `<svg width="10" height="12" viewBox="0 0 10 12" fi
  */
 export function normalizeLatinDigits(val: any): string {
   if (val === null || val === undefined) return '';
-  const s = String(val).trim();
-  const eastern = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-  const persian = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
-  let res = s;
-  for (let i = 0; i < 10; i++) {
-    res = res.replaceAll(eastern[i], String(i)).replaceAll(persian[i], String(i));
+  let res = normalizeArabicClinicalDigits(val);
+  // Keep legacy Arabic comma-as-decimal normalization unless formatted as thousands (e.g. 1،200)
+  if (res.includes('،')) {
+    res = /^[<>=\s]*[-+]?\d{1,3}(،\d{3})+(\.\d+)?$/.test(res)
+      ? res.replace(/،/g, ',')
+      : res.replace(/،/g, '.');
   }
-  return res.replace(/،/g, '.').trim();
+  return res.trim();
+}
+
+function stripLeadingDemographicPrefix(text: string): string {
+  const colonIdx = text.lastIndexOf(':');
+  if (colonIdx <= 0) return text;
+  // Preserve titer notation like "1:160"
+  if (/^\s*\d+\s*:\s*\d+\s*$/.test(text)) return text;
+  const afterColon = text.slice(colonIdx + 1).trim();
+  if (/[0-9]/.test(afterColon)) {
+    return afterColon;
+  }
+  return text;
 }
 
 /**
@@ -108,17 +128,20 @@ export function normalizeLatinDigits(val: any): string {
  * Handles formats like:
  * - "70 - 110"
  * - "13.0 - 17.5"
- * - "< 100", "<= 200"
- * - "> 40", ">= 50"
+ * - "< 100" (strict upper bound), "<= 200" (inclusive upper bound)
+ * - "> 40" (strict lower bound), ">= 50" (inclusive lower bound)
+ * - "18-60 yrs: < 100" (strips age prefix before colon)
  */
 export function parseNumericBounds(
   lowInput?: number | string | null,
   highInput?: number | string | null,
   textInput?: string | null,
   labelInput?: string | null
-): { low: number | null; high: number | null } {
+): { low: number | null; high: number | null; lowExclusive?: boolean; highExclusive?: boolean } {
   let low: number | null = null;
   let high: number | null = null;
+  let lowExclusive = false;
+  let highExclusive = false;
 
   if (lowInput !== null && lowInput !== undefined && String(lowInput).trim() !== '' && !isNaN(Number(normalizeLatinDigits(lowInput)))) {
     low = Number(normalizeLatinDigits(lowInput));
@@ -128,35 +151,44 @@ export function parseNumericBounds(
   }
 
   const parseFromStr = (str?: string | null) => {
-    if (!str || (low !== null && high !== null)) return;
-    const cleanText = normalizeLatinDigits(str);
-    // e.g. "70 - 110" or "70 to 110" or "70 – 110"
-    const mRange = cleanText.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:-|–|—|to)\s*([0-9]+(?:\.[0-9]+)?)/i);
-    if (mRange) {
-      if (low === null) low = parseFloat(mRange[1]);
-      if (high === null) high = parseFloat(mRange[2]);
-    } else {
-      // e.g. "< 100", "<= 100", "Less than 100"
-      const mLess = cleanText.match(/(?:<=|≤|<|less than)\s*([0-9]+(?:\.[0-9]+)?)/i);
-      if (mLess && high === null) {
-        high = parseFloat(mLess[1]);
+    if (!str) return;
+    const rawClean = normalizeLatinDigits(str);
+    const cleanText = stripLeadingDemographicPrefix(rawClean);
+
+    // Check strict inequality modifiers even if numeric low/high came from DB columns
+    const mLess = cleanText.match(/(<=|≤|<|less\s+than)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
+    const mGreater = cleanText.match(/(>=|≥|>|greater\s+than|more\s+than)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
+
+    if (low === null && high === null) {
+      // e.g. "70 - 110" or "70 to 110" or "70 – 110"
+      const mRange = cleanText.match(/([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:-|–|—|to)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
+      if (mRange) {
+        low = parseFloat(mRange[1].replace(/,/g, ''));
+        high = parseFloat(mRange[2].replace(/,/g, ''));
+        return;
       }
-      // e.g. "> 40", ">= 40", "More than 40"
-      const mGreater = cleanText.match(/(?:>=|≥|>|greater than|more than)\s*([0-9]+(?:\.[0-9]+)?)/i);
-      if (mGreater && low === null) {
-        low = parseFloat(mGreater[1]);
-      }
+    }
+
+    if (mLess) {
+      const op = mLess[1].toLowerCase();
+      if (high === null) high = parseFloat(mLess[2].replace(/,/g, ''));
+      if (op === '<' || op.includes('less')) highExclusive = true;
+    }
+    if (mGreater) {
+      const op = mGreater[1].toLowerCase();
+      if (low === null) low = parseFloat(mGreater[2].replace(/,/g, ''));
+      if (op === '>' || op.includes('greater') || op.includes('more')) lowExclusive = true;
     }
   };
 
-  if (low === null || high === null) {
+  if (textInput) {
     parseFromStr(textInput);
   }
-  if (low === null || high === null) {
+  if (low === null && high === null && labelInput) {
     parseFromStr(labelInput);
   }
 
-  return { low, high };
+  return { low, high, lowExclusive, highExclusive };
 }
 
 /**
@@ -165,12 +197,16 @@ export function parseNumericBounds(
 export function parseBracketRangeBounds(r: StructuredReferenceRangeRow): {
   min: number | null;
   max: number | null;
+  minExclusive?: boolean;
+  maxExclusive?: boolean;
   isOpenHigh?: boolean;
   isOpenLow?: boolean;
   displayBounds: string;
 } {
   let min: number | null = null;
   let max: number | null = null;
+  let minExclusive = false;
+  let maxExclusive = false;
   let isOpenHigh: boolean | undefined = undefined;
   let isOpenLow: boolean | undefined = undefined;
 
@@ -189,25 +225,35 @@ export function parseBracketRangeBounds(r: StructuredReferenceRangeRow): {
   const rawText = r?.text ? normalizeLatinDigits(r.text).trim() : '';
   const rawLabel = r?.label ? normalizeLatinDigits(r.label).trim() : '';
 
-  if (min === null && max === null) {
-    const inspectStr = rawText || rawLabel;
-    if (inspectStr) {
-      const mRange = inspectStr.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:-|–|—|to)\s*([0-9]+(?:\.[0-9]+)?)/i);
+  const inspectStr = stripLeadingDemographicPrefix(rawText || rawLabel);
+  if (inspectStr) {
+    const mLess = inspectStr.match(/(<=|≤|<|less\s+than)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
+    const mGreater = inspectStr.match(/(>=|≥|>|greater\s+than|more\s+than)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
+
+    if (min === null && max === null) {
+      const mRange = inspectStr.match(/([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:-|–|—|to)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/i);
       if (mRange) {
-        min = parseFloat(mRange[1]);
-        max = parseFloat(mRange[2]);
+        min = parseFloat(mRange[1].replace(/,/g, ''));
+        max = parseFloat(mRange[2].replace(/,/g, ''));
       } else {
-        const mLess = inspectStr.match(/(?:<=|≤|<|less than)\s*([0-9]+(?:\.[0-9]+)?)/i);
         if (mLess) {
-          max = parseFloat(mLess[1]);
+          max = parseFloat(mLess[2].replace(/,/g, ''));
           isOpenLow = true;
         }
-        const mGreater = inspectStr.match(/(?:>=|≥|>|greater than|more than)\s*([0-9]+(?:\.[0-9]+)?)/i);
         if (mGreater) {
-          min = parseFloat(mGreater[1]);
+          min = parseFloat(mGreater[2].replace(/,/g, ''));
           isOpenHigh = true;
         }
       }
+    }
+
+    if (mLess) {
+      const op = mLess[1].toLowerCase();
+      if (op === '<' || op.includes('less')) maxExclusive = true;
+    }
+    if (mGreater) {
+      const op = mGreater[1].toLowerCase();
+      if (op === '>' || op.includes('greater') || op.includes('more')) minExclusive = true;
     }
   }
 
@@ -258,6 +304,8 @@ export function parseBracketRangeBounds(r: StructuredReferenceRangeRow): {
   return {
     min,
     max,
+    minExclusive,
+    maxExclusive,
     ...(isOpenHigh ? { isOpenHigh: true } : {}),
     ...(isOpenLow ? { isOpenLow: true } : {}),
     displayBounds,
@@ -647,6 +695,27 @@ export function formatRangeLineBidi(label?: string | null, rangeText?: string | 
   return `${cleanLabel}: \u2066${cleanRange}\u2069`;
 }
 
+function computeRangeAgeSpanDays(r: { ageMin?: number | null; ageMax?: number | null; ageUnit?: string | null }): number {
+  if (r.ageMin == null && r.ageMax == null) return Infinity;
+  const unit = String(r.ageUnit || 'years').toLowerCase();
+  const mult = unit === 'days' ? 1 : unit === 'months' ? 30.4375 : 365.25;
+  const minD = r.ageMin != null ? Number(r.ageMin) * mult : 0;
+  const maxD = r.ageMax != null ? Number(r.ageMax) * mult : 120 * 365.25;
+  const span = maxD - minD;
+  return Number.isFinite(span) && span >= 0 ? span : Infinity;
+}
+
+function hasAnyPatientAge(patient?: PatientRangeContext): boolean {
+  if (!patient) return false;
+  return (
+    patient.birthDate != null ||
+    (patient.age !== undefined && patient.age !== null && patient.age !== '') ||
+    (patient.ageYears !== undefined && patient.ageYears !== null && patient.ageYears !== '') ||
+    (patient.ageMonths !== undefined && patient.ageMonths !== null && patient.ageMonths !== '') ||
+    (patient.ageDays !== undefined && patient.ageDays !== null && patient.ageDays !== '')
+  );
+}
+
 /**
  * Matches applicable reference range row from multiple reference ranges for a given patient.
  */
@@ -656,12 +725,8 @@ export function matchPatientReferenceRange(
 ): any | null {
   if (!ranges || !Array.isArray(ranges) || ranges.length === 0) return null;
 
-  let pSex: 'M' | 'F' | null = null;
-  if (patient?.gender) {
-    const g = String(patient.gender).trim().toUpperCase();
-    if (g === 'MALE' || g === 'M' || g === 'ذكر') pSex = 'M';
-    else if (g === 'FEMALE' || g === 'F' || g === 'أنثى') pSex = 'F';
-  }
+  const normSex = normalizeClinicalGender(patient?.gender);
+  const pSex: 'M' | 'F' | null = normSex === 'MALE' ? 'M' : normSex === 'FEMALE' ? 'F' : null;
 
   const matching = ranges.filter((r) => {
     // Check Sex
@@ -670,12 +735,16 @@ export function matchPatientReferenceRange(
     }
 
     // Check Age
-    const hasBirthDate = patient?.birthDate != null;
-    const hasAge = patient?.age !== undefined && patient?.age !== null && patient?.age !== '';
-    if (hasBirthDate || hasAge) {
+    if (hasAnyPatientAge(patient)) {
       const match = isAgeWithinRange(
         r,
-        { birthDate: patient?.birthDate, age: patient?.age },
+        {
+          birthDate: patient?.birthDate,
+          age: patient?.age,
+          ageYears: patient?.ageYears,
+          ageMonths: patient?.ageMonths,
+          ageDays: patient?.ageDays,
+        },
         patient?.targetDate ? new Date(patient.targetDate) : undefined
       );
       if (!match) return false;
@@ -685,14 +754,17 @@ export function matchPatientReferenceRange(
 
   if (matching.length === 0) return null;
 
-  // Prioritize most specific match: specific sex over 'any', then age limits defined
+  // Prioritize most specific match: specific sex over 'any', then age-bounded, then narrowest age span (e.g. 0-28d over 0-12y)
   const sorted = [...matching].sort((a, b) => {
     const aSex = a.sex && a.sex !== 'any' ? 1 : 0;
     const bSex = b.sex && b.sex !== 'any' ? 1 : 0;
     if (bSex !== aSex) return bSex - aSex;
     const aAge = (a.ageMin != null || a.ageMax != null) ? 1 : 0;
     const bAge = (b.ageMin != null || b.ageMax != null) ? 1 : 0;
-    return bAge - aAge;
+    if (bAge !== aAge) return bAge - aAge;
+    const aSpan = computeRangeAgeSpanDays(a);
+    const bSpan = computeRangeAgeSpanDays(b);
+    return aSpan - bSpan;
   });
 
   return sorted[0];
@@ -762,6 +834,8 @@ export function resolveDynamicReferenceRange(
 ): {
   low: number | null;
   high: number | null;
+  lowExclusive?: boolean;
+  highExclusive?: boolean;
   text: string | null;
   matchedLabel: string | null;
   baselineRange: StructuredReferenceRangeRow | null;
@@ -771,6 +845,8 @@ export function resolveDynamicReferenceRange(
     return {
       low: null,
       high: null,
+      lowExclusive: false,
+      highExclusive: false,
       text: null,
       matchedLabel: null,
       baselineRange: null,
@@ -778,12 +854,8 @@ export function resolveDynamicReferenceRange(
     };
   }
 
-  let pSex: 'M' | 'F' | null = null;
-  if (patient?.gender) {
-    const g = String(patient.gender).trim().toUpperCase();
-    if (g === 'MALE' || g === 'M' || g === 'ذكر') pSex = 'M';
-    else if (g === 'FEMALE' || g === 'F' || g === 'أنثى') pSex = 'F';
-  }
+  const normSex = normalizeClinicalGender(patient?.gender);
+  const pSex: 'M' | 'F' | null = normSex === 'MALE' ? 'M' : normSex === 'FEMALE' ? 'F' : null;
 
   const rawRanges: StructuredReferenceRangeRow[] = Array.isArray(test.referenceRanges)
     ? test.referenceRanges
@@ -793,12 +865,16 @@ export function resolveDynamicReferenceRange(
     if (r.sex && r.sex !== 'any') {
       if (!pSex || r.sex.toUpperCase() !== pSex) return false;
     }
-    const hasBirthDate = patient?.birthDate != null;
-    const hasAge = patient?.age !== undefined && patient?.age !== null && patient?.age !== '';
-    if (hasBirthDate || hasAge) {
+    if (hasAnyPatientAge(patient)) {
       const match = isAgeWithinRange(
         r as any,
-        { birthDate: patient?.birthDate, age: patient?.age },
+        {
+          birthDate: patient?.birthDate,
+          age: patient?.age,
+          ageYears: patient?.ageYears,
+          ageMonths: patient?.ageMonths,
+          ageDays: patient?.ageDays,
+        },
         patient?.targetDate ? new Date(patient.targetDate) : undefined
       );
       if (!match) return false;
@@ -806,7 +882,7 @@ export function resolveDynamicReferenceRange(
     return true;
   });
 
-  // Keep the most specific demographic group (sex/age) while preserving all brackets within that same demographic tier
+  // Keep the most specific demographic group (sex/age/narrowest age span) while preserving all brackets within that same demographic tier
   if (applicable.length > 1) {
     const specificityOf = (r: StructuredReferenceRangeRow) => {
       const sexSpec = r.sex && r.sex !== 'any' ? 2 : 0;
@@ -816,6 +892,12 @@ export function resolveDynamicReferenceRange(
     const maxSpec = Math.max(...applicable.map(specificityOf));
     if (maxSpec > 0) {
       applicable = applicable.filter((r) => specificityOf(r) === maxSpec);
+    }
+    if (applicable.length > 1) {
+      const minSpan = Math.min(...applicable.map((r) => computeRangeAgeSpanDays(r)));
+      if (Number.isFinite(minSpan)) {
+        applicable = applicable.filter((r) => Math.abs(computeRangeAgeSpanDays(r) - minSpan) < 0.01);
+      }
     }
   }
 
@@ -853,7 +935,7 @@ export function resolveDynamicReferenceRange(
     }
   }
 
-  // Parse numeric value from resultValue
+  // Parse numeric value from resultValue using unified clinical parser
   let num: number | null = null;
   if (resultValue !== undefined && resultValue !== null && String(resultValue).trim() !== '') {
     const cleanVal = normalizeLatinDigits(String(resultValue)).trim();
@@ -865,11 +947,9 @@ export function resolveDynamicReferenceRange(
       !lowerVal.includes('not calculated') &&
       !lowerVal.includes('غير صالح')
     ) {
-      const hasOp = cleanVal.startsWith('<') || cleanVal.startsWith('>');
-      const numCand = hasOp ? cleanVal.replace(/^[<>=\s]+/, '').trim() : cleanVal;
-      const parsed = parseFloat(numCand);
-      if (!isNaN(parsed)) {
-        num = parsed;
+      const parsedVal = parseClinicalNumericValue(cleanVal);
+      if (parsedVal.isNumeric && parsedVal.value !== null) {
+        num = parsedVal.value;
       }
     }
   }
@@ -971,6 +1051,8 @@ export function resolveDynamicReferenceRange(
     return {
       low: baseBounds.min,
       high: baseBounds.max,
+      lowExclusive: !!baseBounds.minExclusive,
+      highExclusive: !!baseBounds.maxExclusive,
       text: formattedText,
       matchedLabel,
       baselineRange,
@@ -1011,6 +1093,8 @@ export function resolveDynamicReferenceRange(
   const parsed = parseNumericBounds(lowField, highField, textField);
   let low = parsed.low;
   let high = parsed.high;
+  let lowExclusive = !!parsed.lowExclusive;
+  let highExclusive = !!parsed.highExclusive;
   let text =
     textField ||
     (low !== null && high !== null
@@ -1029,18 +1113,22 @@ export function resolveDynamicReferenceRange(
     if (code === 'VLDL' || code.includes('VLDL')) {
       low = CALCULATED_LIPID_CUTOFFS['VLDL'].low;
       high = CALCULATED_LIPID_CUTOFFS['VLDL'].high;
+      highExclusive = true;
       text = text || CALCULATED_LIPID_CUTOFFS['VLDL'].display;
     } else if (code.includes('LDL/HDL')) {
       low = CALCULATED_LIPID_CUTOFFS['LDL/HDL'].low;
       high = CALCULATED_LIPID_CUTOFFS['LDL/HDL'].high;
+      highExclusive = true;
       text = text || CALCULATED_LIPID_CUTOFFS['LDL/HDL'].display;
     } else if (code.includes('TC/HDL') || code.includes('CHOL/HDL')) {
       low = CALCULATED_LIPID_CUTOFFS['TC/HDL'].low;
       high = CALCULATED_LIPID_CUTOFFS['TC/HDL'].high;
+      highExclusive = true;
       text = text || CALCULATED_LIPID_CUTOFFS['TC/HDL'].display;
     } else if (code.includes('NON-HDL') || code.includes('NONHDL')) {
       low = CALCULATED_LIPID_CUTOFFS['NON-HDL'].low;
       high = CALCULATED_LIPID_CUTOFFS['NON-HDL'].high;
+      highExclusive = true;
       text = text || CALCULATED_LIPID_CUTOFFS['NON-HDL'].display;
     } else if (
       code === 'LDL' ||
@@ -1050,6 +1138,7 @@ export function resolveDynamicReferenceRange(
     ) {
       low = CALCULATED_LIPID_CUTOFFS['LDL'].low;
       high = CALCULATED_LIPID_CUTOFFS['LDL'].high;
+      highExclusive = true;
       text = text || CALCULATED_LIPID_CUTOFFS['LDL'].display;
     }
   }
@@ -1057,6 +1146,8 @@ export function resolveDynamicReferenceRange(
   return {
     low,
     high,
+    lowExclusive,
+    highExclusive,
     text,
     matchedLabel: null,
     baselineRange: null,
@@ -1116,19 +1207,21 @@ export function classifyResultRange(
     return { ...normalResult, flag: 'NONE', patientStateSummary: null };
   }
 
-  // Pure Qualitative Check: if completely non-numeric without numeric comparison operator (<, >)
+  // Pure Qualitative Check: if completely non-numeric without numeric comparison operator (<, <=, >, >=, ≤, ≥)
   // Per spec: "No flag for qualitative/non-numeric results or tests with no reference range."
-  const hasOperator = cleanStr.startsWith('<') || cleanStr.startsWith('>');
-  const numericCand = hasOperator ? cleanStr.replace(/^[<>=\s]+/, '').trim() : cleanStr;
-  const num = parseFloat(numericCand);
+  const parsedInput = parseClinicalNumericValue(cleanStr);
+  const operator = parsedInput.operator;
+  const num = parsedInput.value;
 
-  if (isNaN(num)) {
+  if (!parsedInput.isNumeric || num === null || isNaN(num)) {
     // Pure text or qualitative result -> never flagged as HIGH/LOW
     return { ...normalResult, flag: 'NONE', patientStateSummary: null };
   }
 
   const low = dynamicResolved.low;
   const high = dynamicResolved.high;
+  const lowExclusive = !!dynamicResolved.lowExclusive;
+  const highExclusive = !!dynamicResolved.highExclusive;
   const matchedRangeText = dynamicResolved.text;
   const matchedCategoryLabel = dynamicResolved.matchedBracket?.label
     ? dynamicResolved.matchedBracket.label.trim()
@@ -1161,18 +1254,27 @@ export function classifyResultRange(
   let isHigh = false;
   let isLow = false;
 
-  if (hasOperator) {
-    // E.g. "> 200" or "< 50"
-    if (cleanStr.startsWith('>') && high !== null && num >= high) {
+  if (operator) {
+    // E.g. "> 200", ">= 200", "< 50", "<= 50" (≤/≥ already normalized)
+    if (operator === '>' && high !== null && num >= high) {
       isHigh = true;
-    } else if (cleanStr.startsWith('<') && low !== null && num <= low) {
+    } else if (operator === '>=' && high !== null && (highExclusive ? num >= high : num > high)) {
+      isHigh = true;
+    } else if (operator === '<' && low !== null && num <= low) {
       isLow = true;
+    } else if (operator === '<=' && low !== null && (lowExclusive ? num <= low : num < low)) {
+      isLow = true;
+    } else if (operator === '<' && high !== null && (highExclusive ? num > high : num > high)) {
+      // "< 100" when high is 100 is within normal; "< 500" when high is 100 is indeterminate
+      isHigh = false;
+    } else if (operator === '>' && low !== null && num < low) {
+      isLow = false;
     }
   } else {
-    // Standard direct numeric comparison
-    if (high !== null && !isNaN(high) && num > high) {
+    // Standard direct numeric comparison respecting strict (< / >) vs inclusive (<= / >=) bounds
+    if (high !== null && !isNaN(high) && (highExclusive ? num >= high : num > high)) {
       isHigh = true;
-    } else if (low !== null && !isNaN(low) && num < low) {
+    } else if (low !== null && !isNaN(low) && (lowExclusive ? num <= low : num < low)) {
       isLow = true;
     }
   }

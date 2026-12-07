@@ -22,6 +22,8 @@
  * 15. 3-Tier Alert System (NORMAL, ABNORMAL, CRITICAL PANIC)
  */
 
+import { normalizeClinicalGender, parseClinicalNumericValue } from './clinicalNumberParser';
+
 export type Gender = 'MALE' | 'FEMALE' | string;
 
 export interface CalculationInputs {
@@ -143,9 +145,7 @@ export interface CalculationResults {
 // Helper: Normalizes gender input
 // --------------------------------------------------------------------------
 export function isFemaleGender(gender?: Gender): boolean {
-  if (!gender) return false;
-  const g = String(gender).trim().toUpperCase();
-  return g === 'FEMALE' || g === 'F' || g === 'أنثى' || g === 'انثى';
+  return normalizeClinicalGender(gender) === 'FEMALE';
 }
 
 // --------------------------------------------------------------------------
@@ -156,7 +156,8 @@ export function isFemaleGender(gender?: Gender): boolean {
 export function calculateEgfr(
   scr: number,
   age: number,
-  gender: 'MALE' | 'FEMALE' | string
+  gender: 'MALE' | 'FEMALE' | string,
+  creatinineUnit?: string | null
 ): EgfrResult {
   if (isNaN(scr) || isNaN(age) || scr <= 0 || age <= 0) {
     return { value: 0, stage: 'N/A', note: 'Invalid creatinine or age input' };
@@ -170,13 +171,18 @@ export function calculateEgfr(
     };
   }
 
+  const unitLower = String(creatinineUnit || '').trim().toLowerCase();
+  const scrMgDl =
+    unitLower.includes('umol') || unitLower.includes('µmol') || unitLower.includes('μmol')
+      ? scr / 88.4
+      : scr;
 
   const isFemale = isFemaleGender(gender);
   const kappa = isFemale ? 0.7 : 0.9;
   const alpha = isFemale ? -0.241 : -0.302;
   const genderFactor = isFemale ? 1.012 : 1.0;
 
-  const scrRatio = scr / kappa;
+  const scrRatio = scrMgDl / kappa;
   const minTerm = Math.pow(Math.min(scrRatio, 1.0), alpha);
   const maxTerm = Math.pow(Math.max(scrRatio, 1.0), -1.200);
   const ageTerm = Math.pow(0.9938, age);
@@ -326,14 +332,21 @@ export function calculateLdlUnitAware(
       invalidReason: `${LIPID_NOT_CALCULATED_MSG} — TG ≥ ${uLabel} (chylomicronemia invalidates Friedewald; direct LDL measurement required)`,
     };
   }
-  const ldl = tc - hdl - tg / lipidDivisor(unit);
-  if (normalizeLipidUnit(unit) === 'mg/dL' && ldl < 10) {
+  const normUnit = normalizeLipidUnit(unit);
+  const ldl = tc - hdl - tg / lipidDivisor(normUnit);
+  if (normUnit === 'mg/dL' && ldl < 10) {
     return {
       value: null,
       invalidReason: 'Calculated LDL < 10 mg/dL (clinically implausible) - Direct LDL measurement recommended per CLSI C56-A',
     };
   }
-  return { value: roundLipidValue(ldl, unit) };
+  if (normUnit === 'mmol/L' && ldl < 0.26) {
+    return {
+      value: null,
+      invalidReason: 'Calculated LDL < 0.26 mmol/L (clinically implausible / negative) - Direct LDL measurement recommended per CLSI C56-A',
+    };
+  }
+  return { value: roundLipidValue(ldl, normUnit) };
 }
 
 export function calculateVldlUnitAware(
@@ -355,7 +368,7 @@ export function calculateNonHdlUnitAware(
   hdl: number,
   unit?: string | null
 ): { value: number } {
-  if (isNaN(tc) || isNaN(hdl)) return { value: 0 };
+  if (isNaN(tc) || isNaN(hdl) || tc < 0 || hdl < 0 || tc < hdl) return { value: 0 };
   return { value: roundLipidValue(tc - hdl, unit) };
 }
 
@@ -403,7 +416,10 @@ export function calculateLipidPanel(
     vldl = { value: v.value, invalidReason: v.invalidReason, isCalculated: true };
   }
   if (!isNaN(tcN) && !isNaN(hdlN)) {
-    nonHdl = { value: calculateNonHdlUnitAware(tcN, hdlN, u).value, isCalculated: true };
+    nonHdl = {
+      value: tcN >= hdlN ? calculateNonHdlUnitAware(tcN, hdlN, u).value : null,
+      isCalculated: true,
+    };
     const r = calculateTcHdlRatio(tcN, hdlN);
     tcHdlRatio = { value: r.value, isCalculated: true };
   }
@@ -458,7 +474,7 @@ export const LIPID_CATALOG_CODES = {
   LDL: ['LDL', 'LDL-C'],
   VLDL: ['VLDL', 'VLDL-C'],
   NON_HDL: ['NON-HDL', 'NONHDL', 'NON_HDL'],
-  TC_HDL_RATIO: ['TC/HDL', 'CHOL/HDL', 'TC-HDL-RATIO', 'TCHDL'],
+  TC_HDL_RATIO: ['TC/HDL', 'CHOL/HDL', 'TC-HDL-RATIO', 'TCHDL', 'CHOLRATIO'],
   LDL_HDL_RATIO: ['LDL/HDL', 'LDL-HDL-RATIO', 'LDLHDL'],
 } as const;
 
@@ -689,19 +705,26 @@ export function isFastingInsulinTest(item: HomaIrTestIdentity | HomaIrEntryInput
   return name === 'insulin' || name === 'insulin (fasting)' || (name.includes('insulin') && name.includes('fasting'));
 }
 
-export function calculateHomaIr(fbs: number, insulin: number, glucoseUnit?: string | null): HomaIrResult {
+export function calculateHomaIr(
+  fbs: number,
+  insulin: number,
+  glucoseUnit?: string | null,
+  insulinUnit?: string | null
+): HomaIrResult {
   if (isNaN(fbs) || isNaN(insulin) || fbs <= 0 || insulin <= 0) {
     return { value: 0, interpretation: 'Indeterminate (Invalid input)' };
   }
   const unitLower = String(glucoseUnit || '').toLowerCase();
+  const insUnitLower = String(insulinUnit || '').toLowerCase();
+  const insulinUiuMl = insUnitLower.includes('pmol') ? insulin / 6.945 : insulin;
   const divisor = unitLower.includes('mmol') ? 22.5 : 405;
-  const homa = (fbs * insulin) / divisor;
+  const homa = (fbs * insulinUiuMl) / divisor;
   const rounded = Math.round(homa * 100) / 100;
   let interpretation = 'Normal Insulin Sensitivity (< 2.0)';
   if (rounded >= 2.5) {
     interpretation = 'Significant Insulin Resistance (>= 2.5)';
   } else if (rounded >= 2.0) {
-    interpretation = 'Borderline Insulin Resistance (2.0 - 2.4)';
+    interpretation = 'Borderline Insulin Resistance (2.0 - 2.49)';
   }
   return { value: rounded, interpretation };
 }
@@ -710,10 +733,12 @@ export function computeHomaIrFromTestEntries(entries: HomaIrEntryInput[]): Compu
   let fbsVal: number | null = null;
   let fbsUnit: 'mg/dL' | 'mmol/L' = 'mg/dL';
   let insulinVal: number | null = null;
+  let insulinUnitStr: string = 'uIU/mL';
 
   for (const entry of entries) {
     const raw = entry.value !== undefined ? entry.value : entry.resultValue;
-    const num = parseClinicalNumber(raw);
+    const parsed = parseClinicalNumericValue(raw);
+    const num = parsed.isNumeric ? parsed.value : null;
     if (num === null || num <= 0) continue;
 
     if (isFastingGlucoseTest(entry)) {
@@ -721,9 +746,15 @@ export function computeHomaIrFromTestEntries(entries: HomaIrEntryInput[]): Compu
       fbsUnit = unitStr.includes('mmol') ? 'mmol/L' : 'mg/dL';
       fbsVal = num;
     } else if (isFastingInsulinTest(entry)) {
+      insulinUnitStr = String(entry.unit || entry.test?.unit || 'uIU/mL');
       insulinVal = num;
     }
   }
+
+  const normalizedInsulinUiuMl =
+    insulinVal !== null && insulinUnitStr.toLowerCase().includes('pmol')
+      ? Math.round((insulinVal / 6.945) * 100) / 100
+      : insulinVal;
 
   if (fbsVal === null || insulinVal === null) {
     return {
@@ -731,19 +762,19 @@ export function computeHomaIrFromTestEntries(entries: HomaIrEntryInput[]): Compu
       formattedValue: '',
       interpretation: 'Requires positive Fasting Glucose (FBS) and Fasting Insulin values',
       glucoseMgDl: fbsVal !== null ? (fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal) : null,
-      insulinUiuMl: insulinVal,
+      insulinUiuMl: normalizedInsulinUiuMl,
       glucoseUnit: fbsUnit,
     };
   }
 
-  const res = calculateHomaIr(fbsVal, insulinVal, fbsUnit);
+  const res = calculateHomaIr(fbsVal, insulinVal, fbsUnit, insulinUnitStr);
   if (res.value <= 0) {
     return {
       value: null,
       formattedValue: '',
       interpretation: res.interpretation,
       glucoseMgDl: fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal,
-      insulinUiuMl: insulinVal,
+      insulinUiuMl: normalizedInsulinUiuMl,
       glucoseUnit: fbsUnit,
     };
   }
@@ -753,7 +784,7 @@ export function computeHomaIrFromTestEntries(entries: HomaIrEntryInput[]): Compu
     formattedValue: res.value.toFixed(2),
     interpretation: res.interpretation,
     glucoseMgDl: fbsUnit === 'mmol/L' ? Math.round(fbsVal * 18 * 100) / 100 : fbsVal,
-    insulinUiuMl: insulinVal,
+    insulinUiuMl: normalizedInsulinUiuMl,
     glucoseUnit: fbsUnit,
   };
 }
@@ -935,28 +966,71 @@ export function getAgeGenderReferenceRange(
 // --------------------------------------------------------------------------
 // 15. 3-Tier Alert System (NORMAL, ABNORMAL, CRITICAL PANIC)
 // --------------------------------------------------------------------------
+function convertValueToPanicCanonicalUnit(code: string, value: number, rawUnit?: string | null): number {
+  const u = String(rawUnit || '').trim().toLowerCase();
+  if (!u) return value;
+
+  if (code === 'FBS' || code === 'GLUCOSE' || code === 'RBS' || code === 'GLU') {
+    if (u.includes('mmol')) return value * 18.0182;
+  } else if (code === 'CREATININE' || code === 'CREAT' || code === 'CREA') {
+    if (u.includes('umol') || u.includes('µmol') || u.includes('μmol')) return value / 88.4;
+  } else if (code === 'TOTAL_BILIRUBIN' || code === 'TSB' || code === 'TBIL') {
+    if (u.includes('umol') || u.includes('µmol') || u.includes('μmol')) return value / 17.1;
+  } else if (code === 'CALCIUM' || code === 'CA') {
+    if (u.includes('mmol')) return value * 4.008;
+  } else if (code === 'MAGNESIUM' || code === 'MG') {
+    if (u.includes('mmol')) return value * 2.43;
+  } else if (code === 'PHOSPHORUS' || code === 'PHOS') {
+    if (u.includes('mmol')) return value * 3.097;
+  } else if (code === 'HGB' || code === 'HB' || code === 'CBC_HGB') {
+    if (u === 'g/l' || u.includes('g/l')) return value / 10;
+  }
+  return value;
+}
+
 export function evaluatePanicFlag(
   analyte: string,
-  value: number,
+  rawValue: number | string,
   age?: number,
-  gender?: Gender
+  gender?: Gender,
+  inputUnit?: string | null
 ): PanicEvaluationResult {
-  if (typeof value !== 'number' || isNaN(value)) {
-    return { isPanic: false, isAbnormal: false, badgeLevel: 'NORMAL' };
+  let value: number;
+  let operator: '<' | '<=' | '>' | '>=' | null = null;
+
+  if (typeof rawValue === 'number') {
+    if (isNaN(rawValue)) {
+      return { isPanic: false, isAbnormal: false, badgeLevel: 'NORMAL' };
+    }
+    value = rawValue;
+  } else {
+    const parsed = parseClinicalNumericValue(rawValue);
+    if (!parsed.isNumeric || parsed.value === null) {
+      return { isPanic: false, isAbnormal: false, badgeLevel: 'NORMAL' };
+    }
+    value = parsed.value;
+    operator = parsed.operator;
   }
 
   const code = (analyte || '').toUpperCase().trim();
+  const canonicalValue = Number.isFinite(value)
+    ? convertValueToPanicCanonicalUnit(code, value, inputUnit)
+    : value;
 
   const limits: Record<
     string,
     { minRef: number; maxRef: number; minPanic: number; maxPanic: number; unit: string }
   > = {
     FBS: { minRef: 70, maxRef: 110, minPanic: 45, maxPanic: 450, unit: 'mg/dL' },
+    RBS: { minRef: 70, maxRef: 140, minPanic: 45, maxPanic: 450, unit: 'mg/dL' },
+    GLU: { minRef: 70, maxRef: 110, minPanic: 45, maxPanic: 450, unit: 'mg/dL' },
     GLUCOSE: { minRef: 70, maxRef: 110, minPanic: 45, maxPanic: 450, unit: 'mg/dL' },
     POTASSIUM: { minRef: 3.5, maxRef: 5.1, minPanic: 2.8, maxPanic: 6.2, unit: 'mmol/L' },
     K: { minRef: 3.5, maxRef: 5.1, minPanic: 2.8, maxPanic: 6.2, unit: 'mmol/L' },
+    'K+': { minRef: 3.5, maxRef: 5.1, minPanic: 2.8, maxPanic: 6.2, unit: 'mmol/L' },
     SODIUM: { minRef: 135, maxRef: 145, minPanic: 120, maxPanic: 160, unit: 'mmol/L' },
     NA: { minRef: 135, maxRef: 145, minPanic: 120, maxPanic: 160, unit: 'mmol/L' },
+    'NA+': { minRef: 135, maxRef: 145, minPanic: 120, maxPanic: 160, unit: 'mmol/L' },
     CALCIUM: { minRef: 8.5, maxRef: 10.5, minPanic: 6.5, maxPanic: 13.0, unit: 'mg/dL' },
     CA: { minRef: 8.5, maxRef: 10.5, minPanic: 6.5, maxPanic: 13.0, unit: 'mg/dL' },
     HGB: { minRef: 12.0, maxRef: 17.5, minPanic: 6.0, maxPanic: 20.0, unit: 'g/dL' },
@@ -969,8 +1043,10 @@ export function evaluatePanicFlag(
     CBC_WBC: { minRef: 4.0, maxRef: 10.0, minPanic: 2.0, maxPanic: 30.0, unit: '10^3/uL' },
     CREATININE: { minRef: 0.6, maxRef: 1.2, minPanic: 0.1, maxPanic: 5.0, unit: 'mg/dL' },
     CREAT: { minRef: 0.6, maxRef: 1.2, minPanic: 0.1, maxPanic: 5.0, unit: 'mg/dL' },
+    CREA: { minRef: 0.6, maxRef: 1.2, minPanic: 0.1, maxPanic: 5.0, unit: 'mg/dL' },
     TOTAL_BILIRUBIN: { minRef: 0.2, maxRef: 1.2, minPanic: 0.0, maxPanic: 12.0, unit: 'mg/dL' },
     TSB: { minRef: 0.2, maxRef: 1.2, minPanic: 0.0, maxPanic: 12.0, unit: 'mg/dL' },
+    TBIL: { minRef: 0.2, maxRef: 1.2, minPanic: 0.0, maxPanic: 12.0, unit: 'mg/dL' },
     CHLORIDE: { minRef: 98, maxRef: 107, minPanic: 80, maxPanic: 125, unit: 'mmol/L' },
     CL: { minRef: 98, maxRef: 107, minPanic: 80, maxPanic: 125, unit: 'mmol/L' },
     BICARBONATE: { minRef: 22, maxRef: 29, minPanic: 10, maxPanic: 40, unit: 'mmol/L' },
@@ -995,16 +1071,26 @@ export function evaluatePanicFlag(
   const maxPanic = lim ? lim.maxPanic : Infinity;
   const unit = dynamicRef?.unit || lim?.unit || '';
 
-  if (value < minPanic || value > maxPanic) {
+  const isLowPanic =
+    operator === '>' || operator === '>='
+      ? false
+      : canonicalValue <= minPanic && (minPanic > 0 || canonicalValue < 0);
+  const isHighPanic =
+    operator === '<' || operator === '<=' ? false : canonicalValue >= maxPanic;
+
+  if (isLowPanic || isHighPanic) {
+    const shownVal = typeof rawValue === 'string' ? rawValue : `${value}`;
     return {
       isPanic: true,
       isAbnormal: true,
       badgeLevel: 'CRITICAL_PANIC',
-      panicReason: `CRITICAL PANIC: Value ${value} ${unit} is outside safe critical limits (${minPanic} - ${maxPanic} ${unit})`,
+      panicReason: `CRITICAL PANIC: Value ${shownVal}${inputUnit ? ` ${inputUnit}` : ` ${unit}`} is outside safe critical limits (${minPanic} - ${maxPanic} ${unit})`,
     };
   }
 
-  if (value < minRef || value > maxRef) {
+  const isLowAbn = operator === '>' || operator === '>=' ? false : canonicalValue < minRef;
+  const isHighAbn = operator === '<' || operator === '<=' ? false : canonicalValue > maxRef;
+  if (isLowAbn || isHighAbn) {
     return {
       isPanic: false,
       isAbnormal: true,

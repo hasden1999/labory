@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { writeFileAtomicDurable } from './atomicFile';
 import {
   PillFieldConfig,
   UrineTemplatesConfig,
@@ -94,7 +95,7 @@ export function saveClinicalTemplates(newConfig: Partial<ClinicalTemplates>): bo
     };
 
     const targetFile = path.join(targetDir, 'clinical_templates.json');
-    fs.writeFileSync(targetFile, JSON.stringify(merged, null, 2), 'utf-8');
+    writeFileAtomicDurable(targetFile, JSON.stringify(merged, null, 2), 'utf8');
     return true;
   } catch (err) {
     console.error('[ClinicalTemplates] Error saving template config:', err);

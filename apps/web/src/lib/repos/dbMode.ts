@@ -1,4 +1,4 @@
-import { prisma, initDbWAL } from '../prisma';
+import { prisma, initDbWAL, getReadOnlyPrisma } from '../prisma';
 
 /**
  * Shared mode & SQLite helper utilities for repositories under `src/lib/repos/`.
@@ -12,13 +12,29 @@ export function isLegacyOrLanMode(): boolean {
   return process.arch === 'ia32' || process.env.LAB_LAN_CLIENT_MODE === '1';
 }
 
+/**
+ * AUD-96: Single source of truth aligned with `apps/web/src/lib/prisma.ts`.
+ * SQLite primary storage is active only outside build phase AND outside legacy ia32 / LAN Client mode.
+ */
 export function isSqlitePrimaryEnabled(): boolean {
-  return !isBuildPhase();
+  return !isBuildPhase() && !isLegacyOrLanMode();
 }
 
 export async function ensureDbReady() {
   if (isSqlitePrimaryEnabled()) {
     await initDbWAL();
+  }
+  return prisma;
+}
+
+/**
+ * Ensures SQLite WAL & schema migrations are ready, then returns the dedicated read-only
+ * `PrismaClient` (`PRAGMA query_only = ON`) so heavy reports never block the writer pool.
+ */
+export async function ensureReadOnlyDbReady() {
+  if (isSqlitePrimaryEnabled()) {
+    await initDbWAL();
+    return getReadOnlyPrisma();
   }
   return prisma;
 }

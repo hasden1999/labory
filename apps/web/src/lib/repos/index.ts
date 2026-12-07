@@ -10,3 +10,4 @@ export * from './financialRepo';
 export * from './doctorCommissionRepo';
 export * from './deviceRepo';
 export * from './tubeRepo';
+export * from './deletedArchiveRepo';

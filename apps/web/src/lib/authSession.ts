@@ -4,8 +4,29 @@ import { withSqliteRetry } from './sqliteLock';
 import { ensureDbReady } from './repos/dbMode';
 import { getLicenseStoreSql, getSettingsSql } from './repos/settingsLicenseRepo';
 import { isStrictLoopbackAccessRequest } from './backupSecurity';
+import { getVerifiedClientIpSync, isVerifiedLoopbackRequestSync } from './trustedPeerIpNode';
 import { getDeviceTokenSecret, isDeviceTokenActive } from './networkDeviceManager';
 import { getMachineHWID, verifyLicenseKey, verifyLicenseTamperSeal } from './licensing';
+
+// Module-shared WeakSet for in-process internal server calls (e.g. Puppeteer PDF/Image renderer
+// invoking GET /api/samples/[id]/print directly without going over HTTP). Impossible to forge over HTTP.
+const INTERNAL_AUTH_REQ_SYM = Symbol.for('labryo.internalAuthorizedRequests');
+function getInternalAuthRequestSet(): WeakSet<Request> {
+  const g = globalThis as unknown as Record<symbol, WeakSet<Request> | undefined>;
+  if (!g[INTERNAL_AUTH_REQ_SYM]) {
+    g[INTERNAL_AUTH_REQ_SYM] = new WeakSet<Request>();
+  }
+  return g[INTERNAL_AUTH_REQ_SYM]!;
+}
+
+export function markInternalAuthorizedRequest(request: Request): Request {
+  getInternalAuthRequestSet().add(request);
+  return request;
+}
+
+export function isInternalAuthorizedRequest(request: Request): boolean {
+  return getInternalAuthRequestSet().has(request);
+}
 
 declare const __non_webpack_require__: any;
 
@@ -41,6 +62,11 @@ export interface RequireRoleOptions {
    * a real OWNER session (used for /api/staff mutations and /api/backup/session).
    */
   sensitiveAdmin?: boolean;
+  /**
+   * When true, active paired LAN VIEWER devices are permitted on read-only / heartbeat
+   * endpoints in SINGLE_USER mode (still strictly blocked in MULTI_USER without session).
+   */
+  allowViewerDevice?: boolean;
 }
 
 export const SESSION_COOKIE_NAME = 'labryo_session';
@@ -54,10 +80,13 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 
-const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 10;
-const LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS = 25;
+const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 8;
+const LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS = 30;
+const LOGIN_PIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
 const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_PIN_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const LOGIN_RATE_LIMIT_MAX_KEYS = 5000;
+export const LOGIN_LOCKOUT_KV_PREFIX = 'auth:lockout:';
 
 export const STAFF_PIN_KV_PREFIX = 'staff:pin:';
 
@@ -181,6 +210,21 @@ export function isHashedPassword(value: unknown): boolean {
   return false;
 }
 
+function scryptAsync(plain: string, salt: string, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(
+      plain,
+      salt,
+      keylen,
+      { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P },
+      (err, derivedKey) => {
+        if (err) reject(err);
+        else resolve(derivedKey);
+      }
+    );
+  });
+}
+
 /**
  * Hashes a password or PIN with Node built-in scrypt + 16-byte random salt.
  * Output format: `scrypt$<32-hex-salt>$<128-hex-derived-key>`.
@@ -193,6 +237,18 @@ export function hashPassword(plain: string): string {
   const derived = crypto
     .scryptSync(plain, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })
     .toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+/**
+ * Non-blocking async scrypt password/PIN hashing (AUD-89) for HTTP request paths.
+ */
+export async function hashPasswordAsync(plain: string): Promise<string> {
+  if (typeof plain !== 'string' || plain.length === 0) {
+    throw new Error('كلمة المرور أو رمز PIN مطلوب');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(plain, salt, SCRYPT_KEYLEN)).toString('hex');
   return `scrypt$${salt}$${derived}`;
 }
 
@@ -263,9 +319,7 @@ export async function verifyPassword(
     }
     try {
       const keyLen = expectedHex.length / 2;
-      const actualHex = crypto
-        .scryptSync(plain, salt, keyLen, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })
-        .toString('hex');
+      const actualHex = (await scryptAsync(plain, salt, keyLen)).toString('hex');
       const valid = timingSafeEqualHex(actualHex, expectedHex.toLowerCase());
       return { valid, needsRehash: false };
     } catch {
@@ -368,81 +422,46 @@ export function extractSessionIdFromRequest(request: Request): string | null {
   return verifySignedSessionToken(token);
 }
 
-export function attachSessionCookie(response: NextResponse, signedToken: string): void {
+function isHttpsSessionRequest(request?: Request): boolean {
+  if (process.env.LABRYO_COOKIE_SECURE === '1') return true;
+  if (!request) return false;
+  try {
+    const xfProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+    if (xfProto === 'https') return true;
+    if (typeof request.url === 'string' && request.url.trim().toLowerCase().startsWith('https://')) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export function attachSessionCookie(response: NextResponse, signedToken: string, request?: Request): void {
   response.cookies.set(SESSION_COOKIE_NAME, signedToken, {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
     maxAge: SESSION_TTL_HOURS * 60 * 60,
-    secure: process.env.LABRYO_COOKIE_SECURE === '1',
+    secure: isHttpsSessionRequest(request),
   });
 }
 
-export function clearSessionCookie(response: NextResponse): void {
+export function clearSessionCookie(response: NextResponse, request?: Request): void {
   response.cookies.set(SESSION_COOKIE_NAME, '', {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
     maxAge: 0,
     expires: new Date(0),
-    secure: process.env.LABRYO_COOKIE_SECURE === '1',
+    secure: isHttpsSessionRequest(request),
   });
 }
 
 export function getClientIpForAuth(request: Request): string {
-  const socketIp = String((request as any).ip || (request as any).socket?.remoteAddress || '')
-    .trim()
-    .replace(/^::ffff:/i, '');
-  if (socketIp) return socketIp;
-  return '127.0.0.1';
+  return getVerifiedClientIpSync(request);
 }
 
 export function isRequestFromLoopback(request: Request): boolean {
-  const rawHost = request.headers.get('host');
-  if (rawHost !== null) {
-    return isStrictLoopbackAccessRequest(request);
-  }
-
-  // Synthetic in-process `new Request('http://127.0.0.1:8080/...')` without Host header:
-  // still reject any proxy/forwarding headers, non-loopback origin/referer, or non-loopback socket IP.
-  for (const h of PROXY_HEADER_NAMES) {
-    const val = request.headers.get(h);
-    if (val && val.trim().length > 0) return false;
-  }
-
-  try {
-    const urlHost = new URL(request.url).hostname.toLowerCase();
-    if (!LOOPBACK_HOSTS.has(urlHost)) return false;
-  } catch {
-    return false;
-  }
-
-  const origin = request.headers.get('origin');
-  if (origin) {
-    try {
-      if (!LOOPBACK_HOSTS.has(new URL(origin).hostname.toLowerCase())) return false;
-    } catch {
-      return false;
-    }
-  }
-
-  const referer = request.headers.get('referer');
-  if (referer) {
-    try {
-      if (!LOOPBACK_HOSTS.has(new URL(referer).hostname.toLowerCase())) return false;
-    } catch {
-      return false;
-    }
-  }
-
-  const socketIp = String((request as any).ip || (request as any).socket?.remoteAddress || '')
-    .trim()
-    .toLowerCase();
-  if (socketIp && !LOOPBACK_IPS.has(socketIp)) {
-    return false;
-  }
-
-  return true;
+  return isVerifiedLoopbackRequestSync(request, { allowMissingHost: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -520,8 +539,18 @@ export async function revokeSessionByIdSql(sessionId: string): Promise<boolean> 
   return res.count > 0;
 }
 
-export async function revokeAllSessionsForUserSql(userId: string): Promise<number> {
+export async function revokeAllSessionsForUserSql(
+  userId: string,
+  txClient?: { session: { updateMany: (args: any) => Promise<{ count: number }> } }
+): Promise<number> {
   if (!userId) return 0;
+  if (txClient) {
+    const res = await txClient.session.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return res.count;
+  }
   const client = await ensureDbReady();
   const res = await withSqliteRetry(
     () =>
@@ -615,6 +644,26 @@ export async function requireRole(
   options?: RequireRoleOptions
 ): Promise<RequireRoleResult> {
   const authMode = await getAuthModeSql();
+
+  // In-process internal server-to-server requests (e.g. Puppeteer PDF/Image renderer invoking
+  // GET /api/samples/[id]/print directly via WeakSet marker) are always trusted internal calls.
+  if (isInternalAuthorizedRequest(request)) {
+    return {
+      ok: true,
+      user: {
+        id: 'internal_renderer',
+        name: 'النظام الداخلي',
+        username: 'internal_renderer',
+        role: 'OWNER',
+        sessionId: 'internal_renderer',
+        isAdmin: true,
+        virtual: true,
+      },
+      authMode,
+      via: 'LOOPBACK_SINGLE_USER',
+    };
+  }
+
   const sessionUser = await getCurrentSessionUser(request);
 
   if (authMode === 'MULTI_USER') {
@@ -749,9 +798,11 @@ export async function requireRole(
   }
 
   if (deviceCheck.active && deviceCheck.device) {
+    const isViewerDevice = String(deviceCheck.device.role || '').toUpperCase() === 'VIEWER';
     const mappedRole = mapPairedDeviceRoleToStaffRole(deviceCheck.device.role);
     if (allowedRoles && allowedRoles.length > 0) {
-      if (!mappedRole || !allowedRoles.includes(mappedRole)) {
+      const allowedAsViewer = Boolean(options?.allowViewerDevice && isViewerDevice);
+      if (!allowedAsViewer && (!mappedRole || !allowedRoles.includes(mappedRole))) {
         return {
           ok: false,
           status: 403,
@@ -798,37 +849,276 @@ export async function requireRole(
 }
 
 // ---------------------------------------------------------------------------
-// In-Memory Brute-Force Login Rate Limiter
+// Persistent SQLite (SystemKV) + In-Memory Brute-Force Login Rate Limiter (AUD-45 / AUD-89)
 // ---------------------------------------------------------------------------
 
 interface RateLimitStore {
   attempts: Map<string, number[]>;
+  resetCutoffMs: number;
 }
 
 const gRateLimit = globalThis as unknown as { __labryoLoginRateLimit?: RateLimitStore };
 if (!gRateLimit.__labryoLoginRateLimit) {
   gRateLimit.__labryoLoginRateLimit = {
     attempts: new Map(),
+    resetCutoffMs: 0,
   };
+}
+
+function getRateLimitStore(): RateLimitStore {
+  return gRateLimit.__labryoLoginRateLimit!;
 }
 
 function getRateLimitMap(): Map<string, number[]> {
-  return gRateLimit.__labryoLoginRateLimit!.attempts;
+  return getRateLimitStore().attempts;
 }
 
-function pruneTimestamps(list: number[] | undefined, now: number): number[] {
+function pruneTimestamps(
+  list: number[] | undefined,
+  now: number,
+  windowMs = LOGIN_RATE_LIMIT_WINDOW_MS
+): number[] {
   if (!list || list.length === 0) return [];
-  const cutoff = now - LOGIN_RATE_LIMIT_WINDOW_MS;
-  return list.filter((ts) => ts > cutoff);
+  const cutoff = Math.max(now - windowMs, getRateLimitStore().resetCutoffMs);
+  return list.filter((ts) => Number.isFinite(ts) && ts > cutoff);
 }
 
-function buildRateLimitKeys(ip: string, identifier?: string): { acctKey: string; ipKey: string } {
-  const cleanIp = (ip || '127.0.0.1').trim().toLowerCase();
-  const cleanId = (identifier || '__pin__').trim().toLowerCase();
+function normalizeRateLimitPart(raw: string | undefined, fallback: string): string {
+  const clean = String(raw || fallback)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.:@-]/g, '_')
+    .slice(0, 96);
+  return clean || fallback;
+}
+
+function buildRateLimitKeys(
+  ip: string,
+  identifier?: string
+): { userKey: string | null; ipKey: string; pinKey: string } {
+  const cleanIp = normalizeRateLimitPart(ip, 'unknown');
+  const trimmedId = (identifier || '').trim().toLowerCase();
+  const isUserSpecific = Boolean(trimmedId && trimmedId !== '__pin__');
+  const cleanUser = isUserSpecific ? normalizeRateLimitPart(trimmedId, '') : '';
   return {
-    acctKey: `acct:${cleanIp}:${cleanId}`,
-    ipKey: `ip:${cleanIp}`,
+    userKey: cleanUser ? `${LOGIN_LOCKOUT_KV_PREFIX}user:${cleanUser}` : null,
+    ipKey: `${LOGIN_LOCKOUT_KV_PREFIX}ip:${cleanIp}`,
+    pinKey: `${LOGIN_LOCKOUT_KV_PREFIX}pin:${cleanIp}`,
   };
+}
+
+async function readLockoutTimestampsSql(
+  key: string,
+  now: number,
+  windowMs: number
+): Promise<number[]> {
+  const store = getRateLimitMap();
+  const memHits = pruneTimestamps(store.get(key), now, windowMs);
+  try {
+    const client = await ensureDbReady();
+    const row = await withSqliteRetry(
+      () => client.systemKV.findUnique({ where: { key } }),
+      'auth-lockout-read'
+    );
+    let dbHits: number[] = [];
+    if (row?.valueJson) {
+      const parsed = JSON.parse(row.valueJson);
+      if (Array.isArray(parsed?.attempts)) {
+        dbHits = pruneTimestamps(
+          parsed.attempts.map((n: unknown) => Number(n)),
+          now,
+          windowMs
+        );
+      }
+    }
+    // Merge SQLite + memory so neither restarts nor fast concurrent bursts lose counts
+    const merged = Array.from(new Set([...dbHits, ...memHits])).sort((a, b) => a - b);
+    if (merged.length === 0) store.delete(key);
+    else store.set(key, merged);
+    return merged;
+  } catch {
+    return memHits;
+  }
+}
+
+async function persistLockoutTimestampsSql(
+  key: string,
+  hits: number[],
+  windowMs: number
+): Promise<void> {
+  const store = getRateLimitMap();
+  if (store.size >= LOGIN_RATE_LIMIT_MAX_KEYS) {
+    store.clear();
+  }
+  if (hits.length === 0) {
+    store.delete(key);
+  } else {
+    store.set(key, hits);
+  }
+
+  try {
+    const client = await ensureDbReady();
+    if (hits.length === 0) {
+      await withSqliteRetry(
+        () => client.systemKV.deleteMany({ where: { key } }),
+        'auth-lockout-delete'
+      );
+      return;
+    }
+    const payload = JSON.stringify({
+      attempts: hits.slice(-100),
+      windowMs,
+      updatedAt: Date.now(),
+    });
+    await withSqliteRetry(
+      () =>
+        client.systemKV.upsert({
+          where: { key },
+          create: { key, valueJson: payload },
+          update: { valueJson: payload },
+        }),
+      'auth-lockout-write'
+    );
+  } catch {
+    // Keep in-memory enforcement active if SQLite is transiently unavailable
+  }
+}
+
+export async function checkLoginRateLimitSql(
+  ip: string,
+  identifier?: string,
+  options?: { isPin?: boolean }
+): Promise<{
+  allowed: boolean;
+  retryAfterSeconds: number;
+  remaining: number;
+  reason?: 'USER' | 'IP' | 'PIN_RATE';
+}> {
+  const now = Date.now();
+  const { userKey, ipKey, pinKey } = buildRateLimitKeys(ip, identifier);
+
+  if (options?.isPin) {
+    const pinHits = await readLockoutTimestampsSql(pinKey, now, LOGIN_PIN_RATE_LIMIT_WINDOW_MS);
+    if (pinHits.length >= LOGIN_PIN_RATE_LIMIT_MAX_ATTEMPTS) {
+      const oldest = pinHits[0];
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + LOGIN_PIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+      );
+      return { allowed: false, retryAfterSeconds, remaining: 0, reason: 'PIN_RATE' };
+    }
+  }
+
+  if (userKey) {
+    const userHits = await readLockoutTimestampsSql(userKey, now, LOGIN_RATE_LIMIT_WINDOW_MS);
+    if (userHits.length >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS) {
+      const oldest = userHits[0];
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+      );
+      return { allowed: false, retryAfterSeconds, remaining: 0, reason: 'USER' };
+    }
+
+    const ipHits = await readLockoutTimestampsSql(ipKey, now, LOGIN_RATE_LIMIT_WINDOW_MS);
+    if (ipHits.length >= LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS) {
+      const oldest = ipHits[0];
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+      );
+      return { allowed: false, retryAfterSeconds, remaining: 0, reason: 'IP' };
+    }
+
+    return {
+      allowed: true,
+      retryAfterSeconds: 0,
+      remaining: Math.max(0, LOGIN_RATE_LIMIT_MAX_ATTEMPTS - userHits.length),
+    };
+  }
+
+  const ipHits = await readLockoutTimestampsSql(ipKey, now, LOGIN_RATE_LIMIT_WINDOW_MS);
+  if (ipHits.length >= LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS) {
+    const oldest = ipHits[0];
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+    );
+    return { allowed: false, retryAfterSeconds, remaining: 0, reason: 'IP' };
+  }
+
+  return {
+    allowed: true,
+    retryAfterSeconds: 0,
+    remaining: options?.isPin
+      ? Math.max(
+          0,
+          LOGIN_PIN_RATE_LIMIT_MAX_ATTEMPTS -
+            pruneTimestamps(getRateLimitMap().get(pinKey), now, LOGIN_PIN_RATE_LIMIT_WINDOW_MS).length
+        )
+      : Math.max(0, LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS - ipHits.length),
+  };
+}
+
+export async function recordFailedLoginAttemptSql(
+  ip: string,
+  identifier?: string,
+  options?: { isPin?: boolean }
+): Promise<void> {
+  const now = Date.now();
+  const { userKey, ipKey, pinKey } = buildRateLimitKeys(ip, identifier);
+
+  if (userKey) {
+    const userHits = await readLockoutTimestampsSql(userKey, now, LOGIN_RATE_LIMIT_WINDOW_MS);
+    userHits.push(now);
+    await persistLockoutTimestampsSql(userKey, userHits, LOGIN_RATE_LIMIT_WINDOW_MS);
+  }
+
+  if (options?.isPin) {
+    const pinHits = await readLockoutTimestampsSql(pinKey, now, LOGIN_PIN_RATE_LIMIT_WINDOW_MS);
+    pinHits.push(now);
+    await persistLockoutTimestampsSql(pinKey, pinHits, LOGIN_PIN_RATE_LIMIT_WINDOW_MS);
+  }
+
+  const ipHits = await readLockoutTimestampsSql(ipKey, now, LOGIN_RATE_LIMIT_WINDOW_MS);
+  ipHits.push(now);
+  await persistLockoutTimestampsSql(ipKey, ipHits, LOGIN_RATE_LIMIT_WINDOW_MS);
+}
+
+export async function clearFailedLoginAttemptsSql(
+  ip: string,
+  identifier?: string
+): Promise<void> {
+  const { userKey, pinKey } = buildRateLimitKeys(ip, identifier);
+  if (userKey) {
+    await persistLockoutTimestampsSql(userKey, [], LOGIN_RATE_LIMIT_WINDOW_MS);
+  } else {
+    await persistLockoutTimestampsSql(pinKey, [], LOGIN_PIN_RATE_LIMIT_WINDOW_MS);
+  }
+}
+
+export async function resetLoginRateLimiterSql(): Promise<void> {
+  const store = getRateLimitStore();
+  store.attempts.clear();
+  store.resetCutoffMs = Date.now();
+  try {
+    const client = await ensureDbReady();
+    await withSqliteRetry(
+      () =>
+        client.systemKV.deleteMany({
+          where: { key: { startsWith: LOGIN_LOCKOUT_KV_PREFIX } },
+        }),
+      'auth-lockout-reset'
+    );
+  } catch {}
+}
+
+/**
+ * Test helper: clears ONLY the in-memory mirror to simulate a process restart and verify
+ * SQLite SystemKV lockout persistence.
+ */
+export function __clearInMemoryLoginRateLimiterForTest(): void {
+  getRateLimitStore().attempts.clear();
 }
 
 export function checkLoginRateLimit(
@@ -837,32 +1127,41 @@ export function checkLoginRateLimit(
 ): { allowed: boolean; retryAfterSeconds: number; remaining: number } {
   const now = Date.now();
   const store = getRateLimitMap();
-  const { acctKey, ipKey } = buildRateLimitKeys(ip, identifier);
+  const { userKey, ipKey } = buildRateLimitKeys(ip, identifier);
 
-  const acctHits = pruneTimestamps(store.get(acctKey), now);
-  if (acctHits.length === 0) store.delete(acctKey);
-  else store.set(acctKey, acctHits);
+  if (userKey) {
+    const userHits = pruneTimestamps(store.get(userKey), now, LOGIN_RATE_LIMIT_WINDOW_MS);
+    if (userHits.length === 0) store.delete(userKey);
+    else store.set(userKey, userHits);
+    if (userHits.length >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS) {
+      const oldest = userHits[0];
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+      );
+      return { allowed: false, retryAfterSeconds, remaining: 0 };
+    }
+  }
 
-  const ipHits = pruneTimestamps(store.get(ipKey), now);
+  const ipHits = pruneTimestamps(store.get(ipKey), now, LOGIN_RATE_LIMIT_WINDOW_MS);
   if (ipHits.length === 0) store.delete(ipKey);
   else store.set(ipKey, ipHits);
 
-  if (acctHits.length >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS) {
-    const oldest = acctHits[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000));
-    return { allowed: false, retryAfterSeconds, remaining: 0 };
-  }
-
   if (ipHits.length >= LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS) {
     const oldest = ipHits[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000)
+    );
     return { allowed: false, retryAfterSeconds, remaining: 0 };
   }
 
+  const activeCount = userKey ? (store.get(userKey)?.length ?? 0) : ipHits.length;
+  const maxAttempts = userKey ? LOGIN_RATE_LIMIT_MAX_ATTEMPTS : LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS;
   return {
     allowed: true,
     retryAfterSeconds: 0,
-    remaining: Math.max(0, LOGIN_RATE_LIMIT_MAX_ATTEMPTS - acctHits.length),
+    remaining: Math.max(0, maxAttempts - activeCount),
   };
 }
 
@@ -872,25 +1171,38 @@ export function recordFailedLoginAttempt(ip: string, identifier?: string): void 
   if (store.size >= LOGIN_RATE_LIMIT_MAX_KEYS) {
     store.clear();
   }
-  const { acctKey, ipKey } = buildRateLimitKeys(ip, identifier);
+  const { userKey, ipKey } = buildRateLimitKeys(ip, identifier);
 
-  const acctHits = pruneTimestamps(store.get(acctKey), now);
-  acctHits.push(now);
-  store.set(acctKey, acctHits);
+  if (userKey) {
+    const userHits = pruneTimestamps(store.get(userKey), now, LOGIN_RATE_LIMIT_WINDOW_MS);
+    userHits.push(now);
+    store.set(userKey, userHits);
+  }
 
-  const ipHits = pruneTimestamps(store.get(ipKey), now);
+  const ipHits = pruneTimestamps(store.get(ipKey), now, LOGIN_RATE_LIMIT_WINDOW_MS);
   ipHits.push(now);
   store.set(ipKey, ipHits);
 }
 
 export function clearFailedLoginAttempts(ip: string, identifier?: string): void {
   const store = getRateLimitMap();
-  const { acctKey } = buildRateLimitKeys(ip, identifier);
-  store.delete(acctKey);
+  const { userKey, pinKey } = buildRateLimitKeys(ip, identifier);
+  if (userKey) store.delete(userKey);
+  else store.delete(pinKey);
 }
 
 export function resetLoginRateLimiter(): void {
-  getRateLimitMap().clear();
+  const store = getRateLimitStore();
+  store.attempts.clear();
+  store.resetCutoffMs = Date.now();
+  // Fire-and-forget SQLite cleanup for synchronous callers
+  void ensureDbReady()
+    .then((client) =>
+      client.systemKV.deleteMany({
+        where: { key: { startsWith: LOGIN_LOCKOUT_KV_PREFIX } },
+      })
+    )
+    .catch(() => {});
 }
 
 // ---------------------------------------------------------------------------

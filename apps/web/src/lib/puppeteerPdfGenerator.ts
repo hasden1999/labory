@@ -1,6 +1,7 @@
 import http from 'http';
-import { getSharedBrowser } from './puppeteerLauncher';
+import { attachStrictPrintSsrfGuard, withPooledPage } from './puppeteerLauncher';
 import { GET as getPrintReport } from '../app/api/samples/[id]/print/route';
+import { markInternalAuthorizedRequest } from './authSession';
 
 const SAFE_LOCAL_BASE_URL_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i;
 
@@ -14,7 +15,7 @@ export function resolveSafePuppeteerBaseUrl(rawBaseUrl?: string, fallbackPort?: 
   if (SAFE_LOCAL_BASE_URL_RE.test(candidate)) {
     return candidate;
   }
-  const rawPort = String(fallbackPort || process.env.PORT || '8080').trim();
+  const rawPort = String(fallbackPort || process.env.LABRYO_PUBLIC_PORT || process.env.PORT || '8080').trim();
   const safePort = /^\d{1,5}$/.test(rawPort) ? rawPort : '8080';
   return `http://127.0.0.1:${safePort}`;
 }
@@ -130,6 +131,7 @@ interface GeneratePdfOptions {
   paperSize?: 'A4' | 'A5' | string;
   hidePrevious?: boolean;
   showPrevious?: boolean;
+  reportDate?: string;
 }
 
 export interface RenderHtmlToPdfOptions {
@@ -169,31 +171,37 @@ export async function renderHtmlToPdfBuffer(
 
   // Fast path: when running inside Electron desktop, delegate directly to pooled hidden BrowserWindow
   // over authenticated loopback micro-server (zero 2nd Chromium launch, <300-600ms warm).
+  // AUD-70: Retry ElectronPdfRenderer once after brief pause in case its hidden window just self-recovered from a crash.
   const electronCfg = resolveElectronRenderConfig();
   if (electronCfg) {
-    try {
-      return await renderPdfViaElectron(html, {
-        paperSize: pdfFormat,
-        baseUrl: safeBaseUrl,
-        timeoutMs,
-        config: electronCfg,
-      });
-    } catch (electronErr: any) {
-      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
-        throw electronErr;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await renderPdfViaElectron(html, {
+          paperSize: pdfFormat,
+          baseUrl: safeBaseUrl,
+          timeoutMs,
+          config: electronCfg,
+        });
+      } catch (electronErr: any) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+          throw electronErr;
+        }
+        console.warn(
+          '[PDFGenerator] Electron pooled renderer unavailable after retry, falling back to Puppeteer:',
+          electronErr?.message || electronErr
+        );
       }
-      console.warn(
-        '[PDFGenerator] Electron pooled renderer unavailable, falling back to Puppeteer:',
-        electronErr?.message || electronErr
-      );
     }
   }
 
-  const browser = await getSharedBrowser();
-  const page = await browser.newPage();
-
-  try {
+  // AUD-67 / AUD-44: Strictly enforce bounded concurrency, timeout & SSRF request allowlist
+  return await withPooledPage(async (page) => {
     page.setDefaultTimeout(timeoutMs);
+    await attachStrictPrintSsrfGuard(page, options?.baseUrl ? [options.baseUrl] : []);
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20000) });
 
     // Ensure all web fonts are loaded
@@ -207,9 +215,7 @@ export async function renderHtmlToPdfBuffer(
     });
 
     return Buffer.from(pdfUint8Array);
-  } finally {
-    await page.close().catch(() => {});
-  }
+  }, timeoutMs);
 }
 
 /**
@@ -247,15 +253,20 @@ export async function generatePuppeteerPdf(
   } else if (options?.showPrevious) {
     urlObj.searchParams.set('showPrevious', 'true');
   }
+  if (options?.reportDate && options.reportDate.trim()) {
+    urlObj.searchParams.set('reportDate', options.reportDate.trim());
+  }
 
-  const customRequest = new Request(urlObj.toString(), {
-    headers: {
-      'Accept': 'text/html',
-      'User-Agent': 'Labryo-Internal-PDF-Renderer',
-    },
-  });
+  const customRequest = markInternalAuthorizedRequest(
+    new Request(urlObj.toString(), {
+      headers: {
+        'Accept': 'text/html',
+        'User-Agent': 'Labryo-Internal-PDF-Renderer',
+      },
+    })
+  );
 
-  const printResponse = await getPrintReport(customRequest, { params: { id: sampleId } });
+  const printResponse = await getPrintReport(customRequest, { params: Promise.resolve({ id: sampleId }) });
   if (!printResponse.ok) {
     throw new Error(`فشل إنشاء قالب التقرير للطباعة (Status: ${printResponse.status})`);
   }

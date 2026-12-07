@@ -12,9 +12,32 @@ import {
   parseGse,
 } from '../../apps/web/src/components/workstations/GseModal';
 import {
+  DEFAULT_ANTIBIOTICS,
   DEFAULT_MICROBIOLOGY_DATA,
+  buildAntibiogramTemplate,
   serializeMicrobiology,
+  parseMicrobiology,
 } from '../../apps/web/src/components/workstations/MicrobiologyModal';
+import {
+  normalizeCustomAntibiotics,
+  sanitizeCustomAntibioticItem,
+} from '../../apps/web/src/lib/repos/settingsLicenseRepo';
+import {
+  AMH_MANUAL_METHOD,
+  isAmhManualMethod,
+  formatAmhReportHeading,
+  serializeAmhAnalysis,
+  parseAmhAnalysis,
+} from '../../apps/web/src/components/workstations/AmhFormModal';
+import {
+  detectSpecializedClinicalForm,
+  isCultureTest,
+  isHvsSwabTest,
+} from '../../apps/web/src/lib/testClassifier';
+import {
+  evaluateHvsSwabParameter,
+  HVS_IDEAL_RANGES,
+} from '../../apps/web/src/lib/hvsEvaluation';
 import { renderPrintBodyPages, PrintBodyParams, isCultureTest, isGeneralTest } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
 import { evaluateGueParameter, formatGueMicroscopicHpf } from '../../apps/web/src/lib/gueEvaluation';
 import { QUANTITY_OPTIONS } from '../../apps/web/src/components/UrineFormModal';
@@ -150,11 +173,18 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.ok(sfaPage1A4.includes('page 1 from 3'));
   assert.ok(sfaPage1A4.includes('<polyline'), 'Page 1 must include reactive Vitality SVG curve');
   assert.ok(sfaPage2A4.includes('Sperm Motility') && sfaPage2A4.includes('First hour profile'));
-  assert.ok(sfaPage2A4.includes('Normal: Grade A &gt; 25%, or Grade (A+B) &gt; 50%'));
+  assert.ok(
+    sfaPage2A4.includes('Normal: Progressive Motility (Grade A+B) &ge; 30%, Total Motility (A+B+C) &ge; 42% (WHO 6th Ed. 2021)'),
+    'SFA Page 2 must display WHO 6th Ed. 2021 motility reference criteria'
+  );
   assert.ok(sfaPage2A4.includes('Dead forms in first hour:'));
-  assert.ok(sfaPage2A4.includes('Comment:') && sfaPage2A4.includes('Normal sperm') && sfaPage2A4.includes('Abnormal sperm'));
+  assert.ok(!sfaPage2A4.includes('Comment:'), 'In 3-page SFA report, Comment section must move to the final page (Page 3), not Page 2');
   assert.ok(sfaPage2A4.includes('data-grade="Grade A"'), 'Page 2 must include reactive Motility bar chart');
   assert.ok(sfaPage2A4.includes('page 2 from 3'));
+  assert.ok(
+    sfaPage3A4.includes('Comment:') && sfaPage3A4.includes('Normal sperm') && sfaPage3A4.includes('Abnormal sperm'),
+    'In 3-page SFA report, Comment section must appear at the end of Page 3'
+  );
   assert.ok(sfaPage3A4.includes('page 3 from 3'), 'Page 3 must render morphology breakdown footer');
   assert.ok(!sfaHtmlA4.includes('Nil%'), 'SFA print must never display ERC: Nil%');
   assert.ok(!sfaHtmlA4.includes('Oligoasthenoteratozoospermia'), 'SFA print must keep Diagnostic Impression omitted');
@@ -461,7 +491,7 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.ok(ogttHtml.includes('108') && ogttHtml.includes('165') && ogttHtml.includes('192') && ogttHtml.includes('215') && ogttHtml.includes('148'), 'OGTT_CURVE must print all timepoint glucose values');
   assert.ok(ogttHtml.includes('Trace (+)'), 'OGTT_CURVE must print hour2Urine');
   assert.ok(ogttHtml.includes('<polyline'), 'OGTT_CURVE must plot SVG curve polyline');
-  assert.ok(!ogttHtml.includes('Glycemic Tolerance Interpretation:') && !ogttHtml.includes('Diabetic OGTT response.'), 'OGTT_CURVE must omit Glycemic Tolerance Interpretation');
+  assert.ok(ogttHtml.includes('Diabetic OGTT response.'), 'OGTT_CURVE must print clinician-entered interpretation/remarks (AUD-37)');
 
   console.log('✅ 3. All 5 Specialized Clinical Form JSON-to-Print mappings passed.');
 }
@@ -470,6 +500,7 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
 {
   const workstationFiles = [
     'apps/web/src/components/workstations/ClinicalFormWorkstationModal.tsx',
+    'apps/web/src/components/workstations/HvsSwabFormSection.tsx',
     'apps/web/src/components/workstations/AmhFormModal.tsx',
     'apps/web/src/components/workstations/ChemistryModal.tsx',
     'apps/web/src/components/workstations/BhcgFormModal.tsx',
@@ -674,7 +705,297 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.strictEqual(onlyGeneralPages.length, 1, '?section=general must render only the Chemistry page');
   assert.ok(onlyGeneralPages[0].includes('Fasting Blood Sugar') && !onlyGeneralPages[0].includes('Escherichia coli'));
 
-  console.log('✅ 6. Full-Width Microbiology Culture & Antibiogram Report (Model 1, A4/A5, Positive/Sterile & Section Filtering) passed.');
+  // 6e. Expanded CLSI built-in antibiotics & persistent manual custom antibiotics (with and without disk)
+  assert.ok(DEFAULT_ANTIBIOTICS.length >= 60, `Expected >= 60 built-in antibiotics, got ${DEFAULT_ANTIBIOTICS.length}`);
+  for (const expectedName of [
+    'Cefixime',
+    'Cefuroxime',
+    'Fosfomycin',
+    'Tigecycline',
+    'Ceftazidime-Avibactam',
+    'Fluconazole',
+    'Voriconazole',
+    'Amphotericin B',
+  ]) {
+    assert.ok(
+      DEFAULT_ANTIBIOTICS.some((a) => a.name === expectedName),
+      `DEFAULT_ANTIBIOTICS must include ${expectedName}`
+    );
+  }
+
+  const sanitizedCustom = normalizeCustomAntibiotics([
+    { name: 'Ceftolozane-Tazobactam | extra', disk: '(30/10 ug)', category: 'gram_negative' },
+    { name: 'ceftolozane-tazobactam   extra', disk: '99 ug', category: 'broad_spectrum' }, // duplicate case-insensitive
+    { name: 'Cefiderocol', disk: '', category: 'gram_negative' },
+    { name: '   ', disk: '10 ug', category: 'broad_spectrum' }, // invalid empty name
+    { name: 'Custom-Drug', disk: '15 ug', category: 'invalid_cat' as any },
+  ]);
+  assert.strictEqual(sanitizedCustom.length, 3, 'normalizeCustomAntibiotics must deduplicate and drop empty names');
+  assert.strictEqual(sanitizedCustom[0].name, 'Ceftolozane-Tazobactam extra');
+  assert.strictEqual(sanitizedCustom[0].disk, '30/10 ug');
+  assert.strictEqual(sanitizedCustom[1].name, 'Cefiderocol');
+  assert.strictEqual(sanitizedCustom[1].disk, '');
+  assert.strictEqual(sanitizedCustom[2].category, 'broad_spectrum', 'Invalid category must fall back to broad_spectrum');
+  assert.strictEqual(sanitizeCustomAntibioticItem({ name: '' }), null);
+
+  const templateWithCustom = buildAntibiogramTemplate([
+    { name: 'Amikacin', disk: '99 ug', category: 'broad_spectrum' }, // already built-in -> must not duplicate
+    { name: 'Cefiderocol', disk: '', category: 'gram_negative' },
+    { name: 'Ceftolozane-Tazobactam', disk: '30/10 ug', category: 'gram_negative' },
+  ]);
+  assert.strictEqual(
+    templateWithCustom.filter((a) => a.antibiotic.toLowerCase() === 'amikacin').length,
+    1,
+    'buildAntibiogramTemplate must not duplicate built-in antibiotics'
+  );
+  const cefiderocolRow = templateWithCustom.find((a) => a.antibiotic === 'Cefiderocol');
+  assert.ok(cefiderocolRow && cefiderocolRow.isCustom === true && cefiderocolRow.diskContent === '');
+
+  const customSerialized = serializeMicrobiology({
+    ...DEFAULT_MICROBIOLOGY_DATA,
+    specimen: 'Blood Culture',
+    organism: 'Acinetobacter baumannii (MDR)',
+    antibiogram: [
+      { antibiotic: 'Ceftolozane-Tazobactam', diskContent: '30/10 ug', zoneMm: 25, interpretation: 'S', isCustom: true },
+      { antibiotic: 'Cefiderocol', diskContent: '', zoneMm: 22.5, interpretation: 'S', isCustom: true },
+      { antibiotic: 'Colistin', diskContent: '10 ug', interpretation: 'I', isCustom: false },
+    ],
+    notes: 'Custom MDR susceptibility panel.',
+  });
+  assert.ok(!customSerialized.includes('Cefiderocol ()'), 'Diskless custom antibiotic must NOT serialize empty parentheses ()');
+  assert.ok(customSerialized.includes('Cefiderocol: S [22.5mm]'), 'Diskless custom antibiotic must serialize cleanly');
+
+  const reparsedCustom = parseMicrobiology(customSerialized, [
+    { name: 'Ceftolozane-Tazobactam', disk: '30/10 ug', category: 'gram_negative' },
+  ]);
+  const parsedCt = reparsedCustom.antibiogram.find((a) => a.antibiotic === 'Ceftolozane-Tazobactam');
+  const parsedCf = reparsedCustom.antibiogram.find((a) => a.antibiotic === 'Cefiderocol');
+  assert.ok(parsedCt && parsedCt.interpretation === 'S' && parsedCt.zoneMm === 25 && parsedCt.diskContent === '30/10 ug');
+  assert.ok(parsedCf && parsedCf.interpretation === 'S' && parsedCf.zoneMm === 22.5 && parsedCf.diskContent === '' && parsedCf.isCustom === true);
+
+  const customPrintHtml = renderPrintBodyPages(
+    createBasePrintParams(
+      [{ id: 'st-cult-custom', testId: 't-bcult', test: { code: 'BCULT', name: 'Blood Culture & Sensitivity' }, resultValue: customSerialized }],
+      'A4'
+    )
+  )[0];
+  assert.ok(customPrintHtml.includes('Ceftolozane-Tazobactam'), 'Printed report must include custom antibiotic with disk');
+  assert.ok(customPrintHtml.includes('30/10 µg'), 'Printed report must render custom disk in µg');
+  assert.ok(customPrintHtml.includes('Cefiderocol'), 'Printed report must include diskless custom antibiotic');
+  assert.ok(customPrintHtml.includes('22.5 mm'), 'Printed report must render decimal zone diameter for custom antibiotic');
+  assert.ok(!customPrintHtml.includes('()'), 'Printed report must NOT render empty () for diskless antibiotic');
+
+  console.log('✅ 6. Full-Width Microbiology Culture & Antibiogram Report (Model 1, A4/A5, Positive/Sterile, Expanded CLSI & Custom Persistent Antibiotics) passed.');
+}
+
+// 7. AMH Manual (No-Device) Mode vs Analyzer Mode (Modal Round-Trip & Print Rendering)
+{
+  // 7a. Manual mode serialization, parsing, and heading formatting
+  const manualSerialized = serializeAmhAnalysis({
+    resultValue: '2.45',
+    unit: 'ng/mL',
+    analyzer: '',
+    isManual: true,
+    flag: '',
+    interpretation: 'Normal Ovarian Reserve',
+    notes: 'Performed manually.',
+  });
+  assert.ok(manualSerialized.includes(`METHOD: ${AMH_MANUAL_METHOD}`), 'Manual AMH must serialize METHOD: MANUAL');
+  const reparsedManual = parseAmhAnalysis(manualSerialized);
+  assert.strictEqual(reparsedManual.isManual, true, 'Re-opening saved manual AMH must restore isManual=true');
+  assert.strictEqual(reparsedManual.resultValue, '2.45');
+  assert.strictEqual(reparsedManual.unit, 'ng/mL');
+  assert.strictEqual(reparsedManual.notes, 'Performed manually.');
+  assert.strictEqual(isAmhManualMethod(AMH_MANUAL_METHOD), true);
+  assert.strictEqual(isAmhManualMethod(''), true);
+  assert.strictEqual(isAmhManualMethod('VIDAS Autoanalyzer'), false);
+  assert.strictEqual(
+    formatAmhReportHeading('VIDAS Autoanalyzer', true),
+    'Anti-Mullerian Hormone',
+    'Manual mode heading must omit "by <device>"'
+  );
+  assert.strictEqual(
+    formatAmhReportHeading('Roche Cobas (ECLIA)', false),
+    'Anti-Mullerian Hormone by Roche Cobas (ECLIA)',
+    'Device mode heading must include analyzer name'
+  );
+
+  // 7b. Printed report in Manual mode hides device reference completely
+  const manualPrintHtml = renderPrintBodyPages(
+    createBasePrintParams(
+      [
+        {
+          id: 'st-amh-manual',
+          testId: 't-amh',
+          test: { code: 'AMH', name: 'Anti-Mullerian Hormone', unit: 'ng/mL' },
+          resultValue: manualSerialized,
+        },
+      ],
+      'A4'
+    )
+  )[0];
+  assert.ok(manualPrintHtml.includes('Anti-Mullerian Hormone'), 'Manual AMH print must render main AMH title');
+  assert.ok(!manualPrintHtml.includes('Anti-Mullerian Hormone by'), 'Manual AMH print must NOT render "by <device>"');
+  assert.ok(!manualPrintHtml.includes('VIDAS'), 'Manual AMH print must NOT mention default VIDAS analyzer');
+  assert.ok(!manualPrintHtml.includes('MANUAL'), 'Manual AMH print must NOT leak raw MANUAL marker into report');
+  assert.ok(manualPrintHtml.includes('2.45'), 'Manual AMH print must render result value');
+
+  // 7c. Empty METHOD: or omitted METHOD: inside structured AMH also hides device reference
+  const omittedMethodHtml = renderPrintBodyPages(
+    createBasePrintParams(
+      [
+        {
+          id: 'st-amh-nomethod',
+          testId: 't-amh',
+          test: { code: 'AMH', name: 'Anti-Mullerian Hormone', unit: 'ng/mL' },
+          resultValue: '[ANTI-MULLERIAN HORMONE - AMH]\nRESULT: 3.10 ng/mL',
+        },
+      ],
+      'A5'
+    )
+  )[0];
+  assert.ok(omittedMethodHtml.includes('Anti-Mullerian Hormone'));
+  assert.ok(!omittedMethodHtml.includes('Anti-Mullerian Hormone by'), 'Omitted METHOD in structured AMH must NOT fabricate analyzer');
+  assert.strictEqual(parseAmhAnalysis('[ANTI-MULLERIAN HORMONE - AMH]\nRESULT: 3.10 ng/mL').isManual, true);
+
+  // 7d. Device mode preserves "Anti-Mullerian Hormone by <Analyzer>"
+  const deviceSerialized = serializeAmhAnalysis({
+    resultValue: '0.18',
+    unit: 'ng/mL',
+    analyzer: 'Roche Cobas (ECLIA)',
+    isManual: false,
+    flag: 'L',
+    interpretation: 'Diminished Ovarian Reserve (Low)',
+    notes: '',
+  });
+  const reparsedDevice = parseAmhAnalysis(deviceSerialized);
+  assert.strictEqual(reparsedDevice.isManual, false, 'Device AMH must restore isManual=false');
+  assert.strictEqual(reparsedDevice.analyzer, 'Roche Cobas (ECLIA)');
+
+  const devicePrintHtml = renderPrintBodyPages(
+    createBasePrintParams(
+      [
+        {
+          id: 'st-amh-device',
+          testId: 't-amh',
+          test: { code: 'AMH', name: 'Anti-Mullerian Hormone', unit: 'ng/mL' },
+          resultValue: deviceSerialized,
+        },
+      ],
+      'A4'
+    )
+  )[0];
+  assert.ok(
+    devicePrintHtml.includes('Anti-Mullerian Hormone by Roche Cobas (ECLIA)'),
+    'Device AMH print must still render "Anti-Mullerian Hormone by <Analyzer>"'
+  );
+
+  console.log('✅ 7. AMH Manual (No-Device) Mode vs Analyzer Mode (Modal Round-Trip & Print Rendering) passed.');
+}
+
+// 8. H.V.Swab (High Vaginal Swab Direct Examination) Classification, Evaluation & Print Rendering
+{
+  // 8a. Classifier routes HVS-SWAB to HVS_SWAB without intercepting Culture tests
+  const directSwab = { code: 'HVS-SWAB', name: 'H.V.Swab (High Vaginal Swab Examination)' };
+  assert.strictEqual(isHvsSwabTest(directSwab), true, 'HVS-SWAB must match isHvsSwabTest');
+  assert.strictEqual(detectSpecializedClinicalForm(directSwab), 'HVS_SWAB', 'HVS-SWAB must resolve to HVS_SWAB form');
+  assert.strictEqual(isCultureTest(directSwab), false, 'HVS-SWAB must NOT be treated as Culture test');
+
+  const hvsCultureLegacy = { code: 'HVS', name: 'High Vaginal Swab Culture', arabicName: 'زرع المسحة المهبلية' };
+  const hvsCultureNew = { code: 'CULT-HVS', name: 'High Vaginal Swab (HVS) Culture' };
+  assert.strictEqual(isHvsSwabTest(hvsCultureLegacy), false, 'High Vaginal Swab Culture (HVS) must NOT be intercepted by HVS_SWAB');
+  assert.strictEqual(isCultureTest(hvsCultureLegacy), true, 'High Vaginal Swab Culture (HVS) must remain Culture');
+  assert.strictEqual(isHvsSwabTest(hvsCultureNew), false, 'CULT-HVS must NOT be intercepted by HVS_SWAB');
+  assert.strictEqual(isCultureTest(hvsCultureNew), true, 'CULT-HVS must remain Culture');
+
+  // 8b. Evaluation engine flags abnormal findings accurately & supports manual overrides
+  assert.strictEqual(evaluateHvsSwabParameter('color', 'Whitish').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('color', 'Yellowish').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('consistency', 'Thin').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('consistency', 'Purulent').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('odor', 'Normal').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('odor', 'Foul-smelling').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('amount', 'Moderate').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('amount', 'Profuse').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('pusCells', '2-4').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('pusCells', '(6-8)').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('rbcs', 'NIL').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('rbcs', '(2-4)').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('epithelialCells', '(+)').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('clueCells', '(NIL)').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('clueCells', 'Present').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('yeastCells', '(++)').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('trichomonas', '(NIL)').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('trichomonas', 'Seen').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('bacterialFlora', 'Normal Lactobacilli').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('bacterialFlora', '(++++)').isAbnormal, true);
+  assert.strictEqual(evaluateHvsSwabParameter('gramNegative', '(-ve) GC not seen').isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('gramNegative', 'Seen').isAbnormal, true);
+  // Manual override
+  assert.strictEqual(evaluateHvsSwabParameter('yeastCells', '(++)', { yeastCells: 'NORMAL' }).isAbnormal, false);
+  assert.strictEqual(evaluateHvsSwabParameter('color', 'Whitish', { color: 'ABNORMAL' }).isAbnormal, true);
+
+  // 8c. PrintBody renders all 3 sections, Ideal Ranges, abnormal styling, XSS escaping, and A5 support
+  const hvsPayload = JSON.stringify({
+    _formType: 'HVS_SWAB',
+    color: 'Whitish',
+    consistency: 'Thin',
+    odor: 'Normal',
+    amount: 'Moderate',
+    pusCells: '(6-8)',
+    rbcs: '(2-4)',
+    epithelialCells: '(+)',
+    clueCells: '(NIL)',
+    yeastCells: '(++)',
+    trichomonas: '(NIL)',
+    bacterialFlora: '(++++)',
+    gramPositive: 'nil',
+    gramNegative: '(-ve) GC not seen',
+    gramClueCells: 'nil',
+    gramCandida: 'Seen',
+    notes: 'Suggestive of <script>alert(1)</script> Candidiasis',
+  });
+  const hvsTestEntry = {
+    id: 'st-hvs-swab-1',
+    testId: 't-hvs-swab',
+    test: { code: 'HVS-SWAB', name: 'H.V.Swab (High Vaginal Swab Examination)' },
+    resultValue: hvsPayload,
+  };
+  const hvsPagesA4 = renderPrintBodyPages(createBasePrintParams([hvsTestEntry], 'A4'));
+  assert.strictEqual(hvsPagesA4.length, 1, 'HVS_SWAB must render 1 A4 page');
+  const hvsHtml = hvsPagesA4[0];
+  assert.ok(hvsHtml.includes('HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION'), 'Must render H.V.Swab report banner');
+  assert.ok(hvsHtml.includes('1. MACROSCOPIC EXAMINATION'), 'Must render Macroscopic section');
+  assert.ok(hvsHtml.includes('2. MICROSCOPIC EXAMINATION (Wet Mount)'), 'Must render Wet Mount section');
+  assert.ok(hvsHtml.includes('3. GRAM STAIN EXAMINATION'), 'Must render Gram Stain section');
+  assert.ok(hvsHtml.includes(HVS_IDEAL_RANGES.yeastCells), 'Must display Ideal Ranges column');
+  assert.ok(hvsHtml.includes('(-ve) GC not seen'), 'Must render Gram Negative result');
+  assert.ok(hvsHtml.includes('color:#dc2626;">(++)</span>'), 'Abnormal Yeast Cells (++) must highlight in red');
+  assert.ok(hvsHtml.includes('color:#0f172a;">(-ve) GC not seen</span>'), 'Normal (-ve) GC not seen must stay dark/normal');
+  assert.ok(!hvsHtml.includes('<script>alert(1)</script>'), 'XSS script tags in HVS notes must be escaped');
+  assert.ok(hvsHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Escaped text must be preserved safely');
+
+  // Section filter ?section=hvs works on A5 too
+  const hvsPagesA5 = renderPrintBodyPages({ ...createBasePrintParams([hvsTestEntry], 'A5'), sectionParam: 'hvs' });
+  assert.strictEqual(hvsPagesA5.length, 1, 'HVS_SWAB must render cleanly on A5 with section=hvs');
+
+  // Blank payload never fabricates normal findings (AUD-39)
+  const hvsBlankHtml = renderPrintBodyPages(
+    createBasePrintParams(
+      [
+        {
+          id: 'st-hvs-blank',
+          testId: 't-hvs-swab',
+          test: { code: 'HVS-SWAB', name: 'H.V.Swab (High Vaginal Swab Examination)' },
+          resultValue: JSON.stringify({ _formType: 'HVS_SWAB' }),
+        },
+      ],
+      'A4'
+    )
+  )[0];
+  assert.ok(!hvsBlankHtml.includes('(-ve) GC not seen'), 'Blank HVS_SWAB must never fabricate normal findings');
+
+  console.log('✅ 8. H.V.Swab (Direct Examination) Classification, Evaluation & Print Rendering passed.');
 }
 
 console.log('🎉 ALL SPECIALIZED FORMS & PRINT REGRESSION TESTS PASSED!');

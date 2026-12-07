@@ -9,8 +9,9 @@
  * - Mentzer WC (Lancet, 1973) — Microcytic Anemia Differential Screening
  */
 
-import { getPatientCbcDemographicRanges } from './cbcDemographicRanges';
+import { getPatientCbcDemographicRanges, type CbcRangeMode } from './cbcDemographicRanges';
 import { calculateMentzerIndex } from './clinicalIntelligence';
+import { parseClinicalNumericValue } from './clinicalNumberParser';
 
 export type CbcDiagnosticSeverity = 'NORMAL' | 'ATTENTION' | 'CRITICAL';
 
@@ -48,6 +49,10 @@ export interface CbcDiagnosticInput {
   ageYears?: number | null;
   ageMonths?: number | null;
   ageDays?: number | null;
+  birthDate?: string | Date | null;
+  referenceDate?: string | Date | number | null;
+  rangeMode?: CbcRangeMode | null;
+  customDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>> | null;
   // Optional active custom reference ranges from workstation/device configuration
   refRanges?: Record<string, CbcParamRangeOverride>;
 }
@@ -204,18 +209,7 @@ export const CBC_DIAGNOSTIC_PRESETS: CbcDiagnosticPreset[] = [
 ];
 
 function parseNumericVal(raw: string | number | null | undefined): number | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  const normalized = String(raw)
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-    .replace(/٫/g, '.')
-    .trim();
-  if (!normalized || normalized === '-') return null;
-  const m = normalized.match(/-?\d+(?:\.\d+)?/);
-  if (!m) return null;
-  const num = Number(m[0]);
-  return Number.isFinite(num) ? num : null;
+  return parseClinicalNumericValue(raw).value;
 }
 
 function getRangeBounds(
@@ -282,12 +276,18 @@ export function evaluateCbcDiagnosticReport(input: CbcDiagnosticInput): CbcDiagn
     };
   }
 
-  const demographicProfile = getPatientCbcDemographicRanges({
-    gender: input.gender ?? undefined,
-    ageYears: input.ageYears ?? undefined,
-    ageMonths: input.ageMonths ?? undefined,
-    ageDays: input.ageDays ?? undefined,
-  });
+  const demographicProfile = getPatientCbcDemographicRanges(
+    {
+      gender: input.gender ?? undefined,
+      ageYears: input.ageYears ?? undefined,
+      ageMonths: input.ageMonths ?? undefined,
+      ageDays: input.ageDays ?? undefined,
+      birthDate: input.birthDate ?? undefined,
+    },
+    input.customDemographicMatrix ?? undefined,
+    input.rangeMode ?? undefined,
+    input.referenceDate ?? undefined
+  );
   const getDemRange = demographicProfile.getRange;
 
   const rRbc = getRangeBounds('rbc', getDemRange, input.refRanges, { min: 4.0, max: 5.8 });

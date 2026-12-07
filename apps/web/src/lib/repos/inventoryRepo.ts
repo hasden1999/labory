@@ -1,18 +1,19 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import {
-  recomputeDailyFinancialSummaries,
+  recomputeDailyFinancialSummariesInTx,
   SYSTEM_KV_KEYS,
   toLocalDayString,
 } from '../dbMigration';
 import { getAuditActor } from '../auditContext';
-import { withSqliteRetry } from '../sqliteLock';
-import { recordAuditLogInTx, recordAuditLogSql } from './auditRepo';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { recordAuditLogInTx } from './auditRepo';
 import {
   bumpFinancialCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
+  ensureReadOnlyDbReady,
   parseJsonSafe,
   toIsoString,
 } from './dbMode';
@@ -564,7 +565,29 @@ export async function listInventoryItemsSql(
 }
 
 export async function getInventoryAlertsSql(): Promise<InventoryAlertsSummary> {
-  const items = await listInventoryItemsSql();
+  // AUD-76: Lightweight read-only alerts query decoupled from listInventoryItemsSql
+  // (loads ONLY active InventoryItems + active non-disposed lots with stock; skips 25 transactions & recipes per item).
+  const client = await ensureReadOnlyDbReady();
+  const rows = await withSqliteRetry(
+    () =>
+      client.inventoryItem.findMany({
+        where: { isActive: true },
+        include: {
+          lots: {
+            where: {
+              status: { not: 'DISPOSED' },
+              remainingPacks: { gt: 0 },
+            },
+            orderBy: [{ expiryDate: 'asc' }, { receivedDate: 'asc' }],
+          },
+        },
+        orderBy: [{ name: 'asc' }],
+      }),
+    'inventory-alerts-light'
+  );
+
+  const nowMs = Date.now();
+  const items = rows.map((r) => formatInventoryItem(r, nowMs));
   const lowStock: any[] = [];
   const expired: any[] = [];
   const expiringSoon: any[] = [];
@@ -806,6 +829,10 @@ export async function addInventoryItemSql(data: Record<string, any>): Promise<an
           }
         }
 
+        if (touchedFinancialDay) {
+          await recomputeDailyFinancialSummariesInTx(tx, [touchedFinancialDay]);
+        }
+
         await recordAuditLogInTx(tx, {
           action: 'CREATE',
           entity: 'INVENTORY',
@@ -814,12 +841,11 @@ export async function addInventoryItemSql(data: Record<string, any>): Promise<an
         });
 
         return fetchHydratedInventoryItemInTx(tx, item.id);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-create'
   );
 
   if (touchedFinancialDay) {
-    await recomputeDailyFinancialSummaries(client, [touchedFinancialDay]);
     bumpFinancialCacheVersion();
   }
 
@@ -922,7 +948,10 @@ export async function receiveInventoryLotSql(
           paymentMethod: data.paymentMethod,
           dateObj: receivedDate,
         });
-        if (finRes.touchedDay) touchedFinancialDay = finRes.touchedDay;
+        if (finRes.touchedDay) {
+          touchedFinancialDay = finRes.touchedDay;
+          await recomputeDailyFinancialSummariesInTx(tx, [finRes.touchedDay]);
+        }
 
         await recordAuditLogInTx(tx, {
           action: 'UPDATE',
@@ -932,12 +961,11 @@ export async function receiveInventoryLotSql(
         });
 
         return fetchHydratedInventoryItemInTx(tx, item.id);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-receive-lot'
   );
 
   if (touchedFinancialDay) {
-    await recomputeDailyFinancialSummaries(client, [touchedFinancialDay]);
     bumpFinancialCacheVersion();
   }
 
@@ -1089,7 +1117,7 @@ export async function openInventoryVialSql(
         });
 
         return fetchHydratedInventoryItemInTx(tx, existing.id);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-open-vial'
   );
 
@@ -1261,7 +1289,7 @@ export async function dispenseInventorySql(
         });
 
         return fetchHydratedInventoryItemInTx(tx, existing.id);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-dispense'
   );
 
@@ -1318,7 +1346,7 @@ export async function disposeExpiredLotSql(lotId: string, notes?: string): Promi
         });
 
         return fetchHydratedInventoryItemInTx(tx, lot.itemId);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-dispose-lot'
   );
 
@@ -1499,35 +1527,42 @@ export async function updateInventoryItemSql(id: string, data: Record<string, an
         });
 
         return fetchHydratedInventoryItemInTx(tx, existing.id);
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-update'
   );
 
   return formatInventoryItem(updated);
 }
 
+/**
+ * AUD-20 / AUD-56 / AUD-99: Soft-disables an inventory item (`isActive = false`) inside an atomic
+ * transaction instead of hard-deleting it, preventing `ON DELETE CASCADE` loss of `InventoryLot`,
+ * `InventoryTransaction`, and `TestReagentRecipe` audit trails.
+ */
 export async function deleteInventoryItemSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
-  const removedName = await withSqliteRetry(
-    async () => {
-      const existing = await client.inventoryItem.findUnique({
-        where: { id: String(id) },
-        select: { id: true, name: true },
-      });
-      if (!existing) return null;
-      await client.inventoryItem.delete({ where: { id: existing.id } });
-      return existing.name;
-    },
-    'inventory-delete'
+  return withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.inventoryItem.findFirst({
+          where: { id: String(id), isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!existing) return false;
+        await tx.inventoryItem.update({
+          where: { id: existing.id },
+          data: { isActive: false },
+        });
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'INVENTORY',
+          entityId: existing.id,
+          details: `تعطيل/أرشفة الصنف المخزني: ${existing.name}`,
+        });
+        return true;
+      }, SQLITE_TX_OPTIONS),
+    'inventory-soft-disable'
   );
-  if (!removedName) return false;
-  await recordAuditLogSql({
-    action: 'DELETE',
-    entity: 'INVENTORY',
-    entityId: String(id),
-    details: `حذف الصنف المخزني: ${removedName}`,
-  });
-  return true;
 }
 
 export async function listInventoryLotsSql(
@@ -1535,12 +1570,29 @@ export async function listInventoryLotsSql(
     itemId?: string;
     status?: string;
     expiryFilter?: 'ALL' | 'EXPIRED' | 'EXPIRING_SOON' | 'VALID';
+    activeOnly?: boolean;
+    page?: number;
+    limit?: number;
   } = {}
 ): Promise<any[]> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const where: Record<string, any> = {};
   if (filter.itemId) where.itemId = String(filter.itemId);
-  if (filter.status && filter.status !== 'ALL') where.status = String(filter.status);
+  if (filter.status && filter.status !== 'ALL') {
+    where.status = String(filter.status);
+  }
+  const hasExpiryFilter = Boolean(filter.expiryFilter && filter.expiryFilter !== 'ALL');
+  if (filter.activeOnly || hasExpiryFilter) {
+    if (!where.status) {
+      where.status = filter.activeOnly ? { notIn: ['DISPOSED', 'DEPLETED'] } : { not: 'DISPOSED' };
+    }
+    where.remainingPacks = { gt: 0 };
+  }
+
+  const hasPagination = filter.page !== undefined || filter.limit !== undefined;
+  const page = hasPagination ? clampPage(filter.page, 1) : 1;
+  const limit = hasPagination ? clampLimit(filter.limit, 100, 1000) : 500;
+  const canPushTakeToSql = !hasExpiryFilter;
 
   const rows = await withSqliteRetry(
     () =>
@@ -1560,6 +1612,12 @@ export async function listInventoryLotsSql(
           },
         },
         orderBy: [{ expiryDate: 'asc' }, { receivedDate: 'asc' }],
+        ...(canPushTakeToSql
+          ? {
+              take: limit,
+              ...(hasPagination ? { skip: (page - 1) * limit } : {}),
+            }
+          : { take: 1000 }),
       }),
     'inventory-lots-list'
   );
@@ -1567,8 +1625,8 @@ export async function listInventoryLotsSql(
   const nowMs = Date.now();
   const formatted = sortLotsFefo(rows).map((l) => formatLotRow(l, nowMs));
 
-  if (!filter.expiryFilter || filter.expiryFilter === 'ALL') return formatted;
-  return formatted.filter((l) => {
+  if (!hasExpiryFilter) return formatted;
+  const filtered = formatted.filter((l) => {
     if (l.status === 'DISPOSED' || l.remainingPacks <= 0) return false;
     if (filter.expiryFilter === 'EXPIRED') return l.isExpired;
     if (filter.expiryFilter === 'EXPIRING_SOON') {
@@ -1579,6 +1637,9 @@ export async function listInventoryLotsSql(
     }
     return !l.isExpired;
   });
+  return hasPagination
+    ? filtered.slice((page - 1) * limit, page * limit)
+    : filtered.slice(0, limit);
 }
 
 export async function listInventoryTransactionsSql(
@@ -1775,7 +1836,7 @@ export async function upsertTestReagentRecipeSql(data: {
         });
 
         return recipe;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-recipe-upsert'
   );
 
@@ -1809,7 +1870,7 @@ export async function deleteTestReagentRecipeSql(
         });
 
         return true;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'inventory-recipe-delete'
   );
 }

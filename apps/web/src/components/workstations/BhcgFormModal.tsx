@@ -17,6 +17,11 @@ import {
 import { useToast } from '../Toast';
 import { useLab } from '../LabContext';
 import { toEnglishDigits } from '../../lib/formatters';
+import { parseClinicalNumericValue } from '@lab-manager/domain';
+import { resolveBhcgEffectiveRanges } from '../../lib/specializedFormRanges';
+import SpecializedRangeCustomizerModal, {
+  SpecializedRangeTriggerButton,
+} from './SpecializedRangeCustomizerModal';
 
 export interface BhcgAnalysisData {
   resultValue: string;
@@ -59,9 +64,9 @@ export const BHCG_INTERPRETATION_TABLE: BhcgBracketRow[] = [
     id: 'borderline',
     categoryLabel: 'Borderline / Grey Zone',
     categoryAr: 'منطقة حدية (يُعاد بعد 48 ساعة)',
-    rangeText: '5.0 – 25.0',
+    rangeText: '5.0 – 24.9',
     minVal: 5,
-    maxVal: 25,
+    maxVal: 24.99,
     weekText: 'Borderline (3 Wks)',
     defaultStatus: 'Borderline / Equivocal (Repeat in 48-72 hrs)',
     representativeValue: '15.0',
@@ -231,54 +236,105 @@ export default function BhcgFormModal({
   const toast = useToast();
   const { labProfile } = useLab();
   const primaryColor = labProfile?.primaryColor || '#0284c7';
+  const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
 
-  const [resultValue, setResultValue] = useState<string>('< 2.0');
+  const effectiveBhcgTable = useMemo<BhcgBracketRow[]>(() => {
+    const resolved = resolveBhcgEffectiveRanges(labProfile);
+    if (!resolved.isCustomized) return BHCG_INTERPRETATION_TABLE;
+    return resolved.brackets.map((b, idx) => {
+      const minVal = b.min ?? 0;
+      const maxVal = b.max ?? Number.MAX_SAFE_INTEGER;
+      const isPreg = b.isPregnant !== false && !b.isBorderline;
+      const repVal =
+        !isPreg && !b.isBorderline
+          ? `< ${b.max ?? 5}`
+          : b.min != null && b.max != null
+            ? String(Math.round((b.min + b.max) / 2))
+            : b.min != null
+              ? String(b.min)
+              : String(b.max ?? 0);
+      return {
+        id: b.id || `bhcg_custom_${idx}`,
+        categoryLabel: b.week,
+        categoryAr: b.phase || b.week,
+        rangeText: b.rangeText,
+        minVal,
+        maxVal,
+        weekText: b.week,
+        defaultStatus: b.isBorderline
+          ? 'Borderline / Equivocal (Repeat in 48-72 hrs)'
+          : !isPreg
+            ? 'Non-pregnant (Negative)'
+            : `Pregnant (Estimated: ${b.week})`,
+        representativeValue: repVal,
+        isPregnant: isPreg,
+        isBorderline: b.isBorderline,
+      };
+    });
+  }, [labProfile]);
+
+  // AUD-39: Start blank on empty sample rather than pre-filling '< 2.0' Non-pregnant
+  const [resultValue, setResultValue] = useState<string>('');
   const [unit, setUnit] = useState<string>('mIU/mL');
   const [analyzer, setAnalyzer] = useState<string>('Roche Cobas (ECLIA)');
   const [specimen, setSpecimen] = useState<string>('Serum');
-  const [status, setStatus] = useState<string>('Non-pregnant (Negative)');
-  const [gestationalWeeks, setGestationalWeeks] = useState<string>('Non-pregnant');
+  const [status, setStatus] = useState<string>('');
+  const [gestationalWeeks, setGestationalWeeks] = useState<string>('');
   const [selectedBracketId, setSelectedBracketId] = useState<string | null>(null);
   const [notes, setNotes] = useState<string>('');
 
-  // Auto-detect gestational range from result value
+  // Auto-detect gestational range from result value (AUD-124: unified 25.0 threshold & safe '<' parsing + custom table)
   const autoMatchedRow = useMemo(() => {
+    const table = effectiveBhcgTable;
+    if (table.length === 0) return null;
     const raw = toEnglishDigits(resultValue).trim();
     if (!raw) return null;
-    if (raw.startsWith('<') || raw === '0' || raw.toLowerCase().includes('neg') || raw.toLowerCase().includes('non')) {
-      return BHCG_INTERPRETATION_TABLE[0];
+    const nonPregRow = table.find((r) => !r.isPregnant && !r.isBorderline) || table[0];
+    const borderlineRow = table.find((r) => r.isBorderline) || table[1] || nonPregRow;
+    if (raw === '0' || raw.toLowerCase().includes('neg') || raw.toLowerCase().includes('non')) {
+      return nonPregRow;
     }
-    const cleanNum = parseFloat(raw.replace(/[,<>=\s]/g, ''));
-    if (isNaN(cleanNum)) return null;
+    const parsed = parseClinicalNumericValue(raw);
+    if (parsed.value === null) return null;
+    const cleanNum = parsed.value;
+    const nonPregLimit = nonPregRow && nonPregRow.maxVal < 1000 ? Math.ceil(nonPregRow.maxVal) : 5;
 
-    if (cleanNum < 5) return BHCG_INTERPRETATION_TABLE[0];
-    if (cleanNum >= 5 && cleanNum <= 25) return BHCG_INTERPRETATION_TABLE[1];
-    if (cleanNum > 25 && cleanNum <= 50) return BHCG_INTERPRETATION_TABLE[2];
-    if (cleanNum > 50 && cleanNum <= 426) return BHCG_INTERPRETATION_TABLE[3];
-    if (cleanNum > 426 && cleanNum <= 7340) return BHCG_INTERPRETATION_TABLE[4];
-    if (cleanNum > 7340 && cleanNum <= 56500) return BHCG_INTERPRETATION_TABLE[5];
-    if (cleanNum > 56500 && cleanNum <= 229000) return BHCG_INTERPRETATION_TABLE[6];
-    if (cleanNum > 229000) return BHCG_INTERPRETATION_TABLE[7];
+    if (parsed.operator === '<' || parsed.operator === '<=') {
+      if (cleanNum <= nonPregLimit) return nonPregRow;
+      return borderlineRow;
+    }
 
-    return BHCG_INTERPRETATION_TABLE.find(r => r.minVal > 0 && cleanNum >= r.minVal && cleanNum <= r.maxVal) || null;
-  }, [resultValue]);
+    if (table === BHCG_INTERPRETATION_TABLE) {
+      if (cleanNum < 5) return BHCG_INTERPRETATION_TABLE[0];
+      if (cleanNum >= 5 && cleanNum < 25) return BHCG_INTERPRETATION_TABLE[1];
+      if (cleanNum >= 25 && cleanNum <= 50) return BHCG_INTERPRETATION_TABLE[2];
+      if (cleanNum > 50 && cleanNum <= 426) return BHCG_INTERPRETATION_TABLE[3];
+      if (cleanNum > 426 && cleanNum <= 7340) return BHCG_INTERPRETATION_TABLE[4];
+      if (cleanNum > 7340 && cleanNum <= 56500) return BHCG_INTERPRETATION_TABLE[5];
+      if (cleanNum > 56500 && cleanNum <= 229000) return BHCG_INTERPRETATION_TABLE[6];
+      if (cleanNum > 229000) return BHCG_INTERPRETATION_TABLE[7];
+    }
+
+    if (cleanNum < nonPregLimit) return nonPregRow;
+    return table.find((r) => r !== nonPregRow && cleanNum >= r.minVal && cleanNum <= r.maxVal) || null;
+  }, [resultValue, effectiveBhcgTable]);
 
   const activeMatchedRow = useMemo(() => {
     if (selectedBracketId) {
-      const manual = BHCG_INTERPRETATION_TABLE.find(r => r.id === selectedBracketId);
+      const manual = effectiveBhcgTable.find(r => r.id === selectedBracketId);
       if (manual) return manual;
     }
     return autoMatchedRow;
-  }, [selectedBracketId, autoMatchedRow]);
+  }, [selectedBracketId, autoMatchedRow, effectiveBhcgTable]);
 
   // Parse initial data when modal opens
   useEffect(() => {
     if (!isOpen) return;
     if (!initialData || !initialData.trim()) {
-      setResultValue('< 2.0');
-      setStatus('Non-pregnant (Negative)');
-      setGestationalWeeks('Non-pregnant');
-      setSelectedBracketId('non_preg_f');
+      setResultValue('');
+      setStatus('');
+      setGestationalWeeks('');
+      setSelectedBracketId(null);
       setNotes('');
       return;
     }
@@ -374,7 +430,11 @@ export default function BhcgFormModal({
   };
 
   const applyPreset = (val: string, bracketId: string, noteText = '') => {
-    const row = BHCG_INTERPRETATION_TABLE.find(r => r.id === bracketId) || BHCG_INTERPRETATION_TABLE[0];
+    const row =
+      effectiveBhcgTable.find((r) => r.id === bracketId) ||
+      BHCG_INTERPRETATION_TABLE.find((r) => r.id === bracketId) ||
+      effectiveBhcgTable[0] ||
+      BHCG_INTERPRETATION_TABLE[0];
     setResultValue(val);
     setSelectedBracketId(row.id);
     setStatus(row.defaultStatus);
@@ -515,8 +575,13 @@ export default function BhcgFormModal({
             </div>
           </div>
 
-          {/* One-Click Clinical Presets (Calm Neutral Style Matching G.U.E.) */}
+          {/* One-Click Clinical Presets + CBC-style Range Customizer */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <SpecializedRangeTriggerButton
+              formKey="bhcg"
+              variant="amber"
+              onClick={() => setShowRangeCustomizer(true)}
+            />
             <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', marginRight: '4px' }}>
               One-Click Presets:
             </span>
@@ -814,7 +879,7 @@ export default function BhcgFormModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {BHCG_INTERPRETATION_TABLE.map((row, idx) => {
+                    {effectiveBhcgTable.map((row, idx) => {
                       const isMatched = activeMatchedRow?.id === row.id;
                       return (
                         <tr
@@ -1218,7 +1283,7 @@ export default function BhcgFormModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {BHCG_INTERPRETATION_TABLE.map((row, idx) => {
+                  {effectiveBhcgTable.map((row, idx) => {
                     const isMatch = activeMatchedRow?.id === row.id;
                     return (
                       <tr
@@ -1344,6 +1409,12 @@ export default function BhcgFormModal({
           </button>
         </div>
       </div>
+
+      <SpecializedRangeCustomizerModal
+        isOpen={showRangeCustomizer}
+        formKey="bhcg"
+        onClose={() => setShowRangeCustomizer(false)}
+      />
     </div>
   );
 }

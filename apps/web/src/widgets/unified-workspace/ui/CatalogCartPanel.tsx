@@ -538,6 +538,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
             style={{
               display: 'inline-flex',
               alignItems: 'center',
+              flexShrink: 0,
               backgroundColor: 'rgba(20, 184, 166, 0.12)',
               border: '1px solid rgba(20, 184, 166, 0.28)',
               borderRadius: '7px',
@@ -560,6 +561,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                 backgroundColor: 'transparent',
                 border: 'none',
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
                 transition: 'all 0.15s ease',
               }}
               onMouseEnter={(e) => {
@@ -674,6 +677,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
                 backgroundColor: 'transparent',
                 border: 'none',
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
                 transition: 'all 0.15s ease',
                 display: 'inline-flex',
                 alignItems: 'center',

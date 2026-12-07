@@ -7,10 +7,15 @@ import {
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/tubes', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const result = await ensureSampleTubesSql(params.id, { syncNewTests: true });
     if (!result) {
@@ -34,14 +39,14 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       tubes: result.tubes,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'تعذر جلب أنابيب العينة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'تعذر جلب أنابيب العينة', { logTag: 'samples_id_tubes' });
   }
 }
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/tubes', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json().catch(() => ({}));
     const action = String(body?.action || 'ADD_ALIQUOT').toUpperCase();

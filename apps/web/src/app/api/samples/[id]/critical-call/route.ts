@@ -6,8 +6,13 @@ import {
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/critical-call', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const existing = await lookupSampleByIdOrNumber(params.id);
@@ -42,9 +47,6 @@ export async function POST(request: Request, { params }: { params: { id: string 
 
     return NextResponse.json({ success: true, callLog: res.log, sample: res.sample });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل حفظ سجل الاتصال' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل حفظ سجل الاتصال', { logTag: 'samples_id_critical_call' });
   }
 }

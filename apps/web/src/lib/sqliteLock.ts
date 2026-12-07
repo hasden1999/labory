@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import { execFileSync } from 'child_process';
+import { getSafeHostname } from './safeHostname';
 
 export interface DbWriterLockInfo {
   pid: number;
@@ -229,7 +229,7 @@ export function acquireDbWriterLock(dbPath: string): boolean {
   const payload: DbWriterLockInfo = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    hostname: os.hostname(),
+    hostname: getSafeHostname(),
     arch: process.arch,
     executable: path.basename(process.execPath || 'node.exe'),
   };

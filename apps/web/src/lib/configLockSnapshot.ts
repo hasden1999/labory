@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { writeFileAtomicDurable } from './atomicFile';
+import { SQLITE_TX_OPTIONS } from './sqliteLock';
 
 export const CONFIG_LOCK_SNAPSHOT_KV_KEY = 'config:lockSnapshot';
 export const APP_LAST_BOOTED_VERSION_KV_KEY = 'app:lastBootedVersion';
@@ -357,21 +359,7 @@ function readSnapshotFile(dataDir: string): ConfigLockSnapshotEnvelope | null {
 }
 
 function writeJsonFileAtomic(targetPath: string, data: unknown): void {
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    const dir = path.dirname(targetPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpPath, targetPath);
-  } catch {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // Best-effort cleanup of orphaned temp file
-    }
-  }
+  writeFileAtomicDurable(targetPath, JSON.stringify(data, null, 2), 'utf8');
 }
 
 function writeSnapshotFileAtomic(dataDir: string, envelope: ConfigLockSnapshotEnvelope): void {
@@ -887,6 +875,15 @@ export async function verifyConfigLockAfterUpgrade(
                 repairedFields.push('Settings.extendedJson.cbcDemographicMatrix');
               }
 
+              if (
+                hasNonEmptyRecord(snapExt.specializedFormRanges) &&
+                !hasNonEmptyRecord(liveExt.specializedFormRanges)
+              ) {
+                extPatch.specializedFormRanges = snapExt.specializedFormRanges;
+                extModified = true;
+                repairedFields.push('Settings.extendedJson.specializedFormRanges');
+              }
+
               if (hasNonEmptyRecord(snapExt.printerPrefs) && !hasNonEmptyRecord(liveExt.printerPrefs)) {
                 extPatch.printerPrefs = snapExt.printerPrefs;
                 extModified = true;
@@ -1117,29 +1114,36 @@ export async function verifyConfigLockAfterUpgrade(
               const liveNorm = comparableRefRanges(liveTest.referenceRanges || []);
               const snapNorm = comparableRefRanges(snapTest.referenceRanges);
               if (!deepValueEqual(liveNorm, snapNorm)) {
-                await client.referenceRange.deleteMany({ where: { testId: snapTest.id } });
-                for (let idx = 0; idx < snapNorm.length; idx += 1) {
-                  const rr = snapNorm[idx];
-                  await client.referenceRange.create({
-                    data: {
-                      id: rr.id || `rr-lock-${snapTest.id}-${idx}`,
-                      testId: snapTest.id,
-                      label: rr.label,
-                      sex: rr.sex,
-                      ageMin: rr.ageMin,
-                      ageMax: rr.ageMax,
-                      ageUnit: rr.ageUnit,
-                      low: rr.low,
-                      high: rr.high,
-                      text: rr.text,
-                      unit: rr.unit,
-                      note: rr.note,
-                      source: rr.source,
-                      sourceUrl: rr.sourceUrl,
-                      isUserEdited: rr.isUserEdited,
-                      sortOrder: rr.sortOrder,
-                    },
-                  });
+                const applyRefRangeRepair = async (tx: any) => {
+                  await tx.referenceRange.deleteMany({ where: { testId: snapTest.id } });
+                  for (let idx = 0; idx < snapNorm.length; idx += 1) {
+                    const rr = snapNorm[idx];
+                    await tx.referenceRange.create({
+                      data: {
+                        id: rr.id || `rr-lock-${snapTest.id}-${idx}`,
+                        testId: snapTest.id,
+                        label: rr.label,
+                        sex: rr.sex,
+                        ageMin: rr.ageMin,
+                        ageMax: rr.ageMax,
+                        ageUnit: rr.ageUnit,
+                        low: rr.low,
+                        high: rr.high,
+                        text: rr.text,
+                        unit: rr.unit,
+                        note: rr.note,
+                        source: rr.source,
+                        sourceUrl: rr.sourceUrl,
+                        isUserEdited: rr.isUserEdited,
+                        sortOrder: rr.sortOrder,
+                      },
+                    });
+                  }
+                };
+                if (typeof client.$transaction === 'function') {
+                  await client.$transaction(applyRefRangeRepair, SQLITE_TX_OPTIONS);
+                } else {
+                  await applyRefRangeRepair(client);
                 }
                 repairedFields.push(`ReferenceRange.${snapTest.id}`);
               }

@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getClinicalTemplates, saveClinicalTemplates } from '@/lib/clinicalTemplates';
+import { enforceApiRbac, enforceOptionalRequestApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
-export async function GET() {
+export async function GET(request: Request) {
+  const rbacGuard = await enforceOptionalRequestApiRbac(request, { routePath: '/api/templates/clinical', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const templates = getClinicalTemplates();
     return NextResponse.json({
@@ -9,14 +13,13 @@ export async function GET() {
       templates,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err.message || 'فشل جلب قوالب الفحوصات' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب قوالب الفحوصات', { logTag: 'templates_clinical' });
   }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/templates/clinical', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const ok = saveClinicalTemplates(body);
@@ -32,13 +35,15 @@ export async function POST(request: Request) {
       templates: updated,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err.message || 'فشل معالجة طلب تحديث القوالب' },
-      { status: 400 }
-    );
+    return safeApiErrorResponse(err, 'فشل معالجة طلب تحديث القوالب', {
+      status: 400,
+      logTag: 'templates_clinical_post',
+    });
   }
 }
 
 export async function PUT(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/templates/clinical', method: 'PUT' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   return POST(request);
 }

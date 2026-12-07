@@ -25,25 +25,89 @@ tracer.mark('Process Entry (T0)');
 // Ensure Node 18+ platform check is always bypassed on Windows 7 / 8 / 8.1
 process.env.NODE_SKIP_PLATFORM_CHECK = '1';
 
-const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage, Notification, powerMonitor, screen, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage, Notification, powerMonitor, screen, session, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { spawn, execSync } = require('child_process');
+const { spawn, execSync, execFileSync } = require('child_process');
 const http = require('http');
 const https = require('https');
 const net = require('net');
 const os = require('os');
 const dgram = require('dgram');
+const { getSafeHostname } = require('./services/win7NodeCompat');
+const { writeFileAtomicDurable } = require('./services/desktopFsGuard');
+const { RotatingFileStream } = require('./services/rotatingLogStream');
+const windowsAutostart = require('./services/windowsAutostartService');
+const lanClientSetupService = require('./services/lanClientSetupService');
+const windowsFirewall = require('./services/windowsFirewallService');
+const windowsAclHelper = require('./services/windowsAclHelper');
+const udpBeaconAuth = require('./services/udpBeaconAuth');
+
+// Early Thin Client isolation BEFORE touching userData or requestSingleInstanceLock():
+// Host server canonical userData (%APPDATA%\@lab-manager\desktop) is NEVER altered.
+// Only dedicated Thin Client launches (--lan-client / lan-client-mode.json) ensure an isolated userData directory.
+const earlyThinClientMarker = lanClientSetupService.detectThinClientBuildMarker({
+  resourcesPath: process.resourcesPath,
+  appDir: __dirname,
+  argv: process.argv,
+  env: process.env,
+});
+if (earlyThinClientMarker.isThinClientBuild) {
+  try {
+    const currentUd = app.getPath('userData');
+    if (currentUd && /@lab-manager[\\/]+desktop$/i.test(currentUd)) {
+      app.setPath('userData', path.join(app.getPath('appData'), 'Labryo LIMS Client'));
+    }
+  } catch {}
+}
 
 // Hardware Acceleration & Safe Rendering Mode for Windows 7 / 8 / 8.1 & 32-bit GPUs
 const isLegacyWindows =
   process.platform === 'win32' &&
   (os.release().startsWith('6.1') || os.release().startsWith('6.2') || os.release().startsWith('6.3'));
 const is32BitArch = process.arch === 'ia32';
+const isHiddenBoot = process.argv.includes('--hidden');
+const GPU_SAFE_FLAG_SCHEMA_VERSION = 2;
+let hasPersistedGpuSafeFlag = false;
+let gpuCrashCountInSession = 0;
+let clearedStaleGpuSafeFlagInfo = null;
+try {
+  const gpuFlagPath = path.join(app.getPath('userData'), 'gpu-safe-mode.flag');
+  if (fs.existsSync(gpuFlagPath)) {
+    let flagMatchesCurrentRuntime = false;
+    try {
+      const rawFlag = fs.readFileSync(gpuFlagPath, 'utf8');
+      const parsedFlag = JSON.parse(rawFlag);
+      const currentAppVer = typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '';
+      const currentElectronVer = String(process.versions.electron || '');
+      if (
+        parsedFlag &&
+        parsedFlag.flagSchema === GPU_SAFE_FLAG_SCHEMA_VERSION &&
+        parsedFlag.appVersion === currentAppVer &&
+        parsedFlag.electronVersion === currentElectronVer
+      ) {
+        flagMatchesCurrentRuntime = true;
+      }
+    } catch {}
+
+    if (flagMatchesCurrentRuntime) {
+      hasPersistedGpuSafeFlag = true;
+    } else {
+      // Automatically clear stale gpu-safe-mode.flag inherited from older app/Electron versions
+      // (e.g. legacy 0xC0000005 crashes caused by removed --ignore-gpu-blocklist) so hardware
+      // acceleration is restored seamlessly on upgrade. Real GPU driver crashes will re-create it.
+      try {
+        fs.unlinkSync(gpuFlagPath);
+        clearedStaleGpuSafeFlagInfo = `Cleared stale gpu-safe-mode.flag on runtime v${app.getVersion()} (Electron ${process.versions.electron || 'unknown'}) to restore GPU acceleration.`;
+      } catch {}
+    }
+  }
+} catch {}
 const isSafeMode =
   process.argv.includes('--safe-mode') ||
   process.env.LABRYO_SAFE_MODE === '1' ||
+  hasPersistedGpuSafeFlag ||
   isLegacyWindows ||
   is32BitArch;
 
@@ -53,11 +117,9 @@ if (isSafeMode) {
   app.commandLine.appendSwitch('disable-gpu-compositing');
   app.commandLine.appendSwitch('no-sandbox');
   // NOTE: Never append 'disable-software-rasterizer'. When GPU is disabled, Chromium requires SwiftShader for CPU rasterization.
-} else {
-  // Keep ignore-gpu-blocklist only; omit enable-zero-copy & enable-gpu-rasterization
-  // which are prone to DXGI context wedging / blank screens after Windows sleep/idle.
-  app.commandLine.appendSwitch('ignore-gpu-blocklist');
 }
+// Respect Chromium's GPU blocklist on Electron 45+ (both Host and Thin Client) so blocklisted
+// Windows GPU drivers seamlessly fall back instead of triggering 0xC0000005 GPU process crashes.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 // Enforce single application instance
@@ -82,8 +144,12 @@ const FALLBACK_PORTS = [8080, 8085, 8088, 8090, 8180, 3080, 3880];
 
 let desktopRuntimeConfig = null;
 let isLanClientMode = false;
+let isThinClientBuild = false;
 let lanServerUrl = null;
 let lanServerOrigin = null;
+let lanSetupInitialServers = [];
+let lanSetupLastError = '';
+let isLanSetupManualMode = false;
 const LAN_DISCOVERY_PORT = 41234;
 let lanDiscoveryServer = null;
 let lastDiscoveryRunAt = 0;
@@ -96,6 +162,33 @@ let lastUserDataGuardResult = null;
 let hasShown32BitNotice = false;
 let _recoveryService = null;
 let _diagnosticsService = null;
+let activeEngineLogStream = null;
+let lanDiscoveryRetryTimer = null;
+let lanDiscoveryRetryAttempt = 0;
+let hasShownTrayMinimizeToast = false;
+let trayMenuUpdater = null;
+let renderCrashTimestamps = [];
+let watchdogRestartTimestamps = [];
+let watchdogHalted = false;
+let activeTrustedProxyHmacKey = '';
+const spawnedBackendPids = new Set();
+let activeBackendInternalPort = null;
+let lastBackendSpawnedAt = 0;
+const BACKEND_STARTUP_GRACE_MS = 28000;
+const WATCHDOG_BACKOFF_SCHEDULE_MS = [10000, 20000, 35000, 60000];
+const WATCHDOG_MAX_RESTARTS_PER_WINDOW = 5;
+const WATCHDOG_WINDOW_MS = 10 * 60 * 1000;
+const MAX_RENDER_CRASHES_IN_WINDOW = 3;
+const RENDER_CRASH_WINDOW_MS = 5 * 60 * 1000;
+
+function closeActiveEngineLogStream() {
+  if (activeEngineLogStream) {
+    try {
+      activeEngineLogStream.end();
+    } catch {}
+    activeEngineLogStream = null;
+  }
+}
 
 function getRecoveryService() {
   if (!_recoveryService) {
@@ -172,19 +265,29 @@ function resolveDesktopRuntimeConfig() {
     }
   }
 
+  const thinMarker = lanClientSetupService.detectThinClientBuildMarker({
+    resourcesPath: process.resourcesPath,
+    appDir: __dirname,
+    argv: process.argv,
+    env: process.env,
+  });
+
   const envLanMode =
     process.env.LAB_LAN_CLIENT_MODE === '1' ||
     String(process.env.LAB_LAN_CLIENT_MODE || '').toLowerCase() === 'true';
   const fileMode = fileConfig && typeof fileConfig.mode === 'string' ? fileConfig.mode.trim().toUpperCase() : '';
   const fileLanMode = fileMode === 'LAN_CLIENT';
 
-  // LAN Client Mode can be explicitly enabled on ia32 (recommended for 32-bit Win7 clients) or any machine via config/env
-  const wantsLanClient = fileLanMode || envLanMode;
+  // LAN Client Mode can be enabled automatically by a Thin Client build marker (lan-client-mode.json / --lan-client)
+  // or explicitly via userData/lan-client.json or LAB_LAN_CLIENT_MODE=1.
+  const wantsLanClient = fileLanMode || envLanMode || thinMarker.isThinClientBuild;
   const rawServerUrl =
     process.env.LAB_SERVER_URL ||
     process.env.LABRYO_SERVER_URL ||
     process.env.LAB_LAN_SERVER_URL ||
-    (fileConfig && typeof fileConfig.serverUrl === 'string' ? fileConfig.serverUrl : '');
+    (fileConfig && typeof fileConfig.serverUrl === 'string' ? fileConfig.serverUrl : '') ||
+    thinMarker.defaultServerUrl ||
+    '';
 
   const normalized = normalizeLanServerUrl(rawServerUrl);
   const serverHostname =
@@ -198,9 +301,11 @@ function resolveDesktopRuntimeConfig() {
   const preferredPort =
     (normalized && normalized.port) ||
     (fileConfig && Number(fileConfig.port)) ||
+    thinMarker.defaultPort ||
     8080;
 
-  if (wantsLanClient && !normalized && !serverHostname && !serverId && !configError) {
+  const needsInitialSetup = Boolean(wantsLanClient && !normalized && !serverHostname && !serverId);
+  if (wantsLanClient && needsInitialSetup && !thinMarker.isThinClientBuild && !configError) {
     configError =
       'تم تفعيل وضع عميل الشبكة (LAN_CLIENT) بدون تحديد عنوان خادم صالح (serverUrl) في lan-client.json أو LAB_SERVER_URL.';
   }
@@ -214,6 +319,9 @@ function resolveDesktopRuntimeConfig() {
   return {
     mode: resolvedMode,
     isLanClient: wantsLanClient,
+    isThinClientBuild: Boolean(thinMarker.isThinClientBuild),
+    thinClientMarkerPath: thinMarker.markerPath,
+    needsInitialSetup,
     is32BitLocal: resolvedMode === 'LOCAL_32BIT',
     serverUrl: normalized ? normalized.url : null,
     serverOrigin: normalized ? normalized.origin : null,
@@ -221,7 +329,7 @@ function resolveDesktopRuntimeConfig() {
     serverHostname,
     serverId,
     port: preferredPort,
-    configPath,
+    configPath: configPath || (userDataDir ? path.join(userDataDir, 'lan-client.json') : ''),
     configError,
   };
 }
@@ -397,9 +505,14 @@ function resolveVerificationRuntime(options = {}) {
     runtimeExe = execPath;
     useElectronRunAsNode = true;
   } else {
-    const bundledNode = path.join(resourcesPath || projectRoot, 'engine', 'node', 'node.exe');
-    if (existsSyncFn(bundledNode)) {
-      runtimeExe = bundledNode;
+    // Batch 4 (AUD-69): Win7 x64 bundles node.exe at resources/engine/node.exe; keep legacy fallback second.
+    const primaryBundledNode = path.join(resourcesPath || projectRoot, 'engine', 'node.exe');
+    const legacyBundledNode = path.join(resourcesPath || projectRoot, 'engine', 'node', 'node.exe');
+    if (existsSyncFn(primaryBundledNode)) {
+      runtimeExe = primaryBundledNode;
+      useElectronRunAsNode = false;
+    } else if (existsSyncFn(legacyBundledNode)) {
+      runtimeExe = legacyBundledNode;
       useElectronRunAsNode = false;
     } else {
       runtimeExe = execPath;
@@ -633,6 +746,140 @@ async function handleUserDataGuardAnomaly(guardResult, deps = {}) {
   return { proceed: false, action: 'safe_exit' };
 }
 
+const SQLITE_HEADER_MAGIC_BUF = Buffer.from('SQLite format 3\0', 'ascii');
+
+function detectCorruptSqliteDbHeader(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  try {
+    const stat = fs.statSync(dbPath);
+    if (stat.size === 0) return null;
+    if (stat.size < 100) {
+      return `ملف قاعدة البيانات مقطوع (${stat.size} بايت)`;
+    }
+    const header = Buffer.alloc(16);
+    const fd = fs.openSync(dbPath, 'r');
+    try {
+      const n = fs.readSync(fd, header, 0, 16, 0);
+      if (n < 16 || !header.equals(SQLITE_HEADER_MAGIC_BUF)) {
+        return 'ترويسة SQLite تالفة أو غير صالحة (احتمال انقطاع كهرباء مفاجئ)';
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return null;
+  } catch (err) {
+    return `تعذر قراءة ملف قاعدة البيانات: ${err?.message || err}`;
+  }
+}
+
+async function handleCorruptSqliteBootRescue(dataDir, deps = {}) {
+  const dbPath = path.join(dataDir, 'lab.db');
+  const corruptReason = detectCorruptSqliteDbHeader(dbPath);
+  if (!corruptReason) {
+    return { proceed: true, action: 'healthy' };
+  }
+
+  const showMessageBoxSync = deps.showMessageBoxSync || ((opts) => dialog.showMessageBoxSync(opts));
+  const openPathFn = deps.openPath || ((p) => shell.openPath(p));
+  const recovery = deps.recoveryService || getRecoveryService();
+  const backupsDir = path.join(dataDir, 'backups');
+  const preUpdateSnaps = recovery.parsePreUpdateSnapshotGroups(backupsDir);
+  const latestPreUpdate = preUpdateSnaps[0] || null;
+
+  let latestPreSchemaFile = null;
+  try {
+    if (fs.existsSync(backupsDir)) {
+      const preSchemas = fs
+        .readdirSync(backupsDir)
+        .filter((f) => f.startsWith('pre_schema_') && f.endsWith('.db'))
+        .map((f) => ({ f, full: path.join(backupsDir, f), mtime: fs.statSync(path.join(backupsDir, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+      if (preSchemas[0] && !detectCorruptSqliteDbHeader(preSchemas[0].full)) {
+        latestPreSchemaFile = preSchemas[0];
+      }
+    }
+  } catch {}
+
+  let labbakCount = 0;
+  try {
+    if (fs.existsSync(backupsDir)) {
+      labbakCount = fs.readdirSync(backupsDir).filter((f) => f.toLowerCase().endsWith('.labbak')).length;
+    }
+  } catch {}
+
+  const restoreSource = latestPreUpdate
+    ? { kind: 'pre_update', label: `استعادة أحدث نسخة ما قبل التحديث (${latestPreUpdate.snapshotId})`, snapshotId: latestPreUpdate.snapshotId }
+    : latestPreSchemaFile
+      ? { kind: 'pre_schema', label: `استعادة نسخة ما قبل الترقية (${latestPreSchemaFile.f})`, filePath: latestPreSchemaFile.full }
+      : null;
+
+  const buttons = restoreSource
+    ? ['خروج آمن', restoreSource.label, 'فتح مجلد النسخ الاحتياطية (backups)']
+    : ['خروج آمن', 'فتح مجلد النسخ الاحتياطية (backups)'];
+
+  const choice = showMessageBoxSync({
+    type: 'error',
+    title: 'إنقاذ قاعدة بيانات المختبر — تم اكتشاف تلف في lab.db',
+    message: 'أوقف النظام الإقلاع لحماية البيانات بعد اكتشاف تلف في ملف قاعدة البيانات.',
+    detail:
+      `سبب الاكتشاف: ${corruptReason}\n` +
+      `مسار القاعدة: ${dbPath}\n` +
+      `نسخ .labbak المتاحة في مجلد backups: ${labbakCount}\n\n` +
+      'لن يتم الكتابة فوق القاعدة التالفة قبل نقلها إلى مجلد backups/corrupt_*.',
+    buttons,
+    defaultId: restoreSource ? 1 : 0,
+    cancelId: 0,
+    noLink: true,
+  });
+
+  if (restoreSource && choice === 1) {
+    try {
+      const quarantineDir = path.join(backupsDir, `corrupt_${new Date().toISOString().replace(/[:.]/g, '-')}`);
+      fs.mkdirSync(quarantineDir, { recursive: true });
+      for (const fname of ['lab.db', 'lab.db-wal', 'lab.db-shm', 'lab.db-journal']) {
+        const src = path.join(dataDir, fname);
+        if (fs.existsSync(src)) {
+          recovery.moveFileSafe(src, path.join(quarantineDir, fname));
+        }
+      }
+      if (restoreSource.kind === 'pre_update') {
+        const resolvedRuntime = resolveVerificationRuntime({ recoveryService: recovery });
+        const verifyRes = await recovery.verifyPreUpdateSnapshotOnTemp({
+          backupsDir,
+          snapshotId: restoreSource.snapshotId,
+          isIa32: false,
+          runtimeExe: resolvedRuntime.runtimeExe,
+          useElectronRunAsNode: resolvedRuntime.useElectronRunAsNode,
+          prismaClientPath: resolvedRuntime.prismaClientPath,
+        });
+        if (!verifyRes.ok) throw new Error(verifyRes.error || 'فشل التحقق من سلامة النسخة.');
+        try {
+          recovery.copyFileAtomicFsync(verifyRes.tempDbPath, dbPath);
+        } finally {
+          try { fs.rmSync(verifyRes.tempDir, { recursive: true, force: true }); } catch {}
+        }
+      } else if (restoreSource.kind === 'pre_schema') {
+        recovery.copyFileAtomicFsync(restoreSource.filePath, dbPath);
+      }
+      appendDesktopLog(`[Desktop Rescue] Restored corrupt lab.db from ${restoreSource.kind}.`);
+      return { proceed: true, action: 'restored_corrupt_db' };
+    } catch (err) {
+      appendDesktopLog(`[Desktop Rescue] ERROR restoring corrupt lab.db: ${err?.message || err}`);
+      return { proceed: false, action: 'rescue_failed', error: String(err?.message || err) };
+    }
+  }
+
+  if ((restoreSource && choice === 2) || (!restoreSource && choice === 1)) {
+    try {
+      fs.mkdirSync(backupsDir, { recursive: true });
+      openPathFn(backupsDir);
+    } catch {}
+    return { proceed: false, action: 'opened_backups' };
+  }
+
+  return { proceed: false, action: 'safe_exit' };
+}
+
 // Persistent per-install 32-byte random hex secret for LAN device tokens & local device bridge auth
 function resolveDesktopDataDir() {
   if (app.isPackaged) {
@@ -667,15 +914,7 @@ function ensureDeviceSealSecret(dataDir) {
     }
 
     const generated = crypto.randomBytes(32).toString('hex');
-    const tmpPath = `${keyPath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmpPath, generated, { encoding: 'utf8', mode: 0o600 });
-    try {
-      fs.chmodSync(tmpPath, 0o600);
-    } catch {}
-    fs.renameSync(tmpPath, keyPath);
-    try {
-      fs.chmodSync(keyPath, 0o600);
-    } catch {}
+    writeFileAtomicDurable(keyPath, generated, { encoding: 'utf8', mode: 0o600 });
     process.env.LABRYO_DEVICE_SECRET = generated;
     return generated;
   } catch (err) {
@@ -703,9 +942,15 @@ function purgeLabryoTempReports(baseTempDir = os.tmpdir()) {
       } catch {}
     }
 
-    // 2. Remove temporary report images, captions, and legacy PHI logs matching labryo_wa_* / labryo-wa-*
+    // 2. Remove temporary report images, captions, helper scripts, and legacy PHI logs
     const entries = fs.readdirSync(baseTempDir);
-    const legacyPhiLogs = new Set(['labryo-wa-share.log', 'labryo-whatsapp-paste.log', 'labryo-preload.log']);
+    const legacyPhiLogs = new Set([
+      'labryo-wa-share.log',
+      'labryo-whatsapp-paste.log',
+      'labryo-whatsapp-paste-status.log',
+      'labryo-whatsappautopaste.ps1',
+      'labryo-preload.log',
+    ]);
     for (const entry of entries) {
       const lower = entry.toLowerCase();
       const isTempWaArtifact = /^labryo[-_]wa[-_]/i.test(entry);
@@ -726,14 +971,15 @@ function purgeLabryoTempReports(baseTempDir = os.tmpdir()) {
 function applyDesktopRuntimeConfig() {
   desktopRuntimeConfig = resolveDesktopRuntimeConfig();
   isLanClientMode = desktopRuntimeConfig.isLanClient;
+  isThinClientBuild = Boolean(desktopRuntimeConfig.isThinClientBuild);
   lanServerUrl = desktopRuntimeConfig.serverUrl;
   lanServerOrigin = desktopRuntimeConfig.serverOrigin;
 
   if (isLanClientMode) {
     process.env.LAB_LAN_CLIENT_MODE = '1';
     delete process.env.LAB_32BIT_LOCAL_MODE;
-    const msg = `[Desktop] ${is32BitArch ? '32-bit (ia32) ' : ''}LAN Client Mode active -> ${
-      lanServerUrl || '(unconfigured serverUrl)'
+    const msg = `[Desktop] ${isThinClientBuild ? 'Thin Client ' : ''}${is32BitArch ? '32-bit (ia32) ' : ''}LAN Client Mode active -> ${
+      lanServerUrl || '(auto-discovery / setup wizard)'
     }. Local Next.js server & SQLite writer will NOT be spawned.`;
     console.log(msg);
     appendDesktopLog(msg);
@@ -931,7 +1177,44 @@ function initializeUpdateService(targetWindow = mainWindow) {
 
 const displayScaleHelper = require('./services/displayScaleHelper');
 const rendererCacheGuard = require('./services/rendererCacheGuard');
+const {
+  TrustedSocketProxy,
+  allocateInternalLoopbackPort,
+} = require('./services/trustedSocketProxy');
 let _staticAssetSelfHealHandle = null;
+let _trustedSocketProxy = null;
+let _activeInternalPort = null;
+let _activePeerHmacKey = null;
+
+async function startTrustedSocketProxy(publicPort, targetPort, hmacKey) {
+  await stopTrustedSocketProxy();
+  const proxy = new TrustedSocketProxy({
+    listenHost: '0.0.0.0',
+    listenPort: publicPort,
+    targetHost: '127.0.0.1',
+    targetPort,
+    hmacKey,
+    logger: console,
+  });
+  await proxy.start();
+  _trustedSocketProxy = proxy;
+  _activeInternalPort = targetPort;
+  _activePeerHmacKey = hmacKey;
+  return proxy;
+}
+
+async function stopTrustedSocketProxy() {
+  const proxy = _trustedSocketProxy;
+  _trustedSocketProxy = null;
+  _activeInternalPort = null;
+  _activePeerHmacKey = null;
+  if (proxy) {
+    try {
+      await proxy.stop(1500);
+    } catch (e) {}
+  }
+}
+
 let deviceBridgeService = null;
 try {
   deviceBridgeService = require('./services/deviceBridgeService');
@@ -949,10 +1232,16 @@ function startDeviceBridgeBestEffort(options = {}) {
     }
     const targetPort = Number(options.port ?? process.env.DEVICE_TCP_PORT) || 5000;
     const targetWebPort = Number(options.webPort ?? WEB_PORT) || 8080;
+    // AUD-04: Default to loopback (127.0.0.1). DeviceBridgeService dynamically upgrades
+    // to 0.0.0.0 only when at least one active TCP_IP LAN analyzer is registered in LabDevice.
+    const explicitHost =
+      options.host ||
+      process.env.DEVICE_BRIDGE_HOST ||
+      (process.env.DEVICE_BRIDGE_ALLOW_LAN === '1' ? '0.0.0.0' : '127.0.0.1');
     Promise.resolve(
       svc.start({
         port: targetPort,
-        host: '0.0.0.0',
+        host: explicitHost,
         webPort: targetWebPort,
         dataDir: bridgeDataDir,
       })
@@ -1025,7 +1314,7 @@ function seedJsonDatabaseSync(engineDir, userDbFile) {
         seedData.settings.labLicense = '';
         seedData.settings.isConfigured = false;
         delete seedData.license;
-        fs.writeFileSync(userDbFile, JSON.stringify(seedData, null, 2), 'utf-8');
+        writeFileAtomicDurable(userDbFile, JSON.stringify(seedData, null, 2), 'utf8');
         console.log('[Desktop] Synchronously seeded clean JSON database to:', userDbFile);
         return;
       }
@@ -1174,8 +1463,65 @@ function findFreshestStandaloneServer(projectRoot) {
   return selected;
 }
 
+function resolveWin7NodeCompatScript() {
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'services', 'win7NodeCompat.js'));
+  }
+  candidates.push(path.join(__dirname, 'services', 'win7NodeCompat.js'));
+  for (const candidate of candidates) {
+    try {
+      // External node.exe cannot `-r` a script inside an .asar archive; only accept unpacked/real files.
+      if (!/\.asar[\\/]/i.test(candidate) && fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function prepareVersionedCompileCacheDir(compileCacheDir, currentVersion) {
+  try {
+    const versionTag = String(currentVersion || 'unknown').trim();
+    const stampFile = path.join(compileCacheDir, '.app-version');
+    let prevVersion = null;
+    if (fs.existsSync(stampFile)) {
+      try {
+        prevVersion = fs.readFileSync(stampFile, 'utf8').trim();
+      } catch {}
+    }
+    if (fs.existsSync(compileCacheDir) && prevVersion !== versionTag) {
+      try {
+        fs.rmSync(compileCacheDir, { recursive: true, force: true });
+      } catch {}
+    }
+    if (!fs.existsSync(compileCacheDir)) {
+      fs.mkdirSync(compileCacheDir, { recursive: true });
+    }
+    if (prevVersion !== versionTag) {
+      writeFileAtomicDurable(stampFile, versionTag, 'utf8');
+    }
+  } catch {}
+}
+
 // Find Next.js CLI binary or bundled standalone server to spawn Node directly
-function getStartCommand(projectRoot, portToUse = WEB_PORT) {
+function getStartCommand(projectRoot, portToUse = WEB_PORT, proxyOptions = {}) {
+  const useTrustedProxy = Boolean(proxyOptions && proxyOptions.trustedProxy && proxyOptions.internalPort && proxyOptions.peerHmacKey);
+  const effectivePort = useTrustedProxy ? Number(proxyOptions.internalPort) : portToUse;
+  const effectiveHost = useTrustedProxy ? '127.0.0.1' : '0.0.0.0';
+  const trustedProxyEnv = useTrustedProxy
+    ? {
+        LABRYO_TRUSTED_PROXY_ACTIVE: '1',
+        LABRYO_PEER_HMAC_KEY: String(proxyOptions.peerHmacKey),
+        LABRYO_PUBLIC_PORT: String(portToUse),
+        WEB_PORT: String(portToUse),
+        LABRYO_INTERNAL_PORT: String(effectivePort),
+      }
+    : {
+        LABRYO_PUBLIC_PORT: String(portToUse),
+        WEB_PORT: String(portToUse),
+      };
+
   // 1. Packaged standalone production mode (for installer & client PCs)
   if (app.isPackaged) {
     const engineDir = path.join(process.resourcesPath, 'engine');
@@ -1214,12 +1560,10 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     }
 
     const normalizedDbUrl =
-      'file:' + userSqliteDb.replace(/\\/g, '/') + '?connection_limit=1&socket_timeout=10000&busy_timeout=5000';
+      'file:' + userSqliteDb.replace(/\\/g, '/') + '?connection_limit=1&socket_timeout=15000&busy_timeout=15000';
 
     const compileCacheDir = path.join(userDataDir, 'compile-cache');
-    try {
-      if (!fs.existsSync(compileCacheDir)) fs.mkdirSync(compileCacheDir, { recursive: true });
-    } catch (e) {}
+    prepareVersionedCompileCacheDir(compileCacheDir, app.getVersion());
 
     const deviceSealSecret = ensureDeviceSealSecret(userDataDir);
     const useElectronNode = shouldUseElectronRunAsNode();
@@ -1235,11 +1579,12 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
       LABRYO_DATA_DIR: userDataDir,
       LABRYO_DEVICE_SECRET: deviceSealSecret,
       DATABASE_URL: normalizedDbUrl,
-      HOSTNAME: '0.0.0.0',
-      PORT: String(portToUse),
+      HOSTNAME: effectiveHost,
+      PORT: String(effectivePort),
       NODE_ENV: 'production',
       LABRYO_APP_VERSION: app.getVersion(),
       NODE_SKIP_PLATFORM_CHECK: '1',
+      ...trustedProxyEnv,
       ...renderEnv,
       ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : { NODE_COMPILE_CACHE: compileCacheDir }),
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
@@ -1252,9 +1597,12 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
       delete extraEnv.ELECTRON_RUN_AS_NODE;
     }
 
+    const win7CompatScript = resolveWin7NodeCompatScript();
+    const serverArgs = win7CompatScript ? ['-r', win7CompatScript, serverScript] : [serverScript];
+
     return {
       cmd: useElectronNode ? process.execPath : fs.existsSync(nodeBin) ? nodeBin : 'node',
-      args: [serverScript],
+      args: serverArgs,
       cwd: workingDir,
       shell: false,
       extraEnv,
@@ -1299,25 +1647,25 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
   const standalone = findFreshestStandaloneServer(projectRoot);
   if (standalone) {
     const compileCacheDir = path.join(standalone.dataDir, 'compile-cache');
-    try {
-      if (!fs.existsSync(compileCacheDir)) fs.mkdirSync(compileCacheDir, { recursive: true });
-    } catch (e) {}
+    prepareVersionedCompileCacheDir(compileCacheDir, app.getVersion());
 
     const deviceSealSecret = ensureDeviceSealSecret(standalone.dataDir);
 
+    const win7CompatScript = resolveWin7NodeCompatScript();
     return {
       cmd: nodeCmd,
-      args: [standalone.script],
+      args: win7CompatScript ? ['-r', win7CompatScript, standalone.script] : [standalone.script],
       cwd: standalone.cwd,
       extraEnv: {
         LABRYO_DATA_DIR: standalone.dataDir,
         LABRYO_DEVICE_SECRET: deviceSealSecret,
-        HOSTNAME: '0.0.0.0',
-        PORT: String(portToUse),
+        HOSTNAME: effectiveHost,
+        PORT: String(effectivePort),
         NODE_ENV: 'production',
         NODE_COMPILE_CACHE: compileCacheDir,
         LABRYO_APP_VERSION: app.getVersion(),
         NODE_SKIP_PLATFORM_CHECK: '1',
+        ...trustedProxyEnv,
         ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
       },
     };
@@ -1334,12 +1682,13 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     if (fs.existsSync(bin)) {
       return {
         cmd: nodeCmd,
-        args: [bin, 'start', '-H', '0.0.0.0', '-p', String(portToUse)],
+        args: [bin, 'start', '-H', effectiveHost, '-p', String(effectivePort)],
         cwd: path.join(projectRoot, 'apps', 'web'),
         extraEnv: {
           LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
           LABRYO_APP_VERSION: app.getVersion(),
           NODE_SKIP_PLATFORM_CHECK: '1',
+          ...trustedProxyEnv,
           ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
         },
       };
@@ -1354,8 +1703,10 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT) {
     extraEnv: {
       LABRYO_DEVICE_SECRET: fallbackDeviceSealSecret,
       LABRYO_APP_VERSION: app.getVersion(),
-      PORT: String(portToUse),
+      PORT: String(effectivePort),
+      HOSTNAME: effectiveHost,
       NODE_SKIP_PLATFORM_CHECK: '1',
+      ...trustedProxyEnv,
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
     },
   };
@@ -1469,14 +1820,69 @@ function checkHttpHealth(port, timeoutMs = 2500, checkDb = false) {
 
 // Check if web server is responsive with robust 2-stage validation + fallback
 async function isServerReady(port = WEB_PORT, checkDb = false) {
-  const portOpen = await checkTcpPort(port, '127.0.0.1', 300);
+  const portOpen = await checkTcpPort(port, '127.0.0.1', 350);
   if (!portOpen) {
     return false;
   }
-  return await checkHttpHealth(port, checkDb ? 6500 : 2500, checkDb);
+  return await checkHttpHealth(port, checkDb ? 9000 : 3500, checkDb);
 }
 
-// Universal native port liberation (works on Windows 7, 8, 10, 11 via netstat + taskkill)
+function parseListeningPidsFromNetstat(netstatOutput, port) {
+  const pids = new Set();
+  const lines = String(netstatOutput || '').split(/\r?\n/);
+  const portSuffix = `:${port}`;
+  for (const line of lines) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    const proto = String(parts[0] || '').toUpperCase();
+    if (!proto.startsWith('TCP')) continue;
+    const localAddr = parts[1] || '';
+    const foreignAddr = parts[2] || '';
+    const state = String(parts[3] || '').toUpperCase();
+    const pid = parts[parts.length - 1];
+    // AUD-104: Match ONLY listening sockets (foreign 0.0.0.0:0 or [::]:0 works across all OS languages)
+    const isListening =
+      state === 'LISTENING' ||
+      foreignAddr === '0.0.0.0:0' ||
+      foreignAddr === '[::]:0' ||
+      foreignAddr === '*:*';
+    if (isListening && localAddr.endsWith(portSuffix) && /^\d+$/.test(pid)) {
+      if (pid !== '0' && pid !== String(process.pid)) {
+        pids.add(pid);
+      }
+    }
+  }
+  return Array.from(pids);
+}
+
+function isSafeLabryoProcessImage(imageName) {
+  const norm = String(imageName || '').trim().toLowerCase();
+  return (
+    norm === 'node.exe' ||
+    norm === 'electron.exe' ||
+    norm.startsWith('labryo') ||
+    norm.includes('لابريو') ||
+    norm.includes('مختبر')
+  );
+}
+
+function getWindowsProcessImageName(pid) {
+  try {
+    const out = execFileSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      timeout: 2000,
+    });
+    const firstLine = String(out || '').trim().split(/\r?\n/)[0] || '';
+    const m = firstLine.match(/^"([^"]+)"/);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+// Universal native port liberation (AUD-104: restricted strictly to LISTENING Labryo/Node/Electron processes)
 function freePortIfOccupied(port) {
   if (process.platform !== 'win32') return;
   try {
@@ -1486,22 +1892,23 @@ function freePortIfOccupied(port) {
       windowsHide: true,
       timeout: 3000,
     });
-    const lines = stdout.split('\n');
-    const portSuffix = `:${port}`;
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length < 5) continue;
-      const localAddr = parts[1] || '';
-      const pid = parts[parts.length - 1];
-      // Match port suffix regardless of OS language for 'LISTENING' state
-      if (localAddr.endsWith(portSuffix) && /^\d+$/.test(pid)) {
-        if (pid !== '0' && pid !== String(process.pid)) {
-          try {
-            console.log(`[Desktop] Liberating port ${port} by terminating PID ${pid}`);
-            execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore', windowsHide: true, timeout: 2000 });
-          } catch (e) {}
-        }
+    const pids = parseListeningPidsFromNetstat(stdout, port);
+    for (const pid of pids) {
+      const imageName = getWindowsProcessImageName(pid);
+      if (!isSafeLabryoProcessImage(imageName)) {
+        console.warn(
+          `[Desktop] Port ${port} is held by non-Labryo process "${imageName || 'unknown'}" (PID ${pid}); refusing to terminate.`
+        );
+        continue;
       }
+      try {
+        console.log(`[Desktop] Liberating port ${port} by terminating ${imageName} (PID ${pid})`);
+        execFileSync('taskkill.exe', ['/F', '/PID', String(pid)], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 2000,
+        });
+      } catch (e) {}
     }
   } catch (e) {}
 }
@@ -1604,6 +2011,7 @@ function requestBackendGracefulShutdown(port, timeoutMs = 4000) {
     };
 
     const payload = JSON.stringify({ source: 'electron', exit: true });
+    const bridgeSecret = String(process.env.LABRYO_DEVICE_SECRET || '').trim();
     const req = http.request(
       {
         hostname: '127.0.0.1',
@@ -1614,6 +2022,7 @@ function requestBackendGracefulShutdown(port, timeoutMs = 4000) {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload),
           'x-labryo-exit': '1',
+          ...(bridgeSecret ? { 'x-labryo-bridge-secret': bridgeSecret } : {}),
           Connection: 'close',
         },
       },
@@ -1678,6 +2087,33 @@ function waitForBackendProcessExit(proc, timeoutMs = 1500) {
   });
 }
 
+// Guaranteed forceful termination helper: kills process tree via taskkill and ALWAYS falls back to
+// direct Win32/POSIX `process.kill(pid, 'SIGKILL')` so no zombie `server.js` survives a taskkill timeout.
+function forceTerminatePidGuaranteed(targetPid) {
+  if (!targetPid || !Number.isInteger(targetPid) || targetPid <= 0) return;
+  if (!isPidAlive(targetPid)) {
+    spawnedBackendPids.delete(targetPid);
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill.exe', ['/PID', String(targetPid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 4000,
+      });
+    } catch {}
+  }
+  if (isPidAlive(targetPid)) {
+    try {
+      process.kill(targetPid, 'SIGKILL');
+    } catch {}
+  }
+  if (!isPidAlive(targetPid)) {
+    spawnedBackendPids.delete(targetPid);
+  }
+}
+
 // Gracefully shut down backend (flush store + WAL TRUNCATE + release lab.db.lock) and fallback to taskkill only if still alive
 async function killBackendProcess(options = {}) {
   try {
@@ -1704,6 +2140,7 @@ async function killBackendProcess(options = {}) {
 
     const proc = backendProcess;
     const pid = proc && proc.pid ? proc.pid : null;
+    const prevInternalPort = activeBackendInternalPort;
     const hasLiveProc = Boolean(proc && pid && proc.exitCode === null && proc.signalCode === null && isPidAlive(pid));
     const portBusy = await checkTcpPort(WEB_PORT, '127.0.0.1', 120);
 
@@ -1731,26 +2168,49 @@ async function killBackendProcess(options = {}) {
         console.warn(`[Desktop] Backend PID ${pid} did not exit cleanly in time; falling back to taskkill /T /F.`);
         try {
           if (process.platform === 'win32') {
-            execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore', windowsHide: true, timeout: 2500 });
+            execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore', windowsHide: true, timeout: 5000 });
           } else {
             try {
               process.kill(pid, 'SIGKILL');
             } catch (e) {}
           }
         } catch (e) {}
+        // Guaranteed zero-zombie fallback on Windows too when cmd/taskkill times out under heavy RAM pressure
+        if (isPidAlive(pid)) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch (e) {}
+          forceTerminatePidGuaranteed(pid);
+        }
       } else {
         console.log(`[Desktop] Backend PID ${pid} exited cleanly without forceful taskkill.`);
       }
+      if (!isPidAlive(pid)) {
+        spawnedBackendPids.delete(pid);
+      }
       backendProcess = null;
     }
+
+    // Reap any previously tracked backend PIDs that could otherwise survive as zombie server.js processes
+    for (const stalePid of Array.from(spawnedBackendPids)) {
+      if (stalePid === pid) continue;
+      forceTerminatePidGuaranteed(stalePid);
+    }
+
+    await stopTrustedSocketProxy();
+    closeActiveEngineLogStream();
 
     if (process.platform === 'win32') {
       try {
         if (await checkTcpPort(WEB_PORT, '127.0.0.1', 80)) {
           freePortIfOccupied(WEB_PORT);
         }
+        if (prevInternalPort && (await checkTcpPort(prevInternalPort, '127.0.0.1', 80))) {
+          freePortIfOccupied(prevInternalPort);
+        }
       } catch (e) {}
     }
+    activeBackendInternalPort = null;
 
     if (!isForRestart) {
       backendShutdownCompleted = true;
@@ -1775,6 +2235,16 @@ async function ensureServerStarted(options = {}) {
   try {
     if (isLanClientMode) {
       console.log('[Desktop] LAN Client Mode active — skipping local Next.js server spawn.');
+      return true;
+    }
+    if (
+      !options.forceFallbackPort &&
+      backendProcess &&
+      backendProcess.exitCode === null &&
+      _trustedSocketProxy &&
+      _trustedSocketProxy.isRunning
+    ) {
+      console.log('[Desktop] Backend process and TrustedSocketProxy are already active on port', WEB_PORT);
       return true;
     }
     const isDevMode = process.env.LABRYO_DEV === '1' || process.argv.includes('--dev');
@@ -1804,13 +2274,24 @@ async function ensureServerStarted(options = {}) {
     await ensureElectronPdfRendererStarted();
 
     const projectRoot = findProjectRoot();
-    const startConfig = getStartCommand(projectRoot, WEB_PORT);
+    let proxyOptions = {};
+    if (!isDevMode) {
+      const internalPort = await allocateInternalLoopbackPort();
+      const peerHmacKey = crypto.randomBytes(32).toString('hex');
+      activeTrustedProxyHmacKey = peerHmacKey;
+      await startTrustedSocketProxy(WEB_PORT, internalPort, peerHmacKey);
+      proxyOptions = { trustedProxy: true, internalPort, peerHmacKey };
+    }
+
+    const startConfig = getStartCommand(projectRoot, WEB_PORT, proxyOptions);
     console.log('[Desktop] Spawning server:', startConfig.cmd, startConfig.args.join(' '));
 
     const env = {
       ...process.env,
       NODE_ENV: 'production',
-      PORT: String(WEB_PORT),
+      PORT: String(proxyOptions.internalPort || WEB_PORT),
+      LABRYO_PUBLIC_PORT: String(WEB_PORT),
+      WEB_PORT: String(WEB_PORT),
       NODE_SKIP_PLATFORM_CHECK: '1',
       ...(_electronRenderEnv && _electronRenderEnv.url && _electronRenderEnv.token
         ? {
@@ -1826,37 +2307,38 @@ async function ensureServerStarted(options = {}) {
       delete env.NODE_COMPILE_CACHE;
     }
 
+    // AUD-65: Close any previous handle first and open live RotatingFileStream (5 MB x 3 files)
+    closeActiveEngineLogStream();
     let engineLogStream = null;
     let engineLogFile = null;
     try {
       const logDir = path.join(app.getPath('userData'), 'logs');
       if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
       engineLogFile = path.join(logDir, 'engine.log');
-
-      // Safe automated log rotation (Cap at 5 MB to prevent disk exhaustion)
-      if (fs.existsSync(engineLogFile)) {
-        try {
-          const stats = fs.statSync(engineLogFile);
-          if (stats.size > 5 * 1024 * 1024) {
-            const backupLog = path.join(logDir, 'engine.log.old');
-            if (fs.existsSync(backupLog)) {
-              try { fs.unlinkSync(backupLog); } catch (e) {}
-            }
-            fs.renameSync(engineLogFile, backupLog);
-          }
-        } catch (rotErr) {}
-      }
-
-      engineLogStream = fs.createWriteStream(engineLogFile, { flags: 'a' });
-      engineLogStream.on('error', () => {});
+      engineLogStream = new RotatingFileStream(engineLogFile, {
+        maxBytes: 5 * 1024 * 1024,
+        maxFiles: 3,
+      });
+      activeEngineLogStream = engineLogStream;
       engineLogStream.write(
         `\n=== [${new Date().toISOString()}] Server Spawned (Port ${WEB_PORT}): ${startConfig.cmd} ${startConfig.args.join(' ')} ===\n`
       );
     } catch (e) {
       engineLogStream = null;
+      activeEngineLogStream = null;
+    }
+
+    // Guarantee zero zombie server.js processes before spawning a replacement backend
+    if (backendProcess && backendProcess.pid && isPidAlive(backendProcess.pid)) {
+      forceTerminatePidGuaranteed(backendProcess.pid);
+    }
+    for (const stalePid of Array.from(spawnedBackendPids)) {
+      forceTerminatePidGuaranteed(stalePid);
     }
 
     resetBackendStdoutReadiness();
+    activeBackendInternalPort = proxyOptions.internalPort || null;
+    lastBackendSpawnedAt = Date.now();
     backendProcess = spawn(startConfig.cmd, startConfig.args, {
       cwd: startConfig.cwd,
       shell:
@@ -1868,6 +2350,10 @@ async function ensureServerStarted(options = {}) {
       detached: false,
       env,
     });
+    const spawnedPid = backendProcess && backendProcess.pid ? backendProcess.pid : null;
+    if (spawnedPid) {
+      spawnedBackendPids.add(spawnedPid);
+    }
 
     if (backendProcess.stdout) {
       backendProcess.stdout.on('data', (chunk) => {
@@ -1898,7 +2384,9 @@ async function ensureServerStarted(options = {}) {
     backendProcess.on('error', (err) => {
       const msg = `[Desktop] Failed to spawn web server: ${err?.message || err}\n`;
       console.error(msg);
-      if (engineLogFile) {
+      if (engineLogStream && engineLogStream.isOpen()) {
+        engineLogStream.write(msg);
+      } else if (engineLogFile) {
         try {
           fs.appendFileSync(engineLogFile, msg);
         } catch (e) {}
@@ -1906,9 +2394,19 @@ async function ensureServerStarted(options = {}) {
     });
 
     backendProcess.on('exit', (code, signal) => {
+      if (spawnedPid) {
+        spawnedBackendPids.delete(spawnedPid);
+      }
       const msg = `[Desktop] Web server process exited with code ${code}, signal ${signal}\n`;
       console.warn(msg);
-      if (engineLogFile) {
+      if (engineLogStream) {
+        try {
+          engineLogStream.end(msg);
+        } catch (e) {}
+        if (activeEngineLogStream === engineLogStream) {
+          activeEngineLogStream = null;
+        }
+      } else if (engineLogFile) {
         try {
           fs.appendFileSync(engineLogFile, msg);
         } catch (e) {}
@@ -2300,10 +2798,25 @@ async function isLanServerReady(baseUrl) {
   return await checkLanHttpHealth(info.url, 2500);
 }
 
+function computeDirectedBroadcastIp(ip, netmask) {
+  try {
+    const ipParts = String(ip || '').split('.').map(Number);
+    const maskParts = String(netmask || '').split('.').map(Number);
+    if (ipParts.length !== 4 || maskParts.length !== 4) return null;
+    if (ipParts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    if (maskParts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const out = ipParts.map((octet, idx) => (octet | (~maskParts[idx] & 0xff)) & 0xff);
+    return out.join('.');
+  } catch {
+    return null;
+  }
+}
+
 function getLocalLanNetworkInfo() {
   const ips = [];
-  const broadcasts = new Set(['255.255.255.255']);
-  const prefixes = new Set();
+  const broadcasts = new Set(['255.255.255.255', '127.0.0.1']);
+  const prefixes = [];
+  const seenPrefixes = new Set();
   try {
     const interfaces = os.networkInterfaces();
     for (const ifaceList of Object.values(interfaces)) {
@@ -2313,14 +2826,23 @@ function getLocalLanNetworkInfo() {
           const parts = iface.address.split('.');
           if (parts.length === 4) {
             const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
-            prefixes.add(prefix);
+            if (!seenPrefixes.has(prefix)) {
+              seenPrefixes.add(prefix);
+              prefixes.push(prefix);
+            }
             broadcasts.add(`${prefix}.255`);
+            const directed = computeDirectedBroadcastIp(iface.address, iface.netmask);
+            if (directed) broadcasts.add(directed);
           }
         }
       }
     }
   } catch {}
-  return { ips, broadcasts: Array.from(broadcasts), prefixes: Array.from(prefixes) };
+  ips.sort((a, b) => lanClientSetupService.rankLanIpCandidate(b) - lanClientSetupService.rankLanIpCandidate(a));
+  prefixes.sort(
+    (a, b) => lanClientSetupService.rankLanIpCandidate(`${b}.1`) - lanClientSetupService.rankLanIpCandidate(`${a}.1`)
+  );
+  return { ips, broadcasts: Array.from(broadcasts), prefixes };
 }
 
 function resolveOrCreateHostId() {
@@ -2334,53 +2856,99 @@ function resolveOrCreateHostId() {
         return val;
       }
     }
-    const generated = `host_${os.hostname()}_${Date.now().toString(36)}`;
-    fs.mkdirSync(path.dirname(idPath), { recursive: true });
-    fs.writeFileSync(idPath, generated, 'utf-8');
+    const generated = `host_${getSafeHostname()}_${Date.now().toString(36)}`;
+    writeFileAtomicDurable(idPath, generated, 'utf8');
     lanHostId = generated;
     return generated;
   } catch {
-    lanHostId = `host_${os.hostname()}`;
+    lanHostId = `host_${getSafeHostname()}`;
     return lanHostId;
   }
 }
 
+function scheduleLanDiscoveryRetry() {
+  if (isLanClientMode || isQuitting || isShuttingDown || lanDiscoveryServer || lanDiscoveryRetryTimer) return;
+  const backoff = [3000, 10000, 30000, 60000];
+  const delayMs = backoff[Math.min(lanDiscoveryRetryAttempt, backoff.length - 1)];
+  lanDiscoveryRetryAttempt += 1;
+  lanDiscoveryRetryTimer = setTimeout(() => {
+    lanDiscoveryRetryTimer = null;
+    if (!isQuitting && !isShuttingDown && !lanDiscoveryServer) {
+      startLanDiscoveryResponder();
+    }
+  }, delayMs);
+  if (typeof lanDiscoveryRetryTimer.unref === 'function') {
+    lanDiscoveryRetryTimer.unref();
+  }
+}
+
+let cachedUdpBeaconSecret = null;
+function getHostUdpBeaconSecret() {
+  if (cachedUdpBeaconSecret) return cachedUdpBeaconSecret;
+  const dataDir = resolveDesktopDataDir();
+  cachedUdpBeaconSecret = udpBeaconAuth.resolveOrCreateUdpBeaconSecret(dataDir, {
+    aclHelper: windowsAclHelper,
+    safeStorage,
+    writeFileAtomic: writeFileAtomicDurable,
+  });
+  return cachedUdpBeaconSecret;
+}
+
 function startLanDiscoveryResponder() {
-  if (isLanClientMode || lanDiscoveryServer) return;
+  if (isLanClientMode || lanDiscoveryServer || isQuitting || isShuttingDown) return;
   try {
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     sock.on('error', (err) => {
-      console.warn('[Desktop LAN Discovery] Responder socket error:', err?.message || err);
+      console.warn('[Desktop LAN Discovery] Responder socket error (will retry with backoff):', err?.message || err);
+      try {
+        sock.close();
+      } catch {}
+      if (lanDiscoveryServer === sock) {
+        lanDiscoveryServer = null;
+      }
+      scheduleLanDiscoveryRetry();
     });
     sock.on('message', (msg, rinfo) => {
       try {
         const text = msg.toString('utf-8').trim();
         if (!text.startsWith('LABRYO_DISCOVER')) return;
+        const challengeMatch = /^LABRYO_DISCOVER_V2:([A-Za-z0-9_-]{8,64})$/.exec(text);
+        const challenge = challengeMatch ? challengeMatch[1] : '';
         const { ips } = getLocalLanNetworkInfo();
-        const payload = JSON.stringify({
-          service: 'LABRYO_LIMS',
-          serverId: resolveOrCreateHostId(),
-          hostname: os.hostname(),
-          port: WEB_PORT,
-          ips,
-        });
-        const buf = Buffer.from(payload, 'utf-8');
+        const signed = udpBeaconAuth.signUdpBeaconPayload(
+          {
+            serverId: resolveOrCreateHostId(),
+            hostname: getSafeHostname(),
+            port: WEB_PORT,
+            ips,
+          },
+          getHostUdpBeaconSecret(),
+          { challenge }
+        );
+        const buf = Buffer.from(JSON.stringify(signed), 'utf-8');
         sock.send(buf, 0, buf.length, rinfo.port, rinfo.address);
       } catch {}
     });
     sock.bind(LAN_DISCOVERY_PORT, () => {
+      lanDiscoveryRetryAttempt = 0;
       try {
         sock.setBroadcast(true);
       } catch {}
-      console.log(`[Desktop LAN Discovery] UDP beacon active on port ${LAN_DISCOVERY_PORT}`);
+      console.log(`[Desktop LAN Discovery] Signed UDP beacon active on port ${LAN_DISCOVERY_PORT}`);
     });
     lanDiscoveryServer = sock;
   } catch (err) {
-    console.warn('[Desktop LAN Discovery] Could not start UDP beacon:', err?.message || err);
+    console.warn('[Desktop LAN Discovery] Could not start UDP beacon (scheduling retry):', err?.message || err);
+    scheduleLanDiscoveryRetry();
   }
 }
 
 function stopLanDiscoveryResponder() {
+  if (lanDiscoveryRetryTimer) {
+    clearTimeout(lanDiscoveryRetryTimer);
+    lanDiscoveryRetryTimer = null;
+  }
+  lanDiscoveryRetryAttempt = 0;
   if (lanDiscoveryServer) {
     try {
       lanDiscoveryServer.close();
@@ -2389,7 +2957,7 @@ function stopLanDiscoveryResponder() {
   }
 }
 
-function persistLanClientConfig(patch) {
+function persistLanClientConfig(patch, options = {}) {
   try {
     const targetPath =
       (desktopRuntimeConfig && desktopRuntimeConfig.configPath) ||
@@ -2400,14 +2968,21 @@ function persistLanClientConfig(patch) {
         existing = JSON.parse(fs.readFileSync(targetPath, 'utf-8')) || {};
       }
     } catch {}
+    // AUD-48: Refuse silent hijacking of pinned serverId / serverFingerprint without explicit user switch
+    const guard = udpBeaconAuth.canUpdateLanClientConfig(existing, patch, {
+      allowServerSwitch: Boolean(options.allowServerSwitch),
+    });
+    if (!guard.allowed) {
+      console.warn(`[Desktop LAN Client] ${guard.detail || guard.reason}`);
+      return false;
+    }
     const merged = {
       ...existing,
       mode: 'LAN_CLIENT',
       ...patch,
       lastConnectedAt: new Date().toISOString(),
     };
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.writeFileSync(targetPath, JSON.stringify(merged, null, 2), 'utf-8');
+    writeFileAtomicDurable(targetPath, JSON.stringify(merged, null, 2), 'utf8');
     if (desktopRuntimeConfig) {
       desktopRuntimeConfig.configPath = targetPath;
       if (merged.serverUrl) {
@@ -2421,10 +2996,13 @@ function persistLanClientConfig(patch) {
       }
       if (merged.serverHostname) desktopRuntimeConfig.serverHostname = merged.serverHostname;
       if (merged.serverId) desktopRuntimeConfig.serverId = merged.serverId;
+      if (merged.serverFingerprint) desktopRuntimeConfig.serverFingerprint = merged.serverFingerprint;
       if (merged.port) desktopRuntimeConfig.port = merged.port;
     }
+    return true;
   } catch (err) {
     console.warn('[Desktop LAN Client] Failed persisting updated lan-client.json:', err?.message || err);
+    return false;
   }
 }
 
@@ -2487,6 +3065,7 @@ function discoverViaUdpBroadcast(timeoutMs = 900) {
     const responses = [];
     let sock = null;
     let done = false;
+    const challenge = crypto.randomBytes(12).toString('hex');
     const finish = () => {
       if (done) return;
       done = true;
@@ -2501,8 +3080,17 @@ function discoverViaUdpBroadcast(timeoutMs = 900) {
       sock.on('message', (msg, rinfo) => {
         try {
           const parsed = JSON.parse(msg.toString('utf-8'));
-          if (parsed && parsed.service === 'LABRYO_LIMS') {
-            responses.push({ ...parsed, fromIp: rinfo.address });
+          // AUD-48: Verify signed UDP discovery reply (reject spoofed/unsigned/stale/wrong-challenge packets)
+          const check = udpBeaconAuth.verifyUdpBeaconPayload(parsed, {
+            requireSigned: true,
+            expectedChallenge: challenge,
+          });
+          if (check.valid) {
+            responses.push({ ...parsed, fromIp: rinfo.address, signed: true });
+          } else {
+            console.warn(
+              `[Desktop LAN Discovery] Rejected invalid/spoofed UDP beacon from ${rinfo.address}: ${check.reason}`
+            );
           }
         } catch {}
       });
@@ -2510,7 +3098,7 @@ function discoverViaUdpBroadcast(timeoutMs = 900) {
         try {
           sock.setBroadcast(true);
         } catch {}
-        const probe = Buffer.from('LABRYO_DISCOVER_V1', 'utf-8');
+        const probe = Buffer.from(`LABRYO_DISCOVER_V2:${challenge}`, 'utf-8');
         const { broadcasts } = getLocalLanNetworkInfo();
         for (const target of broadcasts) {
           try {
@@ -2662,6 +3250,159 @@ async function syncHostIdentityToConfig(baseUrl) {
   } catch {}
 }
 
+function getLanClientSetupFileUrl() {
+  return lanClientSetupService.getSetupFileUrl({
+    resourcesPath: process.resourcesPath,
+  });
+}
+
+function isMainWindowShowingLanSetup() {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) {
+      return false;
+    }
+    const setupUrl = getLanClientSetupFileUrl();
+    const curUrl = String(mainWindow.webContents.getURL() || '');
+    if (!curUrl) return false;
+    if (curUrl.startsWith('data:')) return true;
+    if (!setupUrl) return false;
+    return lanClientSetupService.isAllowedLanClientSetupSender({
+      isLanClientMode: true,
+      senderUrl: curUrl,
+      setupFileUrl: setupUrl,
+      lanServerOrigin: null,
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function scanLanServersList(options = {}) {
+  const servers = await lanClientSetupService.scanLanServers({
+    discoverViaUdpBroadcast,
+    probeLabryoStatusUrl,
+    checkTcpPort,
+    getLocalLanNetworkInfo,
+    currentConfig: desktopRuntimeConfig || {},
+    includeSubnetSweep: Boolean(options.includeSubnetSweep),
+    defaultPort: desktopRuntimeConfig?.port || 8080,
+  });
+  lanSetupInitialServers = servers;
+  return servers;
+}
+
+function openLanClientSetupWindow(options = {}) {
+  const {
+    errorDetail = '',
+    initialServers = null,
+    manual = false,
+    startRecovery = false,
+  } = options;
+
+  if (Array.isArray(initialServers)) {
+    lanSetupInitialServers = initialServers;
+  }
+  lanSetupLastError = typeof errorDetail === 'string' ? errorDetail : '';
+  isLanSetupManualMode = Boolean(manual);
+
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.destroy();
+    splashWindow = null;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+
+  const setupFileUrl = getLanClientSetupFileUrl();
+  if (setupFileUrl) {
+    mainWindow.loadURL(setupFileUrl);
+  } else {
+    mainWindow.loadURL(
+      'data:text/html;charset=utf-8,' +
+        encodeURIComponent(getLanErrorHtml(lanServerUrl, lanSetupLastError || desktopRuntimeConfig?.configError))
+    );
+  }
+
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+    mainWindow.maximize();
+  }
+  mainWindow.focus();
+
+  if (startRecovery && !isLanSetupManualMode) {
+    startMainProcessRecoveryLoop();
+  }
+}
+
+async function connectToLanServer(rawInput) {
+  const defaultPort = desktopRuntimeConfig?.port || 8080;
+  const normalized = lanClientSetupService.normalizeUserServerInput(rawInput, defaultPort);
+  if (!normalized) {
+    return {
+      success: false,
+      error: 'صيغة عنوان الخادم غير صالحة. أدخل عنوان IP مثل 192.168.1.100 أو http://192.168.1.100:8080',
+    };
+  }
+
+  const ready = await isLanServerReady(normalized.url);
+  if (!ready) {
+    return {
+      success: false,
+      error: `تعذر الوصول إلى الخادم على (${normalized.url}). تأكد من تشغيل برنامج Labryo على الحاسبة الرئيسية وفتح جدار الحماية.`,
+    };
+  }
+
+  const probed = await probeLabryoStatusUrl(normalized.url, 1500);
+  const resolvedHostname = String(probed?.status?.hostname || normalized.hostname || '').trim();
+  const resolvedServerId = String(probed?.status?.serverId || '').trim();
+  const resolvedFingerprint = String(probed?.status?.serverFingerprint || '').trim();
+  const labName = String(probed?.status?.labIdentity?.labName || '').trim();
+
+  persistLanClientConfig(
+    {
+      serverUrl: normalized.url,
+      serverHostname: resolvedHostname,
+      serverId: resolvedServerId,
+      ...(resolvedFingerprint ? { serverFingerprint: resolvedFingerprint } : {}),
+      port: normalized.port,
+    },
+    { allowServerSwitch: true }
+  );
+
+  lanServerUrl = normalized.url;
+  lanServerOrigin = normalized.origin;
+  lanSetupLastError = '';
+  isLanSetupManualMode = false;
+
+  if (recoveryInterval) {
+    clearInterval(recoveryInterval);
+    recoveryInterval = null;
+  }
+  if (typeof trayMenuUpdater === 'function') {
+    try {
+      trayMenuUpdater();
+    } catch {}
+  }
+
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  mainWindow.loadURL(lanServerUrl);
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+    mainWindow.maximize();
+  }
+  mainWindow.focus();
+
+  appendDesktopLog(`[Desktop LAN Client] Connected to server ${lanServerUrl} (${labName || resolvedHostname || 'LAN'})`);
+  return {
+    success: true,
+    serverUrl: lanServerUrl,
+    hostname: resolvedHostname,
+    labName,
+  };
+}
+
 // Embedded LAN Client connectivity error & auto-recovery HTML
 function getLanErrorHtml(targetUrl, errorDetail) {
   const safeUrl = escapeHtml(targetUrl || 'غير محدد');
@@ -2804,10 +3545,113 @@ function getLanErrorHtml(targetUrl, errorDetail) {
 </html>`;
 }
 
-// Main-process background recovery loop (immune to browser CORS; auto-loads app the instant server responds)
+function recordAndCheckRestartBudget() {
+  const now = Date.now();
+  watchdogRestartTimestamps = watchdogRestartTimestamps.filter((t) => now - t < WATCHDOG_WINDOW_MS);
+  if (watchdogRestartTimestamps.length >= WATCHDOG_MAX_RESTARTS_PER_WINDOW) {
+    return { allowed: false, attemptCount: watchdogRestartTimestamps.length, nextBackoffMs: 60000 };
+  }
+  watchdogRestartTimestamps.push(now);
+  const idx = Math.min(watchdogRestartTimestamps.length - 1, WATCHDOG_BACKOFF_SCHEDULE_MS.length - 1);
+  return {
+    allowed: true,
+    attemptCount: watchdogRestartTimestamps.length,
+    nextBackoffMs: WATCHDOG_BACKOFF_SCHEDULE_MS[idx],
+  };
+}
+
+function showWatchdogHaltDialog() {
+  if (watchdogHalted || isQuitting || isShuttingDown) return;
+  watchdogHalted = true;
+  appendDesktopLog('[Desktop Watchdog] HALTED: Reached 5 restart attempts within 10 minutes; prompting operator.');
+  try {
+    const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    dialog
+      .showMessageBox(parentWin, {
+        type: 'error',
+        title: 'توقف محرك لابريو عن الاستجابة',
+        message: 'تعذّر إعادة تشغيل خادم المختبر بعد 5 محاولات متتالية خلال 10 دقائق.',
+        detail:
+          'تم إيقاف إعادة التشغيل التلقائي لمنع استنزاف موارد الجهاز.\nيمكنك الضغط على «إعادة المحاولة الآن» لتجربة التشغيل مجدداً أو «فتح مجلد السجلات» لفحص ملف engine.log.',
+        buttons: ['إعادة المحاولة الآن', 'فتح مجلد السجلات', 'إغلاق التنبيه'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      })
+      .then(async (res) => {
+        if (res.response === 0) {
+          watchdogRestartTimestamps = [];
+          watchdogHalted = false;
+          await killBackendProcess({ forRestart: true });
+          await ensureServerStarted({ disableCompileCache: true });
+          startMainProcessRecoveryLoop();
+        } else if (res.response === 1) {
+          try {
+            const logDir = path.join(app.getPath('userData'), 'logs');
+            if (fs.existsSync(logDir)) shell.openPath(logDir);
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  } catch {}
+}
+
+function recoverMainWindowSafely(targetUrl) {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.destroy();
+    splashWindow = null;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  let currentUrl = '';
+  try {
+    currentUrl = mainWindow.webContents ? String(mainWindow.webContents.getURL() || '') : '';
+  } catch {}
+  const isErrorOrBlank =
+    !currentUrl ||
+    currentUrl === 'about:blank' ||
+    currentUrl.startsWith('data:') ||
+    (isLanClientMode && !isLanSetupManualMode && isMainWindowShowingLanSetup());
+  if (isErrorOrBlank) {
+    isLanSetupManualMode = false;
+    lanSetupLastError = '';
+    mainWindow.loadURL(targetUrl);
+  } else {
+    // AUD-64: Do NOT force-reload a live page (protects unsaved clinical form inputs);
+    // however, if the window landed on a 503 BACKEND_STARTING proxy screen, reload it automatically.
+    try {
+      mainWindow.webContents
+        .executeJavaScript(
+          `(function(){
+            var isProxyStarting = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.labryoProxyStarting === '1';
+            var isRawBackendStartingJson = (document.contentType === 'application/json' || !document.querySelector('#__next')) && document.body && String(document.body.innerText || '').indexOf('BACKEND_STARTING') !== -1;
+            if (isProxyStarting || isRawBackendStartingJson) {
+              window.location.reload();
+              return 'reloaded';
+            }
+            window.dispatchEvent(new CustomEvent('labryo:server-recovered'));
+            return 'nudged';
+          })();`
+        )
+        .catch(() => {});
+    } catch {}
+  }
+  if (!isHiddenBoot && !mainWindow.isVisible()) {
+    mainWindow.show();
+    mainWindow.maximize();
+  }
+  if (mainWindow.isVisible()) {
+    mainWindow.focus();
+  }
+}
+
+// Main-process background recovery loop (AUD-64: exponential backoff + 5/10min cap + non-destructive UI recovery)
 function startMainProcessRecoveryLoop() {
-  if (recoveryInterval) return;
+  if (recoveryInterval || watchdogHalted) return;
   let ticks = 0;
+  let nextRespawnAt = Date.now() + Math.max(WATCHDOG_BACKOFF_SCHEDULE_MS[0], 15000);
+  let recoveryBusy = false;
   const intervalMs = isLanClientMode ? 2000 : 1000;
   recoveryInterval = setInterval(async () => {
     if (isQuitting) {
@@ -2815,12 +3659,16 @@ function startMainProcessRecoveryLoop() {
       recoveryInterval = null;
       return;
     }
-    if (isRestoreInProgress) {
+    if (isRestoreInProgress || recoveryBusy) {
       return;
     }
+    recoveryBusy = true;
     ticks++;
     try {
       if (isLanClientMode) {
+        if (isLanSetupManualMode) {
+          return;
+        }
         // Re-check config in case user updated userData/lan-client.json while offline
         const latestCfg = resolveDesktopRuntimeConfig();
         if (latestCfg.serverUrl) {
@@ -2841,19 +3689,7 @@ function startMainProcessRecoveryLoop() {
         if (lanOk && lanServerUrl) {
           clearInterval(recoveryInterval);
           recoveryInterval = null;
-          if (splashWindow && !splashWindow.isDestroyed()) {
-            splashWindow.destroy();
-            splashWindow = null;
-          }
-          if (!mainWindow || mainWindow.isDestroyed()) {
-            createMainWindow();
-          }
-          mainWindow.loadURL(lanServerUrl);
-          if (!mainWindow.isVisible()) {
-            mainWindow.show();
-            mainWindow.maximize();
-          }
-          mainWindow.focus();
+          recoverMainWindowSafely(lanServerUrl);
         }
         return;
       }
@@ -2862,50 +3698,86 @@ function startMainProcessRecoveryLoop() {
       if (ready) {
         clearInterval(recoveryInterval);
         recoveryInterval = null;
-        if (splashWindow && !splashWindow.isDestroyed()) {
-          splashWindow.destroy();
-          splashWindow = null;
-        }
-        if (!mainWindow || mainWindow.isDestroyed()) {
-          createMainWindow();
-        }
-        mainWindow.loadURL(`http://127.0.0.1:${WEB_PORT}`);
-        if (!mainWindow.isVisible()) {
-          mainWindow.show();
-          mainWindow.maximize();
-        }
-        mainWindow.focus();
+        watchdogHalted = false;
+        recoverMainWindowSafely(`http://127.0.0.1:${WEB_PORT}`);
         return;
       }
 
-      // Every 6 seconds, if backend process exited, respawn it (with fallback port if needed)
-      if (ticks % 6 === 0 && (!backendProcess || backendProcess.exitCode !== null)) {
-        console.warn('[Desktop Recovery] Backend process not running, respawning...');
+      const now = Date.now();
+      if (now < nextRespawnAt) {
+        return;
+      }
+
+      if (!backendProcess || backendProcess.exitCode !== null) {
+        const budget = recordAndCheckRestartBudget();
+        if (!budget.allowed) {
+          clearInterval(recoveryInterval);
+          recoveryInterval = null;
+          showWatchdogHaltDialog();
+          return;
+        }
+        nextRespawnAt = now + budget.nextBackoffMs;
+        console.warn(
+          `[Desktop Recovery] Backend process not running (attempt ${budget.attemptCount}/${WATCHDOG_MAX_RESTARTS_PER_WINDOW}, next backoff ${budget.nextBackoffMs}ms); respawning...`
+        );
         await ensureServerStarted({
-          forceFallbackPort: ticks >= 12,
-          disableCompileCache: ticks >= 6,
+          forceFallbackPort: budget.attemptCount >= 3,
+          disableCompileCache: budget.attemptCount >= 2,
         });
-      } else if (ticks > 0 && ticks % 18 === 0 && backendProcess && backendProcess.exitCode === null) {
-        // Watchdog for hung live process inside recovery loop (alive for 18s without passing readiness)
-        console.warn('[Desktop Watchdog] Backend process is alive but unresponsive for 18s; restarting hung backend...');
-        appendDesktopLog('[Desktop Watchdog] WARN: Hung live backend detected in recovery loop, restarting...');
+      } else {
+        const backendAgeMs = lastBackendSpawnedAt > 0 ? now - lastBackendSpawnedAt : Infinity;
+        if (backendProcess.pid && isPidAlive(backendProcess.pid) && backendAgeMs < BACKEND_STARTUP_GRACE_MS) {
+          // Give freshly spawned Next.js standalone server full startup grace period before declaring it hung
+          nextRespawnAt = lastBackendSpawnedAt + BACKEND_STARTUP_GRACE_MS;
+          return;
+        }
+        const budget = recordAndCheckRestartBudget();
+        if (!budget.allowed) {
+          clearInterval(recoveryInterval);
+          recoveryInterval = null;
+          showWatchdogHaltDialog();
+          return;
+        }
+        nextRespawnAt = now + budget.nextBackoffMs;
+        console.warn(
+          `[Desktop Watchdog] Backend alive but unresponsive (attempt ${budget.attemptCount}/${WATCHDOG_MAX_RESTARTS_PER_WINDOW}, next backoff ${budget.nextBackoffMs}ms); restarting...`
+        );
+        appendDesktopLog(
+          `[Desktop Watchdog] WARN: Hung live backend detected in recovery loop (attempt ${budget.attemptCount}), restarting...`
+        );
         await killBackendProcess({ forRestart: true });
         await ensureServerStarted({ disableCompileCache: true });
       }
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      recoveryBusy = false;
+    }
   }, intervalMs);
 }
 
 // Main sequence to poll server and seamlessly transition from splash to main window
 async function startAndLoadApp(serverStartPromise = null) {
+  if (isStartingUp) {
+    console.log('[Desktop] startAndLoadApp already in progress — skipping duplicate startup trigger.');
+    if (!isHiddenBoot && splashWindow && !splashWindow.isDestroyed()) {
+      try {
+        if (!splashWindow.isVisible()) splashWindow.show();
+        splashWindow.focus();
+      } catch {}
+    }
+    return;
+  }
+  isStartingUp = true;
+  try {
   tracer.mark('Server Startup Sequence Triggered (T2)');
 
   if (isLanClientMode) {
     updateSplashStatus('جاري الاتصال بالخادم المركزي عبر الشبكة المحلية...');
     let ready = false;
+    let scannedServers = [];
     if (lanServerUrl) {
       const startPollTime = Date.now();
-      const maxLanAttempts = 10; // Fast ~3s check of last known IP before automatic LAN discovery
+      const maxLanAttempts = 8; // Fast ~2.4s check of last known IP before automatic LAN discovery
       for (let attempt = 0; attempt < maxLanAttempts; attempt++) {
         ready = await isLanServerReady(lanServerUrl);
         if (ready) {
@@ -2917,12 +3789,26 @@ async function startAndLoadApp(serverStartPromise = null) {
     }
 
     if (!ready) {
-      updateSplashStatus('تغيّر عنوان الشبكة؟ جاري البحث التلقائي عن الخادم المركزي...');
-      const discovered = await discoverLanServerUrl(desktopRuntimeConfig);
-      if (discovered) {
-        lanServerUrl = discovered;
-        lanServerOrigin = discovered;
+      updateSplashStatus('جاري البحث التلقائي عن خادم المختبر في الشبكة (UDP 41234)...');
+      scannedServers = await scanLanServersList({ includeSubnetSweep: false });
+      const chosenServer = lanClientSetupService.pickAutoConnectServer(scannedServers, desktopRuntimeConfig);
+      if (chosenServer && chosenServer.url) {
+        persistLanClientConfig({
+          serverUrl: chosenServer.url,
+          serverHostname: chosenServer.hostname || desktopRuntimeConfig?.serverHostname || '',
+          serverId: chosenServer.serverId || desktopRuntimeConfig?.serverId || '',
+          port: chosenServer.port || desktopRuntimeConfig?.port || 8080,
+        });
+        lanServerUrl = chosenServer.url;
+        lanServerOrigin = chosenServer.origin || chosenServer.url;
         ready = true;
+      } else if (scannedServers.length === 0) {
+        const discovered = await discoverLanServerUrl(desktopRuntimeConfig, { skipSubnetSweep: false });
+        if (discovered) {
+          lanServerUrl = discovered;
+          lanServerOrigin = discovered;
+          ready = true;
+        }
       }
     }
 
@@ -2932,14 +3818,23 @@ async function startAndLoadApp(serverStartPromise = null) {
         clearInterval(recoveryInterval);
         recoveryInterval = null;
       }
+      lanSetupLastError = '';
+      isLanSetupManualMode = false;
+      if (typeof trayMenuUpdater === 'function') {
+        try {
+          trayMenuUpdater();
+        } catch {}
+      }
       updateSplashStatus('تم الاتصال بالخادم المركزي — جاري فتح النظام...');
 
       if (!mainWindow || mainWindow.isDestroyed()) {
         createMainWindow();
       }
 
-      // Lazy-load updateService & register updater IPC handlers BEFORE renderer loads
-      initializeUpdateService(mainWindow);
+      // Lazy-load updateService only for full desktop builds (never overwrite Thin Client with full server build)
+      if (!isThinClientBuild) {
+        initializeUpdateService(mainWindow);
+      }
 
       tracer.mark('Navigating Main Window to LAN Server URL (T4)');
       mainWindow.loadURL(lanServerUrl);
@@ -2969,28 +3864,28 @@ async function startAndLoadApp(serverStartPromise = null) {
       });
       setTimeout(revealLanWindow, 2000);
     } else {
-      if (splashWindow && !splashWindow.isDestroyed()) {
-        splashWindow.destroy();
-        splashWindow = null;
-      }
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        createMainWindow();
-      }
-      mainWindow.loadURL(
-        'data:text/html;charset=utf-8,' +
-          encodeURIComponent(getLanErrorHtml(lanServerUrl, desktopRuntimeConfig?.configError))
-      );
-      mainWindow.show();
-      mainWindow.maximize();
-      startMainProcessRecoveryLoop();
+      const setupHint =
+        scannedServers.length > 1
+          ? `تم العثور على ${scannedServers.length} خوادم في الشبكة — اختر خادم مختبرك للاتصال به:`
+          : desktopRuntimeConfig?.configError ||
+            (lanServerUrl
+              ? `تعذر الاتصال بالخادم (${lanServerUrl}). تأكد من تشغيل الحاسبة الرئيسية أو اختر الخادم من الشبكة:`
+              : 'مرحباً بك في عميل لابريو للشبكة المحلية! اختر خادم المختبر من القائمة أو أدخل عنوان IP الحاسبة الرئيسية:');
+      openLanClientSetupWindow({
+        errorDetail: setupHint,
+        initialServers: scannedServers,
+        manual: scannedServers.length > 1,
+        startRecovery: scannedServers.length === 0,
+      });
     }
     return;
   }
 
   updateSplashStatus('جاري إقلاع محرك النظام المحلي...');
   try {
-    if (serverStartPromise) {
-      await serverStartPromise;
+    const pendingStart = serverStartPromise || activeServerStartPromise;
+    if (pendingStart) {
+      await pendingStart;
     } else {
       await ensureServerStarted();
     }
@@ -3102,7 +3997,7 @@ async function startAndLoadApp(serverStartPromise = null) {
         splashWindow.destroy();
         splashWindow = null;
       }
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow && !mainWindow.isDestroyed() && !isHiddenBoot) {
         mainWindow.show();
         mainWindow.maximize();
         mainWindow.focus();
@@ -3136,14 +4031,18 @@ async function startAndLoadApp(serverStartPromise = null) {
         } catch (e) {}
       }, 400);
 
-      // Pre-warm pooled hidden PDF/Image Electron window after initial user interactions settle
-      setTimeout(() => {
-        try {
-          if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
-            _electronPdfRenderer.preWarm().catch(() => {});
-          }
-        } catch (e) {}
-      }, 12000);
+      // Pre-warm pooled hidden PDF/Image Electron window ONLY on machines with > 4.5 GB RAM;
+      // on 4 GB RAM lab PCs keep it lazy until first print (auto-reclaimed after 5m idle) to prevent swapping.
+      const totalMemBytes = typeof os.totalmem === 'function' ? os.totalmem() : 0;
+      if (totalMemBytes > 4.5 * 1024 * 1024 * 1024) {
+        setTimeout(() => {
+          try {
+            if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
+              _electronPdfRenderer.preWarm().catch(() => {});
+            }
+          } catch (e) {}
+        }, 12000);
+      }
 
       // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
       if (deviceBridgeService) {
@@ -3174,10 +4073,24 @@ async function startAndLoadApp(serverStartPromise = null) {
     mainWindow.maximize();
     startMainProcessRecoveryLoop();
   }
+  } finally {
+    isStartingUp = false;
+  }
 }
 
 // Show or restore main window instantly
 function showMainWindow() {
+  if (isStartingUp && (!mainWindow || mainWindow.isDestroyed() || (!isPreWarmed && !mainWindow.webContents.getURL()))) {
+    if (!splashWindow || splashWindow.isDestroyed()) {
+      createSplashWindow();
+    }
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      if (!splashWindow.isVisible()) splashWindow.show();
+      splashWindow.focus();
+    }
+    return;
+  }
+
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.destroy();
     splashWindow = null;
@@ -3205,38 +4118,68 @@ function showMainWindow() {
   mainWindow.focus();
 }
 
-// Safe icon resolution functions for production packaging & system tray
+// Safe icon resolution functions for production packaging & system tray (ASAR-safe on Windows)
 function getTrayIcon() {
+  const unpackedAssets = process.resourcesPath
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'assets')
+    : '';
   const candidates = [
-    path.join(__dirname, 'assets', 'tray-icon.png'),
-    path.join(__dirname, 'assets', 'icon.png'),
-    path.join(process.resourcesPath || '', 'assets', 'tray-icon.png'),
+    ...(unpackedAssets
+      ? [
+          path.join(unpackedAssets, 'app.ico'),
+          path.join(unpackedAssets, 'icon.png'),
+          path.join(unpackedAssets, 'tray-icon.png'),
+        ]
+      : []),
+    path.join(process.resourcesPath || '', 'assets', 'app.ico'),
     path.join(process.resourcesPath || '', 'assets', 'icon.png'),
-    path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'tray-icon.png'),
+    path.join(process.resourcesPath || '', 'assets', 'tray-icon.png'),
+    path.join(__dirname, 'assets', 'app.ico'),
+    path.join(__dirname, 'assets', 'icon.png'),
+    path.join(__dirname, 'assets', 'tray-icon.png'),
+    path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'app.ico'),
     path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'icon.png'),
+    path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'tray-icon.png'),
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      const img = nativeImage.createFromPath(p);
+    if (!p || !fs.existsSync(p)) continue;
+    // On Windows, native .ico outside app.asar gives Shell_NotifyIcon the sharpest, crash-free HICON
+    if (process.platform === 'win32' && p.toLowerCase().endsWith('.ico') && !p.toLowerCase().includes('app.asar' + path.sep)) {
+      const icoImg = nativeImage.createFromPath(p);
+      if (!icoImg.isEmpty()) return icoImg;
+      return p;
+    }
+    try {
+      const img = nativeImage.createFromBuffer(fs.readFileSync(p));
       if (!img.isEmpty()) {
         return img.resize({ width: 16, height: 16 });
       }
+    } catch {}
+    const fallback = nativeImage.createFromPath(p);
+    if (!fallback.isEmpty()) {
+      return fallback.resize({ width: 16, height: 16 });
     }
   }
   return nativeImage.createEmpty();
 }
 
 function getWindowIcon() {
+  const unpackedAssets = process.resourcesPath
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'assets')
+    : '';
   const candidates = [
-    path.join(__dirname, 'assets', 'app.ico'),
-    path.join(__dirname, 'assets', 'icon.png'),
+    ...(unpackedAssets
+      ? [path.join(unpackedAssets, 'app.ico'), path.join(unpackedAssets, 'icon.png')]
+      : []),
     path.join(process.resourcesPath || '', 'assets', 'app.ico'),
     path.join(process.resourcesPath || '', 'assets', 'icon.png'),
+    path.join(__dirname, 'assets', 'app.ico'),
+    path.join(__dirname, 'assets', 'icon.png'),
     path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'app.ico'),
     path.join(findProjectRoot(), 'apps', 'desktop', 'assets', 'icon.png'),
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+    if (p && fs.existsSync(p)) return p;
   }
   return undefined;
 }
@@ -3272,24 +4215,199 @@ function configureAutoLaunch(enable = true) {
   }
 }
 
-// Initialize system tray with Arabic controls
+function getDesktopAutoLaunchStatus() {
+  const userDataDir = (() => {
+    try {
+      return app.getPath('userData');
+    } catch {
+      return '';
+    }
+  })();
+  const defaultEnabled = Boolean(!isLanClientMode && app.isPackaged);
+  const pref = windowsAutostart.loadAutostartPreference(userDataDir, defaultEnabled);
+  let loginItemEnabled = false;
+  try {
+    const loginArgs = isLanClientMode ? [] : ['--hidden'];
+    const s = app.getLoginItemSettings({ path: process.execPath, args: loginArgs });
+    loginItemEnabled = Boolean(s && s.openAtLogin);
+  } catch {
+    try {
+      loginItemEnabled = Boolean(app.getLoginItemSettings().openAtLogin);
+    } catch {}
+  }
+  const taskInstalled =
+    !isLanClientMode && process.platform === 'win32' && app.isPackaged
+      ? windowsAutostart.isWindowsStartupTaskInstalled()
+      : false;
+  return {
+    enabled: Boolean(pref.enabled),
+    configuredByUser: Boolean(pref.configuredByUser),
+    mode: taskInstalled ? 'TASK_SCHEDULER' : loginItemEnabled ? 'LOGIN_ITEM' : pref.mode || 'DISABLED',
+    taskInstalled,
+    loginItemEnabled,
+    isPackaged: Boolean(app.isPackaged),
+    isLanClientMode: Boolean(isLanClientMode),
+  };
+}
+
+function setDesktopAutoLaunch(enable, options = {}) {
+  const desired = Boolean(enable);
+  const userDataDir = (() => {
+    try {
+      return app.getPath('userData');
+    } catch {
+      return '';
+    }
+  })();
+
+  windowsAutostart.cleanupLegacyStartupUrlShortcut();
+
+  let mode = desired ? 'LOGIN_ITEM' : 'DISABLED';
+  if (isLanClientMode) {
+    // Thin Client uses per-user visible Login Item and NEVER modifies the host server's Task Scheduler job
+    if (app.isPackaged || options.allowUnpackagedRegistry) {
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: desired,
+          path: process.execPath,
+          args: [],
+        });
+      } catch {}
+    }
+  } else if (app.isPackaged && process.platform === 'win32') {
+    if (desired) {
+      const taskRes = windowsAutostart.installWindowsStartupTask({
+        exePath: process.execPath,
+        delaySeconds: 30,
+      });
+      if (taskRes.ok) {
+        mode = taskRes.mode;
+      }
+      configureAutoLaunch(true);
+    } else {
+      windowsAutostart.removeWindowsStartupTask();
+      configureAutoLaunch(false);
+      mode = 'DISABLED';
+    }
+  } else if (options.allowUnpackagedRegistry) {
+    configureAutoLaunch(desired);
+  }
+
+  windowsAutostart.saveAutostartPreference(userDataDir, {
+    enabled: desired,
+    mode,
+    configuredByUser: options.configuredByUser !== false,
+  });
+
+  if (typeof trayMenuUpdater === 'function') {
+    try {
+      trayMenuUpdater();
+    } catch {}
+  }
+
+  return getDesktopAutoLaunchStatus();
+}
+
+function applyPersistedAutoLaunchOnBoot() {
+  try {
+    windowsAutostart.cleanupLegacyStartupUrlShortcut();
+    if (!app.isPackaged) {
+      return;
+    }
+    const status = getDesktopAutoLaunchStatus();
+    if (isLanClientMode) {
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: Boolean(status.enabled),
+          path: process.execPath,
+          args: [],
+        });
+      } catch {}
+      return;
+    }
+    if (status.enabled) {
+      if (!status.taskInstalled) {
+        windowsAutostart.installWindowsStartupTask({
+          exePath: process.execPath,
+          delaySeconds: 30,
+        });
+      }
+      configureAutoLaunch(true);
+    } else {
+      configureAutoLaunch(false);
+    }
+  } catch (err) {
+    console.warn('[Desktop] Persisted auto-launch check notice:', err?.message || err);
+  }
+}
+
+function confirmAndTriggerFullQuit() {
+  if (isQuitting || isUpdateInstallQuit) {
+    triggerGracefulQuit();
+    return;
+  }
+  const doQuit = () => {
+    isQuitting = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    }
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.destroy();
+      splashWindow = null;
+    }
+    triggerGracefulQuit();
+  };
+
+  if (isLanClientMode) {
+    doQuit();
+    return;
+  }
+
+  try {
+    const parentWin = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : undefined;
+    dialog
+      .showMessageBox(parentWin, {
+        type: 'warning',
+        title: 'تأكيد إغلاق خادم لابريو بالكامل',
+        message: 'هل تريد إيقاف خادم المختبر والخروج نهائياً؟',
+        detail:
+          'سيؤدي الإغلاق الكامل إلى فصل الحواسيب الفرعية على الشبكة المحلية (LAN) وإيقاف استقبال نتائج أجهزة التحليل الطبية حتى يتم تشغيل البرنامج مجدداً.\n\nللإبقاء على الخادم شغّالاً في الخلفية اختر «إبقاء في الخلفية».',
+        buttons: ['إبقاء في الخلفية', 'إيقاف الخادم والخروج الكامل'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      .then((res) => {
+        if (res.response === 1) {
+          doQuit();
+        }
+      })
+      .catch(() => {});
+  } catch {
+    doQuit();
+  }
+}
+
+// Initialize system tray with Arabic controls (AUD-22: always active so closing window minimizes cleanly to tray)
 function createTray() {
   if (tray) return;
 
   try {
     const icon = getTrayIcon();
     tray = new Tray(icon);
-    tray.setToolTip('Labryo LIMS - نظام إدارة المختبرات الطبية والتشخيص الذكي');
+    tray.setToolTip('Labryo LIMS - نظام إدارة المختبرات الطبية (يعمل في الخلفية)');
 
     const updateContextMenu = () => {
       let autoLaunch = false;
       try {
-        autoLaunch = app.getLoginItemSettings().openAtLogin;
+        autoLaunch = getDesktopAutoLaunchStatus().enabled;
       } catch (e) {}
 
-      const contextMenu = Menu.buildFromTemplate([
+      const menuTemplate = [
         {
-          label: 'نظام لابريو الطبي (قيد العمل في الخلفية)',
+          label: isLanClientMode
+            ? `نظام لابريو (عميل الشبكة: ${lanServerUrl || 'غير متصل'})`
+            : `نظام لابريو الطبي (الخادم نشط على المنفذ ${WEB_PORT})`,
           enabled: false,
         },
         { type: 'separator' },
@@ -3297,19 +4415,36 @@ function createTray() {
           label: '⚡ فتح واجهة النظام (إظهار فوري)',
           click: () => showMainWindow(),
         },
+        ...(isLanClientMode
+          ? [
+              {
+                label: '🌐 البحث / تغيير خادم المختبر...',
+                click: () => {
+                  openLanClientSetupWindow({
+                    errorDetail: '',
+                    manual: true,
+                    startRecovery: false,
+                  });
+                },
+              },
+            ]
+          : []),
         { type: 'separator' },
         {
-          label: '🚀 التشغيل التلقائي مع بدء الويندوز',
+          label: isLanClientMode
+            ? '🚀 تشغيل عميل لابريو تلقائياً مع بدء الويندوز'
+            : '🚀 التشغيل التلقائي مع بدء الويندوز (بعد انقطاع الكهرباء)',
           type: 'checkbox',
           checked: autoLaunch,
           click: (menuItem) => {
-            configureAutoLaunch(menuItem.checked);
+            setDesktopAutoLaunch(menuItem.checked, { configuredByUser: true });
           },
         },
         {
-          label: '🔄 إعادة تشغيل محرك النظام',
+          label: isLanClientMode ? '🔄 إعادة الاتصال بالخادم المركزي' : '🔄 إعادة تشغيل محرك النظام',
           click: async () => {
             if (isLanClientMode) {
+              isLanSetupManualMode = false;
               if (lanServerUrl && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.loadURL(lanServerUrl);
               } else {
@@ -3317,36 +4452,38 @@ function createTray() {
               }
               return;
             }
+            watchdogRestartTimestamps = [];
+            watchdogHalted = false;
             await killBackendProcess({ forRestart: true });
             await ensureServerStarted();
             startMainProcessRecoveryLoop();
           },
         },
-        {
-          label: '☁️ التحقق من وجود تحديثات...',
-          click: () => {
-            initializeUpdateService(mainWindow).checkForUpdates(true);
-          },
-        },
+        ...(!isThinClientBuild
+          ? [
+              {
+                label: '☁️ التحقق من وجود تحديثات...',
+                click: () => {
+                  initializeUpdateService(mainWindow).checkForUpdates(true);
+                },
+              },
+            ]
+          : []),
         { type: 'separator' },
         {
-          label: '❌ خروج نهائي وإيقاف الخدمات (Exit)',
+          label: isLanClientMode ? '❌ إغلاق عميل لابريو (Exit)' : '❌ إيقاف الخادم والخروج الكامل (Exit)',
           click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.hide();
-            }
-            if (splashWindow && !splashWindow.isDestroyed()) {
-              splashWindow.destroy();
-              splashWindow = null;
-            }
-            triggerGracefulQuit();
+            confirmAndTriggerFullQuit();
           },
         },
-      ]);
+      ];
+
+      const contextMenu = Menu.buildFromTemplate(menuTemplate);
 
       tray.setContextMenu(contextMenu);
     };
 
+    trayMenuUpdater = updateContextMenu;
     updateContextMenu();
 
     tray.on('click', () => {
@@ -3569,15 +4706,41 @@ async function executeSilentPrint(rawUrl, printOptions) {
       return { success: false, error: 'Print window closed unexpectedly' };
     }
 
+    // AUD-108: Enforce safety timeout & closed guard so interactive print dialogs never leak hidden BrowserWindows
+    const INTERACTIVE_PRINT_TIMEOUT_MS = 120000;
     return await new Promise((resolve) => {
-      printWin.webContents.print(electronPrintOpts, (success, failureReason) => {
+      let settled = false;
+      let timeoutHandle = null;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutHandle) clearTimeout(timeoutHandle);
         closeSafely();
-        resolve({ success: Boolean(success), failureReason: failureReason || '' });
+        resolve(result);
+      };
+
+      timeoutHandle = setTimeout(() => {
+        finish({ success: false, failureReason: 'print_dialog_timeout' });
+      }, INTERACTIVE_PRINT_TIMEOUT_MS);
+      if (typeof timeoutHandle.unref === 'function') timeoutHandle.unref();
+
+      printWin.once('closed', () => {
+        finish({ success: false, failureReason: 'print_window_closed' });
       });
+
+      try {
+        printWin.webContents.print(electronPrintOpts, (success, failureReason) => {
+          finish({ success: Boolean(success), failureReason: failureReason || '' });
+        });
+      } catch (printErr) {
+        finish({ success: false, error: printErr?.message || 'Print invocation failed' });
+      }
     });
   } catch (err) {
     closeSafely();
     return { success: false, error: err?.message || 'Print failed' };
+  } finally {
+    closeSafely();
   }
 }
 
@@ -3608,7 +4771,9 @@ function createMainWindow() {
     height: safeBounds.height,
     minWidth: safeBounds.minWidth,
     minHeight: safeBounds.minHeight,
-    title: 'Labryo (لابريو) - نظام إدارة المختبرات الطبية والتشخيص الذكي',
+    title: isLanClientMode
+      ? 'Labryo LIMS — عميل الشبكة المحلي (Thin Client)'
+      : 'Labryo (لابريو) - نظام إدارة المختبرات الطبية والتشخيص الذكي',
     backgroundColor: '#090d16',
     autoHideMenuBar: true,
     show: false,
@@ -3757,13 +4922,13 @@ function createMainWindow() {
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return; // Ignore aborted loads
     if (isLanClientMode) {
-      if (validatedURL && !validatedURL.startsWith('data:')) {
+      if (validatedURL && !validatedURL.startsWith('data:') && !validatedURL.startsWith('file:')) {
         console.warn(`[Desktop LAN Client] Main frame failed to load ${validatedURL} (${errorCode}: ${errorDescription}), activating LAN recovery...`);
-        mainWindow.loadURL(
-          'data:text/html;charset=utf-8,' +
-            encodeURIComponent(getLanErrorHtml(lanServerUrl, errorDescription || desktopRuntimeConfig?.configError))
-        );
-        startMainProcessRecoveryLoop();
+        openLanClientSetupWindow({
+          errorDetail: `انقطع الاتصال بالخادم (${lanServerUrl || validatedURL}): ${errorDescription || 'تعذر الوصول عبر الشبكة'}. جاري محاولة إعادة الاتصال تلقائياً أو يمكنك اختيار خادم آخر:`,
+          manual: false,
+          startRecovery: true,
+        });
       }
       return;
     }
@@ -3772,6 +4937,30 @@ function createMainWindow() {
       mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(getErrorHtml()));
       startMainProcessRecoveryLoop();
     }
+  });
+
+  // Self-heal if main frame received a 503 BACKEND_STARTING / proxy-starting response (which does not emit did-fail-load)
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (isLanClientMode || isQuitting || isShuttingDown || !mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      const currentUrl = String(mainWindow.webContents.getURL() || '');
+      if (!currentUrl.startsWith('http://127.0.0.1')) return;
+      mainWindow.webContents
+        .executeJavaScript(
+          `(function(){
+            var isProxyStarting = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.labryoProxyStarting === '1';
+            var isRawBackendStartingJson = (document.contentType === 'application/json' || !document.querySelector('#__next')) && document.body && String(document.body.innerText || '').indexOf('BACKEND_STARTING') !== -1;
+            return Boolean(isProxyStarting || isRawBackendStartingJson);
+          })();`
+        )
+        .then((isStuckOnBackendStarting) => {
+          if (isStuckOnBackendStarting) {
+            console.warn('[Desktop] Main frame loaded BACKEND_STARTING screen; activating main-process recovery loop...');
+            startMainProcessRecoveryLoop();
+          }
+        })
+        .catch(() => {});
+    } catch {}
   });
 
   // Live Dev Mode & Display Zoom Keyboard Shortcuts (F5/Ctrl+R hard refresh, Ctrl+Shift+R full cache purge + refresh, F12 DevTools, Ctrl +/-/0 Zoom)
@@ -3859,6 +5048,55 @@ function createMainWindow() {
     if (isQuitting || isShuttingDown || reason === 'clean-exit') {
       return;
     }
+
+    // AUD-106: Cap renderer crash reloads (max 3 within 5 min) before persisting GPU safe mode flag
+    const now = Date.now();
+    renderCrashTimestamps = renderCrashTimestamps.filter((t) => now - t < RENDER_CRASH_WINDOW_MS);
+    renderCrashTimestamps.push(now);
+    if (renderCrashTimestamps.length >= MAX_RENDER_CRASHES_IN_WINDOW) {
+      appendDesktopLog(
+        `[Desktop] ERROR: Reached ${MAX_RENDER_CRASHES_IN_WINDOW} renderer crashes within 5 minutes; enabling GPU safe mode.`
+      );
+      try {
+        writeFileAtomicDurable(
+          path.join(app.getPath('userData'), 'gpu-safe-mode.flag'),
+          JSON.stringify({
+            flagSchema: GPU_SAFE_FLAG_SCHEMA_VERSION,
+            appVersion: typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '',
+            electronVersion: String(process.versions.electron || ''),
+            enabledAt: new Date().toISOString(),
+            reason,
+            exitCode,
+            source: 'render-process-gone',
+          }),
+          'utf8'
+        );
+      } catch {}
+      try {
+        const res = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+          type: 'error',
+          title: 'تعطّل واجهة العرض المتكرر (الوضع الآمن للرسوميات)',
+          message: 'تكرّر انهيار واجهة العرض 3 مرات متتالية بسبب تعريف كرت الشاشة (GPU).',
+          detail:
+            'تم تفعيل «الوضع الآمن بدون تسريع العتاد» تلقائياً لحماية الاستقرار.\nسيتم إعادة تشغيل الواجهة الآن مع استمرار عمل خادم المختبر وقاعدة البيانات بأمان.',
+          buttons: ['إعادة التشغيل بالوضع الآمن الآن', 'إبقاء الخادم في الخلفية'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (res.response === 0) {
+          isQuitting = true;
+          const relaunchArgs = process.argv.slice(1).filter((a) => a !== '--safe-mode');
+          relaunchArgs.push('--safe-mode');
+          app.relaunch({ args: relaunchArgs });
+          triggerGracefulQuit();
+        } else if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.hide();
+        }
+      } catch {}
+      return;
+    }
+
     try {
       if (!isLanClientMode && (!backendProcess || backendProcess.exitCode !== null)) {
         await ensureServerStarted({ disableCompileCache: true });
@@ -3876,8 +5114,34 @@ function createMainWindow() {
     }
   });
 
-  // Clean instant exit: hide window in first tick (<50ms) and gracefully terminate all services
-  mainWindow.on('close', () => {
+  // AUD-22: Pressing X minimizes the window to System Tray so the LAN server & analyzer bridge stay online 24/7
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && !isUpdateInstallQuit && !isLanClientMode) {
+      event.preventDefault();
+      try {
+        if (!tray) createTray();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.hide();
+        }
+        if (!hasShownTrayMinimizeToast) {
+          hasShownTrayMinimizeToast = true;
+          if (tray && typeof tray.displayBalloon === 'function' && process.platform === 'win32') {
+            tray.displayBalloon({
+              title: 'لابريو يعمل في الخلفية',
+              content:
+                'لا يزال خادم المختبر وجسر الأجهزة نشطين لخدمة الشبكة. انقر على أيقونة لابريو بجانب الساعة لإظهار النافذة أو الإغلاق الكامل.',
+            });
+          } else if (Notification && typeof Notification.isSupported === 'function' && Notification.isSupported()) {
+            new Notification({
+              title: 'لابريو يعمل في الخلفية',
+              body: 'لا يزال خادم المختبر وجسر الأجهزة نشطين لخدمة الشبكة. انقر على أيقونة لابريو في شريط النظام لإظهار النافذة.',
+            }).show();
+          }
+        }
+      } catch {}
+      return;
+    }
+
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
@@ -3929,12 +5193,12 @@ ipcMain.on('server:retry-now', async () => {
       return;
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.loadURL(
-        'data:text/html;charset=utf-8,' +
-          encodeURIComponent(getLanErrorHtml(lanServerUrl, desktopRuntimeConfig?.configError))
-      );
+      openLanClientSetupWindow({
+        errorDetail: desktopRuntimeConfig?.configError || 'تعذر الاتصال بالخادم المركزي حالياً. يمكنك البحث تلقائياً أو إدخال العنوان يدوياً:',
+        manual: false,
+        startRecovery: true,
+      });
     }
-    startMainProcessRecoveryLoop();
     return;
   }
 
@@ -3973,14 +5237,158 @@ ipcMain.on('window-close', () => {
 });
 
 ipcMain.on('app-exit', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.hide();
+  confirmAndTriggerFullQuit();
+});
+
+ipcMain.handle('autostart:get-status', (event) => {
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  if (!recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'إعداد التشغيل التلقائي متاح على الجهاز الرئيسي فقط.' };
   }
-  if (splashWindow && !splashWindow.isDestroyed()) {
-    splashWindow.destroy();
-    splashWindow = null;
+  return { success: true, ...getDesktopAutoLaunchStatus() };
+});
+
+ipcMain.handle('autostart:set-enabled', (event, payload = {}) => {
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  if (!recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'تعديل التشغيل التلقائي متاح على الجهاز الرئيسي فقط.' };
   }
-  triggerGracefulQuit();
+  const enabled = Boolean(payload && payload.enabled);
+  const status = setDesktopAutoLaunch(enabled, { configuredByUser: true });
+  return {
+    success: true,
+    ...status,
+    message: status.enabled
+      ? 'تم تفعيل التشغيل التلقائي لخادم المختبر مع بدء الويندوز ✓'
+      : 'تم إيقاف التشغيل التلقائي مع بدء الويندوز',
+  };
+});
+
+ipcMain.handle('firewall:get-status', async (event) => {
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  if (isLanClientMode || !recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'متاح على الخادم الرئيسي فقط.' };
+  }
+  try {
+    const diag = await windowsFirewall.getHostFirewallDiagnostics({ activePort: WEB_PORT });
+    return { success: true, ...diag };
+  } catch (err) {
+    return { success: false, error: err?.message || 'تعذر قراءة حالة الشبكة المحلية.' };
+  }
+});
+
+ipcMain.handle('firewall:repair-now', async (event) => {
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  if (isLanClientMode || !recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'متاح على الخادم الرئيسي فقط.' };
+  }
+  try {
+    const res = await windowsFirewall.ensureHostFirewallSelfHealed({
+      exePath: process.execPath,
+      activePort: WEB_PORT,
+      userDataDir: app.getPath('userData'),
+      appVersion: app.getVersion(),
+      allowInteractiveElevation: true,
+      forceElevation: true,
+      logger: appendDesktopLog,
+    });
+    const diag = await windowsFirewall.getHostFirewallDiagnostics({ activePort: WEB_PORT });
+    return {
+      success: Boolean(res.ok),
+      action: res.action,
+      ...diag,
+      message: res.ok
+        ? 'تم تحديث وتفعيل قواعد ربط الشبكة المحلية متعددة الراوترات بنجاح ✓'
+        : 'تعذر تطبيق القواعد تلقائياً (تأكد من قبول نافذة صلاحية المسؤول).',
+    };
+  } catch (err) {
+    return { success: false, error: err?.message || 'تعذر تحديث إعدادات الاتصال المحلي.' };
+  }
+});
+
+function assertLanClientIpcAllowed(event) {
+  const senderUrl = getIpcSenderUrl(event);
+  return lanClientSetupService.isAllowedLanClientSetupSender({
+    isLanClientMode,
+    senderUrl,
+    setupFileUrl: getLanClientSetupFileUrl(),
+    lanServerOrigin,
+  });
+}
+
+ipcMain.handle('lan-client:get-state', (event) => {
+  if (!assertLanClientIpcAllowed(event)) {
+    return {
+      success: false,
+      code: 'FORBIDDEN_ORIGIN',
+      isLanClientMode: false,
+      error: 'غير مصرح بالوصول إلى إعدادات عميل الشبكة من هذا المصدر.',
+    };
+  }
+  const autoStatus = getDesktopAutoLaunchStatus();
+  return {
+    success: true,
+    isLanClientMode: Boolean(isLanClientMode),
+    isThinClientBuild: Boolean(isThinClientBuild),
+    appVersion: app.getVersion(),
+    serverUrl: lanServerUrl || desktopRuntimeConfig?.serverUrl || '',
+    serverHostname: desktopRuntimeConfig?.serverHostname || '',
+    configPath: desktopRuntimeConfig?.configPath || '',
+    lastError: lanSetupLastError || desktopRuntimeConfig?.configError || '',
+    initialServers: Array.isArray(lanSetupInitialServers) ? lanSetupInitialServers : [],
+    autostartEnabled: Boolean(autoStatus.enabled),
+  };
+});
+
+ipcMain.handle('lan-client:scan-servers', async (event, options = {}) => {
+  if (!assertLanClientIpcAllowed(event)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', servers: [], error: 'مصدر غير مصرح.' };
+  }
+  try {
+    const servers = await scanLanServersList({
+      includeSubnetSweep: Boolean(options && options.includeSubnetSweep),
+    });
+    return { success: true, servers };
+  } catch (err) {
+    return { success: false, servers: [], error: err?.message || 'تعذر فحص الشبكة المحلية.' };
+  }
+});
+
+ipcMain.handle('lan-client:connect-server', async (event, payload = {}) => {
+  if (!assertLanClientIpcAllowed(event)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'مصدر غير مصرح.' };
+  }
+  const rawUrl = typeof payload === 'string' ? payload : payload?.serverUrl;
+  return await connectToLanServer(rawUrl);
+});
+
+ipcMain.handle('lan-client:open-setup', (event) => {
+  if (!assertLanClientIpcAllowed(event)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'مصدر غير مصرح.' };
+  }
+  openLanClientSetupWindow({
+    errorDetail: '',
+    manual: true,
+    startRecovery: false,
+  });
+  return { success: true };
+});
+
+ipcMain.handle('lan-client:set-autostart', (event, payload = {}) => {
+  if (!assertLanClientIpcAllowed(event)) {
+    return { success: false, code: 'FORBIDDEN_ORIGIN', error: 'مصدر غير مصرح.' };
+  }
+  const enabled = Boolean(payload && payload.enabled);
+  const status = setDesktopAutoLaunch(enabled, { configuredByUser: true });
+  return {
+    success: true,
+    enabled: Boolean(status.enabled),
+    mode: status.mode,
+  };
 });
 
 ipcMain.on('open-external', (event, url) => {
@@ -4200,6 +5608,14 @@ ipcMain.handle('diagnostics:export-bundle', async (event) => {
       guardResult: lastUserDataGuardResult,
       webPort: WEB_PORT,
       deviceSecret: isLanClientMode ? '' : process.env.LABRYO_DEVICE_SECRET || '',
+      extraSecrets: [
+        process.env.LABRYO_AUTH_SECRET,
+        process.env.LABRYO_ELECTRON_RENDER_TOKEN,
+        process.env.BACKUP_ENCRYPTION_KEY,
+        process.env.LABRYO_PEER_HMAC_KEY,
+        _electronRenderEnv && _electronRenderEnv.token,
+        activeTrustedProxyHmacKey,
+      ].filter(Boolean),
     });
 
     let defaultDir = userDataDir;
@@ -4317,19 +5733,42 @@ ipcMain.handle('report:generate-image', async (_event, { sampleId, section }) =>
   }
 });
 
-ipcMain.handle('clipboard:read-text', () => {
+async function writeNativeImageToClipboardCompat(img) {
+  const electronMod = require('electron');
+  const clipboard = electronMod.clipboard;
+  if (!clipboard) {
+    throw new Error('Clipboard module unavailable');
+  }
+  // Legacy Electron (<= 44, including Win7 Electron 22.x)
+  if (typeof clipboard.writeImage === 'function') {
+    clipboard.writeImage(img);
+    return;
+  }
+  // Modern Electron 45+ W3C async Clipboard API
+  const ClipboardItemCtor = electronMod.ClipboardItem || globalThis.ClipboardItem;
+  if (typeof clipboard.write === 'function' && typeof ClipboardItemCtor === 'function') {
+    const pngBuffer = img.toPNG();
+    const blob = new Blob([pngBuffer], { type: 'image/png' });
+    await clipboard.write([new ClipboardItemCtor({ 'image/png': blob })]);
+    return;
+  }
+  throw new Error('Unsupported Electron clipboard image API');
+}
+
+ipcMain.handle('clipboard:read-text', async () => {
   const { clipboard } = require('electron');
-  return clipboard.readText();
+  return await clipboard.readText();
 });
 
 ipcMain.handle('clipboard:write-image', async (_event, payload) => {
   try {
-    const { clipboard, nativeImage } = require('electron');
+    const { nativeImage } = require('electron');
     const base64Data = typeof payload === 'string' ? payload : payload?.base64Data;
     if (!base64Data) return { success: false, error: 'Missing image data' };
     const clean = base64Data.replace(/^data:image\/\w+;base64,/, '');
     const img = nativeImage.createFromBuffer(Buffer.from(clean, 'base64'));
-    clipboard.writeImage(img);
+    if (img.isEmpty()) return { success: false, error: 'Invalid image data' };
+    await writeNativeImageToClipboardCompat(img);
     return { success: true };
   } catch (err) {
     return { success: false, error: err?.message };
@@ -4378,7 +5817,7 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
           : [];
 
     trace(`share-direct invoked imageCount=${allImages.length}`);
-    const { clipboard, nativeImage } = require('electron');
+    const { nativeImage } = require('electron');
     const ts = Date.now();
     const randSuffix = crypto.randomBytes(4).toString('hex');
 
@@ -4390,8 +5829,12 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
       if (img.isEmpty()) continue;
 
       if (idx === 0) {
-        clipboard.writeImage(img);
-        trace('clipboard-image-ready');
+        try {
+          await writeNativeImageToClipboardCompat(img);
+          trace('clipboard-image-ready');
+        } catch (clipErr) {
+          trace(`clipboard-image-warn=${clipErr?.message || 'failed'}`);
+        }
       }
 
       try {
@@ -4409,7 +5852,22 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
     if (!cleanPhone) return { success: false, error: 'رقم الهاتف غير صالح' };
 
     const encodedText = caption ? encodeURIComponent(caption) : '';
-    const targetUrl = 'whatsapp://send?phone=' + cleanPhone + (encodedText ? '&text=' + encodedText : '');
+    const phoneOnlyUrl = 'whatsapp://send?phone=' + cleanPhone;
+    // Windows ShellExecute / Microsoft Store WhatsAppDesktop rejects long encoded URIs (> ~1000 chars).
+    const targetUrl =
+      encodedText && encodedText.length <= 900 ? `${phoneOnlyUrl}&text=${encodedText}` : phoneOnlyUrl;
+
+    const tryExplorerLaunch = (urlToOpen) =>
+      new Promise((resolve) => {
+        try {
+          const { execFile } = require('child_process');
+          execFile('explorer.exe', [urlToOpen], { windowsHide: true, timeout: 8000 }, (err) => {
+            resolve(!err);
+          });
+        } catch {
+          resolve(false);
+        }
+      });
 
     let opened = false;
     try {
@@ -4417,9 +5875,20 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
       opened = true;
       trace('protocol-open-ok');
     } catch {
-      trace('protocol-open-failed');
+      trace('protocol-open-first-failed');
+      if (targetUrl !== phoneOnlyUrl) {
+        try {
+          await shell.openExternal(phoneOnlyUrl);
+          opened = true;
+          trace('protocol-open-phone-only-ok');
+        } catch {}
+      }
+      if (!opened && process.platform === 'win32') {
+        opened = await tryExplorerLaunch(phoneOnlyUrl);
+        if (opened) trace('protocol-open-explorer-ok');
+      }
     }
-    if (!opened) return { success: false, error: 'تطبيق واتساب لسطح المكتب غير مثبت أو لا يستجيب' };
+    if (!opened) return { success: false, error: 'تطبيق واتساب لسطح المكتب غير مثبت أو لا يستجيب لفتح المحادثة.' };
 
     if (allImages.length > 0 && tempPaths.length === 0) {
       trace('decode-images-empty');
@@ -4432,7 +5901,7 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
         trace('automator-missing');
         return {
           success: false,
-          error: 'تعذر العثور على ملف أتمتة اللصق (whatsappAutoPaste.ps1). يرجى تحديث التطبيق.',
+          error: 'تم فتح واتساب ونسخ صورة التقرير في الحافظة — اضغط Ctrl+V للصق والإرسال.',
         };
       }
 
@@ -4468,7 +5937,8 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
               trace(`auto-paste-failed code=${err.code || '?'}`);
               resolve({
                 success: false,
-                error: 'تم فتح واتساب لكن تعذر لصق صور التقرير تلقائياً. أعد المحاولة أو أرفق الصور يدوياً.',
+                opened: true,
+                error: 'تم فتح واتساب ونسخ صور التقرير في الحافظة — اضغط Ctrl+V داخل محادثة المريض ثم إرسال.',
               });
             } else {
               trace('auto-paste-ok');
@@ -4479,7 +5949,7 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
       });
 
       if (!pasteResult.success) {
-        return { success: false, mode: 'desktop', error: pasteResult.error };
+        return { success: false, mode: 'desktop', opened: Boolean(pasteResult.opened), error: pasteResult.error };
       }
     }
 
@@ -4613,11 +6083,12 @@ let consecutiveWatchdogFailures = 0;
 
 function startBackgroundHealthWatchdog() {
   if (isLanClientMode || watchdogInterval) return;
-  const WATCHDOG_INTERVAL_MS = 15000;
-  const MAX_CONSECUTIVE_FAILURES = 3;
+  const WATCHDOG_INTERVAL_MS = 20000;
+  const MAX_CONSECUTIVE_FAILURES = 4;
+  let nextRestartAllowedAt = 0;
 
   watchdogInterval = setInterval(async () => {
-    if (watchdogBusy) {
+    if (watchdogBusy || watchdogHalted) {
       return;
     }
     watchdogBusy = true;
@@ -4625,6 +6096,35 @@ function startBackgroundHealthWatchdog() {
       if (isQuitting || isShuttingDown || isRestoreInProgress || recoveryInterval || activeServerStartPromise) {
         return;
       }
+      if (lastBackendSpawnedAt > 0 && Date.now() - lastBackendSpawnedAt < BACKEND_STARTUP_GRACE_MS) {
+        return;
+      }
+
+      // AUD-106 & AUD-70: Monitor ElectronPdfRenderer and DeviceBridgeService health alongside Next.js backend
+      if (_electronPdfRenderer && typeof _electronPdfRenderer.isRunning === 'function' && !_electronPdfRenderer.isRunning()) {
+        console.warn('[Desktop Watchdog] ElectronPdfRenderer stopped unexpectedly; restarting pooled renderer...');
+        appendDesktopLog('[Desktop Watchdog] WARN: Restarting stopped ElectronPdfRenderer.');
+        try {
+          destroyElectronPdfRenderer();
+          await ensureElectronPdfRendererStarted();
+        } catch (pdfErr) {
+          appendDesktopLog(`[Desktop Watchdog] WARN: ElectronPdfRenderer restart failed: ${pdfErr?.message || pdfErr}`);
+        }
+      }
+
+      if (
+        deviceBridgeService &&
+        typeof deviceBridgeService.isTcpListening === 'function' &&
+        !deviceBridgeService.isTcpListening() &&
+        !deviceBridgeService._retryTimer
+      ) {
+        console.warn('[Desktop Watchdog] DeviceBridgeService listener inactive; re-initializing...');
+        appendDesktopLog('[Desktop Watchdog] WARN: Re-initializing inactive DeviceBridgeService.');
+        try {
+          startDeviceBridgeBestEffort();
+        } catch {}
+      }
+
       const healthy = await isServerReady(WEB_PORT, true);
       if (healthy) {
         consecutiveWatchdogFailures = 0;
@@ -4640,9 +6140,22 @@ function startBackgroundHealthWatchdog() {
       );
 
       if (consecutiveWatchdogFailures >= MAX_CONSECUTIVE_FAILURES && !isQuitting && !isShuttingDown && !isRestoreInProgress) {
+        if (Date.now() < nextRestartAllowedAt) {
+          return;
+        }
         consecutiveWatchdogFailures = 0;
-        console.warn('[Desktop Watchdog] Backend failed 3 consecutive checks; restarting hung/dead server...');
-        appendDesktopLog('[Desktop Watchdog] ERROR: Restarting hung/dead backend after 3 consecutive health failures.');
+        const budget = recordAndCheckRestartBudget();
+        if (!budget.allowed) {
+          showWatchdogHaltDialog();
+          return;
+        }
+        nextRestartAllowedAt = Date.now() + budget.nextBackoffMs;
+        console.warn(
+          `[Desktop Watchdog] Backend failed 3 consecutive checks (attempt ${budget.attemptCount}/${WATCHDOG_MAX_RESTARTS_PER_WINDOW}, next backoff ${budget.nextBackoffMs}ms); restarting...`
+        );
+        appendDesktopLog(
+          `[Desktop Watchdog] ERROR: Restarting hung/dead backend (attempt ${budget.attemptCount}/${WATCHDOG_MAX_RESTARTS_PER_WINDOW}).`
+        );
         if (backendProcess && backendProcess.exitCode === null) {
           await killBackendProcess({ forRestart: true });
         }
@@ -4668,33 +6181,58 @@ function startBackgroundHealthWatchdog() {
 // App Lifecycle
 app.whenReady().then(async () => {
   tracer.mark('Electron Ready (T1)');
+  if (clearedStaleGpuSafeFlagInfo) {
+    console.log(`[Desktop GPU] ${clearedStaleGpuSafeFlagInfo}`);
+    appendDesktopLog(`[Desktop GPU] ${clearedStaleGpuSafeFlagInfo}`);
+  }
   // Wipe any leftover temporary patient report images/captions from prior sessions
   purgeLabryoTempReports();
   applyDesktopRuntimeConfig();
 
   // Ensure writable LABRYO_DATA_DIR & persistent per-install LABRYO_DEVICE_SECRET are initialized in main process (shared with deviceBridgeService & backend)
   try {
-    lastUserDataGuardResult = verifyCanonicalUserDataGuard();
-    if (
-      !isLanClientMode &&
-      lastUserDataGuardResult &&
-      (lastUserDataGuardResult.status === 'sibling_detected' ||
-        lastUserDataGuardResult.status === 'missing_db_with_live_artifacts')
-    ) {
-      const outcome = await handleUserDataGuardAnomaly(lastUserDataGuardResult);
-      if (!outcome || !outcome.proceed) {
-        isQuitting = true;
-        backendShutdownCompleted = true;
-        app.quit();
-        return;
+    if (!isLanClientMode) {
+      lastUserDataGuardResult = verifyCanonicalUserDataGuard();
+      if (
+        lastUserDataGuardResult &&
+        (lastUserDataGuardResult.status === 'sibling_detected' ||
+          lastUserDataGuardResult.status === 'missing_db_with_live_artifacts')
+      ) {
+        const outcome = await handleUserDataGuardAnomaly(lastUserDataGuardResult);
+        if (!outcome || !outcome.proceed) {
+          isQuitting = true;
+          backendShutdownCompleted = true;
+          app.quit();
+          return;
+        }
       }
     }
     const initialDataDir = resolveDesktopDataDir();
     if (initialDataDir) {
       process.env.LABRYO_DATA_DIR = initialDataDir;
+      if (!isLanClientMode && !is32BitArch) {
+        const rescueOutcome = await handleCorruptSqliteBootRescue(initialDataDir);
+        if (!rescueOutcome || !rescueOutcome.proceed) {
+          isQuitting = true;
+          backendShutdownCompleted = true;
+          app.quit();
+          return;
+        }
+      }
     }
     if (!isLanClientMode) {
       ensureDeviceSealSecret(initialDataDir);
+      // AUD-42: Enforce restrictive Windows NTFS ACLs (icacls) on sensitive PHI & secrets directories
+      if (initialDataDir) {
+        void windowsAclHelper
+          .hardenSensitiveDirectories(initialDataDir)
+          .then((aclRes) => {
+            if (aclRes && aclRes.failed > 0) {
+              console.warn(`[Desktop ACL] Hardened ${aclRes.applied} dir(s), ${aclRes.failed} failed`);
+            }
+          })
+          .catch(() => {});
+      }
     }
   } catch {}
 
@@ -4714,6 +6252,24 @@ app.whenReady().then(async () => {
     console.warn(`[Desktop] Child process gone (type=${procType}, reason=${reason}, exitCode=${exitCode})`);
     appendDesktopLog(`[Desktop] WARN: child-process-gone type=${procType} reason=${reason} exitCode=${exitCode}`);
     if (procType === 'GPU' && !isQuitting && !isShuttingDown) {
+      gpuCrashCountInSession += 1;
+      if (gpuCrashCountInSession >= 3) {
+        try {
+          writeFileAtomicDurable(
+            path.join(app.getPath('userData'), 'gpu-safe-mode.flag'),
+            JSON.stringify({
+              flagSchema: GPU_SAFE_FLAG_SCHEMA_VERSION,
+              appVersion: typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '',
+              electronVersion: String(process.versions.electron || ''),
+              enabledAt: new Date().toISOString(),
+              reason,
+              exitCode,
+              source: 'gpu-child-gone',
+            }),
+            'utf8'
+          );
+        } catch {}
+      }
       try {
         if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
           mainWindow.webContents.invalidate();
@@ -4738,12 +6294,17 @@ app.whenReady().then(async () => {
     startLanDiscoveryResponder();
   }
 
-  // Disable automatic background launch with Windows boot
-  configureAutoLaunch(false);
+  // AUD-21 & AUD-22: Activate System Tray & respect persisted Windows auto-launch (no forced wipe!)
+  createTray();
+  applyPersistedAutoLaunchOnBoot();
 
-  // Show lightweight splash window first so Node.js backend gets 100% of CPU & Disk I/O during cold boot
-  createSplashWindow();
-  tracer.mark('Splash Window Created');
+  // Show lightweight splash window on interactive launches (stay silent in tray on --hidden boot after power cut)
+  if (!isHiddenBoot) {
+    createSplashWindow();
+    tracer.mark('Splash Window Created');
+  } else {
+    tracer.mark('Hidden Boot Mode — Running Silently in System Tray');
+  }
 
   // Run version-stamped Chromium cache hygiene & attach /_next/static self-heal in parallel with backend startup,
   // ensuring stale HTTP/Code/SW caches are purged BEFORE mainWindow sends its first request (preserves data/, localStorage & cookies).
@@ -4773,7 +6334,22 @@ app.whenReady().then(async () => {
 
   startAndLoadApp(trackedStartPromise).then(() => {
     startBackgroundHealthWatchdog();
-    initializeUpdateService(mainWindow);
+    if (!isThinClientBuild) {
+      initializeUpdateService(mainWindow);
+    }
+    if (!isLanClientMode && app.isPackaged) {
+      windowsFirewall
+        .ensureHostFirewallSelfHealed({
+          exePath: process.execPath,
+          activePort: WEB_PORT,
+          userDataDir: app.getPath('userData'),
+          appVersion: app.getVersion(),
+          allowInteractiveElevation: !isHiddenBoot,
+          forceElevation: false,
+          logger: appendDesktopLog,
+        })
+        .catch(() => {});
+    }
   });
 
   app.on('activate', () => {
@@ -4822,6 +6398,7 @@ app.on('will-quit', () => {
   purgeLabryoTempReports();
   destroyElectronPdfRenderer();
   stopLanDiscoveryResponder();
+  void stopTrustedSocketProxy();
   if (watchdogInterval) {
     clearInterval(watchdogInterval);
     watchdogInterval = null;
@@ -4838,6 +6415,10 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  // AUD-22: When host is minimized to System Tray, keep server & analyzer bridge running in background
+  if (!isQuitting && !isUpdateInstallQuit && !isLanClientMode && tray) {
+    return;
+  }
   isQuitting = true;
   if (process.platform === 'darwin') {
     killBackendProcess();
@@ -4854,6 +6435,9 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     verifyCanonicalUserDataGuard,
     handleUserDataGuardAnomaly,
+    detectCorruptSqliteDbHeader,
+    handleCorruptSqliteBootRescue,
+    prepareVersionedCompileCacheDir,
     detectExistingLiveDataArtifacts,
     resolveVerificationRuntime,
     isExactUrlOriginMatch,
@@ -4863,11 +6447,15 @@ if (typeof module !== 'undefined' && module.exports) {
     tryBindPort,
     isPortFreeFast,
     resolveAvailablePort,
+    parseListeningPidsFromNetstat,
+    isSafeLabryoProcessImage,
     parseAllowedExternalUrl,
     purgeLabryoTempReports,
     getStartCommand,
     getBackendPid,
     configureAutoLaunch,
+    getDesktopAutoLaunchStatus,
+    setDesktopAutoLaunch,
     isNextServerReadyStdout,
     shouldUseElectronRunAsNode,
     getElectronPdfRenderer,
@@ -4878,5 +6466,7 @@ if (typeof module !== 'undefined' && module.exports) {
     resetBackendStdoutReadiness,
     resolvePrintPageSize,
     buildElectronPrintOptions,
+    resolveDesktopRuntimeConfig,
+    getLanClientSetupFileUrl,
   };
 }

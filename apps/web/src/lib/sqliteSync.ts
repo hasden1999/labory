@@ -1354,17 +1354,15 @@ export async function recordAuditLogToSqlite(params: {
 }): Promise<void> {
   if (process.arch === 'ia32') return;
   try {
-    await initDbWAL();
-    await prisma.auditLog.create({
-      data: {
-        action: params.action,
-        entity: params.entity.toUpperCase(),
-        entityId: String(params.entityId),
-        details: params.details || null,
-        userId: params.userId || null,
-        userName: params.userName || null,
-        ipAddress: params.ipAddress || null,
-      },
+    const { recordAuditLogSql } = await import('./repos/auditRepo');
+    await recordAuditLogSql({
+      action: params.action,
+      entity: params.entity.toUpperCase(),
+      entityId: String(params.entityId),
+      details: params.details || null,
+      userId: params.userId ?? null,
+      userName: params.userName ?? null,
+      ipAddress: params.ipAddress ?? null,
     });
   } catch (err: any) {
     console.warn('[SQLite Sync] Failed to record audit log:', err?.message);

@@ -1,8 +1,19 @@
 import { NextResponse } from 'next/server';
-import { lookupSampleByIdOrNumber } from '../../../../../lib/repos';
+import { lookupSampleByIdOrNumber, recordAuditLogSql } from '../../../../../lib/repos';
 import { generatePuppeteerPdf } from '../../../../../lib/puppeteerPdfGenerator';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
+import { withAuditActor } from '../../../../../lib/auditContext';
+import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
+import { parseReportDateOverride } from '../../../../../lib/formatters';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const guard = await enforceApiRbac(request, {
+    routePath: `/api/samples/${params.id}/pdf`,
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
+
   const sample = await lookupSampleByIdOrNumber(params.id);
 
   if (!sample) {
@@ -15,6 +26,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const hidePrevious = searchParams.get('hidePrevious') === 'true' || searchParams.get('hidePrevious') === '1';
   const showPrevious = searchParams.get('showPrevious') === 'true' || searchParams.get('showPrevious') === '1';
   const download = searchParams.get('download') === '1' || searchParams.get('download') === 'true';
+  const reportDateOverride = parseReportDateOverride(
+    searchParams.get('reportDate'),
+    sample.createdAt
+  );
   const testIdsRaw = searchParams.get('testIds') || '';
   const testIds = testIdsRaw
     .split(',')
@@ -27,11 +42,29 @@ export async function GET(request: Request, { params }: { params: { id: string }
       paperSize,
       hidePrevious,
       showPrevious,
+      reportDate: reportDateOverride?.localDateTime,
       testIds: testIds.length > 0 ? testIds : undefined,
     });
     const safeArabicPatient = (sample.patient?.name || 'مريض').replace(/[\\/:*?"<>|\s]/g, '_');
     const fileName = `تقرير_طبي_عينة_${sample.sampleNumber}_${safeArabicPatient}.pdf`;
     const disposition = download ? 'attachment' : 'inline';
+
+    await withAuditActor(request, () =>
+      recordAuditLogSql({
+        action: 'REPORT_EXPORTED',
+        entity: 'SAMPLE',
+        entityId: sample.id,
+        details: {
+          summary: `تصدير تقرير PDF للعينة #${sample.sampleNumber}`,
+          format: 'pdf',
+          sampleNumber: sample.sampleNumber,
+          section,
+          paperSize: paperSize || 'A4',
+          download,
+          ...(reportDateOverride ? { customReportDate: reportDateOverride.localDateTime } : {}),
+        },
+      })
+    );
 
     return new Response(new Uint8Array(pdfBuffer), {
       status: 200,
@@ -42,9 +75,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
       },
     });
   } catch (err: any) {
-    console.error('[PuppeteerPDFRoute] Error:', err);
-    const msg = err?.message || 'فشل توليد ملف PDF';
-    const isBlocked = msg.includes('لا توجد نتائج مدخلة');
-    return NextResponse.json({ message: msg }, { status: isBlocked ? 400 : 500 });
+    const msg = String(err?.message || '');
+    if (msg.includes('لا توجد نتائج مدخلة')) {
+      return NextResponse.json({ message: msg }, { status: 400 });
+    }
+    return safeApiErrorResponse(err, 'فشل توليد ملف PDF', { logTag: 'PuppeteerPDFRoute' });
   }
 }

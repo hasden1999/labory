@@ -82,6 +82,21 @@ function patchNodeBinaryForLegacyWindows(nodeExePath) {
   }
 }
 
+const WIN7_HOSTNAME_SERVER_SHIM =
+  '/* LABRYO_WIN7_HOSTNAME_FIX */\n' +
+  ';(function(){try{var os=require("os"),orig=os.hostname.bind(os);os.hostname=function(){try{var v=orig();if(typeof v==="string"&&v.trim())return v;}catch(e){}var cn=String((process.env&&process.env.COMPUTERNAME)||"").trim();if(cn)return cn;var hn=String((process.env&&process.env.HOSTNAME)||"").trim();if(hn&&hn!=="0.0.0.0"&&hn!=="::")return hn;return"localhost";};var m=require("module");if(m&&typeof m.syncBuiltinESMExports==="function")m.syncBuiltinESMExports();}catch(e){}})();\n';
+
+function injectWin7HostnameFixIntoServerJs(serverJsPath) {
+  if (!fs.existsSync(serverJsPath)) return false;
+  const current = fs.readFileSync(serverJsPath, 'utf8');
+  if (current.includes('LABRYO_WIN7_HOSTNAME_FIX')) {
+    return true;
+  }
+  fs.writeFileSync(serverJsPath, WIN7_HOSTNAME_SERVER_SHIM + current, 'utf8');
+  console.log(`  🔧 [Win7 Hostname Shim] تم حقن حماية uv_os_gethostname (ENOSYS) في بداية ${path.relative(process.cwd(), serverJsPath)}.`);
+  return true;
+}
+
 async function ensureNode18Binary(rootDir, arch = 'ia32') {
   const isX86 = arch === 'ia32' || arch === 'x86';
   const subDir = isX86 ? 'x86' : 'x64';
@@ -606,6 +621,9 @@ async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia3
   if (!fs.existsSync(serverJs)) {
     throw new Error(`فشل بوابة فحص الدخان: server.js غير موجود في ${serverJs}`);
   }
+  if (!fs.readFileSync(serverJs, 'utf8').includes('LABRYO_WIN7_HOSTNAME_FIX')) {
+    throw new Error(`فشل بوابة فحص الدخان: server.js يفتقد حماية LABRYO_WIN7_HOSTNAME_FIX ضد خطأ uv_os_gethostname (ENOSYS) على Windows 7!`);
+  }
 
   // Binary verification: ensure Windows 7 PE patch eliminated EventSetInformation
   const nodeBytes = fs.readFileSync(nodeExe);
@@ -641,11 +659,33 @@ async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia3
   const normalizedDbUrl =
     'file:' + tempDb.replace(/\\/g, '/') + '?connection_limit=1&socket_timeout=10000&busy_timeout=5000';
 
-  console.log(`[Smoke Gate Legacy] بدء إقلاع خادم الفحص على المنفذ ${port} باستخدام ${nodeExe}...`);
-  const serverProc = spawn(nodeExe, [serverJs], {
+  // Simulate Windows 7 SP1 Node 18 uv_os_gethostname ENOSYS BEFORE server.js loads.
+  // If any code path (SQLite lock, preview, patient registration, network status, pino) fails to handle ENOSYS,
+  // this Smoke Gate MUST catch it on Windows 10/11 build machines before any installer .exe is ever produced!
+  const win7EnosysSimPath = path.join(tempDir, 'win7_enosys_sim.js');
+  fs.writeFileSync(
+    win7EnosysSimPath,
+    `'use strict';
+const os = require('os');
+const Module = require('module');
+os.hostname = function simulatedWin7Enosys() {
+  const err = new Error('A system error occurred: uv_os_gethostname returned ENOSYS (function not implemented)');
+  err.code = 'ERR_SYSTEM_ERROR';
+  throw err;
+};
+if (Module && typeof Module.syncBuiltinESMExports === 'function') {
+  Module.syncBuiltinESMExports();
+}
+`,
+    'utf8'
+  );
+
+  console.log(`[Smoke Gate Legacy] بدء إقلاع خادم الفحص مع محاكاة Windows 7 (uv_os_gethostname ENOSYS) على المنفذ ${port} باستخدام ${nodeExe}...`);
+  const serverProc = spawn(nodeExe, ['-r', win7EnosysSimPath, serverJs], {
     cwd: path.join(targetStandalone, 'apps', 'web'),
     env: {
       ...process.env,
+      COMPUTERNAME: process.env.COMPUTERNAME || 'WIN7-SMOKE-LAB',
       PORT: String(port),
       HOSTNAME: '0.0.0.0',
       NODE_ENV: 'production',
@@ -709,9 +749,11 @@ async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia3
   let samplesOk = false;
   let financialsOk = false;
   let previewOk = false;
+  let patientCreateOk = false;
+  let networkStatusOk = false;
   let fatalSmokeError = null;
 
-  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status (48h TRIAL) و /api/settings و /api/samples و /api/financials/summary و /api/templates/preview...');
+  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status (48h TRIAL) و /api/settings و /api/samples و /api/financials/summary و /api/templates/preview و POST /api/patients و /api/network/status...');
   while (Date.now() - startTime < timeoutMs) {
     try {
       if (!healthOk) {
@@ -785,20 +827,46 @@ async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia3
         if (pRes.statusCode === 200) {
           const parsed = JSON.parse(pRes.body);
           if (parsed && typeof parsed.html === 'string' && parsed.html.length > 100) {
-            console.log('  ✅ استجابة مسار معاينة الطباعة /api/templates/preview بنجاح (200 OK)');
+            console.log('  ✅ استجابة مسار معاينة الطباعة /api/templates/preview بنجاح تحت محاكاة Win7 ENOSYS (200 OK)');
             previewOk = true;
           }
         }
       }
-      if (previewOk && !readyOk) {
+      if (previewOk && !patientCreateOk) {
+        const patRes = await fetchUrl('/api/patients', 'POST', {
+          name: 'Win7 Smoke Patient',
+          age: 6,
+          gender: 'ذكر',
+        });
+        if (patRes.statusCode === 201 || patRes.statusCode === 200) {
+          const parsed = JSON.parse(patRes.body);
+          if (parsed && parsed.id) {
+            console.log('  ✅ استجابة تسجيل المريض POST /api/patients بنجاح تحت محاكاة Win7 ENOSYS (201 Created)');
+            patientCreateOk = true;
+          }
+        } else {
+          fatalSmokeError = `❌ فشل اختبار تسجيل المريض POST /api/patients تحت محاكاة Win7 ENOSYS (HTTP ${patRes.statusCode}): ${patRes.body}`;
+          break;
+        }
+      }
+      if (patientCreateOk && !networkStatusOk) {
+        const nRes = await fetchUrl('/api/network/status');
+        if (nRes.statusCode === 200) {
+          const parsed = JSON.parse(nRes.body);
+          if (parsed && typeof parsed.hostname === 'string' && parsed.hostname.trim().length > 0) {
+            console.log(`  ✅ استجابة حالة الشبكة /api/network/status بنجاح تحت محاكاة Win7 ENOSYS (hostname=${parsed.hostname})`);
+            networkStatusOk = true;
+          }
+        }
+      }
+      if (networkStatusOk && !readyOk) {
         const rRes = await fetchUrl('/ready');
         if (rRes.statusCode === 200) {
           console.log('  ✅ استجابة مسار الجاهزية /ready بنجاح (200 OK)');
           readyOk = true;
         }
       }
-      if (healthOk && testsOk && licenseOk && settingsOk && samplesOk && financialsOk && previewOk) {
-        readyOk = true;
+      if (healthOk && testsOk && licenseOk && settingsOk && samplesOk && financialsOk && previewOk && patientCreateOk && networkStatusOk && readyOk) {
         break;
       }
     } catch (e) {}
@@ -817,15 +885,19 @@ async function runSmokeTestGate({ engineDir, targetStandalone, targetArch = 'ia3
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch (e) {}
 
+  if (!fatalSmokeError && /uv_os_gethostname/i.test(serverOutput)) {
+    fatalSmokeError = '❌ تم رصد خطأ uv_os_gethostname في مخرجات الخادم أثناء فحص محاكاة Windows 7!';
+  }
+
   if (fatalSmokeError) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(fatalSmokeError);
   }
 
-  if (!readyOk || !healthOk || !testsOk || !licenseOk || !settingsOk || !samplesOk || !financialsOk || !previewOk) {
+  if (!readyOk || !healthOk || !testsOk || !licenseOk || !settingsOk || !samplesOk || !financialsOk || !previewOk || !patientCreateOk || !networkStatusOk) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(
-      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, settings=${settingsOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}.`
+      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, settings=${settingsOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}, patientCreate=${patientCreateOk}, networkStatus=${networkStatusOk}.`
     );
   }
 
@@ -862,7 +934,7 @@ async function run() {
   const builderConfigFile = isWin7X64 ? 'electron-builder-win7-x64.json' : 'electron-builder-legacy.json';
   const distDirName = isWin7X64 ? 'dist-win7-x64' : 'dist-legacy';
   const desktopPkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
-  const appVersion = desktopPkg.version || '2.5.4';
+  const appVersion = desktopPkg.version || '2.5.5';
 
   logStep(
     '0/5',
@@ -914,6 +986,11 @@ async function run() {
     : desktopEngineStandalone;
   console.log(`  نسخ مجلد الخادم المستقل من ${sourceStandalone} إلى: ${targetStandalone} ...`);
   fs.cpSync(sourceStandalone, targetStandalone, { recursive: true });
+
+  // Layer 3 defense: embed Win7 uv_os_gethostname ENOSYS shim at line 1 of packaged server.js
+  // so even direct standalone invocation (outside Electron main.js -r preload) never crashes on Windows 7.
+  injectWin7HostnameFixIntoServerJs(path.join(targetStandalone, 'apps', 'web', 'server.js'));
+  injectWin7HostnameFixIntoServerJs(path.join(targetStandalone, 'server.js'));
 
   // SECURITY: Remove any local runtime data (PHI, secrets, WhatsApp auth, developer DB/seals) traced into standalone.
   const sensitiveStandaloneDataDirs = [

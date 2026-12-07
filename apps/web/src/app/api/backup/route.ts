@@ -12,6 +12,8 @@ import {
 } from '../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../lib/backupSecurity';
 import { startRetentionScheduler } from '../../../lib/retention';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -48,6 +50,11 @@ export async function POST(request: Request) {
     if (!isLocalLoopbackRequest(request)) {
       return forbiddenLoopbackResponse();
     }
+    const guard = await enforceApiRbac(request, {
+      routePath: '/api/backup',
+      method: 'POST',
+    });
+    if (!guard.ok) return guard.response;
 
     try {
       startRetentionScheduler();
@@ -114,13 +121,18 @@ export async function POST(request: Request) {
     }
 
     const label = typeof body?.label === 'string' && body.label.trim() ? body.label.trim() : 'user_manual';
-    const encrypt = Boolean(body?.encrypt || body?.password);
     const password =
       request.headers.get('x-backup-passphrase')?.trim() ||
       (typeof body?.password === 'string' && body.password.trim()
         ? body.password.trim()
         : undefined);
+    // Batch 4 (AUD-13): Default AES-256-GCM encryption ON unless explicitly disabled
+    const encrypt = body?.encrypt !== false || Boolean(password);
     const maxKeep = typeof body?.maxKeep === 'number' ? body.maxKeep : undefined;
+    const secondaryBackupDir =
+      typeof body?.secondaryBackupDir === 'string' && body.secondaryBackupDir.trim()
+        ? body.secondaryBackupDir.trim()
+        : undefined;
 
     if (body?.async === true) {
       const triggered = triggerAsyncBackupJob({
@@ -151,6 +163,7 @@ export async function POST(request: Request) {
       encrypt,
       password,
       maxKeep,
+      secondaryBackupDir,
     });
 
     const snapshots = listBackupSnapshotsUnified();
@@ -178,13 +191,7 @@ export async function POST(request: Request) {
       message: 'تم إنشاء النسخة الاحتياطية بنجاح',
     });
   } catch (err: any) {
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'فشل إنشاء النسخة الاحتياطية: ' + (err?.message || ''),
-      },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل إنشاء النسخة الاحتياطية', { logTag: 'BackupPOST' });
   }
 }
 
@@ -192,6 +199,11 @@ export async function GET(request: Request) {
   if (!isLocalLoopbackRequest(request)) {
     return forbiddenLoopbackResponse();
   }
+  const guard = await enforceApiRbac(request, {
+    routePath: '/api/backup',
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
 
   try {
     try {
@@ -275,12 +287,6 @@ export async function GET(request: Request) {
     const snapshots = listBackupSnapshotsUnified();
     return NextResponse.json(snapshots);
   } catch (err: any) {
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'فشل جلب قائمة النسخ الاحتياطية: ' + (err?.message || ''),
-      },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب قائمة النسخ الاحتياطية', { logTag: 'BackupGET' });
   }
 }

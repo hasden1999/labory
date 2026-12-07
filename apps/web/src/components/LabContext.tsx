@@ -5,6 +5,8 @@ import { apiRequest } from '../lib/api';
 import { APP_RUNTIME_VERSION } from '../lib/appVersion';
 import { hydrateCbcConfigFromServer } from '../lib/cbcDeviceConfig';
 import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors';
+import type { CustomAntibioticItem } from '../lib/labStoreTypes';
+import type { SpecializedFormRangesConfig } from '../lib/specializedFormRanges';
 import {
   ensureClientCacheVersionSynced,
   inspectServerVersionHeaders,
@@ -23,6 +25,7 @@ export interface LabProfile {
   whatsappAutoSendEnabled?: boolean;
   autoUpdateEnabled?: boolean;
   authMode?: 'SINGLE_USER' | 'MULTI_USER';
+  lockReportsAfterPrint?: boolean;
   currency: string;
   address: string;
   phone: string;
@@ -154,10 +157,12 @@ export interface LabProfile {
   tableFullGrid?: boolean;
   favoriteTestIds?: string[];
   hiddenQuickBundles?: string[];
+  customAntibiotics?: CustomAntibioticItem[];
   settingsRevision?: number;
   cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
   cbcDemographicMatrix?: Record<string, Record<string, { min?: number; max?: number }>>;
   cbcConfig?: Record<string, any>;
+  specializedFormRanges?: SpecializedFormRangesConfig;
   printerPrefs?: Record<string, any>;
   barcodePrinterName?: string;
   barcodeLabelSize?: '50x25' | '50x30' | '40x25' | '40x20' | '38x25' | '60x40' | 'custom';
@@ -208,6 +213,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
   authMode: 'SINGLE_USER',
+  lockReportsAfterPrint: true,
   currency: 'د.ع',
   address: '',
   phone: '',
@@ -295,6 +301,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   tableStyle: 'clean_lines',
   favoriteTestIds: [],
   hiddenQuickBundles: [],
+  customAntibiotics: [],
 };
 
 interface LabContextType {
@@ -564,12 +571,10 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
         try {
           const deviceToken = localStorage.getItem('labryo_device_token');
           if (deviceToken) headers['x-device-token'] = deviceToken;
-          const authToken = localStorage.getItem('lab_token');
-          if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
         } catch {}
       }
 
-      fetch('/api/settings', { cache: 'no-store', headers })
+      fetch('/api/settings', { cache: 'no-store', credentials: 'same-origin', headers })
         .then((res) => {
           inspectServerVersionHeaders(res.headers);
           return res.ok ? res.json() : null;
@@ -602,12 +607,14 @@ export function LabProvider({ children }: { children: React.ReactNode }) {
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('labryo:setting', handleSettingEvent);
+      window.addEventListener('labryo:auth-changed', handleSettingEvent);
       window.addEventListener('labryo:device-paired', handleReconnectEvent);
       window.addEventListener('labryo:sync-reconnect', handleReconnectEvent);
     }
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('labryo:setting', handleSettingEvent);
+        window.removeEventListener('labryo:auth-changed', handleSettingEvent);
         window.removeEventListener('labryo:device-paired', handleReconnectEvent);
         window.removeEventListener('labryo:sync-reconnect', handleReconnectEvent);
       }

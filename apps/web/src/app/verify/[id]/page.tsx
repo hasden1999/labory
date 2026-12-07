@@ -3,23 +3,32 @@
 export const dynamic = 'force-dynamic';
 
 import React, { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
 import { CheckCircle2, ShieldCheck, FileText, Printer, Building2, Clock, Calendar, AlertTriangle, User, Share2, ExternalLink, Check } from 'lucide-react';
 import Link from 'next/link';
 import { toEnglishDigits, formatEnglishDate, formatEnglishTime, formatTestDisplayName } from '../../../lib/formatters';
 
-export default function VerifyPage({ params }: { params: { id: string } }) {
+export default function VerifyPage() {
+  const routeParams = useParams<{ id?: string | string[] }>();
+  const sampleId = Array.isArray(routeParams?.id) ? routeParams.id[0] || '' : String(routeParams?.id || '');
   const [sample, setSample] = useState<any | null>(null);
   const [settings, setSettings] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
+    if (!sampleId) return;
     async function loadData() {
       try {
         setLoading(true);
+        const searchToken =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('t') || ''
+            : '';
+        const tokenQuery = searchToken ? `?t=${encodeURIComponent(searchToken)}` : '';
         const [sampleRes, settingsRes] = await Promise.all([
-          fetch(`/api/verify/${params.id}`).then(r => r.ok ? r.json() : null),
-          fetch(`/api/settings`).then(r => r.ok ? r.json() : null)
+          fetch(`/api/verify/${encodeURIComponent(sampleId)}${tokenQuery}`).then(r => r.ok ? r.json() : null),
+          fetch(`/api/public/branding`).then(r => r.ok ? r.json() : null)
         ]);
 
         if (!sampleRes) {
@@ -35,7 +44,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
       }
     }
     loadData();
-  }, [params.id]);
+  }, [sampleId]);
 
   if (loading) {
     return (

@@ -1,4 +1,4 @@
-import { getSharedBrowser } from './puppeteerLauncher';
+import { attachStrictPrintSsrfGuard, withPooledPage } from './puppeteerLauncher';
 import {
   renderImagesViaElectron,
   type ReportImageResult,
@@ -50,29 +50,35 @@ export async function renderHtmlToImages(
 
   const electronCfg = resolveElectronRenderConfig();
   if (electronCfg) {
-    try {
-      return await renderImagesViaElectron(html, {
-        baseUrl: safeBaseUrl,
-        format,
-        quality,
-        width,
-        timeoutMs,
-        config: electronCfg,
-      });
-    } catch (electronErr: any) {
-      if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
-        throw electronErr;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await renderImagesViaElectron(html, {
+          baseUrl: safeBaseUrl,
+          format,
+          quality,
+          width,
+          timeoutMs,
+          config: electronCfg,
+        });
+      } catch (electronErr: any) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        if (process.env.LABRYO_ELECTRON_RENDER_STRICT === '1') {
+          throw electronErr;
+        }
+        console.warn(
+          '[HtmlToImageRenderer] Electron pooled renderer unavailable after retry, falling back to Puppeteer:',
+          electronErr?.message || electronErr
+        );
       }
-      console.warn(
-        '[HtmlToImageRenderer] Electron pooled renderer unavailable, falling back to Puppeteer:',
-        electronErr?.message || electronErr
-      );
     }
   }
 
-  const browser = await getSharedBrowser();
-  const page = await browser.newPage();
-  try {
+  // AUD-67 / AUD-44: Strictly enforce bounded concurrency, timeout & SSRF request allowlist
+  return await withPooledPage(async (page) => {
+    await attachStrictPrintSsrfGuard(page, options?.baseUrl ? [options.baseUrl] : []);
     await page.setViewport({
       width,
       height: 1120,
@@ -120,7 +126,5 @@ export async function renderHtmlToImages(
       });
     }
     return results;
-  } finally {
-    await page.close().catch(() => {});
-  }
+  }, timeoutMs);
 }

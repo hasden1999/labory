@@ -4,7 +4,7 @@
 import React, { useEffect, useState, useMemo, Suspense, useCallback, useRef } from 'react';
 import nextDynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { apiRequest } from '../../lib/api';
+import { apiRequest, getCurrentUser } from '../../lib/api';
 import { handleArabicAutoKeyDown } from '../../lib/arabicInputMapper';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
@@ -71,23 +71,29 @@ import {
 } from '../../lib/testClassifier';
 import {
   classifyResultRange,
-  calculateHomaIr,
-  computeHomaIrFromTestEntries,
-  isFastingGlucoseTest,
-  isFastingInsulinTest,
-  isHomaIrTest,
+  computeAllDerivedTests,
+  getFormulaMetadataForTest,
+  hasAnyFormulaSupport,
+  isFormulaCalculatedTest,
   isGenericReferenceRangeLabel,
   normalizeStandardRangeLabelToEnglish,
   normalizeStandardRangeLineToEnglish,
+  type ComputedDerivedResult,
+  type DerivedTestEntryInput,
 } from '@lab-manager/domain';
 import QualitativeResultInput from '../../components/common/QualitativeResultInput';
+import FormulaHelperPopover from '../../components/common/FormulaHelperPopover';
 import {
+  encodeManualFlagOverride,
   evaluateQualitativeResult,
   getAntibodySubfields,
   getQualitativeOptionsForTest,
   getQualitativeTestKind,
   getQualitativeVisualTokens,
+  getQualitativeVisualTokensForTest,
   isHybridQualitativeNumericTest,
+  parseManualFlagOverride,
+  type ManualFlagOverride,
 } from '../../lib/qualitativeResultOptions';
 
 const UrineFormModal = nextDynamic(() => import('../../components/UrineFormModal'), { ssr: false });
@@ -191,9 +197,11 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     return initialSnap?.samples?.[0]?.id ?? initialSnap?.selectedSampleId ?? null;
   });
   const [editedResults, setEditedResults] = useState<Record<string, string>>({});
-  const [homaOverrides, setHomaOverrides] = useState<Record<string, boolean>>({});
-  const [openPatientsHomaCalcKey, setOpenPatientsHomaCalcKey] = useState<string | null>(null);
-  const [patientsHomaInputs, setPatientsHomaInputs] = useState<Record<string, { fbs: string; insulin: string }>>({});
+  const [manualFlagOverrides, setManualFlagOverrides] = useState<Record<string, ManualFlagOverride>>({});
+  const [derivedOverrides, setDerivedOverrides] = useState<Record<string, boolean>>({});
+  const [derivedCalcMeta, setDerivedCalcMeta] = useState<Record<string, ComputedDerivedResult>>({});
+  const [openPatientsFormulaCalcKey, setOpenPatientsFormulaCalcKey] = useState<string | null>(null);
+  const [patientsFormulaInputs, setPatientsFormulaInputs] = useState<Record<string, Record<string, string>>>({});
   const [savingResults, setSavingResults] = useState(false);
   const [selectedPrintTestsBySample, setSelectedPrintTestsBySample] = useState<Record<string, Record<string, boolean>>>({});
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
@@ -251,6 +259,13 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
   // Add Sample Tests Modal State
   const [showAddTestModal, setShowAddTestModal] = useState(false);
+
+  // Formal Post-Print Amendment (Amend Report) Modal State
+  const [amendModalOpen, setAmendModalOpen] = useState(false);
+  const [amendReason, setAmendReason] = useState('');
+  const [amendingReport, setAmendingReport] = useState(false);
+  const [pendingAmendPayload, setPendingAmendPayload] = useState<any[] | null>(null);
+  const [pendingAmendStatus, setPendingAmendStatus] = useState<string | undefined>(undefined);
 
   const mapSampleToVisit = useCallback((s: any): FlattenedVisit => {
     const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? Math.max(0, (s.priceTotal || 0) - (s.discount || 0)));
@@ -553,6 +568,22 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     activeVisit?.patient?.visitCount ?? activeVisit?.rawSample?.patientVisitCount ?? 0
   );
 
+  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint !== false;
+  const isActiveVisitLocked = Boolean(
+    lockReportsAfterPrint &&
+      activeVisit &&
+      (Number(activeVisit.rawSample?.printCount || 0) > 0 ||
+        activeVisit.rawSample?.printedAt ||
+        activeVisit.rawSample?.verifiedAt ||
+        activeVisit.rawSample?.status === 'VERIFIED' ||
+        activeVisit.rawSample?.status === 'DELIVERED')
+  );
+  const currentStaff = typeof window !== 'undefined' ? getCurrentUser() : null;
+  const canOverridePostPrintLock =
+    labProfile?.authMode !== 'MULTI_USER' ||
+    currentStaff?.role === 'OWNER' ||
+    currentStaff?.role === 'PATHOLOGIST';
+
   useEffect(() => {
     if (!activePatientId) {
       setActivePatientVisits(null);
@@ -836,34 +867,67 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     }
   };
 
-  const applyVisitHomaAutoCalc = useCallback(
-    (visitTests: any[], resultMap: Record<string, string>, overridesMap: Record<string, boolean>) => {
-      const hasFbs = visitTests.some((st: any) => isFastingGlucoseTest(st));
-      const hasInsulin = visitTests.some((st: any) => isFastingInsulinTest(st));
-      if (!hasFbs || !hasInsulin) return resultMap;
+  const applyVisitDerivedAutoCalc = useCallback(
+    (
+      visitTests: any[],
+      resultMap: Record<string, string>,
+      overridesMap: Record<string, boolean>,
+      extraInputsMap: Record<string, Record<string, string>>,
+      visitPatient?: any
+    ): { nextResults: Record<string, string>; metaRecord: Record<string, ComputedDerivedResult> } => {
+      if (!Array.isArray(visitTests) || visitTests.length === 0) {
+        return { nextResults: resultMap, metaRecord: {} };
+      }
 
-      const homaSummary = computeHomaIrFromTestEntries(
-        visitTests.map((st: any) => {
-          const stKey = st.testId || st.id;
-          return {
-            ...st,
-            value: resultMap[stKey] !== undefined ? resultMap[stKey] : st.resultValue,
-          };
-        })
+      const entries: DerivedTestEntryInput[] = visitTests.map((st: any) => {
+        const stKey = st.testId || st.id;
+        return {
+          ...st,
+          key: stKey,
+          value: resultMap[stKey] !== undefined ? resultMap[stKey] : st.resultValue,
+          unit: st.unit || st.test?.unit || '',
+          isCalculated: Boolean(st.isCalculated || st.test?.isCalculated || isFormulaCalculatedTest(st)),
+          isDirectOverride: Boolean(overridesMap[stKey]),
+          refRangeHigh: st.refRangeHigh ?? st.test?.refRangeHigh ?? null,
+          normalMaleHigh: st.test?.normalMaleHigh ?? null,
+          normalFemaleHigh: st.test?.normalFemaleHigh ?? null,
+        };
+      });
+
+      const derivedMap = computeAllDerivedTests(
+        entries,
+        visitPatient
+          ? {
+              age: visitPatient.ageYears ?? visitPatient.age,
+              ageYears: visitPatient.ageYears ?? visitPatient.age,
+              ageMonths: visitPatient.ageMonths,
+              ageDays: visitPatient.ageDays,
+              birthDate: visitPatient.birthDate || undefined,
+              gender: visitPatient.gender || 'MALE',
+            }
+          : undefined,
+        extraInputsMap
       );
 
       let nextMap: Record<string, string> | null = null;
-      visitTests.forEach((st: any) => {
-        if (!isHomaIrTest(st)) return;
-        const stKey = st.testId || st.id;
+      const metaRecord: Record<string, ComputedDerivedResult> = {};
+
+      derivedMap.forEach((calc, stKey) => {
+        metaRecord[stKey] = calc;
         if (overridesMap[stKey]) return;
-        const computedVal = homaSummary.value !== null ? homaSummary.formattedValue : '';
+        const shouldApply =
+          calc.formattedValue !== '' ||
+          Boolean(calc.invalidReason) ||
+          calc.hasRequiredInputsInSample;
+        if (!shouldApply) return;
+        const computedVal = calc.formattedValue;
         if ((resultMap[stKey] ?? '') !== computedVal) {
           if (!nextMap) nextMap = { ...resultMap };
           nextMap[stKey] = computedVal;
         }
       });
-      return nextMap || resultMap;
+
+      return { nextResults: nextMap || resultMap, metaRecord };
     },
     []
   );
@@ -871,120 +935,199 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   useEffect(() => {
     if (!activeVisit) {
       setEditedResults({});
-      setHomaOverrides({});
-      setOpenPatientsHomaCalcKey(null);
-      setPatientsHomaInputs({});
+      setManualFlagOverrides({});
+      setDerivedOverrides({});
+      setDerivedCalcMeta({});
+      setOpenPatientsFormulaCalcKey(null);
+      setPatientsFormulaInputs({});
       return;
     }
     const map: Record<string, string> = {};
+    const flagMap: Record<string, ManualFlagOverride> = {};
     const overrides: Record<string, boolean> = {};
     activeVisit.tests.forEach((st: any) => {
       const key = st.testId || st.id;
       map[key] = st.resultValue ?? '';
+      flagMap[key] = parseManualFlagOverride(st.technicianNotes);
       overrides[key] = Boolean(st.isDirectOverride);
     });
-    setHomaOverrides(overrides);
-    setOpenPatientsHomaCalcKey(null);
-    setPatientsHomaInputs({});
-    setEditedResults(applyVisitHomaAutoCalc(activeVisit.tests, map, overrides));
-  }, [activeVisit?.sampleId, applyVisitHomaAutoCalc]);
+    setManualFlagOverrides(flagMap);
+    setDerivedOverrides(overrides);
+    setOpenPatientsFormulaCalcKey(null);
+    setPatientsFormulaInputs({});
+    const { nextResults, metaRecord } = applyVisitDerivedAutoCalc(
+      activeVisit.tests,
+      map,
+      overrides,
+      {},
+      activeVisit.patient
+    );
+    setDerivedCalcMeta(metaRecord);
+    setEditedResults(nextResults);
+  }, [activeVisit?.sampleId, applyVisitDerivedAutoCalc]);
+
+  const handleCyclePatientFlagOverride = (testKey: string) => {
+    setManualFlagOverrides((prev) => {
+      const curr = prev[testKey] || 'AUTO';
+      const next: ManualFlagOverride =
+        curr === 'AUTO' ? 'ABNORMAL' : curr === 'ABNORMAL' ? 'NORMAL' : 'AUTO';
+      return { ...prev, [testKey]: next };
+    });
+  };
 
   const handleResultChange = (testKey: string, val: string, manualOverride?: boolean) => {
     const cleanVal = toEnglishDigits(val);
     const visitTests = activeVisit?.tests || [];
     const targetTest = visitTests.find((st: any) => (st.testId || st.id) === testKey);
-    const isHomaTarget = targetTest ? isHomaIrTest(targetTest) : false;
+    const isFormulaTarget = targetTest ? hasAnyFormulaSupport(targetTest) || Boolean(targetTest.isCalculated || targetTest.test?.isCalculated) : false;
 
-    let nextOverrides = homaOverrides;
-    if (isHomaTarget) {
+    let nextOverrides = derivedOverrides;
+    if (isFormulaTarget) {
       const resolvedOverride =
         typeof manualOverride === 'boolean' ? manualOverride : cleanVal.trim() !== '';
-      nextOverrides = { ...homaOverrides, [testKey]: resolvedOverride };
-      setHomaOverrides(nextOverrides);
+      nextOverrides = { ...derivedOverrides, [testKey]: resolvedOverride };
+      setDerivedOverrides(nextOverrides);
     }
 
-    setEditedResults((prev) => {
-      const updated = { ...prev, [testKey]: cleanVal };
-      const shouldRecalc =
-        isHomaTarget ||
-        (targetTest && (isFastingGlucoseTest(targetTest) || isFastingInsulinTest(targetTest)));
-      return shouldRecalc ? applyVisitHomaAutoCalc(visitTests, updated, nextOverrides) : updated;
+    const updated = { ...editedResults, [testKey]: cleanVal };
+    const { nextResults, metaRecord } = applyVisitDerivedAutoCalc(
+      visitTests,
+      updated,
+      nextOverrides,
+      patientsFormulaInputs,
+      activeVisit?.patient
+    );
+    setDerivedCalcMeta(metaRecord);
+    setEditedResults(nextResults);
+  };
+
+  const handlePatientsFormulaExtraChange = (testKey: string, fieldKey: string, fieldVal: string) => {
+    const visitTests = activeVisit?.tests || [];
+    const nextExtra: Record<string, Record<string, string>> = {
+      ...patientsFormulaInputs,
+      [testKey]: { ...(patientsFormulaInputs[testKey] || {}), [fieldKey]: fieldVal },
+    };
+    setPatientsFormulaInputs(nextExtra);
+
+    const nextOverrides = derivedOverrides[testKey]
+      ? { ...derivedOverrides, [testKey]: false }
+      : derivedOverrides;
+    if (nextOverrides !== derivedOverrides) {
+      setDerivedOverrides(nextOverrides);
+    }
+
+    const { nextResults, metaRecord } = applyVisitDerivedAutoCalc(
+      visitTests,
+      editedResults,
+      nextOverrides,
+      nextExtra,
+      activeVisit?.patient
+    );
+    setDerivedCalcMeta(metaRecord);
+    setEditedResults(nextResults);
+  };
+
+  const buildCurrentResultsPayload = () => {
+    if (!activeVisit) return { resultsPayload: [] as any[], allCompleted: false };
+    const resultsPayload = activeVisit.tests.map((st: any) => {
+      const key = st.testId || st.id;
+      const val = editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || '');
+      const pCtx = {
+        gender: activeVisit.patient?.gender,
+        age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
+        birthDate: activeVisit.patient?.birthDate || undefined,
+      };
+      const testObj = st.test || st;
+      const manualOverride: ManualFlagOverride =
+        manualFlagOverrides[key] ?? parseManualFlagOverride(st.technicianNotes);
+      const nextTechnicianNotes = encodeManualFlagOverride(manualOverride, st.technicianNotes);
+      const qualEval = evaluateQualitativeResult(val, testObj, {
+        manualOverride,
+        technicianNotes: nextTechnicianNotes,
+      });
+      const isAbnormal =
+        manualOverride === 'ABNORMAL'
+          ? Boolean(String(val || '').trim())
+          : manualOverride === 'NORMAL'
+            ? false
+            : qualEval
+              ? qualEval.isAbnormal
+              : classifyResultRange(val, testObj, pCtx).isAbnormal;
+      const calcMeta = derivedCalcMeta[key];
+      const hasFormula = hasAnyFormulaSupport(st) || Boolean(st.isCalculated || st.test?.isCalculated);
+      return {
+        sampleTestId: st.id,
+        testId: st.testId || st.test?.id || st.id,
+        resultValue: val,
+        isAbnormal,
+        ...(nextTechnicianNotes !== (st.technicianNotes ?? null) ? { technicianNotes: nextTechnicianNotes } : {}),
+        ...(hasFormula
+          ? {
+              isCalculated:
+                !Boolean(derivedOverrides[key]) &&
+                Boolean(calcMeta?.formattedValue || st.isCalculated || isFormulaCalculatedTest(st)),
+              isDirectOverride: Boolean(derivedOverrides[key]),
+              ...(calcMeta?.interpretation ? { interpretation: calcMeta.interpretation } : {}),
+            }
+          : {}),
+      };
     });
+    const allCompleted =
+      resultsPayload.length > 0 &&
+      resultsPayload.every(
+        (r: any) => r.resultValue !== undefined && r.resultValue !== null && String(r.resultValue).trim() !== ''
+      );
+    return { resultsPayload, allCompleted };
+  };
+
+  const handleOpenAmendModal = () => {
+    if (!activeVisit) return;
+    if (!canOverridePostPrintLock) {
+      toast.error('التعديل الرسمي للتقارير المطبوعة يتطلب صلاحية المدير أو اختصاصي المختبر.');
+      return;
+    }
+    const { resultsPayload, allCompleted } = buildCurrentResultsPayload();
+    setPendingAmendPayload(resultsPayload);
+    setPendingAmendStatus(allCompleted ? 'COMPLETED' : 'IN_PROGRESS');
+    setAmendReason('');
+    setAmendModalOpen(true);
+  };
+
+  const handleSubmitAmendReport = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeVisit) return;
+    const trimmedReason = amendReason.trim();
+    if (trimmedReason.length < 5) {
+      toast.warning('يرجى كتابة سبب واضح للتعديل الرسمي (5 أحرف على الأقل).');
+      return;
+    }
+    setAmendingReport(true);
+    try {
+      const payloadToUse = pendingAmendPayload || buildCurrentResultsPayload().resultsPayload;
+      const amendedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/amend`, 'POST', {
+        reason: trimmedReason,
+        results: payloadToUse,
+        status: pendingAmendStatus,
+      });
+      setAmendModalOpen(false);
+      setAmendReason('');
+      setPendingAmendPayload(null);
+      setPendingAmendStatus(undefined);
+      const rev = Number(amendedRes?.reportVersion || Number(activeVisit.rawSample?.reportVersion || 1) + 1);
+      toast.success(`تم حفظ التعديل الرسمي بنجاح وتحديث رقم النسخة إلى (Rev #${rev})`, 'تعديل رسمي معتمد');
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ التعديل الرسمي للتقرير');
+    } finally {
+      setAmendingReport(false);
+    }
   };
 
   const handleSaveResults = async () => {
     if (!activeVisit) return;
     setSavingResults(true);
+    const { resultsPayload, allCompleted } = buildCurrentResultsPayload();
     try {
-      const resultsPayload = activeVisit.tests.map((st: any) => {
-        const key = st.testId || st.id;
-        const val = editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || '');
-        const rRangesArr = Array.isArray(st.test?.referenceRanges) ? st.test.referenceRanges : [];
-        const resolvedRef = (st as any).resolvedRef;
-        const formattedRangesArr =
-          rRangesArr.length > 0
-            ? rRangesArr
-                .map((r: any) => {
-                  const hasLow = r.low !== null && r.low !== undefined && String(r.low).trim() !== '';
-                  const hasHigh = r.high !== null && r.high !== undefined && String(r.high).trim() !== '';
-                  const txt =
-                    hasLow && hasHigh
-                      ? `${r.low} - ${r.high}`
-                      : hasLow
-                        ? `>= ${r.low}`
-                        : hasHigh
-                          ? `<= ${r.high}`
-                          : r.text || r.rangeText || '';
-                  if (!txt) return '';
-                  const engLbl = normalizeStandardRangeLabelToEnglish(r.label);
-                  return engLbl && !isGenericReferenceRangeLabel(engLbl) ? `${engLbl}: ${txt}` : txt;
-                })
-                .filter(Boolean)
-                .join('\n')
-            : '';
-        const refRange =
-          (rRangesArr.length > 0
-            ? (rRangesArr.length === 1 || resolvedRef?.matched) &&
-              resolvedRef?.rangeText &&
-              resolvedRef.rangeText !== '-'
-              ? resolvedRef.rangeText
-              : formattedRangesArr
-            : '') ||
-          (resolvedRef?.rangeText && resolvedRef.rangeText !== '-' ? resolvedRef.rangeText : '') ||
-          (st.test?.refRangeLow != null &&
-          st.test?.refRangeHigh != null &&
-          String(st.test.refRangeLow).trim() !== '' &&
-          String(st.test.refRangeHigh).trim() !== ''
-            ? `${st.test.refRangeLow} - ${st.test.refRangeHigh}`
-            : '') ||
-          st.test?.refRangeText ||
-          st.test?.referenceRange ||
-          st.referenceRange ||
-          '';
-        const pCtx = {
-          gender: activeVisit.patient?.gender,
-          age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
-          birthDate: activeVisit.patient?.birthDate || undefined,
-        };
-        const testObj = st.test || st;
-        const qualEval = evaluateQualitativeResult(val, testObj);
-        const isAbnormal = qualEval
-          ? qualEval.isAbnormal
-          : classifyResultRange(val, testObj, pCtx).isAbnormal;
-        return {
-          testId: st.testId || st.test?.id || st.id,
-          resultValue: val,
-          isAbnormal,
-          ...(isHomaIrTest(st) ? { isCalculated: true, isDirectOverride: Boolean(homaOverrides[key]) } : {}),
-        };
-      });
-
-      const allCompleted =
-        resultsPayload.length > 0 &&
-        resultsPayload.every(
-          (r: any) => r.resultValue !== undefined && r.resultValue !== null && String(r.resultValue).trim() !== ''
-        );
-
       const savedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
         results: resultsPayload,
         status: allCompleted ? 'COMPLETED' : 'IN_PROGRESS',
@@ -1020,6 +1163,14 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         });
       }
     } catch (err: any) {
+      if ((err?.status === 409 || err?.code === 'LOCKED_AFTER_PRINT') && canOverridePostPrintLock) {
+        setPendingAmendPayload(resultsPayload);
+        setPendingAmendStatus(allCompleted ? 'COMPLETED' : 'IN_PROGRESS');
+        setAmendReason('');
+        setAmendModalOpen(true);
+        toast.info('التقرير مقفل بعد الطباعة — أدخل سبب التعديل الرسمي لحفظ التغييرات وتوثيقها.');
+        return;
+      }
       toast.error(err.message || 'حدث خطأ أثناء حفظ النتائج');
     } finally {
       setSavingResults(false);
@@ -1041,10 +1192,18 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         const syncedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
           results: activeVisit.tests.map((st: any) => {
             const key = st.testId || st.id;
+            const calcMeta = derivedCalcMeta[key];
+            const hasFormula = hasAnyFormulaSupport(st) || Boolean(st.isCalculated || st.test?.isCalculated);
             return {
               testId: st.testId || st.test?.id || st.id,
               resultValue: editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || ''),
-              ...(isHomaIrTest(st) ? { isCalculated: true, isDirectOverride: Boolean(homaOverrides[key]) } : {}),
+              ...(hasFormula
+                ? {
+                    isCalculated: !Boolean(derivedOverrides[key]) && Boolean(calcMeta?.formattedValue || st.isCalculated || isFormulaCalculatedTest(st)),
+                    isDirectOverride: Boolean(derivedOverrides[key]),
+                    ...(calcMeta?.interpretation ? { interpretation: calcMeta.interpretation } : {}),
+                  }
+                : {}),
             };
           }),
           status: allHaveVal ? 'COMPLETED' : 'IN_PROGRESS',
@@ -1330,13 +1489,15 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px',
           padding: '10px 16px 4px 16px',
           backgroundColor: 'var(--bg-primary)',
           flexShrink: 0,
         }}
       >
         {/* Left Action Pill Buttons */}
-        <div className="patients-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="patients-header-actions" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <button
             type="button"
             onClick={() => {
@@ -1505,7 +1666,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         </div>
 
         {/* Right Summary Pills */}
-        <div className="patients-header-stats" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="patients-header-stats" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div
             style={{
               display: 'flex',
@@ -2339,6 +2500,54 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                         </span>
                       );
                     })()}
+                    {isActiveVisitLocked && (
+                      <>
+                        <span
+                          title="التقرير مقفول سريرياً بعد الطباعة أو الاعتماد؛ يمكنك إضافة فحوصات إلحاقية أو استخدام التعديل الرسمي (Amend)"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            backgroundColor: 'rgba(217, 119, 6, 0.14)',
+                            border: '1px solid rgba(217, 119, 6, 0.35)',
+                            color: '#b45309',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          🔒 مقفولة بعد الطباعة
+                          {Number(activeVisit.rawSample?.reportVersion || 1) > 1
+                            ? ` (Rev #${Number(activeVisit.rawSample.reportVersion)})`
+                            : ''}
+                        </span>
+                        {canOverridePostPrintLock && (
+                          <button
+                            type="button"
+                            onClick={handleOpenAmendModal}
+                            title="تعديل رسمي للتقرير المطبوع مع ذكر السبب وتحديث رقم النسخة"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '3px 10px',
+                              borderRadius: '999px',
+                              backgroundColor: 'rgba(15, 118, 110, 0.12)',
+                              border: '1px solid rgba(15, 118, 110, 0.35)',
+                              color: '#0f766e',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            🔓 تعديل رسمي (Amend)
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>
                     ارفع العلامة عن أي فحص لاستبعاده من الطباعة (الفحوصات بدون نتيجة لا تُطبع)
@@ -2457,11 +2666,18 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                             birthDate: activeVisit.patient?.birthDate || undefined,
                           };
                           const trimmedVal = String(val || '').trim();
+                          const manualOverride: ManualFlagOverride =
+                            manualFlagOverrides[key] ?? parseManualFlagOverride(st.technicianNotes);
                           const antibodySubfields = !specialType ? (getAntibodySubfields(testObj) || undefined) : undefined;
                           const qualOptions = !specialType ? getQualitativeOptionsForTest(testObj) : null;
                           const qualKind = getQualitativeTestKind(testObj);
                           const isHybridQual = isHybridQualitativeNumericTest(testObj);
-                          const qualEval = trimmedVal ? evaluateQualitativeResult(val, testObj) : null;
+                          const qualEval = trimmedVal
+                            ? evaluateQualitativeResult(val, testObj, {
+                                manualOverride,
+                                technicianNotes: st.technicianNotes,
+                              })
+                            : null;
                           const qualVisualTokens = qualOptions && qualEval ? qualEval.visualTokens : undefined;
 
                           const classification = classifyResultRange(val, testObj, pCtx);
@@ -2470,7 +2686,15 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                           let statusColor = '#64748b';
 
                           if (trimmedVal) {
-                            if (qualEval) {
+                            if (manualOverride === 'ABNORMAL') {
+                              statusLabel = 'غير طبيعي (يدوي)';
+                              statusBg = '#fee2e2';
+                              statusColor = '#dc2626';
+                            } else if (manualOverride === 'NORMAL') {
+                              statusLabel = 'طبيعي (يدوي)';
+                              statusBg = '#dcfce7';
+                              statusColor = '#15803d';
+                            } else if (qualEval) {
                               if (qualEval.statusLabel) {
                                 statusLabel = qualEval.statusLabel;
                                 statusBg =
@@ -2614,56 +2838,91 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                       onChange={(nextVal) => handleResultChange(key, nextVal)}
                                       options={qualOptions}
                                       kind={qualKind}
+                                      test={testObj}
                                       isHybrid={isHybridQual}
                                       subfields={antibodySubfields}
                                       visualTokens={qualVisualTokens}
                                       placeholder={isHybridQual ? 'رقم أو نتيجة...' : 'أدخل النتيجة...'}
                                       overrideColors={
-                                        trimmedVal !== '' && Number.isFinite(Number(trimmedVal))
-                                          ? {
-                                              color: statusLabel === 'High ↑' ? '#dc2626' : statusLabel === 'Low ↓' ? '#0284c7' : 'var(--text-main)',
-                                              borderColor: statusLabel === 'High ↑' ? '#dc2626' : statusLabel === 'Low ↓' ? '#0284c7' : 'var(--border-color)',
-                                              backgroundColor: 'var(--bg-input)',
-                                            }
-                                          : undefined
+                                        manualOverride === 'ABNORMAL'
+                                          ? { color: '#dc2626', borderColor: '#ef4444', backgroundColor: 'rgba(239, 68, 68, 0.08)' }
+                                          : manualOverride === 'NORMAL'
+                                            ? { color: '#10b981', borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-input)' }
+                                            : trimmedVal !== '' && Number.isFinite(Number(trimmedVal))
+                                              ? {
+                                                  color: statusLabel === 'High ↑' ? '#dc2626' : statusLabel === 'Low ↓' ? '#0284c7' : 'var(--text-main)',
+                                                  borderColor: statusLabel === 'High ↑' ? '#dc2626' : statusLabel === 'Low ↓' ? '#0284c7' : 'var(--border-color)',
+                                                  backgroundColor: 'var(--bg-input)',
+                                                }
+                                              : undefined
                                       }
                                     />
                                   ) : (
                                   (() => {
-                                    const isHomaRow = isHomaIrTest(st);
-                                    const hasVisitHomaInputs =
-                                      activeVisit.tests.some((t: any) => isFastingGlucoseTest(t)) &&
-                                      activeVisit.tests.some((t: any) => isFastingInsulinTest(t));
-                                    const isManualHoma = Boolean(homaOverrides[key]);
-                                    const pHelper = patientsHomaInputs[key] || { fbs: '', insulin: '' };
-                                    const updatePatientsHomaHelper = (field: 'fbs' | 'insulin', v: string) => {
-                                      const nextHelper = { ...pHelper, [field]: toEnglishDigits(v) };
-                                      setPatientsHomaInputs((prev) => ({ ...prev, [key]: nextHelper }));
-                                      const fbsNum = parseFloat(nextHelper.fbs);
-                                      const insNum = parseFloat(nextHelper.insulin);
-                                      if (Number.isFinite(fbsNum) && fbsNum > 0 && Number.isFinite(insNum) && insNum > 0) {
-                                        const computed = calculateHomaIr(fbsNum, insNum);
-                                        if (computed.value > 0) {
-                                          handleResultChange(key, computed.value.toFixed(2), false);
-                                        }
-                                      }
-                                    };
+                                    const formulaMeta = !specialType ? getFormulaMetadataForTest(st) : null;
+                                    const calcMeta = derivedCalcMeta[key];
+                                    const isCalcRow = Boolean(
+                                      !specialType &&
+                                      (st.isCalculated ||
+                                        st.test?.isCalculated ||
+                                        (formulaMeta && !formulaMeta.bidirectional) ||
+                                        Boolean(calcMeta?.formattedValue))
+                                    );
+                                    const isManualDerived = Boolean(derivedOverrides[key]);
+                                    const showFormulaCalcBtn = Boolean(
+                                      formulaMeta &&
+                                      (!formulaMeta.bidirectional ||
+                                        ['LDL', 'INR', 'FREE_TESTO', 'CRCL_24H', 'FLC_RATIO', 'LIGHTS', 'DRVVT_RATIO', 'APCR'].includes(
+                                          formulaMeta.formulaId
+                                        )) &&
+                                      (!calcMeta?.hasRequiredInputsInSample || calcMeta?.isPurelyDerivedFromSample === false)
+                                    );
+                                    const pHelper = patientsFormulaInputs[key] || {};
+                                    const calcTooltip = formulaMeta
+                                      ? `${formulaMeta.arabicLabel} (${formulaMeta.expression})${calcMeta?.interpretation ? ` — ${calcMeta.interpretation}` : ''}`
+                                      : 'محسوب تلقائياً (اكتب قيمة مباشرة للتعديل اليدوي)';
 
                                     return (
                                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                          {specialType && trimmedVal.startsWith('{') ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setSpecialModal({ type: specialType, testId: key, testCode: code, testName: name })
+                                              }
+                                              title="انقر لفتح وعرض تفاصيل الفورمة المدخلة"
+                                              style={{
+                                                width: '120px',
+                                                height: '34px',
+                                                padding: '0 8px',
+                                                borderRadius: '7px',
+                                                border: '1px solid rgba(15, 118, 110, 0.35)',
+                                                backgroundColor: 'rgba(15, 118, 110, 0.1)',
+                                                color: '#0f766e',
+                                                fontWeight: 800,
+                                                fontSize: '11.5px',
+                                                cursor: 'pointer',
+                                                whiteSpace: 'nowrap',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                              }}
+                                            >
+                                              مُدخل بالفورمة ✓
+                                            </button>
+                                          ) : (
                                           <input
                                             type="text"
                                             value={val}
                                             onChange={(e) => handleResultChange(key, e.target.value)}
-                                            placeholder={isHomaRow ? 'Auto' : 'أدخل النتيجة...'}
+                                            placeholder={isCalcRow ? 'Auto' : 'أدخل النتيجة...'}
                                             style={{
-                                              width: specialType ? '120px' : isHomaRow ? '120px' : '160px',
+                                              width: specialType ? '120px' : isCalcRow ? '120px' : '160px',
                                               height: '34px',
                                               padding: '0 10px',
                                               borderRadius: '7px',
                                               border: '1px solid var(--border-color)',
-                                              backgroundColor: isHomaRow && !isManualHoma ? 'var(--bg-card-subtle)' : 'var(--bg-input)',
+                                              backgroundColor: isCalcRow && !isManualDerived ? 'var(--bg-card-subtle)' : 'var(--bg-input)',
                                               color: statusLabel === 'High ↑' ? '#dc2626' : statusLabel === 'Low ↓' ? '#0284c7' : 'var(--text-main)',
                                               fontWeight: 800,
                                               fontSize: '13.5px',
@@ -2671,7 +2930,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                               outline: 'none',
                                             }}
                                           />
-                                          {isHomaRow && !isManualHoma && trimmedVal !== '' && (
+                                          )}
+                                          {isCalcRow && !isManualDerived && trimmedVal !== '' && (
                                             <span
                                               style={{
                                                 fontSize: '10px',
@@ -2683,12 +2943,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                                 borderRadius: '4px',
                                                 whiteSpace: 'nowrap',
                                               }}
-                                              title="محسوب تلقائياً من السكر الصائم والأنسولين"
+                                              title={calcTooltip}
                                             >
                                               تلقائي
                                             </span>
                                           )}
-                                          {isHomaRow && isManualHoma && (
+                                          {isCalcRow && isManualDerived && (
                                             <button
                                               type="button"
                                               onClick={() => handleResultChange(key, '', false)}
@@ -2708,11 +2968,11 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                               يدوي
                                             </button>
                                           )}
-                                          {isHomaRow && !hasVisitHomaInputs && (
+                                          {showFormulaCalcBtn && formulaMeta && (
                                             <button
                                               type="button"
-                                              onClick={() => setOpenPatientsHomaCalcKey((prev) => (prev === key ? null : key))}
-                                              title="حاسبة مقاومة الأنسولين (FBS × Insulin ÷ 405)"
+                                              onClick={() => setOpenPatientsFormulaCalcKey((prev) => (prev === key ? null : key))}
+                                              title={`حاسبة ${formulaMeta.arabicLabel} (${formulaMeta.expression})`}
                                               style={{
                                                 display: 'inline-flex',
                                                 alignItems: 'center',
@@ -2721,8 +2981,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                                 width: '28px',
                                                 borderRadius: '6px',
                                                 border: '1px solid rgba(13, 148, 136, 0.35)',
-                                                backgroundColor: openPatientsHomaCalcKey === key ? '#0d9488' : 'rgba(13, 148, 136, 0.1)',
-                                                color: openPatientsHomaCalcKey === key ? '#ffffff' : '#0f766e',
+                                                backgroundColor: openPatientsFormulaCalcKey === key ? '#0d9488' : 'rgba(13, 148, 136, 0.1)',
+                                                color: openPatientsFormulaCalcKey === key ? '#ffffff' : '#0f766e',
                                                 cursor: 'pointer',
                                                 flexShrink: 0,
                                               }}
@@ -2731,63 +2991,72 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                             </button>
                                           )}
                                         </div>
-                                        {isHomaRow && !hasVisitHomaInputs && openPatientsHomaCalcKey === key && (
-                                          <div
-                                            dir="ltr"
-                                            style={{
-                                              display: 'flex',
-                                              alignItems: 'center',
-                                              gap: '4px',
-                                              padding: '4px 6px',
-                                              borderRadius: '6px',
-                                              backgroundColor: 'var(--bg-card-subtle)',
-                                              border: '1px solid rgba(13, 148, 136, 0.25)',
-                                              fontSize: '11px',
-                                            }}
-                                          >
-                                            <input
-                                              type="number"
-                                              lang="en"
-                                              step="any"
-                                              placeholder="FBS"
-                                              value={pHelper.fbs}
-                                              onChange={(e) => updatePatientsHomaHelper('fbs', e.target.value)}
-                                              style={{
-                                                width: '58px',
-                                                height: '24px',
-                                                padding: '0 5px',
-                                                borderRadius: '4px',
-                                                border: '1px solid var(--border-color)',
-                                                backgroundColor: 'var(--bg-input)',
-                                                fontSize: '11px',
-                                                fontWeight: 600,
-                                              }}
-                                            />
-                                            <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>×</span>
-                                            <input
-                                              type="number"
-                                              lang="en"
-                                              step="any"
-                                              placeholder="Ins"
-                                              value={pHelper.insulin}
-                                              onChange={(e) => updatePatientsHomaHelper('insulin', e.target.value)}
-                                              style={{
-                                                width: '58px',
-                                                height: '24px',
-                                                padding: '0 5px',
-                                                borderRadius: '4px',
-                                                border: '1px solid var(--border-color)',
-                                                backgroundColor: 'var(--bg-input)',
-                                                fontSize: '11px',
-                                                fontWeight: 600,
-                                              }}
-                                            />
-                                            <span style={{ color: '#0f766e', fontWeight: 700, fontSize: '10px' }}>÷405</span>
-                                          </div>
+                                        {calcMeta?.invalidReason && openPatientsFormulaCalcKey !== key && (
+                                          <span style={{ fontSize: '10px', color: '#dc2626', fontWeight: 600, maxWidth: '240px' }}>
+                                            {calcMeta.invalidReason}
+                                          </span>
+                                        )}
+                                        {showFormulaCalcBtn && formulaMeta && openPatientsFormulaCalcKey === key && (
+                                          <FormulaHelperPopover
+                                            meta={formulaMeta}
+                                            values={pHelper}
+                                            onChange={(fieldKey, fieldVal) =>
+                                              handlePatientsFormulaExtraChange(key, fieldKey, fieldVal)
+                                            }
+                                            interpretation={calcMeta?.interpretation}
+                                            invalidReason={calcMeta?.invalidReason}
+                                          />
                                         )}
                                       </div>
                                     );
                                   })()
+                                  )}
+                                  {!specialType && trimmedVal !== '' && (qualOptions || !Number.isFinite(Number(trimmedVal)) || manualOverride !== 'AUTO') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCyclePatientFlagOverride(key)}
+                                      title={
+                                        manualOverride === 'ABNORMAL'
+                                          ? 'تجاوز يدوي: غير طبيعي (أحمر) — انقر للتحويل إلى طبيعي'
+                                          : manualOverride === 'NORMAL'
+                                            ? 'تجاوز يدوي: طبيعي — انقر للعودة للتلقائي'
+                                            : 'تغيير تلوين النتيجة يدوياً (تلقائي ← غير طبيعي ← طبيعي)'
+                                      }
+                                      style={{
+                                        height: '26px',
+                                        minWidth: '26px',
+                                        padding: '0 5px',
+                                        borderRadius: '6px',
+                                        border:
+                                          manualOverride === 'ABNORMAL'
+                                            ? '1px solid #ef4444'
+                                            : manualOverride === 'NORMAL'
+                                              ? '1px solid #10b981'
+                                              : '1px solid var(--border-color)',
+                                        backgroundColor:
+                                          manualOverride === 'ABNORMAL'
+                                            ? 'rgba(239, 68, 68, 0.14)'
+                                            : manualOverride === 'NORMAL'
+                                              ? 'rgba(16, 185, 129, 0.14)'
+                                              : 'transparent',
+                                        color:
+                                          manualOverride === 'ABNORMAL'
+                                            ? '#dc2626'
+                                            : manualOverride === 'NORMAL'
+                                              ? '#10b981'
+                                              : 'var(--text-muted)',
+                                        fontSize: '11px',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                        opacity: manualOverride === 'AUTO' ? 0.65 : 1,
+                                      }}
+                                    >
+                                      {manualOverride === 'ABNORMAL' ? '⚑' : manualOverride === 'NORMAL' ? '●' : '⚐'}
+                                    </button>
                                   )}
                                   {specialType && (
                                     <button
@@ -3577,7 +3846,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           }}
         />
       )}
-      {specialModal && ['BLOOD_FILM', 'BODY_FLUID', 'STONE_ANALYSIS', 'COAG_PROFILE', 'OGTT_CURVE'].includes(specialModal.type) && activeVisit && (
+      {specialModal && ['BLOOD_FILM', 'BODY_FLUID', 'STONE_ANALYSIS', 'COAG_PROFILE', 'OGTT_CURVE', 'HVS_SWAB'].includes(specialModal.type) && activeVisit && (
         <ClinicalFormWorkstationModal
           isOpen={true}
           onClose={() => setSpecialModal(null)}
@@ -3881,6 +4150,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           patientName={activeVisit.patient?.name || 'مريض'}
           existingTestIds={activeVisit.tests.map((t: any) => t.testId || t.test?.id || t.id).filter(Boolean)}
           currency={currency}
+          isSampleLocked={isActiveVisitLocked}
+          canAddOnAfterPrint={canOverridePostPrintLock}
           onSuccess={async (updatedSample, addedCount, paymentMode) => {
             if (updatedSample && updatedSample.id) {
               setSamples((prev) =>
@@ -3904,6 +4175,169 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             void loadData(true);
           }}
         />
+      )}
+
+      {amendModalOpen && activeVisit && (
+        <div
+          dir="rtl"
+          onClick={() => !amendingReport && setAmendModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 140,
+            padding: '20px',
+            backdropFilter: 'blur(3px)',
+          }}
+        >
+          <form
+            onSubmit={handleSubmitAmendReport}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderRadius: '16px',
+              width: '100%',
+              maxWidth: '520px',
+              boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.35)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                padding: '16px 20px',
+                borderBottom: '1px solid var(--border-color)',
+                backgroundColor: 'rgba(217, 119, 6, 0.1)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  🔓 تعديل رسمي لتقرير مطبوع (Amend Report)
+                </h3>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px', fontWeight: 600 }}>
+                  العينة #{activeVisit.sampleNumber} • النسخة الحالية: Rev #{Number(activeVisit.rawSample?.reportVersion || 1)}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={amendingReport}
+                onClick={() => setAmendModalOpen(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '4px' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div
+                style={{
+                  fontSize: '12.5px',
+                  color: 'var(--text-muted)',
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  lineHeight: 1.6,
+                  fontWeight: 600,
+                }}
+              >
+                سيتم حفظ التعديلات الحالية مع الاحتفاظ بالنسخة السابقة في سجل التعديلات (Audit Trail) ورفع رقم الإصدار تلقائياً.
+                يمكنك أيضاً تعطيل القفل التلقائي بالكامل من <strong>الإعدادات › الكادر والصلاحيات</strong>.
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)', marginBottom: '6px' }}>
+                  سبب التعديل الرسمي (مطلوب — 5 أحرف على الأقل):
+                </label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
+                  {[
+                    'تصحيح خطأ إدخال رقمي',
+                    'إعادة فحص العينة للتأكيد',
+                    'تحديث القيمة بعد المراجعة السريرية',
+                    'تعديل بناءً على طلب الطبيب المعالج',
+                  ].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setAmendReason(chip)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        border: amendReason === chip ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
+                        backgroundColor: amendReason === chip ? 'rgba(15, 118, 110, 0.12)' : 'var(--bg-input)',
+                        color: amendReason === chip ? '#0f766e' : 'var(--text-main)',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  value={amendReason}
+                  onChange={(e) => setAmendReason(e.target.value)}
+                  rows={3}
+                  placeholder="اكتب سبب التعديل الرسمي هنا..."
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--text-main)',
+                    fontSize: '13px',
+                    fontFamily: 'inherit',
+                    resize: 'vertical',
+                  }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  disabled={amendingReport}
+                  onClick={() => setAmendModalOpen(false)}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: '9px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'transparent',
+                    color: 'var(--text-main)',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={amendingReport || amendReason.trim().length < 5}
+                  style={{
+                    padding: '9px 20px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: amendReason.trim().length < 5 ? '#94a3b8' : '#0f766e',
+                    color: '#ffffff',
+                    fontSize: '13px',
+                    fontWeight: 800,
+                    cursor: amendingReport || amendReason.trim().length < 5 ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {amendingReport ? 'جاري اعتماد التعديل...' : 'حفظ واعتماد التعديل الرسمي'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
 
       <ConfirmModal

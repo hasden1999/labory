@@ -1,10 +1,16 @@
 import { Prisma } from '@prisma/client';
-import { getAuditActor } from '../auditContext';
-import { withSqliteRetry } from '../sqliteLock';
+import { getAuditActor, hasActiveAuditActorScope } from '../auditContext';
+import {
+  createChainedAuditLogInTx,
+  verifyAuditLogChainInDb,
+  type AuditChainVerificationResult,
+} from '../auditHashChain';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import {
   clampLimit,
   clampPage,
   ensureDbReady,
+  ensureReadOnlyDbReady,
   toIsoString,
 } from './dbMode';
 
@@ -39,6 +45,8 @@ export interface AuditLogItem {
   userId: string | null;
   userName: string | null;
   ipAddress: string | null;
+  prevHash: string | null;
+  rowHash: string | null;
   createdAt: string;
 }
 
@@ -70,6 +78,8 @@ function formatAuditRow(row: any): AuditLogItem {
     userId: row.userId != null ? String(row.userId) : null,
     userName: row.userName != null ? String(row.userName) : null,
     ipAddress: row.ipAddress != null ? String(row.ipAddress) : null,
+    prevHash: row.prevHash != null ? String(row.prevHash) : null,
+    rowHash: row.rowHash != null ? String(row.rowHash) : null,
     createdAt: toIsoString(row.createdAt) || new Date().toISOString(),
   };
 }
@@ -103,23 +113,37 @@ export async function recordAuditLogInTx(
   tx: Prisma.TransactionClient,
   input: AuditLogInput
 ): Promise<AuditLogItem | null> {
+  const inScope = hasActiveAuditActorScope();
   const actor = getAuditActor();
-  const userId = input.userId !== undefined ? input.userId : (actor?.userId ?? 'single_operator');
-  const userName = input.userName !== undefined ? input.userName : (actor?.userName ?? 'مدير المختبر');
-  const ipAddress = input.ipAddress !== undefined ? input.ipAddress : (actor?.ipAddress ?? '127.0.0.1');
+  const userId =
+    input.userId !== undefined
+      ? input.userId
+      : inScope
+        ? (actor?.userId ?? null)
+        : 'single_operator';
+  const userName =
+    input.userName !== undefined
+      ? input.userName
+      : inScope
+        ? (actor?.userName ?? null)
+        : 'مدير المختبر';
+  const ipAddress =
+    input.ipAddress !== undefined
+      ? input.ipAddress
+      : inScope
+        ? (actor?.ipAddress ?? null)
+        : '127.0.0.1';
   const details = serializeAuditDetails(input.details);
 
   try {
-    const created = await tx.auditLog.create({
-      data: {
-        action: String(input.action),
-        entity: String(input.entity),
-        entityId: String(input.entityId),
-        details,
-        userId: userId ?? null,
-        userName: userName ?? null,
-        ipAddress: ipAddress ?? null,
-      },
+    const created = await createChainedAuditLogInTx(tx, {
+      action: String(input.action),
+      entity: String(input.entity),
+      entityId: String(input.entityId),
+      details,
+      userId: userId ?? null,
+      userName: userName ?? null,
+      ipAddress: ipAddress ?? null,
     });
     return formatAuditRow(created);
   } catch (err: any) {
@@ -129,31 +153,49 @@ export async function recordAuditLogInTx(
 }
 
 /**
- * Persists an audit trail entry in SQLite.
+ * Persists an audit trail entry in SQLite chained via SHA-256 (prevHash/rowHash).
  * Best-effort wrapper: logs a warning instead of crashing the main clinical mutation if audit insert fails.
  */
 export async function recordAuditLogSql(input: AuditLogInput): Promise<AuditLogItem | null> {
+  const inScope = hasActiveAuditActorScope();
   const actor = getAuditActor();
-  const userId = input.userId !== undefined ? input.userId : (actor?.userId ?? 'single_operator');
-  const userName = input.userName !== undefined ? input.userName : (actor?.userName ?? 'مدير المختبر');
-  const ipAddress = input.ipAddress !== undefined ? input.ipAddress : (actor?.ipAddress ?? '127.0.0.1');
+  const userId =
+    input.userId !== undefined
+      ? input.userId
+      : inScope
+        ? (actor?.userId ?? null)
+        : 'single_operator';
+  const userName =
+    input.userName !== undefined
+      ? input.userName
+      : inScope
+        ? (actor?.userName ?? null)
+        : 'مدير المختبر';
+  const ipAddress =
+    input.ipAddress !== undefined
+      ? input.ipAddress
+      : inScope
+        ? (actor?.ipAddress ?? null)
+        : '127.0.0.1';
   const details = serializeAuditDetails(input.details);
 
   try {
     const client = await ensureDbReady();
     const created = await withSqliteRetry(
       () =>
-        client.auditLog.create({
-          data: {
-            action: String(input.action),
-            entity: String(input.entity),
-            entityId: String(input.entityId),
-            details,
-            userId: userId ?? null,
-            userName: userName ?? null,
-            ipAddress: ipAddress ?? null,
-          },
-        }),
+        client.$transaction(
+          (tx) =>
+            createChainedAuditLogInTx(tx, {
+              action: String(input.action),
+              entity: String(input.entity),
+              entityId: String(input.entityId),
+              details,
+              userId: userId ?? null,
+              userName: userName ?? null,
+              ipAddress: ipAddress ?? null,
+            }),
+          SQLITE_TX_OPTIONS
+        ),
       'audit-log-create'
     );
     return formatAuditRow(created);
@@ -164,13 +206,21 @@ export async function recordAuditLogSql(input: AuditLogInput): Promise<AuditLogI
 }
 
 /**
+ * Verifies the cryptographic SHA-256 AuditLog hash chain across SQLite.
+ */
+export async function verifyAuditLogChainSql(): Promise<AuditChainVerificationResult> {
+  const client = await ensureReadOnlyDbReady();
+  return withSqliteRetry(() => verifyAuditLogChainInDb(client), 'audit-log-verify-chain');
+}
+
+/**
  * Queries paginated audit logs directly from SQLite with bounded limit (max 200).
  */
 export async function listAuditLogsSql(filter: ListAuditLogsFilter = {}): Promise<AuditLogListResult> {
   const page = clampPage(filter.page, 1);
   const limit = clampLimit(filter.limit, 50, 200);
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const where: Record<string, any> = {};
   if (filter.entity && filter.entity !== 'ALL') where.entity = String(filter.entity);
   if (filter.action && filter.action !== 'ALL') where.action = String(filter.action);

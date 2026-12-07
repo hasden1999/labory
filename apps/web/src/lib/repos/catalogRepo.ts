@@ -1,15 +1,19 @@
 import crypto from 'crypto';
 import { normalizeSectionToEnglish } from '@lab-manager/domain';
-import { withSqliteRetry } from '../sqliteLock';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { ensureSqliteCatalogSynced } from '../sqliteSync';
 import { scheduleConfigLockSnapshotCapture } from '../configLockSnapshot';
+import { recordAuditLogInTx } from './auditRepo';
 import {
   clampLimit,
   ensureDbReady,
+  ensureReadOnlyDbReady,
+  parseJsonSafe,
   toIsoString,
 } from './dbMode';
 import { normalizeTestNameKey } from './normalization';
-import { updateSettingsSql } from './settingsLicenseRepo';
+
+const BULK_CATALOG_TX_OPTIONS = { maxWait: 15000, timeout: 60000 } as const;
 
 export interface ReferenceRangeInput {
   id?: string;
@@ -260,12 +264,13 @@ function parseNullableNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-const CATALOG_MEM_CACHE_TTL_MS = 60 * 1000;
+const CATALOG_MEM_CACHE_TTL_MS = 30 * 60 * 1000;
 
 interface CatalogRepoMemCache {
   version: number;
   dbUrl: string;
   tests?: { data: any[]; expiresAt: number };
+  testsById?: { data: Map<string, any>; expiresAt: number };
   panels?: { data: any[]; expiresAt: number };
   specialties?: { data: any[]; expiresAt: number };
   testGroups?: { data: any[]; expiresAt: number };
@@ -285,6 +290,7 @@ function getCatalogMemCache(): CatalogRepoMemCache {
     c.version += 1;
     c.dbUrl = currentDbUrl;
     c.tests = undefined;
+    c.testsById = undefined;
     c.panels = undefined;
     c.specialties = undefined;
     c.testGroups = undefined;
@@ -300,6 +306,7 @@ export function invalidateCatalogRepoCache(): void {
   const c = getCatalogMemCache();
   c.version += 1;
   c.tests = undefined;
+  c.testsById = undefined;
   c.panels = undefined;
   c.specialties = undefined;
   c.testGroups = undefined;
@@ -349,7 +356,14 @@ export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Prom
       getUserRangeEditedIds(client),
     ]);
     allTests = rows.map((r: any) => formatCatalogTest(r, editedCategoryIds, editedRangeIds));
-    mem.tests = { data: allTests, expiresAt: Date.now() + CATALOG_MEM_CACHE_TTL_MS };
+    const expiresAt = Date.now() + CATALOG_MEM_CACHE_TTL_MS;
+    mem.tests = { data: allTests, expiresAt };
+    const byId = new Map<string, any>();
+    for (let i = 0; i < allTests.length; i += 1) {
+      const t = allTests[i];
+      if (t && t.id) byId.set(String(t.id), t);
+    }
+    mem.testsById = { data: byId, expiresAt };
   }
 
   let filtered = allTests;
@@ -375,6 +389,30 @@ export async function listCatalogTestsSql(filters: CatalogTestFilter = {}): Prom
     );
   }
   return filters.limit ? filtered.slice(0, clampLimit(filters.limit, 1000, 5000)) : filtered;
+}
+
+/**
+ * O(1) in-memory Map of formatted catalog tests (including sorted referenceRanges) backed by
+ * `CatalogRepoMemCache`. Eliminates repetitive 3-level Prisma nested includes on list queries.
+ */
+export async function getCatalogTestMapSql(): Promise<Map<string, any>> {
+  const mem = getCatalogMemCache();
+  const now = Date.now();
+  if (mem.testsById && now < mem.testsById.expiresAt) {
+    return mem.testsById.data;
+  }
+  const allTests = await listCatalogTestsSql();
+  const freshMem = getCatalogMemCache();
+  if (freshMem.testsById && Date.now() < freshMem.testsById.expiresAt) {
+    return freshMem.testsById.data;
+  }
+  const byId = new Map<string, any>();
+  for (let i = 0; i < allTests.length; i += 1) {
+    const t = allTests[i];
+    if (t && t.id) byId.set(String(t.id), t);
+  }
+  freshMem.testsById = { data: byId, expiresAt: Date.now() + CATALOG_MEM_CACHE_TTL_MS };
+  return byId;
 }
 
 export async function getCatalogTestByIdOrCodeSql(idOrCode: string): Promise<any | null> {
@@ -497,7 +535,7 @@ export async function createTestSql(data: Record<string, any>): Promise<any> {
           where: { id },
           include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } },
         });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-test-create'
   );
 
@@ -625,7 +663,7 @@ export async function updateTestSql(id: string, data: Record<string, any>): Prom
           where: { id },
           include: { referenceRanges: { orderBy: { sortOrder: 'asc' } } },
         });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-test-update'
   );
 
@@ -659,7 +697,7 @@ export async function deleteTestSql(id: string): Promise<boolean> {
         });
         await markUserDeletedId(tx, existing.id);
         return true;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-test-delete'
   );
 
@@ -733,7 +771,7 @@ export async function createPanelSql(data: {
           where: { id },
           include: { items: { include: { test: true } } },
         });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-panel-create'
   );
 
@@ -779,7 +817,7 @@ export async function updatePanelSql(
           where: { id },
           include: { items: { include: { test: true } } },
         });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-panel-update'
   );
 
@@ -888,7 +926,7 @@ export async function deleteSpecialtySql(id: string): Promise<{ success: boolean
           data: { specialtyId: null, groupId: null, sortOrder: null },
         });
         await tx.specialty.delete({ where: { id } });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-specialty-delete'
   );
 
@@ -981,7 +1019,7 @@ export async function deleteTestGroupSql(id: string): Promise<{ success: boolean
           data: { groupId: null, sortOrder: null },
         });
         await tx.testGroup.delete({ where: { id } });
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-group-delete'
   );
 
@@ -1013,7 +1051,7 @@ export async function updateTestSpecialtySql(
         });
         await markUserCategoryEditedId(tx, testId);
         return row;
-      }),
+      }, SQLITE_TX_OPTIONS),
     'catalog-test-spec-update'
   );
 
@@ -1026,14 +1064,37 @@ export async function updateTestSpecialtySql(
   return formatCatalogTest(updated, editedCategoryIds, editedRangeIds);
 }
 
+const TEST_USAGE_COUNTS_TTL_MS = 5 * 60 * 1000;
+
+interface TestUsageCountsCacheEntry {
+  dbUrl: string;
+  expiresAt: number;
+  counts: Record<string, { sampleCount: number; panelCount: number; deviceCount: number; total: number }>;
+}
+
+const globalForTestUsageCache = globalThis as unknown as {
+  __labryoTestUsageCountsCache?: TestUsageCountsCacheEntry | null;
+};
+
 /**
  * Returns aggregated SampleTest, TestPanelItem, and DeviceTestMapping usage counts per testId
- * via indexed SQLite GROUP BY queries without loading Sample collections into memory.
+ * via indexed SQLite GROUP BY queries on the read-only pool, cached for 5 minutes (AUD-122).
  */
-export async function getTestUsageCountsSql(): Promise<
+export async function getTestUsageCountsSql(options?: { forceRefresh?: boolean }): Promise<
   Record<string, { sampleCount: number; panelCount: number; deviceCount: number; total: number }>
 > {
-  const client = await ensureDbReady();
+  const currentDbUrl = process.env.DATABASE_URL || '';
+  const cached = globalForTestUsageCache.__labryoTestUsageCountsCache;
+  if (
+    !options?.forceRefresh &&
+    cached &&
+    cached.dbUrl === currentDbUrl &&
+    Date.now() < cached.expiresAt
+  ) {
+    return cached.counts;
+  }
+
+  const client = await ensureReadOnlyDbReady();
   const [sampleRows, panelRows, deviceRows] = await withSqliteRetry(
     () =>
       Promise.all([
@@ -1062,7 +1123,42 @@ export async function getTestUsageCountsSql(): Promise<
   for (const entry of Object.values(out)) {
     entry.total = entry.sampleCount + entry.panelCount + entry.deviceCount;
   }
+
+  globalForTestUsageCache.__labryoTestUsageCountsCache = {
+    dbUrl: currentDbUrl,
+    expiresAt: Date.now() + TEST_USAGE_COUNTS_TTL_MS,
+    counts: out,
+  };
   return out;
+}
+
+async function upsertCurrencyInTx(tx: any, currency: string): Promise<void> {
+  const existingRow = await tx.settings.findUnique({ where: { id: 'singleton' } });
+  const prevExt = parseJsonSafe<Record<string, any>>(existingRow?.extendedJson, {});
+  const nextExt = {
+    ...prevExt,
+    currency,
+    settingsRevision: Math.max(0, Number(prevExt?.settingsRevision || 0)) + 1,
+  };
+  await tx.settings.upsert({
+    where: { id: 'singleton' },
+    create: {
+      id: 'singleton',
+      currency,
+      extendedJson: JSON.stringify(nextExt),
+    },
+    update: {
+      currency,
+      extendedJson: JSON.stringify(nextExt),
+    },
+  });
+}
+
+function mirrorCurrencyToGlobalStore(currency: string): void {
+  const g = globalThis as any;
+  if (g.__labStore?.settings && typeof g.__labStore.settings === 'object') {
+    g.__labStore.settings.currency = currency;
+  }
 }
 
 export async function convertAllTestPricesSql(
@@ -1078,44 +1174,61 @@ export async function convertAllTestPricesSql(
       : 1500;
 
   const client = await ensureDbReady();
-  const roundPrice = (val: number) =>
-    normalizedTarget === '$'
-      ? Math.round(val * multiplier * 100) / 100
-      : Math.round((val * multiplier) / 250) * 250;
 
+  // AUD-57 & AUD-99: Bulk SQL UPDATE + Settings.currency + AuditLog inside ONE atomic transaction (60s timeout)
   const result = await withSqliteRetry(
     () =>
       client.$transaction(async (tx) => {
-        const tests = await tx.testCatalog.findMany({ select: { id: true, price: true, costEstimate: true } });
-        const panels = await tx.testPanel.findMany({ select: { id: true, price: true } });
+        const updatedTests =
+          normalizedTarget === '$'
+            ? await tx.$executeRawUnsafe(
+                `UPDATE "TestCatalog"
+                 SET "price" = ROUND(COALESCE("price", 0) * ? * 100.0) / 100.0,
+                     "costEstimate" = ROUND(COALESCE("costEstimate", 0) * ? * 100.0) / 100.0;`,
+                multiplier,
+                multiplier
+              )
+            : await tx.$executeRawUnsafe(
+                `UPDATE "TestCatalog"
+                 SET "price" = ROUND((COALESCE("price", 0) * ?) / 250.0) * 250.0,
+                     "costEstimate" = ROUND((COALESCE("costEstimate", 0) * ?) / 250.0) * 250.0;`,
+                multiplier,
+                multiplier
+              );
 
-        for (const t of tests) {
-          await tx.testCatalog.update({
-            where: { id: t.id },
-            data: {
-              price: roundPrice(Number(t.price || 0)),
-              costEstimate: roundPrice(Number(t.costEstimate || 0)),
-            },
-          });
-        }
-        for (const p of panels) {
-          await tx.testPanel.update({
-            where: { id: p.id },
-            data: { price: roundPrice(Number(p.price || 0)) },
-          });
-        }
+        const updatedPanels =
+          normalizedTarget === '$'
+            ? await tx.$executeRawUnsafe(
+                `UPDATE "TestPanel"
+                 SET "price" = ROUND(COALESCE("price", 0) * ? * 100.0) / 100.0;`,
+                multiplier
+              )
+            : await tx.$executeRawUnsafe(
+                `UPDATE "TestPanel"
+                 SET "price" = ROUND((COALESCE("price", 0) * ?) / 250.0) * 250.0;`,
+                multiplier
+              );
+
+        await upsertCurrencyInTx(tx, normalizedTarget);
+
+        await recordAuditLogInTx(tx, {
+          action: 'UPDATE',
+          entity: 'SETTINGS',
+          entityId: 'catalog-currency-conversion',
+          details: `تحويل أسعار الكتالوج (${Number(updatedTests || 0)} فحص، ${Number(updatedPanels || 0)} باقة) إلى العملة (${normalizedTarget}) بمعامل ${multiplier}`,
+        });
 
         return {
-          updatedTests: tests.length,
-          updatedPanels: panels.length,
+          updatedTests: Number(updatedTests || 0),
+          updatedPanels: Number(updatedPanels || 0),
           currency: normalizedTarget,
           multiplier,
         };
-      }),
+      }, BULK_CATALOG_TX_OPTIONS),
     'catalog-convert-prices'
   );
 
-  await updateSettingsSql({ currency: normalizedTarget });
+  mirrorCurrencyToGlobalStore(normalizedTarget);
   await refreshGlobalCatalogCache();
   scheduleConfigLockSnapshotCapture(client);
   return result;
@@ -1154,12 +1267,19 @@ export async function resetAllTestPricesToDefaultSql(): Promise<{ updatedTests: 
             updatedPanels += 1;
           }
         }
+        await upsertCurrencyInTx(tx, 'د.ع');
+        await recordAuditLogInTx(tx, {
+          action: 'UPDATE',
+          entity: 'SETTINGS',
+          entityId: 'catalog-reset-prices',
+          details: `إعادة ضبط أسعار الكتالوج الافتراضية (${updatedTests} فحص، ${updatedPanels} باقة) والعملة إلى د.ع`,
+        });
         return { updatedTests, updatedPanels };
-      }),
+      }, BULK_CATALOG_TX_OPTIONS),
     'catalog-reset-prices'
   );
 
-  await updateSettingsSql({ currency: 'د.ع' });
+  mirrorCurrencyToGlobalStore('د.ع');
   await refreshGlobalCatalogCache();
   scheduleConfigLockSnapshotCapture(client);
   return res;
@@ -1292,7 +1412,7 @@ export async function scanAndMergeDuplicateTestsSql(options?: {
             mergedCount += 1;
           }
         }
-      }),
+      }, BULK_CATALOG_TX_OPTIONS),
     'catalog-merge-duplicates'
   );
 

@@ -1,108 +1,38 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { closeSharedBrowser } from '@/lib/puppeteerLauncher';
+import { isVerifiedLoopbackRequestSync } from '@/lib/trustedPeerIpNode';
+import { isTrustedProxyEnforced } from '@/lib/trustedPeerIp';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', 'localhost']);
-const STRICT_PROXY_HEADERS = [
-  'x-real-ip',
-  'forwarded',
-  'cf-connecting-ip',
-  'true-client-ip',
-];
-const NEXT_HDR_XFF = 'x-forwarded-for';
-const NEXT_HDR_XFH = 'x-forwarded-host';
-const NEXT_HDR_XFP = 'x-forwarded-port';
-const NEXT_HDR_XFPR = 'x-forwarded-proto';
-
-function hasDisallowedForwardingHeaders(headers: Headers, rawHost: string | null): boolean {
-  for (const headerName of STRICT_PROXY_HEADERS) {
-    const val = headers.get(headerName);
-    if (val && val.trim().length > 0) return true;
-  }
-  const xff = (headers.get(NEXT_HDR_XFF) || '').trim().toLowerCase();
-  const xfh = (headers.get(NEXT_HDR_XFH) || '').trim().toLowerCase();
-  if (!xff && !xfh) return false;
-
-  const xfp = (headers.get(NEXT_HDR_XFP) || '').trim();
-  const xfpr = (headers.get(NEXT_HDR_XFPR) || '').trim().toLowerCase();
-  if (!xff || !xfh || !xfp || !xfpr) return true;
-  if (!/^\d+$/.test(xfp)) return true;
-  if (xfpr !== 'http' && xfpr !== 'https') return true;
-  if (xfh !== (rawHost || '').trim().toLowerCase()) return true;
-  if (!LOOPBACK_IPS.has(xff)) return true;
-  return false;
+function safeSecretEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
-function extractHostname(rawHost: string | null): string | null {
-  const trimmed = (rawHost || '').trim();
-  if (!trimmed) return null;
-  if (trimmed === '::1') return '::1';
-  try {
-    return new URL(`http://${trimmed}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function extractOriginHostname(rawUrl: string | null): string | null {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return null;
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function isStrictLoopbackShutdownRequest(request: Request): boolean {
-  const rawHost = request.headers.get('host');
-  if (hasDisallowedForwardingHeaders(request.headers, rawHost)) {
+function isAuthorizedShutdownRequest(request: Request): boolean {
+  if (!isVerifiedLoopbackRequestSync(request)) {
     return false;
   }
 
-  // Enforce strict loopback Host header
-  const hostName = extractHostname(rawHost);
-  if (!hostName || !LOOPBACK_HOSTS.has(hostName)) {
+  const expectedSecret = String(process.env.LABRYO_DEVICE_SECRET || '').trim();
+  const providedSecret = String(request.headers.get('x-labryo-bridge-secret') || '').trim();
+
+  // Fail closed when bridge secret is configured, proxy is active, or running in production
+  if (expectedSecret) {
+    return safeSecretEquals(providedSecret, expectedSecret);
+  }
+  if (isTrustedProxyEnforced() || process.env.NODE_ENV === 'production') {
     return false;
   }
-
-  // Enforce strict loopback URL hostname
-  try {
-    const urlHost = new URL(request.url).hostname.toLowerCase();
-    if (!urlHost || !LOOPBACK_HOSTS.has(urlHost)) {
-      return false;
-    }
-  } catch {
+  // In isolated unit/dev tests without LABRYO_DEVICE_SECRET, still reject arbitrary non-empty secret headers
+  if (providedSecret) {
     return false;
   }
-
-  // Enforce strict loopback Origin if supplied
-  const origin = request.headers.get('origin');
-  if (origin !== null) {
-    const originHost = extractOriginHostname(origin);
-    if (!originHost || !LOOPBACK_HOSTS.has(originHost)) {
-      return false;
-    }
-  }
-
-  // Enforce strict loopback Referer if supplied
-  const referer = request.headers.get('referer');
-  if (referer !== null) {
-    const refererHost = extractOriginHostname(referer);
-    if (!refererHost || !LOOPBACK_HOSTS.has(refererHost)) {
-      return false;
-    }
-  }
-
-  // Verify socket-level IP when exposed by the runtime
-  const socketIp = ((request as any).ip || '').trim().toLowerCase();
-  if (socketIp && !LOOPBACK_IPS.has(socketIp)) {
-    return false;
-  }
-
   return true;
 }
 
@@ -155,29 +85,47 @@ function closeActiveGlobalSockets(): void {
     } catch {}
   }
 
-  // 2. WhatsApp Baileys socket & reconnect timers if active
+  // 2. WhatsApp Baileys socket & ALL reconnect/slowRecovery timers if active (AUD-108)
   const waEngine = g.__labryoWhatsAppWebEngine;
   if (waEngine) {
     try {
-      waEngine.socketGeneration = (waEngine.socketGeneration || 0) + 1;
-      if (waEngine.reconnectTimer) {
-        clearTimeout(waEngine.reconnectTimer);
-        waEngine.reconnectTimer = null;
-      }
-      if (waEngine.stableOpenTimer) {
-        clearTimeout(waEngine.stableOpenTimer);
-        waEngine.stableOpenTimer = null;
-      }
-      if (waEngine.sock) {
-        waEngine.sock.ev?.removeAllListeners?.('connection.update');
-        waEngine.sock.ev?.removeAllListeners?.('creds.update');
-        waEngine.sock.end?.(undefined);
-        waEngine.sock = null;
+      if (typeof waEngine.shutdown === 'function') {
+        waEngine.shutdown();
+      } else {
+        waEngine.socketGeneration = (waEngine.socketGeneration || 0) + 1;
+        if (waEngine.reconnectTimer) {
+          clearTimeout(waEngine.reconnectTimer);
+          waEngine.reconnectTimer = null;
+        }
+        if (waEngine.stableOpenTimer) {
+          clearTimeout(waEngine.stableOpenTimer);
+          waEngine.stableOpenTimer = null;
+        }
+        if (waEngine.slowRecoveryTimer) {
+          clearTimeout(waEngine.slowRecoveryTimer);
+          waEngine.slowRecoveryTimer = null;
+        }
+        if (waEngine.sock) {
+          waEngine.sock.ev?.removeAllListeners?.('connection.update');
+          waEngine.sock.ev?.removeAllListeners?.('creds.update');
+          waEngine.sock.end?.(undefined);
+          waEngine.sock = null;
+        }
       }
     } catch {}
   }
 
-  // 3. Release SSE client references cleanly
+  // 3. Actively close & clear all SSE client streams/heartbeat timers (AUD-107)
+  if (g.__labryoNetworkState?.sseClosers && typeof g.__labryoNetworkState.sseClosers.values === 'function') {
+    for (const closeFn of Array.from(g.__labryoNetworkState.sseClosers.values()) as Array<() => void>) {
+      try {
+        closeFn();
+      } catch {}
+    }
+    try {
+      g.__labryoNetworkState.sseClosers.clear?.();
+    } catch {}
+  }
   if (g.__labryoNetworkState?.sseClients) {
     try {
       g.__labryoNetworkState.sseClients.clear?.();
@@ -200,9 +148,13 @@ async function performGracefulShutdown(): Promise<ShutdownSummary> {
 
   const g = globalThis as any;
 
-  // 1. Close active sockets & shared headless browser within budget
+  // 1. Close active sockets & shared headless browser within 2000ms budget with SIGKILL fallback (AUD-67)
   closeActiveGlobalSockets();
-  await withTimeout(closeSharedBrowser(), 150, undefined);
+  await withTimeout(
+    closeSharedBrowser({ waitForIdleMs: 300, forceKillAfterMs: 1400 }),
+    2000,
+    undefined
+  );
   summary.socketsClosed = true;
 
   // 2. Checkpoint SQLite WAL (TRUNCATE) and disconnect / release writer lock cleanly if initialized
@@ -234,9 +186,9 @@ async function performGracefulShutdown(): Promise<ShutdownSummary> {
 }
 
 export async function POST(request: Request) {
-  if (!isStrictLoopbackShutdownRequest(request)) {
+  if (!isAuthorizedShutdownRequest(request)) {
     return NextResponse.json(
-      { ok: false, error: 'Forbidden: loopback only' },
+      { ok: false, error: 'Forbidden: loopback + internal bridge secret required' },
       { status: 403, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -265,7 +217,7 @@ export async function POST(request: Request) {
 
   const summary = await withTimeout<ShutdownSummary>(
     g.__labInternalShutdownPromise,
-    3500,
+    5000,
     { flushedStore: false, dbClosed: false, socketsClosed: true }
   );
 

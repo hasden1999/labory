@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { withSqliteRetry } from '../sqliteLock';
+import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
+import { recordAuditLogInTx } from './auditRepo';
 import { ensureDbReady, toIsoString } from './dbMode';
-import { setKvValueSql } from './settingsLicenseRepo';
 import {
   hashPassword,
   isHashedPassword,
@@ -59,19 +59,21 @@ function formatStaffRow(row: any, hasPin?: boolean): any {
   return safe;
 }
 
-async function deleteStaffPinKv(client: Awaited<ReturnType<typeof ensureDbReady>>, staffId: string): Promise<void> {
-  try {
-    await withSqliteRetry(
-      () =>
-        client.$executeRawUnsafe(
-          'DELETE FROM "SystemKV" WHERE "key" = ?;',
-          `${STAFF_PIN_KV_PREFIX}${staffId}`
-        ),
-      'staff-pin-kv-delete'
-    );
-  } catch {
-    // Ignore if SystemKV entry does not exist
-  }
+async function upsertStaffPinKvInTx(tx: any, staffId: string, hashedPin: string): Promise<void> {
+  await tx.$executeRawUnsafe(
+    `INSERT INTO "SystemKV" ("key", "valueJson", "updatedAt") VALUES (?, ?, ?)
+     ON CONFLICT("key") DO UPDATE SET "valueJson" = excluded."valueJson", "updatedAt" = excluded."updatedAt";`,
+    `${STAFF_PIN_KV_PREFIX}${staffId}`,
+    JSON.stringify(hashedPin),
+    Date.now()
+  );
+}
+
+async function deleteStaffPinKvInTx(tx: any, staffId: string): Promise<void> {
+  await tx.$executeRawUnsafe(
+    'DELETE FROM "SystemKV" WHERE "key" = ?;',
+    `${STAFF_PIN_KV_PREFIX}${staffId}`
+  );
 }
 
 async function listStaffIdsWithPins(client: Awaited<ReturnType<typeof ensureDbReady>>): Promise<Set<string>> {
@@ -159,42 +161,53 @@ export async function addStaffMemberSql(data: {
   const username = usernameBase || `staff_${crypto.randomBytes(4).toString('hex')}`;
   const normalizedRole = normalizeStaffRole(data.role || 'TECHNICIAN');
 
+  // AUD-97 / AUD-99: Atomic Staff + SystemKV PIN + AuditLog in ONE transaction
   const created = await withSqliteRetry(
-    async () => {
-      const existingByUsername = await client.staff.findUnique({ where: { username }, select: { id: true } });
-      const finalUsername = existingByUsername
-        ? `${username}_${crypto.randomBytes(2).toString('hex')}`
-        : username;
+    () =>
+      client.$transaction(async (tx) => {
+        const existingByUsername = await tx.staff.findUnique({ where: { username }, select: { id: true } });
+        const finalUsername = existingByUsername
+          ? `${username}_${crypto.randomBytes(2).toString('hex')}`
+          : username;
 
-      return client.staff.create({
-        data: {
-          id: `staff-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-          name,
-          username: finalUsername,
-          email: data.email ?? null,
-          passwordHash: storedPasswordHash,
-          role: normalizedRole,
-          phone: data.phone ?? null,
-          active: true,
-        },
-        select: {
-          id: true,
-          name: true,
-          username: true,
-          email: true,
-          role: true,
-          phone: true,
-          active: true,
-          createdAt: true,
-        },
-      });
-    },
+        const row = await tx.staff.create({
+          data: {
+            id: `staff-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            name,
+            username: finalUsername,
+            email: data.email ?? null,
+            passwordHash: storedPasswordHash,
+            role: normalizedRole,
+            phone: data.phone ?? null,
+            active: true,
+          },
+          select: {
+            id: true,
+            name: true,
+            username: true,
+            email: true,
+            role: true,
+            phone: true,
+            active: true,
+            createdAt: true,
+          },
+        });
+
+        if (hashedPin) {
+          await upsertStaffPinKvInTx(tx, row.id, hashedPin);
+        }
+
+        await recordAuditLogInTx(tx, {
+          action: 'CREATE',
+          entity: 'STAFF',
+          entityId: row.id,
+          details: `إضافة موظف جديد: ${row.name} (${row.username}) بصلاحية ${row.role}`,
+        });
+
+        return row;
+      }, SQLITE_TX_OPTIONS),
     'staff-create'
   );
-
-  if (hashedPin) {
-    await setKvValueSql(`${STAFF_PIN_KV_PREFIX}${created.id}`, hashedPin, client);
-  }
 
   return formatStaffRow(created, Boolean(hashedPin));
 }
@@ -230,96 +243,124 @@ export async function updateStaffMemberSql(
     }
   }
 
-  let shouldRevokeSessions = false;
-
+  // AUD-97 / AUD-99: Atomic Staff update + SystemKV PIN + Session revocation + AuditLog in ONE transaction
   const updated = await withSqliteRetry(
-    async () => {
-      const existing = await client.staff.findUnique({ where: { id } });
-      if (!existing) return null;
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.staff.findUnique({ where: { id } });
+        if (!existing) return null;
 
-      let nextPasswordHash = existing.passwordHash;
-      let credentialChanged = false;
+        let nextPasswordHash = existing.passwordHash;
+        let credentialChanged = false;
 
-      if (typeof data.password === 'string' && data.password.length > 0) {
-        nextPasswordHash = hashPassword(data.password);
-        credentialChanged = true;
-      } else if (typeof data.passwordHash === 'string') {
-        const trimmedHash = data.passwordHash.trim();
-        nextPasswordHash =
-          trimmedHash.length === 0
-            ? ''
-            : isHashedPassword(trimmedHash)
-            ? trimmedHash
-            : hashPassword(trimmedHash);
-        credentialChanged = true;
-      } else if (pinUpdateMode === 'SET' && hashedPin && !existing.passwordHash) {
-        nextPasswordHash = hashedPin;
-      }
+        if (typeof data.password === 'string' && data.password.length > 0) {
+          nextPasswordHash = hashPassword(data.password);
+          credentialChanged = true;
+        } else if (typeof data.passwordHash === 'string') {
+          const trimmedHash = data.passwordHash.trim();
+          nextPasswordHash =
+            trimmedHash.length === 0
+              ? ''
+              : isHashedPassword(trimmedHash)
+              ? trimmedHash
+              : hashPassword(trimmedHash);
+          credentialChanged = true;
+        } else if (pinUpdateMode === 'SET' && hashedPin && !existing.passwordHash) {
+          nextPasswordHash = hashedPin;
+        }
 
-      const nextRole =
-        data.role !== undefined ? normalizeStaffRole(data.role) : normalizeStaffRole(existing.role);
-      const nextActive = data.active !== undefined ? Boolean(data.active) : existing.active;
+        const nextRole =
+          data.role !== undefined ? normalizeStaffRole(data.role) : normalizeStaffRole(existing.role);
+        const nextActive = data.active !== undefined ? Boolean(data.active) : existing.active;
 
-      const deactivated = nextActive === false && existing.active !== false;
-      const roleDowngraded = data.role !== undefined && isRoleDowngrade(existing.role, nextRole);
-      const roleChanged = data.role !== undefined && nextRole !== normalizeStaffRole(existing.role);
+        const deactivated = nextActive === false && existing.active !== false;
+        const roleDowngraded = data.role !== undefined && isRoleDowngrade(existing.role, nextRole);
+        const roleChanged = data.role !== undefined && nextRole !== normalizeStaffRole(existing.role);
 
-      shouldRevokeSessions =
-        credentialChanged || pinUpdateMode !== 'UNCHANGED' || deactivated || roleDowngraded || roleChanged;
+        const shouldRevokeSessions =
+          credentialChanged || pinUpdateMode !== 'UNCHANGED' || deactivated || roleDowngraded || roleChanged;
 
-      return client.staff.update({
-        where: { id },
-        data: {
-          name: data.name !== undefined ? String(data.name).trim() : existing.name,
-          username: data.username !== undefined ? String(data.username).trim() : existing.username,
-          email: data.email !== undefined ? (data.email ?? null) : existing.email,
-          role: nextRole,
-          phone: data.phone !== undefined ? (data.phone ?? null) : existing.phone,
-          active: nextActive,
-          passwordHash: nextPasswordHash,
-        },
-        select: {
-          id: true,
-          name: true,
-          username: true,
-          email: true,
-          role: true,
-          phone: true,
-          active: true,
-          createdAt: true,
-        },
-      });
-    },
+        const saved = await tx.staff.update({
+          where: { id },
+          data: {
+            name: data.name !== undefined ? String(data.name).trim() : existing.name,
+            username: data.username !== undefined ? String(data.username).trim() : existing.username,
+            email: data.email !== undefined ? (data.email ?? null) : existing.email,
+            role: nextRole,
+            phone: data.phone !== undefined ? (data.phone ?? null) : existing.phone,
+            active: nextActive,
+            passwordHash: nextPasswordHash,
+          },
+          select: {
+            id: true,
+            name: true,
+            username: true,
+            email: true,
+            role: true,
+            phone: true,
+            active: true,
+            createdAt: true,
+          },
+        });
+
+        if (pinUpdateMode === 'SET' && hashedPin) {
+          await upsertStaffPinKvInTx(tx, id, hashedPin);
+        } else if (pinUpdateMode === 'CLEAR') {
+          await deleteStaffPinKvInTx(tx, id);
+        }
+
+        if (shouldRevokeSessions) {
+          await revokeAllSessionsForUserSql(id, tx);
+        }
+
+        await recordAuditLogInTx(tx, {
+          action: 'UPDATE',
+          entity: 'STAFF',
+          entityId: saved.id,
+          details: `تحديث بيانات الموظف: ${saved.name} (${saved.role}، نشط: ${saved.active ? 'نعم' : 'لا'})`,
+        });
+
+        return saved;
+      }, SQLITE_TX_OPTIONS),
     'staff-update'
   );
 
   if (!updated) return null;
 
-  if (pinUpdateMode === 'SET' && hashedPin) {
-    await setKvValueSql(`${STAFF_PIN_KV_PREFIX}${id}`, hashedPin, client);
-  } else if (pinUpdateMode === 'CLEAR') {
-    await deleteStaffPinKv(client, id);
-  }
-
-  if (shouldRevokeSessions) {
-    await revokeAllSessionsForUserSql(id);
-  }
-
   const pinIds = await listStaffIdsWithPins(client);
   return formatStaffRow(updated, pinIds.has(id));
 }
 
+/**
+ * AUD-20 / AUD-97: Soft-disables a staff account (`active = false`) instead of hard-deleting it,
+ * atomically revoking all sessions, removing its PIN hash, and logging the deactivation to AuditLog.
+ * Preserves historical audit attribution (SampleTest.enteredById / verifiedById / AuditLog.userId).
+ */
 export async function deleteStaffMemberSql(id: string): Promise<boolean> {
   const client = await ensureDbReady();
-  const existing = await withSqliteRetry(
-    () => client.staff.findUnique({ where: { id }, select: { id: true } }),
-    'staff-delete-lookup'
+  return withSqliteRetry(
+    () =>
+      client.$transaction(async (tx) => {
+        const existing = await tx.staff.findFirst({
+          where: { id: String(id), active: true },
+          select: { id: true, name: true, username: true, role: true },
+        });
+        if (!existing) return false;
+
+        await revokeAllSessionsForUserSql(existing.id, tx);
+        await deleteStaffPinKvInTx(tx, existing.id);
+        await tx.staff.update({
+          where: { id: existing.id },
+          data: { active: false },
+        });
+        await recordAuditLogInTx(tx, {
+          action: 'DELETE',
+          entity: 'STAFF',
+          entityId: existing.id,
+          details: `تعطيل/أرشفة حساب الموظف: ${existing.name} (${existing.username})`,
+        });
+        return true;
+      }, SQLITE_TX_OPTIONS),
+    'staff-soft-disable'
   );
-  if (!existing) return false;
-
-  await revokeAllSessionsForUserSql(id);
-  await deleteStaffPinKv(client, id);
-
-  await withSqliteRetry(() => client.staff.delete({ where: { id } }), 'staff-delete');
-  return true;
 }

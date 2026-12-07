@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDoctorsCommissionSummarySql } from '../../../../lib/repos';
 import { requireRole } from '../../../../lib/authSession';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,9 +46,6 @@ export async function GET(request: Request) {
     });
   } catch (err: any) {
     console.error('[DoctorsCommissionsAPI] GET error:', err);
-    return NextResponse.json(
-      { message: err?.message || 'فشل تحميل ملخص نسب الأطباء' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تحميل ملخص نسب الأطباء', { logTag: 'doctors_commissions' });
   }
 }

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { listBackupSnapshotsUnified } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
 import { startRetentionScheduler } from '../../../../lib/retention';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,6 +12,11 @@ export async function GET(request: Request) {
   if (!isLocalLoopbackRequest(request)) {
     return forbiddenLoopbackResponse();
   }
+  const guard = await enforceApiRbac(request, {
+    routePath: '/api/backup/list',
+    method: 'GET',
+  });
+  if (!guard.ok) return guard.response;
 
   try {
     try {
@@ -18,9 +25,6 @@ export async function GET(request: Request) {
     const snapshots = listBackupSnapshotsUnified();
     return NextResponse.json(snapshots);
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, message: 'فشل جلب قائمة النسخ الاحتياطية: ' + (err?.message || '') },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب قائمة النسخ الاحتياطية', { logTag: 'BackupList' });
   }
 }

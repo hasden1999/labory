@@ -33,7 +33,17 @@ function clearLocalAuthCache(): void {
   } catch {}
 }
 
+const SINGLE_USER_AUTH_CACHE_TTL_MS = 60 * 1000;
+const MULTI_USER_AUTH_CACHE_TTL_MS = 15 * 1000;
+let _authSessionCache: { value: AuthMeResponse; expiresAt: number } | null = null;
+let _authSessionInflight: Promise<AuthMeResponse> | null = null;
+
+export function invalidateAuthSessionCache(): void {
+  _authSessionCache = null;
+}
+
 export function notifyAuthStateChanged(user: AdminUser | null = null): void {
+  invalidateAuthSessionCache();
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent('labryo:auth-changed', { detail: { user } }));
@@ -41,21 +51,16 @@ export function notifyAuthStateChanged(user: AdminUser | null = null): void {
 }
 
 export function getAdminToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem('admin_token') || localStorage.getItem('lab_token');
-  } catch {
-    return null;
-  }
+  // AUD-05: Auth sessions live exclusively in the HttpOnly `labryo_session` cookie, never in localStorage.
+  return null;
 }
 
-export function setAdminAuth(token: string, user: AdminUser): void {
+export function setAdminAuth(_token: string, user: AdminUser): void {
   if (typeof window === 'undefined') return;
   try {
-    if (token) {
-      localStorage.setItem('admin_token', token);
-      localStorage.setItem('lab_token', token);
-    }
+    // Purge any legacy JS-readable tokens left over from pre-hardening builds
+    localStorage.removeItem('admin_token');
+    localStorage.removeItem('lab_token');
     localStorage.setItem('admin_user', JSON.stringify(user));
     localStorage.setItem('lab_user', JSON.stringify(user));
     localStorage.setItem('user_role', user.role);
@@ -106,8 +111,10 @@ export function isAdminAuthenticated(): boolean {
 /**
  * Queries the authoritative server-side session state via `GET /api/auth/me`
  * (backed by the HttpOnly `labryo_session` cookie and SQLite `Session` table).
+ * Caches SINGLE_USER responses briefly in memory (invalidated on auth/setting events)
+ * to eliminate redundant `/api/auth/me` fetches on every sidebar route switch.
  */
-export async function fetchCurrentAuthSession(): Promise<AuthMeResponse> {
+export async function fetchCurrentAuthSession(options?: { force?: boolean }): Promise<AuthMeResponse> {
   if (typeof window === 'undefined') {
     return {
       authenticated: false,
@@ -117,21 +124,63 @@ export async function fetchCurrentAuthSession(): Promise<AuthMeResponse> {
     };
   }
 
-  try {
-    const token = getAdminToken();
-    const headers: Record<string, string> = {};
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+  const force = options?.force === true;
+  if (!force && _authSessionCache && Date.now() < _authSessionCache.expiresAt) {
+    return _authSessionCache.value;
+  }
+  if (!force && _authSessionInflight) {
+    return _authSessionInflight;
+  }
 
-    const res = await fetch('/api/auth/me', {
-      method: 'GET',
-      credentials: 'include',
-      cache: 'no-store',
-      headers,
-    });
+  const runFetch = async (): Promise<AuthMeResponse> => {
+    try {
+      const res = await fetch('/api/auth/me', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
 
-    if (!res.ok) {
+      if (!res.ok) {
+        return {
+          authenticated: false,
+          authMode: 'SINGLE_USER',
+          user: null,
+          permissions: [],
+        };
+      }
+
+      const data = (await res.json()) as Partial<AuthMeResponse>;
+      const authMode: 'SINGLE_USER' | 'MULTI_USER' =
+        data.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
+      const authenticated = data.authenticated === true && Boolean(data.user);
+      const user = authenticated && data.user ? data.user : null;
+      const permissions = Array.isArray(data.permissions) ? data.permissions : [];
+
+      if (authenticated && user && !user.virtual) {
+        try {
+          localStorage.setItem('lab_user', JSON.stringify(user));
+          localStorage.setItem('user_role', user.role);
+          if (isOwnerRole(user.role)) {
+            localStorage.setItem('admin_user', JSON.stringify(user));
+          } else {
+            localStorage.removeItem('admin_user');
+          }
+        } catch {}
+      } else if (!authenticated && authMode === 'MULTI_USER') {
+        clearLocalAuthCache();
+      }
+
+      const result: AuthMeResponse = { authenticated, authMode, user, permissions };
+      // Only cache SINGLE_USER or authenticated MULTI_USER sessions; never cache unauthenticated MULTI_USER
+      if (authMode === 'SINGLE_USER') {
+        _authSessionCache = { value: result, expiresAt: Date.now() + SINGLE_USER_AUTH_CACHE_TTL_MS };
+      } else if (authenticated) {
+        _authSessionCache = { value: result, expiresAt: Date.now() + MULTI_USER_AUTH_CACHE_TTL_MS };
+      } else {
+        _authSessionCache = null;
+      }
+      return result;
+    } catch {
       return {
         authenticated: false,
         authMode: 'SINGLE_USER',
@@ -139,44 +188,22 @@ export async function fetchCurrentAuthSession(): Promise<AuthMeResponse> {
         permissions: [],
       };
     }
+  };
 
-    const data = (await res.json()) as Partial<AuthMeResponse>;
-    const authMode: 'SINGLE_USER' | 'MULTI_USER' =
-      data.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
-    const authenticated = data.authenticated === true && Boolean(data.user);
-    const user = authenticated && data.user ? data.user : null;
-    const permissions = Array.isArray(data.permissions) ? data.permissions : [];
-
-    if (authenticated && user && !user.virtual) {
-      try {
-        localStorage.setItem('lab_user', JSON.stringify(user));
-        localStorage.setItem('user_role', user.role);
-        if (isOwnerRole(user.role)) {
-          localStorage.setItem('admin_user', JSON.stringify(user));
-        } else {
-          localStorage.removeItem('admin_user');
-        }
-      } catch {}
-    } else if (!authenticated && authMode === 'MULTI_USER') {
-      clearLocalAuthCache();
+  const promise = runFetch().finally(() => {
+    if (_authSessionInflight === promise) {
+      _authSessionInflight = null;
     }
-
-    return { authenticated, authMode, user, permissions };
-  } catch {
-    return {
-      authenticated: false,
-      authMode: 'SINGLE_USER',
-      user: null,
-      permissions: [],
-    };
-  }
+  });
+  _authSessionInflight = promise;
+  return promise;
 }
 
 /**
  * Verifies with the server (`/api/auth/me`) that the current session belongs to an OWNER.
  */
 export async function verifyAdminSession(): Promise<AdminUser | null> {
-  const session = await fetchCurrentAuthSession();
+  const session = await fetchCurrentAuthSession({ force: true });
   if (session.authenticated && session.user && isOwnerRole(session.user.role)) {
     return session.user;
   }
@@ -190,12 +217,10 @@ export async function verifyAdminSession(): Promise<AdminUser | null> {
  */
 export async function logoutAuthSession(): Promise<void> {
   if (typeof window === 'undefined') return;
-  const token = getAdminToken();
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
-      credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      credentials: 'same-origin',
     });
   } catch {
     // Best-effort network call; always clear client state

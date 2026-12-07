@@ -31,6 +31,7 @@ import {
   fetchCurrentAuthSession,
   logoutAuthSession,
 } from '../../../lib/adminAuth';
+import { canRoleAccessRoute } from '../../../lib/staffRoles';
 import {
   flushIntakeBeforeNavigation,
   hasPendingIntakeChanges,
@@ -264,6 +265,16 @@ export default function ReceptionSidebar() {
     },
   ];
 
+  const visibleNavGroups: SidebarNavGroup[] =
+    authMode === 'MULTI_USER' && authUser && authUser.role !== 'OWNER'
+      ? navGroups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => canRoleAccessRoute(authUser.role, item.href)),
+          }))
+          .filter((group) => group.items.length > 0)
+      : navGroups;
+
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -490,7 +501,7 @@ export default function ReceptionSidebar() {
             padding: '10px 8px',
           }}
         >
-          {navGroups.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
               <div
                 style={{

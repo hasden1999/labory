@@ -48,6 +48,9 @@ const SUITES = {
       'englishNormalRangeLabels.test.ts',
       'inventoryReagentsSystem.test.ts',
       'quickPanelsEditDelete.test.ts',
+      'batch1_clinicalSafety.test.ts',
+      'clinicalCalculationsEngine.test.ts',
+      'autoResetAndPrintDateOverride.test.ts',
     ]),
   },
   security: {

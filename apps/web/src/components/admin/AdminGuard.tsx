@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { AdminUser, getAdminUser, isAdminAuthenticated, removeAdminAuth } from '../../lib/adminAuth';
+import { AdminUser, logoutAuthSession, verifyAdminSession } from '../../lib/adminAuth';
 
 interface AdminContextType {
   adminUser: AdminUser | null;
@@ -27,30 +27,36 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
   const isLoginPage = pathname === '/admin/login';
 
   useEffect(() => {
-    const user = getAdminUser();
-    const authenticated = isAdminAuthenticated();
+    let active = true;
+    void verifyAdminSession().then((user) => {
+      if (!active) return;
 
-    if (isLoginPage) {
-      if (authenticated && user) {
-        router.replace('/admin');
+      if (isLoginPage) {
+        if (user && !user.virtual) {
+          router.replace('/admin');
+        } else {
+          setIsLoading(false);
+        }
+        return;
+      }
+
+      if (!user) {
+        router.replace('/admin/login');
       } else {
+        setAdminUser(user);
         setIsLoading(false);
       }
-      return;
-    }
+    });
 
-    if (!authenticated || !user) {
-      removeAdminAuth();
-      router.replace('/admin/login');
-    } else {
-      setAdminUser(user);
-      setIsLoading(false);
-    }
+    return () => {
+      active = false;
+    };
   }, [pathname, isLoginPage, router]);
 
   const logout = () => {
-    removeAdminAuth();
-    router.replace('/admin/login');
+    void logoutAuthSession().finally(() => {
+      router.replace('/admin/login');
+    });
   };
 
   if (isLoginPage) {

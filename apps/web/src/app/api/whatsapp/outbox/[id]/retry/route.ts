@@ -17,7 +17,7 @@ const OUTBOX_ALLOWED_ROLES: StaffRole[] = [
 
 export async function POST(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const authGuard = await requireRole(request, OUTBOX_ALLOWED_ROLES);
@@ -25,7 +25,8 @@ export async function POST(
       return authGuard.response;
     }
 
-    const jobId = String(context?.params?.id || '').trim();
+    const params = await context.params;
+    const jobId = String(params?.id || '').trim();
     if (!jobId) {
       return NextResponse.json(
         { success: false, message: 'معرّف مهمة الإرسال مطلوب.' },
@@ -113,7 +114,7 @@ export async function POST(
 
 export async function DELETE(
   request: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const authGuard = await requireRole(request, OUTBOX_ALLOWED_ROLES);
@@ -121,7 +122,8 @@ export async function DELETE(
       return authGuard.response;
     }
 
-    const jobId = String(context?.params?.id || '').trim();
+    const params = await context.params;
+    const jobId = String(params?.id || '').trim();
     if (!jobId) {
       return NextResponse.json(
         { success: false, message: 'معرّف مهمة الإرسال مطلوب.' },

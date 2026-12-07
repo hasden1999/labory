@@ -11,6 +11,8 @@ import { parseDeviceMessages, sanitizeHistograms } from '../../../../lib/deviceE
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 import { withSqliteRetry } from '../../../../lib/sqliteLock';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -67,6 +69,8 @@ function getParsedFramePreview(
 }
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/incoming-results', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
 
@@ -183,14 +187,13 @@ export async function GET(request: Request) {
       pendingGroupsCount,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: 'فشل جلب سجل النتائج الواردة', error: err?.message },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل جلب سجل النتائج الواردة', { logTag: 'devices_incoming_results' });
   }
 }
 
 export async function PATCH(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/incoming-results', method: 'PATCH' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const body = await request.json().catch(() => ({}));
@@ -217,14 +220,13 @@ export async function PATCH(request: Request) {
       message: res.message,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: 'فشل تجاهل النتيجة الواردة', error: err?.message },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تجاهل النتيجة الواردة', { logTag: 'devices_incoming_results' });
   }
 }
 
 export async function DELETE(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/devices/incoming-results', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const body = await request.json().catch(() => ({}));
@@ -252,9 +254,6 @@ export async function DELETE(request: Request) {
       message: res.message,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: 'فشل حذف أو تجاهل النتيجة الواردة', error: err?.message },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل حذف أو تجاهل النتيجة الواردة', { logTag: 'devices_incoming_results' });
   }
 }

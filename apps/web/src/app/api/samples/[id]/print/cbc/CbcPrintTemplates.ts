@@ -2,6 +2,8 @@ import {
   classifyResultRange,
   getPatientCbcDemographicRanges,
   evaluateCbcDiagnosticReport,
+  parseClinicalNumericValue,
+  type CbcParamRangeOverride,
 } from '@lab-manager/domain';
 import { escapeHtml, sanitizeCssColor, toEnglishDigits } from '../PrintHeader';
 import {
@@ -387,6 +389,7 @@ export interface RenderCbcTemplateContext {
   patient?: any;
   paperSize?: 'A4' | 'A5';
   histograms?: CbcHistogramData | null;
+  displayReportDate?: string;
 }
 
 function evalFlag(val: string, low: number, high: number) {
@@ -395,9 +398,8 @@ function evalFlag(val: string, low: number, high: number) {
     return { hasVal: false, isAbnormal: false, isHigh: false, isLow: false, arrow: '', analyzerArrow: '', color: '#0f172a' };
   }
   const ev = classifyResultRange(val, { low, high });
-  const num = parseFloat(val);
-  const isHigh = !isNaN(num) && num > high;
-  const isLow = !isNaN(num) && num < low;
+  const isHigh = ev.flag === 'HIGH';
+  const isLow = ev.flag === 'LOW';
   const analyzerArrow = isHigh ? '▲' : isLow ? '▼' : '';
   return {
     hasVal: true,
@@ -411,10 +413,11 @@ function evalFlag(val: string, low: number, high: number) {
 }
 
 function buildRangeBarHtml(val: string, low: number, high: number, widthPx = 90): string {
-  const num = parseFloat(val);
-  if (isNaN(num) || high <= low) {
+  const parsedVal = parseClinicalNumericValue(val).value;
+  if (parsedVal === null || high <= low) {
     return `<div style="width:${widthPx}px;height:6px;background:#e2e8f0;border-radius:3px;"></div>`;
   }
+  const num = parsedVal;
   const span = high - low;
   const minBound = low - span * 0.35;
   const maxBound = high + span * 0.35;
@@ -437,12 +440,47 @@ function buildMentzerHtml(_parsed: ParsedCbc, _specialFormFontSize: number): str
   return '';
 }
 
+function resolveDeviceConfigKey(layout: string | undefined, settings: any): string {
+  if (layout === 'ANALYZER_3PART_HISTOGRAM') return 'SWELAB_3PART';
+  if (
+    layout === 'SWELAB_3PART' ||
+    layout === 'MINDRAY_3PART' ||
+    layout === 'MINDRAY_5PART' ||
+    layout === 'SYSMEX_3PART' ||
+    layout === 'CUSTOM_CBC'
+  ) {
+    return layout;
+  }
+  const configured = settings?.cbcConfig?.lastDevice;
+  return typeof configured === 'string' && configured.trim() ? configured.trim() : 'SWELAB_3PART';
+}
+
+function buildCustomDeviceRefOverrides(
+  settings: any,
+  deviceKey: string
+): Record<string, CbcParamRangeOverride> | undefined {
+  const customDeviceMap = settings?.cbcConfig?.customProfilesByDevice?.[deviceKey];
+  if (!customDeviceMap || typeof customDeviceMap !== 'object') return undefined;
+  const overrides: Record<string, CbcParamRangeOverride> = {};
+  for (const [k, v] of Object.entries(customDeviceMap as Record<string, any>)) {
+    if (!v || typeof v !== 'object') continue;
+    const min = typeof v.refMin === 'number' && Number.isFinite(v.refMin) ? v.refMin : undefined;
+    const max = typeof v.refMax === 'number' && Number.isFinite(v.refMax) ? v.refMax : undefined;
+    if (min !== undefined || max !== undefined) {
+      overrides[k] = { min, max };
+    }
+  }
+  return Object.keys(overrides).length > 0 ? overrides : undefined;
+}
+
 function buildMorphologyAndCommentsHtml(
   parsed: ParsedCbc,
   settings: any,
   specialFormFontSize: number,
   patient?: any,
-  isA5?: boolean
+  isA5?: boolean,
+  sample?: any,
+  layout?: string
 ): string {
   // Strictly OFF by default: render ONLY when explicitly enabled per-result or globally via settings.enableCbcDiagnosticReport
   const isEnabled =
@@ -462,6 +500,10 @@ function buildMorphologyAndCommentsHtml(
     if (savedText) {
       reportText = savedText;
     } else {
+      const effectivePatient = patient || sample?.patient;
+      const deviceKey = resolveDeviceConfigKey(layout, settings);
+      const customRefRanges = buildCustomDeviceRefOverrides(settings, deviceKey);
+      const cbcRangeMode = settings?.cbcRangeMode === 'GENERAL' ? 'GENERAL' : 'DEMOGRAPHIC';
       const evaluated = evaluateCbcDiagnosticReport({
         rbc: parsed.rbc,
         hgb: parsed.hgb,
@@ -481,10 +523,15 @@ function buildMorphologyAndCommentsHtml(
         graPct: parsed.graPct,
         lymPct: parsed.lymPct,
         midPct: parsed.midPct,
-        gender: patient?.gender,
-        ageYears: patient?.ageYears ?? patient?.age,
-        ageMonths: patient?.ageMonths,
-        ageDays: patient?.ageDays,
+        gender: effectivePatient?.gender,
+        ageYears: effectivePatient?.ageYears ?? effectivePatient?.age,
+        ageMonths: effectivePatient?.ageMonths,
+        ageDays: effectivePatient?.ageDays,
+        birthDate: effectivePatient?.birthDate,
+        referenceDate: sample?.createdAt,
+        rangeMode: cbcRangeMode,
+        customDemographicMatrix: settings?.cbcDemographicMatrix,
+        refRanges: customRefRanges,
       });
       reportText = evaluated.reportText;
     }
@@ -526,7 +573,9 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     ctx.settings,
     resolvedFontSize,
     ctx.patient,
-    isA5
+    isA5,
+    ctx.sample,
+    ctx.layout
   );
   return `${layoutHtml}${diagHtml}`;
 }
@@ -549,6 +598,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     patient,
     paperSize,
     histograms: ctxHistograms,
+    displayReportDate,
   } = ctx;
 
   const textColor = sanitizeCssColor(rawTextColor, '#0f172a');
@@ -601,72 +651,133 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   const patientRanges = getPatientCbcDemographicRanges(
     effectivePatient,
     settings?.cbcDemographicMatrix,
-    cbcRangeMode
+    cbcRangeMode,
+    sample?.createdAt
   );
   const demographicBracket = patientRanges.bracket;
+  const deviceConfigKey = resolveDeviceConfigKey(layout, settings);
+  const customDeviceMap: Record<
+    string,
+    { name?: string; label?: string; unit?: string; refMin?: number; refMax?: number }
+  > =
+    (settings?.cbcConfig?.customProfilesByDevice?.[deviceConfigKey] &&
+      typeof settings.cbcConfig.customProfilesByDevice[deviceConfigKey] === 'object'
+      ? settings.cbcConfig.customProfilesByDevice[deviceConfigKey]
+      : {}) as Record<string, { name?: string; label?: string; unit?: string; refMin?: number; refMax?: number }>;
+  const activeFieldKeysRaw = settings?.cbcConfig?.activeFieldsByDevice?.[deviceConfigKey];
+  const activeFieldSet: Set<string> | null =
+    Array.isArray(activeFieldKeysRaw) && activeFieldKeysRaw.length > 0
+      ? new Set(activeFieldKeysRaw.map((k: any) => String(k)))
+      : null;
 
-  const rbcR = patientRanges.getRange('rbc');
-  const rbcRef = rbcR.formatted || (isFemale ? '4.00 - 5.20' : '4.50 - 5.90');
-  const rbcLow = rbcR.min ?? (isFemale ? 4.0 : 4.5);
-  const rbcHigh = rbcR.max ?? (isFemale ? 5.2 : 5.9);
+  const isFieldVisible = (key: string): boolean => !activeFieldSet || activeFieldSet.has(key);
+  const fieldLabel = (key: string, defaultLabel: string): string => {
+    const ov = customDeviceMap[key];
+    const custom = ov?.name || ov?.label;
+    return typeof custom === 'string' && custom.trim() ? custom.trim() : defaultLabel;
+  };
+  const fieldUnit = (key: string, defaultUnit: string): string => {
+    const ov = customDeviceMap[key];
+    return typeof ov?.unit === 'string' && ov.unit.trim() ? ov.unit.trim() : defaultUnit;
+  };
+  const formatBoundCompact = (val: number): string =>
+    val % 1 === 0 ? String(Math.round(val)) : String(Number(val.toFixed(3)));
+  const getEffectiveParamRange = (
+    key: string,
+    defMin: number,
+    defMax: number,
+    defFmt?: string
+  ): { min: number; max: number; formatted: string } => {
+    const customBracketEntry = settings?.cbcDemographicMatrix?.[patientRanges.bracketId]?.[key];
+    const hasMatrixCustom =
+      customBracketEntry &&
+      (typeof customBracketEntry.min === 'number' || typeof customBracketEntry.max === 'number');
+    const devOv = customDeviceMap[key];
+    const hasDevMin = typeof devOv?.refMin === 'number' && Number.isFinite(devOv.refMin);
+    const hasDevMax = typeof devOv?.refMax === 'number' && Number.isFinite(devOv.refMax);
+    const dem = patientRanges.getRange(key);
+    const demValid = !(dem.min === 0 && dem.max === 0 && (defMin > 0 || defMax > 0));
+    const useDeviceOverride =
+      (hasDevMin || hasDevMax) && (!hasMatrixCustom && (cbcRangeMode === 'GENERAL' || !demValid));
+    const min = useDeviceOverride && hasDevMin ? devOv!.refMin! : demValid && dem.min != null ? dem.min : defMin;
+    const max = useDeviceOverride && hasDevMax ? devOv!.refMax! : demValid && dem.max != null ? dem.max : defMax;
+    const formatted =
+      useDeviceOverride
+        ? `${formatBoundCompact(min)} - ${formatBoundCompact(max)}`
+        : demValid && dem.formatted
+          ? dem.formatted
+          : defFmt || `${formatBoundCompact(min)} - ${formatBoundCompact(max)}`;
+    return { min, max, formatted };
+  };
 
-  const hgbR = patientRanges.getRange('hgb');
-  const hgbRef = hgbR.formatted || (isFemale ? '12.0 - 15.5' : '13.0 - 17.5');
-  const hgbLow = hgbR.min ?? (isFemale ? 12.0 : 13.0);
-  const hgbHigh = hgbR.max ?? (isFemale ? 15.5 : 17.5);
+  const rbcR = getEffectiveParamRange('rbc', isFemale ? 4.0 : 4.5, isFemale ? 5.2 : 5.9, isFemale ? '4.00 - 5.20' : '4.50 - 5.90');
+  const rbcRef = rbcR.formatted;
+  const rbcLow = rbcR.min;
+  const rbcHigh = rbcR.max;
 
-  const hctR = patientRanges.getRange('hct');
-  const hctRef = hctR.formatted || (isFemale ? '36.0 - 48.0' : '40.0 - 52.0');
-  const hctLow = hctR.min ?? (isFemale ? 36.0 : 40.0);
-  const hctHigh = hctR.max ?? (isFemale ? 48.0 : 52.0);
+  const hgbR = getEffectiveParamRange('hgb', isFemale ? 12.0 : 13.0, isFemale ? 15.5 : 17.5, isFemale ? '12.0 - 15.5' : '13.0 - 17.5');
+  const hgbRef = hgbR.formatted;
+  const hgbLow = hgbR.min;
+  const hgbHigh = hgbR.max;
 
-  const wbcR = patientRanges.getRange('wbc');
-  const wbcRef = wbcR.formatted || '4.0 - 11.0';
-  const wbcLow = wbcR.min ?? 4.0;
-  const wbcHigh = wbcR.max ?? 11.0;
+  const hctR = getEffectiveParamRange('hct', isFemale ? 36.0 : 40.0, isFemale ? 48.0 : 52.0, isFemale ? '36.0 - 48.0' : '40.0 - 52.0');
+  const hctRef = hctR.formatted;
+  const hctLow = hctR.min;
+  const hctHigh = hctR.max;
 
-  const mcvR = patientRanges.getRange('mcv');
-  const mcvRef = mcvR.formatted || '80.0 - 100.0';
-  const mcvLow = mcvR.min ?? 80.0;
-  const mcvHigh = mcvR.max ?? 100.0;
+  const wbcR = getEffectiveParamRange('wbc', 4.0, 11.0, '4.0 - 11.0');
+  const wbcRef = wbcR.formatted;
+  const wbcLow = wbcR.min;
+  const wbcHigh = wbcR.max;
 
-  const mchR = patientRanges.getRange('mch');
-  const mchRef = mchR.formatted || '27.0 - 34.0';
-  const mchLow = mchR.min ?? 27.0;
-  const mchHigh = mchR.max ?? 34.0;
+  const mcvR = getEffectiveParamRange('mcv', 80.0, 100.0, '80.0 - 100.0');
+  const mcvRef = mcvR.formatted;
+  const mcvLow = mcvR.min;
+  const mcvHigh = mcvR.max;
 
-  const mchcR = patientRanges.getRange('mchc');
-  const mchcRef = mchcR.formatted || '32.0 - 36.0';
-  const mchcLow = mchcR.min ?? 32.0;
-  const mchcHigh = mchcR.max ?? 36.0;
+  const mchR = getEffectiveParamRange('mch', 27.0, 34.0, '27.0 - 34.0');
+  const mchRef = mchR.formatted;
+  const mchLow = mchR.min;
+  const mchHigh = mchR.max;
 
-  const rdwR = patientRanges.getRange('rdw');
-  const rdwRef = rdwR.formatted || '11.5 - 15.0';
-  const rdwLow = rdwR.min ?? 11.5;
-  const rdwHigh = rdwR.max ?? 15.0;
+  const mchcR = getEffectiveParamRange('mchc', 32.0, 36.0, '32.0 - 36.0');
+  const mchcRef = mchcR.formatted;
+  const mchcLow = mchcR.min;
+  const mchcHigh = mchcR.max;
 
-  const pltR = patientRanges.getRange('plt');
-  const pltRef = pltR.formatted || '150 - 450';
-  const pltLow = pltR.min ?? 150.0;
-  const pltHigh = pltR.max ?? 450.0;
+  const rdwR = getEffectiveParamRange('rdw', 11.5, 15.0, '11.5 - 15.0');
+  const rdwRef = rdwR.formatted;
+  const rdwLow = rdwR.min;
+  const rdwHigh = rdwR.max;
 
-  const mpvR = patientRanges.getRange('mpv');
-  const mpvRef = mpvR.formatted || '7.0 - 11.5';
-  const mpvLow = mpvR.min ?? 7.0;
-  const mpvHigh = mpvR.max ?? 11.5;
+  const pltR = getEffectiveParamRange('plt', 150.0, 450.0, '150 - 450');
+  const pltRef = pltR.formatted;
+  const pltLow = pltR.min;
+  const pltHigh = pltR.max;
 
-  const pdwR = patientRanges.getRange('pdw');
-  const pdwRef = pdwR.formatted || '9.0 - 17.0';
-  const pdwLow = pdwR.min ?? 9.0;
-  const pdwHigh = pdwR.max ?? 17.0;
+  const mpvR = getEffectiveParamRange('mpv', 7.0, 11.5, '7.0 - 11.5');
+  const mpvRef = mpvR.formatted;
+  const mpvLow = mpvR.min;
+  const mpvHigh = mpvR.max;
 
-  const pctR = patientRanges.getRange('pct');
-  const pctRef = pctR.formatted || '0.15 - 0.40';
-  const pctLow = pctR.min ?? 0.15;
-  const pctHigh = pctR.max ?? 0.40;
+  const pdwR = getEffectiveParamRange('pdw', 9.0, 17.0, '9.0 - 17.0');
+  const pdwRef = pdwR.formatted;
+  const pdwLow = pdwR.min;
+  const pdwHigh = pdwR.max;
+
+  const pctR = getEffectiveParamRange('pct', 0.15, 0.40, '0.15 - 0.40');
+  const pctRef = pctR.formatted;
+  const pctLow = pctR.min;
+  const pctHigh = pctR.max;
 
   const resolveExtRange = (keys: string[], defMin: number, defMax: number, defFmt: string) => {
     for (const k of keys) {
+      const devOv = customDeviceMap[k];
+      if (devOv && (typeof devOv.refMin === 'number' || typeof devOv.refMax === 'number')) {
+        const low = typeof devOv.refMin === 'number' && Number.isFinite(devOv.refMin) ? devOv.refMin : defMin;
+        const high = typeof devOv.refMax === 'number' && Number.isFinite(devOv.refMax) ? devOv.refMax : defMax;
+        return { min: low, max: high, formatted: `${formatBoundCompact(low)} - ${formatBoundCompact(high)}` };
+      }
       const r = patientRanges?.getRange ? patientRanges.getRange(k as any) : null;
       if (r && (r.min != null || r.max != null)) {
         if (r.min === 0 && r.max === 0 && (defMin > 0 || defMax > 0)) {
@@ -866,46 +977,24 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           { width, height, compact: true, isA5 }
         );
       }
-      const maxLabel = type === 'WBC' ? '450' : type === 'RBC' ? '250' : '30';
-      const midLabel = type === 'WBC' ? '225' : type === 'RBC' ? '125' : '15';
-      let curvePath = '';
-      let discriminators: number[] = [];
-
-      if (type === 'WBC') {
-        curvePath = `M 15 ${height - 18} Q 30 ${height - 18}, 42 ${height - 56} Q 52 ${height - 72}, 62 ${height - 44} Q 72 ${height - 36}, 85 ${height - 40} Q 105 ${height - 64}, 125 ${height - 75} Q 145 ${height - 60}, 165 ${height - 30} Q 185 ${height - 19}, 225 ${height - 18}`;
-        discriminators = [55, 80];
-      } else if (type === 'RBC') {
-        curvePath = `M 15 ${height - 18} Q 35 ${height - 18}, 50 ${height - 38} Q 70 ${height - 76}, 90 ${height - 64} Q 115 ${height - 34}, 145 ${height - 20} Q 180 ${height - 18}, 225 ${height - 18}`;
-        discriminators = [42, 135];
-      } else {
-        curvePath = `M 15 ${height - 18} Q 25 ${height - 60}, 38 ${height - 75} Q 55 ${height - 55}, 75 ${height - 32} Q 110 ${height - 20}, 160 ${height - 18} L 225 ${height - 18}`;
-        discriminators = [95];
-      }
-
-      const discLines = discriminators.map(x => `
-        <line x1="${x}" y1="8" x2="${x}" y2="${height - 18}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3"/>
-      `).join('');
-
-      return `
-        <div style="background:#ffffff; border:1px solid #94a3b8; border-radius:4px; padding:3px 6px; width:100%; max-width:${width}px;">
-          <svg width="100%" height="${height}" viewBox="0 0 ${width} ${height}" style="overflow:visible; display:block;">
-            <line x1="15" y1="8" x2="15" y2="${height - 18}" stroke="#0f172a" stroke-width="1.5"/>
-            <line x1="15" y1="${height - 18}" x2="${width - 10}" y2="${height - 18}" stroke="#0f172a" stroke-width="1.5"/>
-            ${discLines}
-            <path d="${curvePath} L 225 ${height - 18} Z" fill="rgba(15, 23, 42, 0.08)"/>
-            <path d="${curvePath}" fill="none" stroke="#0f172a" stroke-width="1.8"/>
-            <text x="15" y="${height - 4}" font-size="10.5" font-weight="800" fill="#0f172a" font-family="'Consolas', 'Courier New', monospace">${type}</text>
-            <text x="${(width - 25) / 2}" y="${height - 4}" font-size="10.5" font-weight="700" fill="#334155" text-anchor="middle" font-family="'Consolas', 'Courier New', monospace">${midLabel}</text>
-            <text x="${width - 15}" y="${height - 4}" font-size="10.5" font-weight="700" fill="#334155" text-anchor="end" font-family="'Consolas', 'Courier New', monospace">${maxLabel} fl</text>
-          </svg>
-        </div>
-      `;
+      // AUD-38: Never fabricate synthetic normal curves when no real analyzer histogram exists
+      return '';
     };
 
     const seqVal = (cbc as any).deviceSeq || sample?.sampleNumber || '238';
-    const sampleDate = sample?.createdAt ? new Date(sample.createdAt) : new Date();
-    const dateFormatted = !isNaN(sampleDate.getTime()) ? sampleDate.toISOString().slice(0, 10) : '2026-11-03';
-    const timeFormatted = !isNaN(sampleDate.getTime()) ? sampleDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '04:24';
+    const effectiveSwelabDateInput = displayReportDate || sample?.createdAt;
+    const sampleDate = effectiveSwelabDateInput ? new Date(effectiveSwelabDateInput) : new Date();
+    const isValidDate = !isNaN(sampleDate.getTime());
+    const dateFormatted = isValidDate
+      ? `${sampleDate.getFullYear()}-${String(sampleDate.getMonth() + 1).padStart(2, '0')}-${String(sampleDate.getDate()).padStart(2, '0')}`
+      : '-';
+    const timeFormatted = isValidDate
+      ? sampleDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+      : '-';
+
+    const swelabWbcSvg = hasWbc ? renderSwelabCurveSvg('WBC', 250, 86) : '';
+    const swelabRbcSvg = hasRbc ? renderSwelabCurveSvg('RBC', 250, 86) : '';
+    const swelabPltSvg = hasPlt ? renderSwelabCurveSvg('PLT', 250, 86) : '';
 
     return `
       <div style="border: 2px solid #0f172a; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff; font-family: 'Consolas', 'Courier New', monospace;" dir="ltr">
@@ -929,7 +1018,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         <div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;" dir="ltr">
           ${hasWbc ? `
           <!-- 1. WBC Section with Horizontal Alignment to Histogram -->
-          <div style="display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; align-items: center; ${hasRbc || hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
+          <div style="display: grid; grid-template-columns: ${swelabWbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasRbc || hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
@@ -941,25 +1030,23 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
                   </tr>
                 </thead>
                 <tbody>
-                  ${renderSwelabRow('WBC', parsed.wbc, '10^9/l', wbcLow, wbcHigh, false, wbcRef)}
-                  ${renderSwelabRow('GRA%', parsed.graPct, '%', graPctR.min ?? 35.0, graPctR.max ?? 80.0, false, graPctR.formatted)}
-                  ${renderSwelabRow('GRA', parsed.graAbs, '10^9/l', graAbsR.min ?? 1.2, graAbsR.max ?? 8.0, false, graAbsR.formatted)}
-                  ${renderSwelabRow('LYM%', parsed.lymPct, '%', lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, false, lymPctR.formatted)}
-                  ${renderSwelabRow('LYM', parsed.lymAbs, '10^9/l', lymAbsR.min ?? 0.9, lymAbsR.max ?? 5.0, false, lymAbsR.formatted)}
-                  ${renderSwelabRow('MID%', parsed.midPct, '%', midPctR.min ?? 2.0, midPctR.max ?? 15.0, false, midPctR.formatted)}
-                  ${renderSwelabRow('MID', parsed.midAbs, '10^9/l', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5, false, midAbsR.formatted)}
+                  ${isFieldVisible('wbc') ? renderSwelabRow(fieldLabel('wbc', 'WBC'), parsed.wbc, fieldUnit('wbc', '10^9/l'), wbcLow, wbcHigh, false, wbcRef) : ''}
+                  ${isFieldVisible('graPct') ? renderSwelabRow(fieldLabel('graPct', 'GRA%'), parsed.graPct, fieldUnit('graPct', '%'), graPctR.min ?? 35.0, graPctR.max ?? 80.0, false, graPctR.formatted) : ''}
+                  ${isFieldVisible('graAbs') ? renderSwelabRow(fieldLabel('graAbs', 'GRA'), parsed.graAbs, fieldUnit('graAbs', '10^9/l'), graAbsR.min ?? 1.2, graAbsR.max ?? 8.0, false, graAbsR.formatted) : ''}
+                  ${isFieldVisible('lymPct') ? renderSwelabRow(fieldLabel('lymPct', 'LYM%'), parsed.lymPct, fieldUnit('lymPct', '%'), lymPctR.min ?? 15.0, lymPctR.max ?? 50.0, false, lymPctR.formatted) : ''}
+                  ${isFieldVisible('lymAbs') ? renderSwelabRow(fieldLabel('lymAbs', 'LYM'), parsed.lymAbs, fieldUnit('lymAbs', '10^9/l'), lymAbsR.min ?? 0.9, lymAbsR.max ?? 5.0, false, lymAbsR.formatted) : ''}
+                  ${isFieldVisible('midPct') ? renderSwelabRow(fieldLabel('midPct', 'MID%'), parsed.midPct, fieldUnit('midPct', '%'), midPctR.min ?? 2.0, midPctR.max ?? 15.0, false, midPctR.formatted) : ''}
+                  ${isFieldVisible('midAbs') ? renderSwelabRow(fieldLabel('midAbs', 'MID'), parsed.midAbs, fieldUnit('midAbs', '10^9/l'), midAbsR.min ?? 0.1, midAbsR.max ?? 1.5, false, midAbsR.formatted) : ''}
                 </tbody>
               </table>
             </div>
-            <div style="display: flex; justify-content: center;">
-              ${renderSwelabCurveSvg('WBC', 250, 86)}
-            </div>
+            ${swelabWbcSvg ? `<div style="display: flex; justify-content: center;">${swelabWbcSvg}</div>` : ''}
           </div>
           ` : ''}
 
           ${hasRbc ? `
           <!-- 2. RBC Section with Horizontal Alignment to Histogram -->
-          <div style="display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; align-items: center; ${hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
+          <div style="display: grid; grid-template-columns: ${swelabRbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
@@ -971,26 +1058,24 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
                   </tr>
                 </thead>
                 <tbody>
-                  ${renderSwelabRow('RBC', parsed.rbc, '10^12/l', rbcLow, rbcHigh, false, rbcRef)}
-                  ${renderSwelabRow('HGB', parsed.hgb, 'g/dl', hgbLow, hgbHigh, false, hgbRef)}
-                  ${renderSwelabRow('HCT', parsed.hct, '%', hctLow, hctHigh, false, hctRef)}
-                  ${renderSwelabRow('MCV', parsed.mcv, 'fl', mcvLow, mcvHigh, false, mcvRef)}
-                  ${renderSwelabRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, false, mchRef)}
-                  ${renderSwelabRow('MCHC', parsed.mchc, 'g/dl', mchcLow, mchcHigh, false, mchcRef)}
-                  ${renderSwelabRow('RDW%', parsed.rdw, '%', rdwLow, rdwHigh, false, rdwRef)}
-                  ${parsed.rdwSd && parsed.rdwSd !== '-' ? renderSwelabRow('RDWa', parsed.rdwSd, 'fl', swelabRdwSdR.min, swelabRdwSdR.max, true, swelabRdwSdR.formatted) : ''}
+                  ${isFieldVisible('rbc') ? renderSwelabRow(fieldLabel('rbc', 'RBC'), parsed.rbc, fieldUnit('rbc', '10^12/l'), rbcLow, rbcHigh, false, rbcRef) : ''}
+                  ${isFieldVisible('hgb') ? renderSwelabRow(fieldLabel('hgb', 'HGB'), parsed.hgb, fieldUnit('hgb', 'g/dl'), hgbLow, hgbHigh, false, hgbRef) : ''}
+                  ${isFieldVisible('hct') ? renderSwelabRow(fieldLabel('hct', 'HCT'), parsed.hct, fieldUnit('hct', '%'), hctLow, hctHigh, false, hctRef) : ''}
+                  ${isFieldVisible('mcv') ? renderSwelabRow(fieldLabel('mcv', 'MCV'), parsed.mcv, fieldUnit('mcv', 'fl'), mcvLow, mcvHigh, false, mcvRef) : ''}
+                  ${isFieldVisible('mch') ? renderSwelabRow(fieldLabel('mch', 'MCH'), parsed.mch, fieldUnit('mch', 'pg'), mchLow, mchHigh, false, mchRef) : ''}
+                  ${isFieldVisible('mchc') ? renderSwelabRow(fieldLabel('mchc', 'MCHC'), parsed.mchc, fieldUnit('mchc', 'g/dl'), mchcLow, mchcHigh, false, mchcRef) : ''}
+                  ${isFieldVisible('rdw') ? renderSwelabRow(fieldLabel('rdw', 'RDW%'), parsed.rdw, fieldUnit('rdw', '%'), rdwLow, rdwHigh, false, rdwRef) : ''}
+                  ${isFieldVisible('rdwSd') && parsed.rdwSd && parsed.rdwSd !== '-' ? renderSwelabRow(fieldLabel('rdwSd', 'RDWa'), parsed.rdwSd, fieldUnit('rdwSd', 'fl'), swelabRdwSdR.min, swelabRdwSdR.max, true, swelabRdwSdR.formatted) : ''}
                 </tbody>
               </table>
             </div>
-            <div style="display: flex; justify-content: center;">
-              ${renderSwelabCurveSvg('RBC', 250, 86)}
-            </div>
+            ${swelabRbcSvg ? `<div style="display: flex; justify-content: center;">${swelabRbcSvg}</div>` : ''}
           </div>
           ` : ''}
 
           ${hasPlt ? `
           <!-- 3. PLT Section with Horizontal Alignment to Histogram -->
-          <div style="display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; align-items: center;">
+          <div style="display: grid; grid-template-columns: ${swelabPltSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center;">
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
@@ -1002,19 +1087,17 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
                   </tr>
                 </thead>
                 <tbody>
-                  ${renderSwelabRow('PLT', parsed.plt, '10^9/l', pltLow, pltHigh, false, pltRef)}
-                  ${renderSwelabRow('MPV', parsed.mpv, 'fl', mpvLow, mpvHigh, false, mpvRef)}
-                  ${parsed.pct && parsed.pct !== '-' ? renderSwelabRow('PCT', parsed.pct, '%', swelabPctR.min, swelabPctR.max, true, swelabPctR.formatted) : ''}
-                  ${parsed.pdw && parsed.pdw !== '-' ? renderSwelabRow('PDW%', parsed.pdw, '%', pdwLow, pdwHigh, true, pdwRef) : ''}
-                  ${parsed.pdwSd && parsed.pdwSd !== '-' ? renderSwelabRow('PDWa', parsed.pdwSd, 'fl', swelabPdwSdR.min, swelabPdwSdR.max, true, swelabPdwSdR.formatted) : ''}
-                  ${parsed.plcr && parsed.plcr !== '-' ? renderSwelabRow('P-LCR', parsed.plcr, '%', swelabPlcrR.min, swelabPlcrR.max, true, swelabPlcrR.formatted) : ''}
-                  ${parsed.plcc && parsed.plcc !== '-' ? renderSwelabRow('P-LCC', parsed.plcc, '10^9/l', swelabPlccR.min, swelabPlccR.max, true, swelabPlccR.formatted) : ''}
+                  ${isFieldVisible('plt') ? renderSwelabRow(fieldLabel('plt', 'PLT'), parsed.plt, fieldUnit('plt', '10^9/l'), pltLow, pltHigh, false, pltRef) : ''}
+                  ${isFieldVisible('mpv') ? renderSwelabRow(fieldLabel('mpv', 'MPV'), parsed.mpv, fieldUnit('mpv', 'fl'), mpvLow, mpvHigh, false, mpvRef) : ''}
+                  ${isFieldVisible('pct') && parsed.pct && parsed.pct !== '-' ? renderSwelabRow(fieldLabel('pct', 'PCT'), parsed.pct, fieldUnit('pct', '%'), swelabPctR.min, swelabPctR.max, true, swelabPctR.formatted) : ''}
+                  ${isFieldVisible('pdw') && parsed.pdw && parsed.pdw !== '-' ? renderSwelabRow(fieldLabel('pdw', 'PDW%'), parsed.pdw, fieldUnit('pdw', '%'), pdwLow, pdwHigh, true, pdwRef) : ''}
+                  ${isFieldVisible('pdwSd') && parsed.pdwSd && parsed.pdwSd !== '-' ? renderSwelabRow(fieldLabel('pdwSd', 'PDWa'), parsed.pdwSd, fieldUnit('pdwSd', 'fl'), swelabPdwSdR.min, swelabPdwSdR.max, true, swelabPdwSdR.formatted) : ''}
+                  ${isFieldVisible('plcr') && parsed.plcr && parsed.plcr !== '-' ? renderSwelabRow(fieldLabel('plcr', 'P-LCR'), parsed.plcr, fieldUnit('plcr', '%'), swelabPlcrR.min, swelabPlcrR.max, true, swelabPlcrR.formatted) : ''}
+                  ${isFieldVisible('plcc') && parsed.plcc && parsed.plcc !== '-' ? renderSwelabRow(fieldLabel('plcc', 'P-LCC'), parsed.plcc, fieldUnit('plcc', '10^9/l'), swelabPlccR.min, swelabPlccR.max, true, swelabPlccR.formatted) : ''}
                 </tbody>
               </table>
             </div>
-            <div style="display: flex; justify-content: center;">
-              ${renderSwelabCurveSvg('PLT', 250, 86)}
-            </div>
+            ${swelabPltSvg ? `<div style="display: flex; justify-content: center;">${swelabPltSvg}</div>` : ''}
           </div>
           ` : ''}
         </div>
@@ -1048,6 +1131,15 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const m3HistHtml = [
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : '',
+      mentzerHtml,
+    ]
+      .filter(Boolean)
+      .join('');
+
     return `
       <div style="border: 2px solid #0284c7; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
         <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
@@ -1055,7 +1147,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Mindray 3-Part (21 Params)</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; padding: 8px 12px;">
+        <div style="display: grid; grid-template-columns: ${m3HistHtml ? '1.4fr 1fr' : '1fr'}; gap: 12px; padding: 8px 12px;">
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
@@ -1069,42 +1161,37 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
               </thead>
               <tbody>
                 ${hasWbc ? `
-                ${renderMindrayRow('WBC', parsed.wbc, '10^9/L', wbcLow, wbcHigh)}
-                ${renderMindrayRow('Lymph#', parsed.lymAbs, '10^9/L', lymAbsR.min ?? 0.8, lymAbsR.max ?? 4.0)}
-                ${renderMindrayRow('Mid#', parsed.midAbs, '10^9/L', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5)}
-                ${renderMindrayRow('Gran#', parsed.graAbs, '10^9/L', graAbsR.min ?? 2.0, graAbsR.max ?? 7.0)}
-                ${renderMindrayRow('Lymph%', parsed.lymPct, '%', lymPctR.min ?? 20.0, lymPctR.max ?? 40.0)}
-                ${renderMindrayRow('Mid%', parsed.midPct, '%', midPctR.min ?? 3.0, midPctR.max ?? 15.0)}
-                ${renderMindrayRow('Gran%', parsed.graPct, '%', graPctR.min ?? 50.0, graPctR.max ?? 70.0)}
+                ${isFieldVisible('wbc') ? renderMindrayRow(fieldLabel('wbc', 'WBC'), parsed.wbc, fieldUnit('wbc', '10^9/L'), wbcLow, wbcHigh) : ''}
+                ${isFieldVisible('lymAbs') ? renderMindrayRow(fieldLabel('lymAbs', 'Lymph#'), parsed.lymAbs, fieldUnit('lymAbs', '10^9/L'), lymAbsR.min ?? 0.8, lymAbsR.max ?? 4.0) : ''}
+                ${isFieldVisible('midAbs') ? renderMindrayRow(fieldLabel('midAbs', 'Mid#'), parsed.midAbs, fieldUnit('midAbs', '10^9/L'), midAbsR.min ?? 0.1, midAbsR.max ?? 1.5) : ''}
+                ${isFieldVisible('graAbs') ? renderMindrayRow(fieldLabel('graAbs', 'Gran#'), parsed.graAbs, fieldUnit('graAbs', '10^9/L'), graAbsR.min ?? 2.0, graAbsR.max ?? 7.0) : ''}
+                ${isFieldVisible('lymPct') ? renderMindrayRow(fieldLabel('lymPct', 'Lymph%'), parsed.lymPct, fieldUnit('lymPct', '%'), lymPctR.min ?? 20.0, lymPctR.max ?? 40.0) : ''}
+                ${isFieldVisible('midPct') ? renderMindrayRow(fieldLabel('midPct', 'Mid%'), parsed.midPct, fieldUnit('midPct', '%'), midPctR.min ?? 3.0, midPctR.max ?? 15.0) : ''}
+                ${isFieldVisible('graPct') ? renderMindrayRow(fieldLabel('graPct', 'Gran%'), parsed.graPct, fieldUnit('graPct', '%'), graPctR.min ?? 50.0, graPctR.max ?? 70.0) : ''}
                 ` : ''}
                 ${hasRbc ? `
-                ${renderMindrayRow('RBC', parsed.rbc, '10^12/L', rbcLow, rbcHigh, '#f8fafc')}
-                ${renderMindrayRow('HGB', parsed.hgb, 'g/dL', hgbLow, hgbHigh, '#f8fafc')}
-                ${renderMindrayRow('HCT', parsed.hct, '%', hctLow, hctHigh, '#f8fafc')}
-                ${renderMindrayRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, '#f8fafc')}
-                ${renderMindrayRow('MCH', parsed.mch, 'pg', mchLow, mchHigh, '#f8fafc')}
-                ${renderMindrayRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, '#f8fafc')}
-                ${renderMindrayRow('RDW-CV', parsed.rdw, '%', rdwLow, rdwHigh, '#f8fafc')}
-                ${renderMindrayRow('RDW-SD', parsed.rdwSd, 'fL', rdwSdR.min, rdwSdR.max, '#f8fafc')}
+                ${isFieldVisible('rbc') ? renderMindrayRow(fieldLabel('rbc', 'RBC'), parsed.rbc, fieldUnit('rbc', '10^12/L'), rbcLow, rbcHigh, '#f8fafc') : ''}
+                ${isFieldVisible('hgb') ? renderMindrayRow(fieldLabel('hgb', 'HGB'), parsed.hgb, fieldUnit('hgb', 'g/dL'), hgbLow, hgbHigh, '#f8fafc') : ''}
+                ${isFieldVisible('hct') ? renderMindrayRow(fieldLabel('hct', 'HCT'), parsed.hct, fieldUnit('hct', '%'), hctLow, hctHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mcv') ? renderMindrayRow(fieldLabel('mcv', 'MCV'), parsed.mcv, fieldUnit('mcv', 'fL'), mcvLow, mcvHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mch') ? renderMindrayRow(fieldLabel('mch', 'MCH'), parsed.mch, fieldUnit('mch', 'pg'), mchLow, mchHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mchc') ? renderMindrayRow(fieldLabel('mchc', 'MCHC'), parsed.mchc, fieldUnit('mchc', 'g/dL'), mchcLow, mchcHigh, '#f8fafc') : ''}
+                ${isFieldVisible('rdw') ? renderMindrayRow(fieldLabel('rdw', 'RDW-CV'), parsed.rdw, fieldUnit('rdw', '%'), rdwLow, rdwHigh, '#f8fafc') : ''}
+                ${isFieldVisible('rdwSd') ? renderMindrayRow(fieldLabel('rdwSd', 'RDW-SD'), parsed.rdwSd, fieldUnit('rdwSd', 'fL'), rdwSdR.min, rdwSdR.max, '#f8fafc') : ''}
                 ` : ''}
                 ${hasPlt ? `
-                ${renderMindrayRow('PLT', parsed.plt, '10^9/L', pltLow, pltHigh)}
-                ${renderMindrayRow('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh)}
-                ${renderMindrayRow('PDW', parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, 'fL', pdwLow, pdwHigh)}
-                ${renderMindrayRow('PCT', parsed.pct, '%', pctLow, pctHigh)}
-                ${renderMindrayRow('P-LCR', parsed.plcr || '-', '%', plcrMindrayR.min, plcrMindrayR.max)}
-                ${renderMindrayRow('P-LCC', parsed.plcc || '-', '10^9/L', plccR.min, plccR.max)}
+                ${isFieldVisible('plt') ? renderMindrayRow(fieldLabel('plt', 'PLT'), parsed.plt, fieldUnit('plt', '10^9/L'), pltLow, pltHigh) : ''}
+                ${isFieldVisible('mpv') ? renderMindrayRow(fieldLabel('mpv', 'MPV'), parsed.mpv, fieldUnit('mpv', 'fL'), mpvLow, mpvHigh) : ''}
+                ${isFieldVisible('pdw') ? renderMindrayRow(fieldLabel('pdw', 'PDW'), parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, fieldUnit('pdw', 'fL'), pdwLow, pdwHigh) : ''}
+                ${isFieldVisible('pct') ? renderMindrayRow(fieldLabel('pct', 'PCT'), parsed.pct, fieldUnit('pct', '%'), pctLow, pctHigh) : ''}
+                ${isFieldVisible('plcr') ? renderMindrayRow(fieldLabel('plcr', 'P-LCR'), parsed.plcr || '-', fieldUnit('plcr', '%'), plcrMindrayR.min, plcrMindrayR.max) : ''}
+                ${isFieldVisible('plcc') ? renderMindrayRow(fieldLabel('plcc', 'P-LCC'), parsed.plcc || '-', fieldUnit('plcc', '10^9/L'), plccR.min, plccR.max) : ''}
                 ` : ''}
               </tbody>
             </table>
           </div>
 
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            ${hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : ''}
-            ${hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : ''}
-            ${hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : ''}
-            ${mentzerHtml}
-          </div>
+          ${m3HistHtml ? `<div style="display: flex; flex-direction: column; gap: 6px;">${m3HistHtml}</div>` : ''}
         </div>
         <div style="padding: 4px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 10px; color: #64748b; display: flex; justify-content: space-between;">
           <span><strong>Flags:</strong> <strong style="color:#dc2626;">H</strong> = High &bull; <strong style="color:#2563eb;">L</strong> = Low</span>
@@ -1135,14 +1222,23 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const m5HistHtml = [
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 72) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 72) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 72) : '',
+      mentzerHtml,
+    ]
+      .filter(Boolean)
+      .join('');
+
     return `
       <div style="border: 2px solid #7c3aed; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
         <div style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">MINDRAY 5-PART AUTO HEMATOLOGY ANALYZER REPORT (BC-5000 / BC-5150)</span>
-          <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Laser Scattergram</span>
+          <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">5-Part Differential</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; padding: 8px 12px;">
+        <div style="display: grid; grid-template-columns: ${m5HistHtml ? '1.4fr 1fr' : '1fr'}; gap: 12px; padding: 8px 12px;">
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
@@ -1156,67 +1252,39 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
               </thead>
               <tbody>
                 ${hasWbc ? `
-                ${renderMindray5Row('WBC', parsed.wbc, '10^9/L', wbcLow, wbcHigh)}
-                ${renderMindray5Row('Neu#', parsed.neutrophilsAbs, '10^9/L', neutAbsR.min ?? 2.0, neutAbsR.max ?? 7.0)}
-                ${renderMindray5Row('Lym#', parsed.lymphocytesAbs, '10^9/L', lymphAbsR.min ?? 0.8, lymphAbsR.max ?? 4.0)}
-                ${renderMindray5Row('Mon#', parsed.monocytesAbs, '10^9/L', monoAbsR.min ?? 0.12, monoAbsR.max ?? 1.2)}
-                ${renderMindray5Row('Eos#', parsed.eosinophilsAbs, '10^9/L', eosAbsR.min ?? 0.02, eosAbsR.max ?? 0.5)}
-                ${renderMindray5Row('Bas#', parsed.basophilsAbs, '10^9/L', basoAbsR.min ?? 0.0, basoAbsR.max ?? 0.1)}
-                ${renderMindray5Row('Neu%', parsed.neutrophils, '%', neutR.min ?? 40.0, neutR.max ?? 75.0)}
-                ${renderMindray5Row('Lym%', parsed.lymphocytes, '%', lymphR.min ?? 20.0, lymphR.max ?? 45.0)}
-                ${renderMindray5Row('Mon%', parsed.monocytes, '%', monoR.min ?? 2.0, monoR.max ?? 10.0)}
-                ${renderMindray5Row('Eos%', parsed.eosinophils, '%', eosR.min ?? 0.5, eosR.max ?? 6.0)}
-                ${renderMindray5Row('Bas%', parsed.basophils, '%', basoR.min ?? 0.0, basoR.max ?? 1.0)}
+                ${isFieldVisible('wbc') ? renderMindray5Row(fieldLabel('wbc', 'WBC'), parsed.wbc, fieldUnit('wbc', '10^9/L'), wbcLow, wbcHigh) : ''}
+                ${isFieldVisible('neutrophilsAbs') ? renderMindray5Row(fieldLabel('neutrophilsAbs', 'Neu#'), parsed.neutrophilsAbs, fieldUnit('neutrophilsAbs', '10^9/L'), neutAbsR.min ?? 2.0, neutAbsR.max ?? 7.0) : ''}
+                ${isFieldVisible('lymphocytesAbs') ? renderMindray5Row(fieldLabel('lymphocytesAbs', 'Lym#'), parsed.lymphocytesAbs, fieldUnit('lymphocytesAbs', '10^9/L'), lymphAbsR.min ?? 0.8, lymphAbsR.max ?? 4.0) : ''}
+                ${isFieldVisible('monocytesAbs') ? renderMindray5Row(fieldLabel('monocytesAbs', 'Mon#'), parsed.monocytesAbs, fieldUnit('monocytesAbs', '10^9/L'), monoAbsR.min ?? 0.12, monoAbsR.max ?? 1.2) : ''}
+                ${isFieldVisible('eosinophilsAbs') ? renderMindray5Row(fieldLabel('eosinophilsAbs', 'Eos#'), parsed.eosinophilsAbs, fieldUnit('eosinophilsAbs', '10^9/L'), eosAbsR.min ?? 0.02, eosAbsR.max ?? 0.5) : ''}
+                ${isFieldVisible('basophilsAbs') ? renderMindray5Row(fieldLabel('basophilsAbs', 'Bas#'), parsed.basophilsAbs, fieldUnit('basophilsAbs', '10^9/L'), basoAbsR.min ?? 0.0, basoAbsR.max ?? 0.1) : ''}
+                ${isFieldVisible('neutrophils') ? renderMindray5Row(fieldLabel('neutrophils', 'Neu%'), parsed.neutrophils, fieldUnit('neutrophils', '%'), neutR.min ?? 40.0, neutR.max ?? 75.0) : ''}
+                ${isFieldVisible('lymphocytes') ? renderMindray5Row(fieldLabel('lymphocytes', 'Lym%'), parsed.lymphocytes, fieldUnit('lymphocytes', '%'), lymphR.min ?? 20.0, lymphR.max ?? 45.0) : ''}
+                ${isFieldVisible('monocytes') ? renderMindray5Row(fieldLabel('monocytes', 'Mon%'), parsed.monocytes, fieldUnit('monocytes', '%'), monoR.min ?? 2.0, monoR.max ?? 10.0) : ''}
+                ${isFieldVisible('eosinophils') ? renderMindray5Row(fieldLabel('eosinophils', 'Eos%'), parsed.eosinophils, fieldUnit('eosinophils', '%'), eosR.min ?? 0.5, eosR.max ?? 6.0) : ''}
+                ${isFieldVisible('basophils') ? renderMindray5Row(fieldLabel('basophils', 'Bas%'), parsed.basophils, fieldUnit('basophils', '%'), basoR.min ?? 0.0, basoR.max ?? 1.0) : ''}
                 ` : ''}
                 ${hasRbc ? `
-                ${renderMindray5Row('RBC', parsed.rbc, '10^12/L', rbcLow, rbcHigh, '#f8fafc')}
-                ${renderMindray5Row('HGB', parsed.hgb, 'g/dL', hgbLow, hgbHigh, '#f8fafc')}
-                ${renderMindray5Row('HCT', parsed.hct, '%', hctLow, hctHigh, '#f8fafc')}
-                ${renderMindray5Row('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh, '#f8fafc')}
-                ${renderMindray5Row('MCH', parsed.mch, 'pg', mchLow, mchHigh, '#f8fafc')}
-                ${renderMindray5Row('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh, '#f8fafc')}
-                ${renderMindray5Row('RDW-CV', parsed.rdw, '%', rdwLow, rdwHigh, '#f8fafc')}
-                ${renderMindray5Row('RDW-SD', parsed.rdwSd, 'fL', rdwSdR.min, rdwSdR.max, '#f8fafc')}
+                ${isFieldVisible('rbc') ? renderMindray5Row(fieldLabel('rbc', 'RBC'), parsed.rbc, fieldUnit('rbc', '10^12/L'), rbcLow, rbcHigh, '#f8fafc') : ''}
+                ${isFieldVisible('hgb') ? renderMindray5Row(fieldLabel('hgb', 'HGB'), parsed.hgb, fieldUnit('hgb', 'g/dL'), hgbLow, hgbHigh, '#f8fafc') : ''}
+                ${isFieldVisible('hct') ? renderMindray5Row(fieldLabel('hct', 'HCT'), parsed.hct, fieldUnit('hct', '%'), hctLow, hctHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mcv') ? renderMindray5Row(fieldLabel('mcv', 'MCV'), parsed.mcv, fieldUnit('mcv', 'fL'), mcvLow, mcvHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mch') ? renderMindray5Row(fieldLabel('mch', 'MCH'), parsed.mch, fieldUnit('mch', 'pg'), mchLow, mchHigh, '#f8fafc') : ''}
+                ${isFieldVisible('mchc') ? renderMindray5Row(fieldLabel('mchc', 'MCHC'), parsed.mchc, fieldUnit('mchc', 'g/dL'), mchcLow, mchcHigh, '#f8fafc') : ''}
+                ${isFieldVisible('rdw') ? renderMindray5Row(fieldLabel('rdw', 'RDW-CV'), parsed.rdw, fieldUnit('rdw', '%'), rdwLow, rdwHigh, '#f8fafc') : ''}
+                ${isFieldVisible('rdwSd') ? renderMindray5Row(fieldLabel('rdwSd', 'RDW-SD'), parsed.rdwSd, fieldUnit('rdwSd', 'fL'), rdwSdR.min, rdwSdR.max, '#f8fafc') : ''}
                 ` : ''}
                 ${hasPlt ? `
-                ${renderMindray5Row('PLT', parsed.plt, '10^9/L', pltLow, pltHigh)}
-                ${renderMindray5Row('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh)}
-                ${renderMindray5Row('PDW', parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, 'fL', pdwLow, pdwHigh)}
-                ${renderMindray5Row('PCT', parsed.pct, '%', pctLow, pctHigh)}
+                ${isFieldVisible('plt') ? renderMindray5Row(fieldLabel('plt', 'PLT'), parsed.plt, fieldUnit('plt', '10^9/L'), pltLow, pltHigh) : ''}
+                ${isFieldVisible('mpv') ? renderMindray5Row(fieldLabel('mpv', 'MPV'), parsed.mpv, fieldUnit('mpv', 'fL'), mpvLow, mpvHigh) : ''}
+                ${isFieldVisible('pdw') ? renderMindray5Row(fieldLabel('pdw', 'PDW'), parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, fieldUnit('pdw', 'fL'), pdwLow, pdwHigh) : ''}
+                ${isFieldVisible('pct') ? renderMindray5Row(fieldLabel('pct', 'PCT'), parsed.pct, fieldUnit('pct', '%'), pctLow, pctHigh) : ''}
                 ` : ''}
               </tbody>
             </table>
           </div>
 
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            ${hasWbc ? `
-            <!-- Laser 2D Scattergram -->
-            <div style="background:#ffffff; border:1px solid #7c3aed; border-radius:6px; padding:4px 6px;">
-              <div style="display:flex; justify-content:space-between; font-size:9px; font-weight:800; color:#6d28d9; margin-bottom:2px;">
-                <span>DIFF SCATTERGRAM</span>
-                <span>SEMICONDUCTOR LASER</span>
-              </div>
-              <svg width="100%" height="84" viewBox="0 0 240 84" style="background:#f8fafc; border:1px solid #ddd6fe; border-radius:4px; display:block;">
-                <line x1="20" y1="8" x2="20" y2="70" stroke="#94a3b8" stroke-width="1"/>
-                <line x1="20" y1="70" x2="230" y2="70" stroke="#94a3b8" stroke-width="1"/>
-                <ellipse cx="140" cy="36" rx="26" ry="15" fill="rgba(37, 99, 235, 0.45)"/>
-                <ellipse cx="65" cy="58" rx="18" ry="13" fill="rgba(22, 163, 74, 0.5)"/>
-                <ellipse cx="85" cy="40" rx="15" ry="11" fill="rgba(147, 51, 234, 0.5)"/>
-                <ellipse cx="175" cy="22" rx="14" ry="9" fill="rgba(220, 38, 38, 0.55)"/>
-                <ellipse cx="50" cy="64" rx="10" ry="6" fill="rgba(234, 88, 12, 0.5)"/>
-              </svg>
-              <div style="display:flex; gap:6px; font-size:8px; margin-top:2px; justify-content:center; color:#334155; font-weight:700;">
-                <span style="color:#2563eb;">■ Neu</span>
-                <span style="color:#16a34a;">■ Lym</span>
-                <span style="color:#9333ea;">■ Mon</span>
-                <span style="color:#dc2626;">■ Eos</span>
-                <span style="color:#ea580c;">■ Bas</span>
-              </div>
-            </div>` : ''}
-            ${hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 72) : ''}
-            ${hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 72) : ''}
-            ${mentzerHtml}
-          </div>
+          ${m5HistHtml ? `<div style="display: flex; flex-direction: column; gap: 6px;">${m5HistHtml}</div>` : ''}
         </div>
       </div>
     `;
@@ -1243,6 +1311,14 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const sysmexHistHtml = [
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : '',
+    ]
+      .filter(Boolean)
+      .join('');
+
     return `
       <div style="border: 2px solid #1e3a8a; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
         <div style="background: linear-gradient(135deg, #1e3a8a 0%, #172554 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
@@ -1250,7 +1326,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <span style="font-size: 9.5px; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Sysmex Corporation</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; padding: 8px 12px;">
+        <div style="display: grid; grid-template-columns: ${sysmexHistHtml ? '1.4fr 1fr' : '1fr'}; gap: 12px; padding: 8px 12px;">
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
@@ -1264,40 +1340,36 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
               </thead>
               <tbody>
                 ${hasWbc ? `
-                ${renderSysmexRow('WBC', parsed.wbc, '10^3/uL', wbcLow, wbcHigh)}
-                ${renderSysmexRow('LYM%', parsed.lymPct, '%', lymPctR.min ?? 15.0, lymPctR.max ?? 45.0)}
-                ${renderSysmexRow('MXD%', parsed.midPct, '%', midPctR.min ?? 2.0, midPctR.max ?? 15.0)}
-                ${renderSysmexRow('NEUT%', parsed.graPct, '%', graPctR.min ?? 40.0, graPctR.max ?? 75.0)}
-                ${renderSysmexRow('LYM#', parsed.lymAbs, '10^3/uL', lymAbsR.min ?? 0.8, lymAbsR.max ?? 4.0)}
-                ${renderSysmexRow('MXD#', parsed.midAbs, '10^3/uL', midAbsR.min ?? 0.1, midAbsR.max ?? 1.5)}
-                ${renderSysmexRow('NEUT#', parsed.graAbs, '10^3/uL', graAbsR.min ?? 2.0, graAbsR.max ?? 7.0)}
+                ${isFieldVisible('wbc') ? renderSysmexRow(fieldLabel('wbc', 'WBC'), parsed.wbc, fieldUnit('wbc', '10^3/uL'), wbcLow, wbcHigh) : ''}
+                ${isFieldVisible('lymPct') ? renderSysmexRow(fieldLabel('lymPct', 'LYM%'), parsed.lymPct, fieldUnit('lymPct', '%'), lymPctR.min ?? 15.0, lymPctR.max ?? 45.0) : ''}
+                ${isFieldVisible('midPct') ? renderSysmexRow(fieldLabel('midPct', 'MXD%'), parsed.midPct, fieldUnit('midPct', '%'), midPctR.min ?? 2.0, midPctR.max ?? 15.0) : ''}
+                ${isFieldVisible('graPct') ? renderSysmexRow(fieldLabel('graPct', 'NEUT%'), parsed.graPct, fieldUnit('graPct', '%'), graPctR.min ?? 40.0, graPctR.max ?? 75.0) : ''}
+                ${isFieldVisible('lymAbs') ? renderSysmexRow(fieldLabel('lymAbs', 'LYM#'), parsed.lymAbs, fieldUnit('lymAbs', '10^3/uL'), lymAbsR.min ?? 0.8, lymAbsR.max ?? 4.0) : ''}
+                ${isFieldVisible('midAbs') ? renderSysmexRow(fieldLabel('midAbs', 'MXD#'), parsed.midAbs, fieldUnit('midAbs', '10^3/uL'), midAbsR.min ?? 0.1, midAbsR.max ?? 1.5) : ''}
+                ${isFieldVisible('graAbs') ? renderSysmexRow(fieldLabel('graAbs', 'NEUT#'), parsed.graAbs, fieldUnit('graAbs', '10^3/uL'), graAbsR.min ?? 2.0, graAbsR.max ?? 7.0) : ''}
                 ` : ''}
                 ${hasRbc ? `
-                ${renderSysmexRow('RBC', parsed.rbc, '10^6/uL', rbcLow, rbcHigh)}
-                ${renderSysmexRow('HGB', parsed.hgb, 'g/dL', hgbLow, hgbHigh)}
-                ${renderSysmexRow('HCT', parsed.hct, '%', hctLow, hctHigh)}
-                ${renderSysmexRow('MCV', parsed.mcv, 'fL', mcvLow, mcvHigh)}
-                ${renderSysmexRow('MCH', parsed.mch, 'pg', mchLow, mchHigh)}
-                ${renderSysmexRow('MCHC', parsed.mchc, 'g/dL', mchcLow, mchcHigh)}
-                ${renderSysmexRow('RDW-SD', parsed.rdwSd, 'fL', rdwSdR.min, rdwSdR.max)}
-                ${renderSysmexRow('RDW-CV', parsed.rdw, '%', rdwLow, rdwHigh)}
+                ${isFieldVisible('rbc') ? renderSysmexRow(fieldLabel('rbc', 'RBC'), parsed.rbc, fieldUnit('rbc', '10^6/uL'), rbcLow, rbcHigh) : ''}
+                ${isFieldVisible('hgb') ? renderSysmexRow(fieldLabel('hgb', 'HGB'), parsed.hgb, fieldUnit('hgb', 'g/dL'), hgbLow, hgbHigh) : ''}
+                ${isFieldVisible('hct') ? renderSysmexRow(fieldLabel('hct', 'HCT'), parsed.hct, fieldUnit('hct', '%'), hctLow, hctHigh) : ''}
+                ${isFieldVisible('mcv') ? renderSysmexRow(fieldLabel('mcv', 'MCV'), parsed.mcv, fieldUnit('mcv', 'fL'), mcvLow, mcvHigh) : ''}
+                ${isFieldVisible('mch') ? renderSysmexRow(fieldLabel('mch', 'MCH'), parsed.mch, fieldUnit('mch', 'pg'), mchLow, mchHigh) : ''}
+                ${isFieldVisible('mchc') ? renderSysmexRow(fieldLabel('mchc', 'MCHC'), parsed.mchc, fieldUnit('mchc', 'g/dL'), mchcLow, mchcHigh) : ''}
+                ${isFieldVisible('rdwSd') ? renderSysmexRow(fieldLabel('rdwSd', 'RDW-SD'), parsed.rdwSd, fieldUnit('rdwSd', 'fL'), rdwSdR.min, rdwSdR.max) : ''}
+                ${isFieldVisible('rdw') ? renderSysmexRow(fieldLabel('rdw', 'RDW-CV'), parsed.rdw, fieldUnit('rdw', '%'), rdwLow, rdwHigh) : ''}
                 ` : ''}
                 ${hasPlt ? `
-                ${renderSysmexRow('PLT', parsed.plt, '10^3/uL', pltLow, pltHigh)}
-                ${renderSysmexRow('PDW', parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, 'fL', pdwLow, pdwHigh)}
-                ${renderSysmexRow('MPV', parsed.mpv, 'fL', mpvLow, mpvHigh)}
-                ${renderSysmexRow('P-LCR', parsed.plcr, '%', plcrMindrayR.min, plcrMindrayR.max)}
-                ${renderSysmexRow('PCT', parsed.pct, '%', pctLow, pctHigh)}
+                ${isFieldVisible('plt') ? renderSysmexRow(fieldLabel('plt', 'PLT'), parsed.plt, fieldUnit('plt', '10^3/uL'), pltLow, pltHigh) : ''}
+                ${isFieldVisible('pdw') ? renderSysmexRow(fieldLabel('pdw', 'PDW'), parsed.pdwSd !== '-' ? parsed.pdwSd : parsed.pdw, fieldUnit('pdw', 'fL'), pdwLow, pdwHigh) : ''}
+                ${isFieldVisible('mpv') ? renderSysmexRow(fieldLabel('mpv', 'MPV'), parsed.mpv, fieldUnit('mpv', 'fL'), mpvLow, mpvHigh) : ''}
+                ${isFieldVisible('plcr') ? renderSysmexRow(fieldLabel('plcr', 'P-LCR'), parsed.plcr, fieldUnit('plcr', '%'), plcrMindrayR.min, plcrMindrayR.max) : ''}
+                ${isFieldVisible('pct') ? renderSysmexRow(fieldLabel('pct', 'PCT'), parsed.pct, fieldUnit('pct', '%'), pctLow, pctHigh) : ''}
                 ` : ''}
               </tbody>
             </table>
           </div>
 
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            ${hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : ''}
-            ${hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : ''}
-            ${hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : ''}
-          </div>
+          ${sysmexHistHtml ? `<div style="display: flex; flex-direction: column; gap: 6px;">${sysmexHistHtml}</div>` : ''}
         </div>
       </div>
     `;
@@ -1320,13 +1392,22 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const withHistRightHtml = [
+      generateHistogramSvg('WBC', (cbc as any).wbcCurve, 230, 82),
+      generateHistogramSvg('RBC', (cbc as any).rbcCurve, 230, 82),
+      generateHistogramSvg('PLT', (cbc as any).pltCurve, 230, 82),
+      mentzerHtml,
+    ]
+      .filter(Boolean)
+      .join('');
+
     return `
       <div style="background: linear-gradient(90deg, ${headerBgColor || '#0d9488'} 0%, #0284c7 100%); color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
         <span>COMPLETE BLOOD COUNT (VISUAL SPECTRUM &amp; HISTOGRAMS)</span>
         <span style="font-size: 10px; opacity: 0.9;">GRAPHIC HEMATOLOGY PANEL</span>
       </div>
 
-      <div style="display: grid; grid-template-columns: 1.55fr 0.95fr; gap: 12px; margin-bottom: 12px;" dir="ltr">
+      <div style="display: grid; grid-template-columns: ${withHistRightHtml ? '1.55fr 0.95fr' : '1fr'}; gap: 12px; margin-bottom: 12px;" dir="ltr">
         <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
           <table style="width: 100%; border-collapse: collapse; text-align: left;">
             <thead>
@@ -1358,12 +1439,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           </table>
         </div>
 
-        <div style="display: flex; flex-direction: column; gap: 10px;">
-          ${generateHistogramSvg('WBC', (cbc as any).wbcCurve, 230, 82)}
-          ${generateHistogramSvg('RBC', (cbc as any).rbcCurve, 230, 82)}
-          ${generateHistogramSvg('PLT', (cbc as any).pltCurve, 230, 82)}
-          ${mentzerHtml}
-        </div>
+        ${withHistRightHtml ? `<div style="display: flex; flex-direction: column; gap: 10px;">${withHistRightHtml}</div>` : ''}
       </div>
       
     `;
@@ -1872,11 +1948,18 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
       ${
         compactAttachedHistogramStrip ||
-        `<div style="margin-bottom: 10px; display: flex; gap: 10px;" dir="ltr">
-        ${generateHistogramSvg('WBC', (cbc as any).wbcCurve)}
-        ${generateHistogramSvg('RBC', (cbc as any).rbcCurve)}
-        ${generateHistogramSvg('PLT', (cbc as any).pltCurve)}
-      </div>`
+        (() => {
+          const histStrip = [
+            generateHistogramSvg('WBC', (cbc as any).wbcCurve),
+            generateHistogramSvg('RBC', (cbc as any).rbcCurve),
+            generateHistogramSvg('PLT', (cbc as any).pltCurve),
+          ]
+            .filter(Boolean)
+            .join('');
+          return histStrip
+            ? `<div style="margin-bottom: 10px; display: flex; gap: 10px;" dir="ltr">${histStrip}</div>`
+            : '';
+        })()
       }
       
     `;
@@ -2013,11 +2096,18 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     <!-- Graphical RBC, PLT & WBC Histograms -->
     ${
       compactAttachedHistogramStrip ||
-      `<div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">
-      ${generateHistogramSvg('WBC', (cbc as any).wbcCurve)}
-      ${generateHistogramSvg('RBC', (cbc as any).rbcCurve)}
-      ${generateHistogramSvg('PLT', (cbc as any).pltCurve)}
-    </div>`
+      (() => {
+        const histStrip = [
+          generateHistogramSvg('WBC', (cbc as any).wbcCurve),
+          generateHistogramSvg('RBC', (cbc as any).rbcCurve),
+          generateHistogramSvg('PLT', (cbc as any).pltCurve),
+        ]
+          .filter(Boolean)
+          .join('');
+        return histStrip
+          ? `<div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">${histStrip}</div>`
+          : '';
+      })()
     }
   `;
 }

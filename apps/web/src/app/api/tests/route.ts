@@ -13,11 +13,14 @@ import { normalizeTestNameKey } from '../../../lib/repos/normalization';
 import { withAuditActor } from '../../../lib/auditContext';
 import { withSqliteRetry } from '../../../lib/sqliteLock';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../lib/safeApiError';
+import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 
-const TEST_FREQ_CACHE_TTL_MS = 5 * 60 * 1000;
-const TESTS_PAYLOAD_CACHE_TTL_MS = 60 * 1000;
+const TEST_FREQ_CACHE_TTL_MS = 10 * 60 * 1000;
+const TESTS_PAYLOAD_CACHE_TTL_MS = 30 * 60 * 1000;
 const RECENT_SAMPLE_WINDOW_FOR_FREQUENCIES = 1000;
 
 interface FrequencyCacheEntry {
@@ -32,6 +35,7 @@ interface TestsPayloadCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
+  gzipBody: Buffer | null;
 }
 
 const globalForTestFreq = globalThis as unknown as {
@@ -40,6 +44,8 @@ const globalForTestFreq = globalThis as unknown as {
 };
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/tests', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const currentDbUrl = process.env.DATABASE_URL || '';
     const catalogVersion = getCatalogRepoCacheVersion();
@@ -60,16 +66,14 @@ export async function GET(request: Request) {
             headers: {
               ETag: payloadCache.etag,
               'Cache-Control': 'private, max-age=0, must-revalidate',
+              Vary: 'Accept-Encoding',
             },
           });
         }
-        return new NextResponse(payloadCache.jsonBody, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            ETag: payloadCache.etag,
-            'Cache-Control': 'private, max-age=0, must-revalidate',
-          },
+        return buildCachedJsonResponse(request, {
+          jsonBody: payloadCache.jsonBody,
+          gzipBody: payloadCache.gzipBody,
+          etag: payloadCache.etag,
         });
       }
     }
@@ -155,6 +159,7 @@ export async function GET(request: Request) {
 
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
+      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
       const bootId = getServerBootId();
       const etag = `W/"tests-${bootId}-${latestCatalogVersion}-${hash}"`;
@@ -164,6 +169,7 @@ export async function GET(request: Request) {
         expiresAt: Date.now() + TESTS_PAYLOAD_CACHE_TTL_MS,
         etag,
         jsonBody,
+        gzipBody,
       };
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
@@ -171,26 +177,26 @@ export async function GET(request: Request) {
           headers: {
             ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
+            Vary: 'Accept-Encoding',
           },
         });
       }
-      return new NextResponse(jsonBody, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          ETag: etag,
-          'Cache-Control': 'private, max-age=0, must-revalidate',
-        },
+      return buildCachedJsonResponse(request, {
+        jsonBody,
+        gzipBody,
+        etag,
       });
     }
 
     return NextResponse.json(payload);
   } catch (err: any) {
-    return NextResponse.json({ message: err?.message || 'فشل جلب قائمة الفحوصات' }, { status: 500 });
+    return safeApiErrorResponse(err, 'فشل جلب قائمة الفحوصات', { logTag: 'tests' });
   }
 }
 
 export async function POST(req: Request) {
+  const rbacGuard = await enforceApiRbac(req, { routePath: '/api/tests', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const data = await req.json();
     if (!data.name || data.price === undefined) {
@@ -254,6 +260,6 @@ export async function POST(req: Request) {
     return NextResponse.json(newTest, { status: 201 });
   } catch (err: any) {
     console.error('Error creating test:', err);
-    return NextResponse.json({ message: err?.message || 'خطأ أثناء إضافة الفحص' }, { status: 500 });
+    return safeApiErrorResponse(err, 'خطأ أثناء إضافة الفحص', { logTag: 'tests' });
   }
-}
+}

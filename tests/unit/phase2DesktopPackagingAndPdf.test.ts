@@ -385,10 +385,16 @@ async function testWebPdfAndImageElectronDelegation() {
     const imgSrc = readText('apps', 'web', 'src', 'lib', 'puppeteerImageGenerator.ts');
     assert.ok(pdfSrc.includes('resolveElectronRenderConfig()'), 'puppeteerPdfGenerator.ts must check Electron renderer config');
     assert.ok(pdfSrc.includes('renderPdfViaElectron('), 'puppeteerPdfGenerator.ts must delegate to renderPdfViaElectron');
-    assert.ok(pdfSrc.includes('getSharedBrowser()'), 'puppeteerPdfGenerator.ts must retain Puppeteer fallback');
+    assert.ok(
+      pdfSrc.includes('withPooledPage(') || pdfSrc.includes('getSharedBrowser()'),
+      'puppeteerPdfGenerator.ts must retain pooled Puppeteer fallback'
+    );
     assert.ok(imgSrc.includes('resolveElectronRenderConfig()'), 'puppeteerImageGenerator.ts must check Electron renderer config');
     assert.ok(imgSrc.includes('renderImagesViaElectron('), 'puppeteerImageGenerator.ts must delegate to renderImagesViaElectron');
-    assert.ok(imgSrc.includes('getSharedBrowser()'), 'puppeteerImageGenerator.ts must retain Puppeteer fallback');
+    assert.ok(
+      imgSrc.includes('withPooledPage(') || imgSrc.includes('getSharedBrowser()'),
+      'puppeteerImageGenerator.ts must retain pooled Puppeteer fallback'
+    );
     assert.ok(imgSrc.includes('lookupSampleByIdOrNumber('), 'puppeteerImageGenerator.ts must look up samples directly via SQLite repo');
     assert.ok(!imgSrc.includes('serverStore'), 'puppeteerImageGenerator.ts must not reference retired serverStore');
   } finally {

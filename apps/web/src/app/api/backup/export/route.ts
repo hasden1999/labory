@@ -1,10 +1,9 @@
 import fs from 'fs';
 import { NextResponse } from 'next/server';
-import {
-  exportFullStoreJsonFromSqlite,
-  exportLabbakToTempFile,
-} from '../../../../lib/backupEngine';
+import { exportLabbakToTempFile } from '../../../../lib/backupEngine';
 import { isLocalLoopbackRequest, forbiddenLoopbackResponse } from '../../../../lib/backupSecurity';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,6 +54,11 @@ async function handleExport(
   if (!isLocalLoopbackRequest(request)) {
     return forbiddenLoopbackResponse();
   }
+  const guard = await enforceApiRbac(request, {
+    routePath: '/api/backup/export',
+    method: bodyParams?.isPost ? 'POST' : 'GET',
+  });
+  if (!guard.ok) return guard.response;
 
   try {
     const url = new URL(request.url);
@@ -70,66 +74,42 @@ async function handleExport(
     const explicitlyDisabledEncrypt =
       !password &&
       (encryptParam === '0' || encryptParam === 'false' || bodyParams?.encrypt === false);
-    const explicitlyEnabledEncrypt =
-      Boolean(password) ||
-      encryptParam === '1' ||
-      encryptParam === 'true' ||
-      bodyParams?.encrypt === true;
-
-    // Default encryption to ON (AES-256-GCM using local HKDF key or user passphrase) for all
-    // `.labbak` exports and POST export requests; bare GET `/api/backup/export` without format/encrypt
-    // preserves legacy JSON compatibility for existing tooling/tests.
-    const useLabbak =
-      requestedFormat === 'labbak' ||
-      explicitlyEnabledEncrypt ||
-      (Boolean(bodyParams?.isPost) && requestedFormat !== 'json');
-    const encrypt = !explicitlyDisabledEncrypt;
-
-    if (useLabbak) {
-      const exported = await exportLabbakToTempFile({
-        encrypt,
-        password,
-      });
-
-      const stream = createTempStreamAndCleanup(exported.tempFilePath, exported.cleanupDir);
-      return new NextResponse(stream, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(exported.sizeBytes),
-          'Content-Disposition': `attachment; filename="${encodeURIComponent(exported.fileName)}"`,
-          'X-Backup-Format': 'labbak',
-          'X-Backup-Encrypted': exported.encrypted ? '1' : '0',
-          'X-Backup-Compression': exported.compression || 'gzip',
-          'X-Backup-QuickCheck': exported.quickCheck,
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+    // Batch 4 (AUD-13, AUD-15): `.labbak` (gzip + AES-256-GCM by default) is the sole complete
+    // backup export format to prevent multi-year JSON OOM crashes and missing relational tables.
+    if (requestedFormat === 'json') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'LEGACY_JSON_EXPORT_DISABLED',
+          message:
+            'تم إيقاف تصدير النسخ الاحتياطي الكامل بصيغة JSON لمنع استنفاد الذاكرة وفقدان الجداول. يرجى استخدام صيغة .labbak الذرّية المشفّرة الكاملة.',
         },
-      });
+        { status: 400 }
+      );
     }
 
-    // Legacy JSON export — backed by full SQLite read on 64-bit runtime
-    const { store, labName } = await exportFullStoreJsonFromSqlite();
-    const labNameClean = (labName || 'Labryo')
-      .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_')
-      .substring(0, 30);
-    const dateStr = new Date().toISOString().split('T')[0];
-    const fileName = `Labryo_Backup_${labNameClean}_${dateStr}.json`;
+    const encrypt = !explicitlyDisabledEncrypt;
+    const exported = await exportLabbakToTempFile({
+      encrypt,
+      password,
+    });
 
-    const jsonString = JSON.stringify(store);
-    return new NextResponse(jsonString, {
+    const stream = createTempStreamAndCleanup(exported.tempFilePath, exported.cleanupDir);
+    return new NextResponse(stream, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(fileName)}"`,
-        'X-Backup-Format': 'json',
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(exported.sizeBytes),
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(exported.fileName)}"`,
+        'X-Backup-Format': 'labbak',
+        'X-Backup-Encrypted': exported.encrypted ? '1' : '0',
+        'X-Backup-Compression': exported.compression || 'gzip',
+        'X-Backup-QuickCheck': exported.quickCheck,
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, message: 'فشل تصدير النسخة الاحتياطية: ' + (err?.message || '') },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل تصدير النسخة الاحتياطية', { logTag: 'BackupExport' });
   }
 }
 

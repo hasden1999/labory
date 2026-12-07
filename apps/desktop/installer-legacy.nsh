@@ -20,19 +20,33 @@
 !macro customInstall
   DetailPrint "Preparing Labryo LIMS engine and shortcuts..."
 
-  ; فتح منافذ الشبكة المحلية في جدار الحماية (قواعد Private الأساسية + قواعد remoteip=localsubnet عبر private,public لتفادي حجب Public/Unidentified)
+  ; إزالة أي قواعد حظر (Block) تلقائية ينشئها ويندوز ضد البرنامج على الشبكات العامة (Public) قبل إضافة قواعد السماح
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية" dir=in'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة" dir=in'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="LabryoLIMS" dir=in'
+
+  ; فتح منافذ الشبكة المحلية في جدار الحماية (مقيّدة حصراً بـ remoteip=localsubnet / RFC1918 — AUD-90)
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server (8080)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Server Subnet (8080-Fallback)" dir=in action=allow protocol=TCP localport=8080,8085,8088,8090,8180,3080,3880 profile=private,public remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Listener (5000)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Listener (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo Medical Analyzers Subnet (5000)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo Medical Analyzers Subnet (5000)" dir=in action=allow protocol=TCP localport=5000 profile=private,public remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery (41234)"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private remoteip=localsubnet'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS LAN Discovery Subnet (41234)"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS LAN Discovery Subnet (41234)" dir=in action=allow protocol=UDP localport=41234 profile=private,public remoteip=localsubnet'
+  ; قواعد دعم تعدد الراوترات والمقويات داخل المختبر (RFC 1918 Private LAN) + منفذ الأجهزة 5000 + قاعدة البرنامج نفسه
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router LAN (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router LAN (RFC1918)" dir=in action=allow protocol=TCP localport=8080,8085,8088,8090,8180,3080,3880 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Analyzers (5000-RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router Analyzers (5000-RFC1918)" dir=in action=allow protocol=TCP localport=5000 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Multi-Router Discovery (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Multi-Router Discovery (RFC1918)" dir=in action=allow protocol=UDP localport=41234 profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Labryo LIMS Host Program (RFC1918)"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Labryo LIMS Host Program (RFC1918)" dir=in action=allow program="$INSTDIR\LabryoLIMS.exe" profile=private,public,domain remoteip=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localsubnet'
 
   ; تأكيد عدم المساس بمجلد بيانات المستخدم (%APPDATA%\@lab-manager\desktop\data)
   DetailPrint "Customer database and data directories preserved untouched."

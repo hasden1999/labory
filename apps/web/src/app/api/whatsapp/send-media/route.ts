@@ -2,11 +2,19 @@ import { NextResponse } from 'next/server';
 import { whatsappWebEngine, SendMediaParams } from '../../../../lib/whatsappWebEngine';
 import { isSqlitePrimaryEnabled } from '../../../../lib/repos';
 import { enqueueAndTryDispatchOutbox, toOutboxMediaBase64 } from '../../../../lib/outboxWorker';
+import { requireRole, StaffRole } from '../../../../lib/authSession';
 
 export const dynamic = 'force-dynamic';
 
+const WHATSAPP_SEND_MEDIA_ROLES: StaffRole[] = ['OWNER', 'PATHOLOGIST', 'TECHNICIAN', 'RECEPTION'];
+
 export async function POST(request: Request) {
   try {
+    const auth = await requireRole(request, WHATSAPP_SEND_MEDIA_ROLES);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
     const body = (await request.json()) as SendMediaParams & {
       idempotencyKey?: string;
       sampleId?: string;

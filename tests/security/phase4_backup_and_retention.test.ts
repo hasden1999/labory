@@ -347,7 +347,7 @@ async function runTests() {
     const snap1 = (await snapRes.json()) as any;
     assert.strictEqual(snap1.success, true);
     assert.strictEqual(snap1.format, 'labbak');
-    assert.strictEqual(snap1.encrypted, false);
+    assert.strictEqual(snap1.encrypted, true, 'Batch 4 (AUD-13): Default backup snapshots must be encrypted');
     assert.strictEqual(snap1.quickCheck, 'ok');
     assert.deepStrictEqual(snap1.counts, { Patient: 7, Sample: 7, FinancialTransaction: 4 });
 
@@ -403,16 +403,30 @@ async function runTests() {
     const encLabbakBuf = Buffer.from(await encExportRes.arrayBuffer());
     assert.strictEqual(encLabbakBuf.subarray(0, 8).toString('ascii'), 'LABRYOBK');
 
-    // Legacy JSON export from SQLite (must not be empty in Strangler mode)
-    const jsonExportRes = await exportGet(
+    // Batch 4 (AUD-13 / AUD-15): Bare GET /api/backup/export defaults to encrypted .labbak,
+    // explicit ?format=json is disabled (400), and internal JSON helper strips passwordHash.
+    const defaultExportRes = await exportGet(
       new Request('http://127.0.0.1:3000/api/backup/export', { headers: loopbackHeaders })
     );
-    assert.strictEqual(jsonExportRes.status, 200);
-    const exportedJsonText = await jsonExportRes.text();
-    const exportedJson = JSON.parse(exportedJsonText);
+    assert.strictEqual(defaultExportRes.status, 200);
+    assert.strictEqual(defaultExportRes.headers.get('x-backup-format'), 'labbak');
+    assert.strictEqual(defaultExportRes.headers.get('x-backup-encrypted'), '1');
+
+    const jsonDisabledRes = await exportGet(
+      new Request('http://127.0.0.1:3000/api/backup/export?format=json', { headers: loopbackHeaders })
+    );
+    assert.strictEqual(jsonDisabledRes.status, 400, 'Full JSON export must be disabled in favor of .labbak');
+
+    const { exportFullStoreJsonFromSqlite } = await import('../../apps/web/src/lib/backupEngine');
+    const { store: exportedJson } = await exportFullStoreJsonFromSqlite();
+    const exportedJsonText = JSON.stringify(exportedJson);
     assert.strictEqual(exportedJson.patients.length, 7);
     assert.strictEqual(exportedJson.samples.length, 7);
     assert.strictEqual(exportedJson.financialTransactions.length, 4);
+    assert.ok(
+      exportedJson.staff.every((s: any) => s.passwordHash === undefined),
+      'AUD-15: Staff passwordHash must never appear in legacy JSON export'
+    );
 
     // Inspect header metadata and verify wrong password rejection
     const tmpEncPath = path.join(tmpDir, 'exported_enc.labbak');

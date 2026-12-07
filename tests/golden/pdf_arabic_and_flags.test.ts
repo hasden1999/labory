@@ -358,11 +358,12 @@ async function runPdfArabicAndFlagsGoldenTest() {
     });
     page.setDefaultTimeout(30000);
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    const pdfBuffer = await page.pdf({
+    const pdfRaw = await page.pdf({
       format: 'A4',
       printBackground: true,
       preferCSSPageSize: true,
     });
+    const pdfBuffer = Buffer.from(pdfRaw);
 
     assert.ok(Buffer.isBuffer(pdfBuffer), 'PDF result must be a Buffer');
     assert.ok(pdfBuffer.length > 10000, `PDF size must be >10KB, got ${pdfBuffer.length} bytes`);

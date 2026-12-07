@@ -7,10 +7,14 @@ import {
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/inventory/recipes', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const testId = searchParams.get('testId') || undefined;
@@ -18,14 +22,13 @@ export async function GET(request: Request) {
     const recipes = await listTestReagentRecipesSql({ testId, inventoryItemId });
     return NextResponse.json(recipes);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في جلب وصفات الصرف' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في جلب وصفات الصرف', { logTag: 'inventory_recipes' });
   }
 }
 
 export async function POST(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/inventory/recipes', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json();
     const syncCostEstimate = body?.syncCostEstimate !== false;
@@ -57,6 +60,8 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/inventory/recipes', method: 'DELETE' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     let id = searchParams.get('id') || '';

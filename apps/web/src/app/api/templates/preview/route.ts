@@ -3,6 +3,7 @@ import { getSettingsSql } from '../../../../lib/repos';
 import {
   renderPrintHeader,
   renderPatientMetaBox,
+  sanitizeCssColor,
   getA5CompactHeaderCss,
   generateBarcodePatternSvg,
   HEADER_STYLE_TO_TEMPLATE_MAP,
@@ -12,6 +13,7 @@ import {
   renderReportWatermarkLayer,
   getReportWatermarkCss,
 } from '../../samples/[id]/print/PrintHeader';
+import { sanitizeSafeImageUrl } from '../../../../lib/imageUploadValidator';
 import { renderPrintBodyPages } from '../../samples/[id]/print/PrintBody';
 import {
   buildUnifiedFontSystemCss,
@@ -21,6 +23,8 @@ import {
 import { renderUnifiedReportFooter } from '../../samples/[id]/print/ReportFooterBuilder';
 import { resolveLabSupervisors } from '../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../lib/barcodeQr';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,7 +51,7 @@ function buildSampleFixture(mode: PreviewSimulationMode) {
   const nowIso = new Date().toISOString();
   const baseSample = {
     id: 'preview-sample',
-    sampleNumber: '2026-1001',
+    sampleNumber: `${new Date().getFullYear()}-1001`,
     createdAt: nowIso,
     patientId: 'preview-patient',
     patient: {
@@ -113,25 +117,48 @@ function buildSampleFixture(mode: PreviewSimulationMode) {
   return { ...baseSample, tests: [...normalTests, ...extraDenseTests] };
 }
 
+const ALLOWED_PREVIEW_TEMPLATES = new Set<string>([
+  ...Object.keys(TEMPLATE_TO_HEADER_STYLE_MAP),
+  ...Object.values(HEADER_STYLE_TO_TEMPLATE_MAP),
+  'CLASSIC',
+  'PREPRINTED_STATIONERY',
+  'BLACK_WHITE',
+]);
+
+const ALLOWED_PREVIEW_HEADER_STYLES = new Set<string>([
+  ...Object.keys(HEADER_STYLE_TO_TEMPLATE_MAP),
+  ...Object.values(TEMPLATE_TO_HEADER_STYLE_MAP),
+]);
+
+const PREVIEW_CSP_HEADER =
+  "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'";
+
 function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSimulationMode) {
   const settings = mergedSettings || {};
   const paperSize: 'A4' | 'A5' = settings.paperSize === 'A5' ? 'A5' : 'A4';
   const isA5 = paperSize === 'A5';
 
-  const activeHeaderStyle = settings.headerStyle;
+  const rawHeaderStyle = typeof settings.headerStyle === 'string' ? settings.headerStyle.trim().toLowerCase() : '';
+  const activeHeaderStyle = ALLOWED_PREVIEW_HEADER_STYLES.has(rawHeaderStyle) ? rawHeaderStyle : undefined;
+  const rawStoredTemplate = typeof settings.reportTemplate === 'string' ? settings.reportTemplate.trim().toUpperCase() : '';
+  const safeStoredTemplate = ALLOWED_PREVIEW_TEMPLATES.has(rawStoredTemplate) ? rawStoredTemplate : 'CLASSIC';
   const rawTemplate =
     (activeHeaderStyle ? HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle] : null) ||
-    settings.reportTemplate ||
+    safeStoredTemplate ||
     'CLASSIC';
   const remappedStyle = TEMPLATE_TO_HEADER_STYLE_MAP[rawTemplate];
-  const template =
+  const candidateTemplate =
     (activeHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle]) ||
     (remappedStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle]) ||
     rawTemplate;
+  const template = ALLOWED_PREVIEW_TEMPLATES.has(String(candidateTemplate).toUpperCase())
+    ? String(candidateTemplate).toUpperCase()
+    : 'CLASSIC';
 
+  const safeLetterheadUrl = sanitizeSafeImageUrl(settings.customLetterheadUrl);
   const hasLetterheadBg = Boolean(
     settings.useLetterheadBackground &&
-    settings.customLetterheadUrl
+    safeLetterheadUrl
   );
   const isPreprinted = Boolean(
     !hasLetterheadBg && (
@@ -148,16 +175,16 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const leftMm = clampMargin(settings.leftMarginMm, 0, 50, 12);
   const rightMm = clampMargin(settings.rightMarginMm, 0, 50, 12);
 
-  const primaryCol = settings.primaryColor || '#0284c7';
-  const formBgColor = settings.formBgColor || '#ffffff';
-  const headerBgColor = settings.headerBgColor || primaryCol;
-  const headerTextColor = settings.headerTextColor || '#ffffff';
-  const textColor = settings.textColor || '#0f172a';
-  const borderColor = settings.borderColor || (template === 'BLACK_WHITE' ? '#000000' : '#e2e8f0');
+  const primaryCol = sanitizeCssColor(settings.primaryColor, '#0284c7');
+  const formBgColor = sanitizeCssColor(settings.formBgColor, '#ffffff');
+  const headerBgColor = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, primaryCol);
+  const headerTextColor = sanitizeCssColor(settings.headerTextColor, '#ffffff');
+  const textColor = sanitizeCssColor(settings.textColor, '#0f172a');
+  const borderColor = sanitizeCssColor(settings.borderColor, template === 'BLACK_WHITE' ? '#000000' : '#e2e8f0');
 
   const showLabName = settings.showLabName !== false;
   const labNameFontSize = Number(settings.labNameFontSize) || 20;
-  const labNameColor = settings.labNameColor || primaryCol;
+  const labNameColor = sanitizeCssColor(settings.labNameColor, primaryCol);
   const labNameAlignment = settings.labNameAlignment || 'RIGHT';
   const labNameStyle = settings.labNameStyle || 'DEFAULT';
   const showLabSubtitle = settings.showLabSubtitle !== false;
@@ -271,7 +298,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
       qrPosition,
       showBarcode,
       barcodePosition,
-      sampleNumber: String(sample.sampleNumber || '2026-1001'),
+      sampleNumber: String(sample.sampleNumber || `${new Date().getFullYear()}-1001`),
       qrSvgHtml: qrSvg,
       primaryCol,
       borderColor,
@@ -300,7 +327,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     borderColor,
     showReportBorder,
     hasLetterheadBg,
-    safeLetterheadUrl: String(settings.customLetterheadUrl || ''),
+    safeLetterheadUrl,
     bodyFontSize,
     tableFontSize,
     tableCellPadding,
@@ -487,7 +514,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
       padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important;
       position: relative;
       background: ${formBgColor};
-      ${hasLetterheadBg ? `background-image: url('${escapeHtml(settings.customLetterheadUrl)}') !important; background-size: 100% 100% !important; background-repeat: no-repeat !important; background-position: center top !important;` : ''}
+      ${hasLetterheadBg ? `background-image: url('${safeLetterheadUrl}') !important; background-size: 100% 100% !important; background-repeat: no-repeat !important; background-position: center top !important;` : ''}
       box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
       border-radius: ${showReportBorder && !hasLetterheadBg ? '8px' : '0'};
       overflow: visible;
@@ -516,6 +543,8 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
 }
 
 export async function POST(request: NextRequest) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/templates/preview', method: 'POST' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const body = await request.json().catch(() => ({}));
     const saved = (await getSettingsSql()) || {};
@@ -528,16 +557,21 @@ export async function POST(request: NextRequest) {
         : 'normal';
 
     const result = buildPreviewHtmlDocument(merged, simulationMode);
-    return NextResponse.json(result);
+    return NextResponse.json(result, {
+      headers: {
+        'Content-Security-Policy': PREVIEW_CSP_HEADER,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل توليد معاينة الفورمة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل توليد معاينة الفورمة', { logTag: 'templates_preview' });
   }
 }
 
 export async function GET(request: NextRequest) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/templates/preview', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const saved = (await getSettingsSql()) || {};
@@ -549,12 +583,14 @@ export async function GET(request: NextRequest) {
     const result = buildPreviewHtmlDocument(saved, simulationMode);
     return new Response(result.html, {
       status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': PREVIEW_CSP_HEADER,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل توليد معاينة الفورمة' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل توليد معاينة الفورمة', { logTag: 'templates_preview' });
   }
 }

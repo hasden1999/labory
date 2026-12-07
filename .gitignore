@@ -100,6 +100,9 @@ apps/desktop/engine-legacy/
 apps/desktop/dist-legacy/
 apps/desktop/engine-win7-x64/
 apps/desktop/dist-win7-x64/
+apps/desktop/dist-client/
+apps/desktop/client-installers/
+apps/desktop/build-meta/
 
 # Security, Secrets, Encrypted Backups & Runtime State (Phase 0 Hardening + Wave 1 Parity)
 .env.*
@@ -128,6 +131,7 @@ tests/upgrade/fixtures/real/
 apps/desktop/engine/
 .desloppify/
 tests/ui-e2e/artifacts/
+tests/live/artifacts/
 
 # SQLite Backup Lock Files
 *.bak-shm

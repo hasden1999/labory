@@ -3,6 +3,8 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import { execFileSync } from 'child_process';
+import { getSafeHostname } from './safeHostname';
+import { writeFileAtomicDurable } from './atomicFile';
 
 export interface PairedDevice {
   id: string;
@@ -65,7 +67,13 @@ interface GlobalNetworkState {
   devicesFileSize: number;
   cachedSealSecretPath: string | null;
   cachedSealSecretValue: string | null;
+  cleanupTimer?: ReturnType<typeof setInterval> | null;
 }
+
+export const MAX_SSE_CLIENTS = 64;
+const PENDING_REQUEST_TTL_MS = 15 * 60 * 1000;
+const APPROVED_REQUEST_TTL_MS = 10 * 60 * 1000;
+const NETWORK_MAP_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
 const g = globalThis as unknown as { __labryoNetworkState?: GlobalNetworkState };
 
@@ -96,6 +104,44 @@ if (!g.__labryoNetworkState.sseClosers) {
 }
 
 const state = g.__labryoNetworkState;
+
+export function pruneStaleNetworkMaps(nowMs = Date.now()): { removedPending: number; removedApproved: number } {
+  let removedPending = 0;
+  let removedApproved = 0;
+  for (const [reqId, req] of Array.from(state.pendingRequests.entries())) {
+    if (nowMs - (req.requestedAt || 0) > PENDING_REQUEST_TTL_MS) {
+      state.pendingRequests.delete(reqId);
+      removedPending += 1;
+    }
+  }
+  for (const [reqId, entry] of Array.from(state.approvedRequests.entries())) {
+    if (nowMs - (entry.approvedAt || 0) > APPROVED_REQUEST_TTL_MS) {
+      state.approvedRequests.delete(reqId);
+      removedApproved += 1;
+    }
+  }
+  // Remove any orphan sseClosers whose clientId is no longer in sseClients
+  for (const [cid, closeFn] of Array.from(state.sseClosers.entries())) {
+    if (!state.sseClients.has(cid)) {
+      state.sseClosers.delete(cid);
+      try {
+        closeFn();
+      } catch {}
+    }
+  }
+  return { removedPending, removedApproved };
+}
+
+if (!state.cleanupTimer && typeof setInterval === 'function') {
+  state.cleanupTimer = setInterval(() => {
+    try {
+      pruneStaleNetworkMaps();
+    } catch {}
+  }, NETWORK_MAP_CLEANUP_INTERVAL_MS);
+  if (typeof (state.cleanupTimer as any)?.unref === 'function') {
+    (state.cleanupTimer as any).unref();
+  }
+}
 
 function getDataDir(): string {
   if (process.env.LABRYO_DATA_DIR) {
@@ -135,10 +181,10 @@ function getOrCreateServerId(): string {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(serverIdFile, created, 'utf-8');
+    writeFileAtomicDurable(serverIdFile, created, 'utf8');
     return created;
   } catch {
-    return `srv_${os.hostname()}`;
+    return `srv_${getSafeHostname()}`;
   }
 }
 
@@ -202,7 +248,7 @@ function savePersistedDevices() {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(devicesFile, JSON.stringify(list, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    writeFileAtomicDurable(devicesFile, JSON.stringify(list, null, 2), { encoding: 'utf8', mode: 0o600 });
     try {
       const stat = fs.statSync(devicesFile);
       state.devicesFilePath = devicesFile;
@@ -287,7 +333,7 @@ export function setPreferredLanIp(ip: string | null): string | null {
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     if (validIp) {
-      fs.writeFileSync(filePath, JSON.stringify({ preferredIp: validIp, updatedAt: Date.now() }, null, 2), 'utf-8');
+      writeFileAtomicDurable(filePath, JSON.stringify({ preferredIp: validIp, updatedAt: Date.now() }, null, 2), 'utf8');
       logNetworkEvent('INFO', 'SYSTEM', `تم تثبيت كرت شبكة المختبر المفضّل على العنوان ${validIp}`);
     } else if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
@@ -298,7 +344,7 @@ export function setPreferredLanIp(ip: string | null): string | null {
 }
 
 export function resolveActiveServerPort(): number {
-  const candidates = [process.env.PORT, process.env.WEB_PORT];
+  const candidates = [process.env.LABRYO_PUBLIC_PORT, process.env.WEB_PORT, process.env.PORT];
   for (const raw of candidates) {
     if (!raw) continue;
     const parsed = Number.parseInt(String(raw).trim(), 10);
@@ -426,6 +472,11 @@ export function getServerBootId(): string {
   return String(state.serverBootTime);
 }
 
+export function getServerFingerprint(): string {
+  const secret = getDeviceTokenSecret();
+  return crypto.createHash('sha256').update(`labryo-server-fp-v1:${secret}`, 'utf8').digest('hex').slice(0, 32);
+}
+
 export function getServerStatus() {
   loadPersistedDevices();
   const interfaces = listNetworkInterfaces();
@@ -442,7 +493,7 @@ export function getServerStatus() {
     }
   }
 
-  const hostname = os.hostname();
+  const hostname = getSafeHostname();
   const hostUrl = hostname ? `http://${hostname}:${port}` : `http://${ip}:${port}`;
 
   return {
@@ -451,6 +502,7 @@ export function getServerStatus() {
     preferredIp,
     interfaces,
     serverId: getOrCreateServerId(),
+    serverFingerprint: getServerFingerprint(),
     hostname,
     hostUrl,
     lanUrl: `http://${ip}:${port}`,
@@ -463,6 +515,20 @@ export function getServerStatus() {
     isWindows: process.platform === 'win32',
     serverBootTime: state.serverBootTime,
   };
+}
+
+export const MAX_PENDING_PAIRING_REQUESTS = 50;
+
+export class PairingQueueFullError extends Error {
+  public readonly code = 'PAIRING_QUEUE_FULL';
+  constructor() {
+    super('تم الوصول إلى الحد الأقصى لطلبات الاقتران المعلقة (50). يرجى الانتظار أو مراجعة الأجهزة.');
+    this.name = 'PairingQueueFullError';
+  }
+}
+
+export function clearPendingPairingRequestsForTest(): void {
+  state.pendingRequests.clear();
 }
 
 export function createPairingRequest(
@@ -479,6 +545,11 @@ export function createPairingRequest(
     }
   }
 
+  // Hard cap on active pending pairing requests to prevent memory/UI DoS (AUD-45)
+  if (state.pendingRequests.size >= MAX_PENDING_PAIRING_REQUESTS) {
+    throw new PairingQueueFullError();
+  }
+
   // Generate 6 digit code (3-3 format e.g. 748-291)
   const randomNum = crypto.randomInt(100000, 1000000);
   const code = `${String(randomNum).slice(0, 3)}-${String(randomNum).slice(3)}`;
@@ -488,16 +559,16 @@ export function createPairingRequest(
   const pairReq: PendingPairRequest = {
     requestId,
     deviceId,
-    name: name.trim() || `جهاز-${code.replace('-', '')}`,
+    name: name.trim().slice(0, 80) || `جهاز-${code.replace('-', '')}`,
     platform: platform || 'other',
-    ip: clientIp || '127.0.0.1',
+    ip: clientIp || 'unknown',
     code,
     requestedAt: now,
     expiresAt: now + 10 * 60 * 1000, // 10 minutes
   };
 
   state.pendingRequests.set(requestId, pairReq);
-  logNetworkEvent('INFO', 'PAIRING', `طلب اقتران جديد من جهاز "${pairReq.name}" بالكود ${code}`, { ip: clientIp, platform });
+  logNetworkEvent('INFO', 'PAIRING', `طلب اقتران جديد من جهاز "${pairReq.name}" بالكود [REDACTED_CODE]`, { ip: clientIp, platform });
   return pairReq;
 }
 
@@ -559,7 +630,7 @@ export function getDeviceTokenSecret(): string {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(keyPath, generated, { encoding: 'utf-8', mode: 0o600 });
+    writeFileAtomicDurable(keyPath, generated, { encoding: 'utf8', mode: 0o600 });
   } catch (err) {
     console.warn('[NetworkManager] Could not persist device_seal.key:', err);
   }
@@ -877,12 +948,19 @@ export function broadcastEvent(
     state.eventBuffer.shift();
   }
 
-  // Push to all active SSE subscribers
+  // Push to all active SSE subscribers (AUD-107: invoke & delete sseClosers on send failure to stop leaked heartbeats)
   for (const [clientId, send] of Array.from(state.sseClients.entries())) {
     try {
       send(event);
-    } catch (err) {
+    } catch {
       state.sseClients.delete(clientId);
+      const closeFn = state.sseClosers.get(clientId);
+      state.sseClosers.delete(clientId);
+      if (typeof closeFn === 'function') {
+        try {
+          closeFn();
+        } catch {}
+      }
     }
   }
 
@@ -899,6 +977,20 @@ export function registerSSEClient(
   sendFn: (event: NetworkEvent) => void,
   closeFn?: () => void
 ): () => void {
+  // AUD-107: Enforce hard cap on active SSE clients (evict oldest connection cleanly)
+  while (state.sseClients.size >= MAX_SSE_CLIENTS) {
+    const oldestId = state.sseClients.keys().next().value as string | undefined;
+    if (!oldestId) break;
+    state.sseClients.delete(oldestId);
+    const oldestCloser = state.sseClosers.get(oldestId);
+    state.sseClosers.delete(oldestId);
+    if (typeof oldestCloser === 'function') {
+      try {
+        oldestCloser();
+      } catch {}
+    }
+  }
+
   state.sseClients.set(clientId, sendFn);
   if (closeFn) {
     state.sseClosers.set(clientId, closeFn);

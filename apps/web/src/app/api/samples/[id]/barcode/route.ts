@@ -11,6 +11,7 @@ import {
   type SampleTubeDto,
 } from '../../../../../lib/repos';
 import { generateRealCode128Svg, generateRealQrSvg } from '../../../../../lib/barcodeQr';
+import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,7 +45,10 @@ function formatCompactAgeSex(patient: any, showAgeSex: boolean): string {
   return ageStr ? `${ageStr}/${gender}` : gender;
 }
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/samples/[id]/barcode', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   const url = new URL(request.url);
   const autoprint = url.searchParams.get('autoprint') === 'true' || url.searchParams.get('auto') === '1';
   const trackPrint = url.searchParams.get('trackPrint') === '1' || url.searchParams.get('trackPrint') === 'true';

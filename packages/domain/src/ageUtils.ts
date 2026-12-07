@@ -324,7 +324,13 @@ export function formatClinicalAgeArabic(
  */
 export function isAgeWithinRange(
   range: { ageMin?: number | null; ageMax?: number | null; ageUnit?: string | null },
-  patient: { birthDate?: string | Date | null; age?: number | string | null },
+  patient: {
+    birthDate?: string | Date | null;
+    age?: number | string | null;
+    ageYears?: number | string | null;
+    ageMonths?: number | string | null;
+    ageDays?: number | string | null;
+  },
   atDate: string | Date = new Date()
 ): boolean {
   if (range.ageMin == null && range.ageMax == null) {
@@ -350,6 +356,39 @@ export function isAgeWithinRange(
       patientVal = hasFraction
         ? breakdown.years + (breakdown.months / 12) + (breakdown.days / 365.25)
         : breakdown.years;
+    }
+
+    if (range.ageMin != null && patientVal < range.ageMin) return false;
+    if (range.ageMax != null && patientVal > range.ageMax) return false;
+    return true;
+  }
+
+  // Structured age fields (ageYears / ageMonths / ageDays) when birthDate is absent
+  const hasExplicitY = patient.ageYears !== undefined && patient.ageYears !== null && String(patient.ageYears).trim() !== '';
+  const hasExplicitM = patient.ageMonths !== undefined && patient.ageMonths !== null && String(patient.ageMonths).trim() !== '';
+  const hasExplicitD = patient.ageDays !== undefined && patient.ageDays !== null && String(patient.ageDays).trim() !== '';
+
+  if (hasExplicitY || hasExplicitM || hasExplicitD) {
+    const y = hasExplicitY ? parseFloat(String(patient.ageYears)) : 0;
+    const m = hasExplicitM ? parseFloat(String(patient.ageMonths)) : 0;
+    const d = hasExplicitD ? parseFloat(String(patient.ageDays)) : 0;
+    if (isNaN(y) && isNaN(m) && isNaN(d)) return true;
+    const safeY = isNaN(y) ? 0 : Math.max(0, y);
+    const safeM = isNaN(m) ? 0 : Math.max(0, m);
+    const safeD = isNaN(d) ? 0 : Math.max(0, d);
+
+    let patientVal: number;
+    if (unit === 'days') {
+      patientVal = safeY * 365.25 + safeM * 30.4375 + safeD;
+    } else if (unit === 'months') {
+      patientVal = safeY * 12 + safeM + safeD / 30.4375;
+    } else {
+      const hasFraction =
+        (range.ageMin != null && !Number.isInteger(range.ageMin)) ||
+        (range.ageMax != null && !Number.isInteger(range.ageMax));
+      patientVal = hasFraction
+        ? safeY + safeM / 12 + safeD / 365.25
+        : (safeY === 0 && (safeM > 0 || safeD > 0) ? safeM / 12 + safeD / 365.25 : safeY);
     }
 
     if (range.ageMin != null && patientVal < range.ageMin) return false;

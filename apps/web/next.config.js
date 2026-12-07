@@ -21,18 +21,34 @@ const SENSITIVE_TRACE_PATTERNS = [
 const nextConfig = {
   output: 'standalone',
   reactStrictMode: false,
-  swcMinify: true,
   poweredByHeader: false,
   compress: true,
   productionBrowserSourceMaps: false,
+  // AUD-128: Disable Next.js Image Optimization API completely (local LIMS serves static/data assets)
+  images: {
+    unoptimized: true,
+  },
+  serverExternalPackages: ['@whiskeysockets/baileys', 'qrcode', 'pino'],
+  outputFileTracingRoot: path.join(__dirname, '../../'),
+  outputFileTracingExcludes: {
+    '*': SENSITIVE_TRACE_PATTERNS,
+  },
   experimental: {
     optimizePackageImports: ['lucide-react'],
-    serverComponentsExternalPackages: ['@whiskeysockets/baileys', 'qrcode', 'pino'],
-    outputFileTracingRoot: path.join(__dirname, '../../'),
-    outputFileTracingIgnores: SENSITIVE_TRACE_PATTERNS,
-    outputFileTracingExcludes: {
-      '*': SENSITIVE_TRACE_PATTERNS,
-    },
+  },
+  // AUD-88: Defense-in-depth security headers even on static routes bypassing Edge Middleware
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+        ],
+      },
+    ];
   },
   async rewrites() {
     if (API_URL) {

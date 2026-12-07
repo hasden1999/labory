@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
 import { listInventoryTransactionsSql } from '../../../../lib/repos';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
+import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rbacGuard = await enforceApiRbac(request, { routePath: '/api/inventory/transactions', method: 'GET' });
+  if (!rbacGuard.ok) return rbacGuard.response;
   try {
     const { searchParams } = new URL(request.url);
     const result = await listInventoryTransactionsSql({
@@ -18,9 +22,6 @@ export async function GET(request: Request) {
     });
     return NextResponse.json(result);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في جلب سجل حركات المخزون' },
-      { status: 500 }
-    );
+    return safeApiErrorResponse(err, 'فشل في جلب سجل حركات المخزون', { logTag: 'inventory_transactions' });
   }
 }
