@@ -118,6 +118,125 @@ async function runTests() {
       String(electronRendererMod.RENDER_DOC_CSP || '').includes("script-src 'none'"),
       'ElectronPdfRenderer /__doc/:id CSP must enforce script-src none'
     );
+    const localDocCsp = electronRendererMod.buildRenderDocCsp('http://127.0.0.1:8080');
+    assert.ok(localDocCsp.includes("script-src 'none'"), 'Loopback doc CSP must keep script-src none');
+    assert.ok(localDocCsp.includes("base-uri 'self' http://127.0.0.1:8080"), 'Loopback doc CSP must allow verified local base-uri');
+    assert.equal(
+      electronRendererMod.buildRenderDocCsp('http://evil.attacker.tld'),
+      electronRendererMod.RENDER_DOC_CSP,
+      'Non-loopback baseUrl must fall back to strict RENDER_DOC_CSP'
+    );
+
+    // Regression test for ERR_BLOCKED_BY_CLIENT (-20): running ElectronPdfRenderer on ephemeral port
+    // must allow printUrl & renderImages targeting http://127.0.0.1:8080 (even with allowOrigin: null)
+    // while STILL blocking unrelated loopback ports, LAN IPs, metadata IPs, external hosts, and file:///
+    {
+      let registeredBeforeRequest: ((details: { url: string }, cb: (res: { cancel: boolean }) => void) => void) | null = null;
+      const runBeforeRequest = (targetUrl: string): boolean => {
+        if (!registeredBeforeRequest) return true;
+        let cancelled = false;
+        registeredBeforeRequest({ url: targetUrl }, (res) => {
+          cancelled = Boolean(res?.cancel);
+        });
+        return !cancelled;
+      };
+      const seenLoadCalls: Array<{ url: string; opts?: any }> = [];
+      let midJobSsrfProbeResults: Record<string, boolean> = {};
+
+      class EnforcingMockWindow {
+        webContents = {
+          session: {
+            webRequest: {
+              onBeforeRequest: (fn: any) => {
+                registeredBeforeRequest = fn;
+              },
+            },
+          },
+          setWindowOpenHandler: () => {},
+          setZoomFactor: () => {},
+          on: () => {},
+          executeJavaScript: async () => 0,
+          print: (_opts: any, cb: (ok: boolean, reason?: string) => void) => {
+            cb(true, '');
+          },
+          capturePage: async () => ({
+            toPNG: () => Buffer.from([137, 80, 78, 71]),
+            toJPEG: () => Buffer.from([255, 216, 255]),
+          }),
+        };
+        on() {}
+        isDestroyed() {
+          return false;
+        }
+        setContentSize() {}
+        async loadURL(targetUrl: string, opts?: any) {
+          seenLoadCalls.push({ url: targetUrl, opts });
+          if (!runBeforeRequest(targetUrl)) {
+            throw new Error(`ERR_BLOCKED_BY_CLIENT (-20) loading '${targetUrl}'`);
+          }
+          // Probe SSRF vectors mid-job while active job origin is pinned
+          midJobSsrfProbeResults = {
+            sameOriginAsset: runBeforeRequest(new URL('/uploads/logo.png', targetUrl).toString()),
+            otherLoopbackPort: runBeforeRequest('http://127.0.0.1:9999/secret'),
+            externalHost: runBeforeRequest('http://example.com/steal'),
+            metadataIp: runBeforeRequest('http://169.254.169.254/latest/meta-data/'),
+            localFile: runBeforeRequest('file:///C:/Windows/win.ini'),
+            arbitraryLan: runBeforeRequest('http://192.168.1.1/admin'),
+          };
+        }
+        destroy() {}
+      }
+
+      const renderer = new electronRendererMod.ElectronPdfRenderer({
+        BrowserWindow: EnforcingMockWindow,
+        logger: { warn: () => {}, error: () => {} },
+      });
+      await renderer.start();
+      try {
+        const printUrl =
+          'http://127.0.0.1:8080/api/samples/smp-test/print?force=true&paperSize=A4&testIds=t-sem-anal&skipMarkPrinted=1';
+        const printRes = await renderer.printUrl(
+          printUrl,
+          { silent: true, printBackground: true },
+          { allowOrigin: null, cookieHeader: 'labryo_session=tok123\r\nX-Evil: 1' }
+        );
+        assert.equal(printRes.success, true, 'Silent printUrl to 127.0.0.1:8080 must NOT fail with ERR_BLOCKED_BY_CLIENT (-20)');
+        assert.equal(midJobSsrfProbeResults.sameOriginAsset, true, 'Same-origin asset on 127.0.0.1:8080 must be allowed');
+        assert.equal(midJobSsrfProbeResults.otherLoopbackPort, false, 'Unlisted loopback port 9999 must stay blocked');
+        assert.equal(midJobSsrfProbeResults.externalHost, false, 'External host must stay blocked');
+        assert.equal(midJobSsrfProbeResults.metadataIp, false, 'Metadata IP must stay blocked');
+        assert.equal(midJobSsrfProbeResults.localFile, false, 'file:/// must stay blocked');
+        assert.equal(midJobSsrfProbeResults.arbitraryLan, false, 'Arbitrary LAN IP must stay blocked');
+        assert.equal(
+          seenLoadCalls[0]?.opts?.extraHeaders,
+          'Cookie: labryo_session=tok123X-Evil: 1\n',
+          'Cookie header must strip CR/LF before passing to loadURL'
+        );
+
+        // After job completes, 127.0.0.1:8080 must NOT remain pinned
+        assert.equal(
+          runBeforeRequest('http://127.0.0.1:8080/api/samples/smp-test/print'),
+          false,
+          'Job-scoped loopback origin must be cleared after job completes'
+        );
+
+        // renderImages({ url }) for local 127.0.0.1:8080 and authorized LAN origin must both succeed
+        const localImgs = await renderer.renderImages({
+          url: 'http://127.0.0.1:8080/api/samples/smp-test/print?mode=single&force=true',
+          allowOrigin: null,
+        });
+        assert.equal(localImgs.length, 1, 'renderImages({ url }) on 127.0.0.1:8080 must succeed');
+
+        const lanImgs = await renderer.renderImages({
+          url: 'http://192.168.1.50:8080/api/samples/smp-test/print?mode=single&force=true',
+          allowOrigin: 'http://192.168.1.50:8080',
+        });
+        assert.equal(lanImgs.length, 1, 'renderImages({ url }) on authorized LAN origin must succeed');
+        assert.equal(midJobSsrfProbeResults.arbitraryLan, false, 'Other LAN IPs must stay blocked during LAN job');
+      } finally {
+        await renderer.destroy();
+      }
+    }
 
     // Verify Puppeteer request interception aborts SSRF URLs on a mock Page
     const aborted: string[] = [];

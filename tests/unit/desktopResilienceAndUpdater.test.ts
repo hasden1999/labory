@@ -214,6 +214,94 @@ async function testMainJsBehavioralAndSecurity() {
     openExternalListener({}, 'mailto:lab@example.com');
     assert.deepStrictEqual(openedExternalUrls, ['mailto:lab@example.com']);
 
+    // 1d-2. Main window navigation boundary guard (prevents GitHub 404 / external links from trapping the Electron window)
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('http://127.0.0.1:8080/system', { isLanClientMode: false, webPort: 8080 }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('http://localhost:8085/connect', { isLanClientMode: false, webPort: 8085 }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('data:text/html;charset=utf-8,<h1>Recovery</h1>', { isLanClientMode: false, webPort: 8080 }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('about:blank', { isLanClientMode: false, webPort: 8080 }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('blob:http://127.0.0.1:8080/550e8400-e29b-41d4', { isLanClientMode: false, webPort: 8080 }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl(
+        'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5-beta.1/Labryo.LIMS.Client.Setup.2.5.5-beta.1.exe',
+        { isLanClientMode: false, webPort: 8080 }
+      ),
+      false,
+      'Host mainWindow MUST NEVER navigate to external GitHub URLs'
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('http://127.0.0.1:9999/other', { isLanClientMode: false, webPort: 8080 }),
+      false,
+      'Host mainWindow MUST reject unrelated localhost ports'
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('file:///C:/Windows/win.ini', { isLanClientMode: false, webPort: 8080 }),
+      false
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('blob:https://evil.example/payload', { isLanClientMode: false, webPort: 8080 }),
+      false
+    );
+    // LAN Client mode allows paired server origin & exact bundled setup HTML, blocks GitHub and arbitrary hosts/files
+    const mockSetupUrl = 'file:///C:/Program%20Files/Labryo%20Client/resources/app.asar.unpacked/services/lanClientSetup.html';
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('http://192.168.1.20:8080/connect', {
+        isLanClientMode: true,
+        lanServerOrigin: 'http://192.168.1.20:8080',
+        setupFileUrl: mockSetupUrl,
+      }),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl(
+        'file:///c:/Program%20Files/Labryo%20Client/resources/app.asar.unpacked/services/lanClientSetup.html?retry=1',
+        {
+          isLanClientMode: true,
+          lanServerOrigin: 'http://192.168.1.20:8080',
+          setupFileUrl: mockSetupUrl,
+        }
+      ),
+      true
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('https://github.com/hasden1999/lab-releases', {
+        isLanClientMode: true,
+        lanServerOrigin: 'http://192.168.1.20:8080',
+        setupFileUrl: mockSetupUrl,
+      }),
+      false
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('http://192.168.1.99:8080/', {
+        isLanClientMode: true,
+        lanServerOrigin: 'http://192.168.1.20:8080',
+        setupFileUrl: mockSetupUrl,
+      }),
+      false
+    );
+    assert.strictEqual(
+      mainExports.isAllowedMainWindowUrl('file:///C:/evil.html', {
+        isLanClientMode: true,
+        lanServerOrigin: 'http://192.168.1.20:8080',
+        setupFileUrl: mockSetupUrl,
+      }),
+      false
+    );
+
     // 1e. Temp PHI cleanup (purgeLabryoTempReports)
     const fakeTemp = path.join(tmpRoot, 'fake-temp');
     const legacyReports = path.join(fakeTemp, 'labryo_reports');
@@ -348,6 +436,12 @@ async function testMainJsBehavioralAndSecurity() {
 
   // 1f. Static security & watchdog invariants on apps/desktop/main.js
   const mainSrc = readDesktopFile('main.js');
+  assert.ok(
+    mainSrc.includes('function resolveRendererAllowOrigin(rawUrl)') &&
+      mainSrc.includes('allowOrigin: resolveRendererAllowOrigin(cleanUrl)') &&
+      mainSrc.includes('allowOrigin: resolveRendererAllowOrigin(reportUrl)'),
+    'main.js must pass resolveRendererAllowOrigin(...) for local and LAN silent print / image rendering (prevents ERR_BLOCKED_BY_CLIENT -20)'
+  );
   const watchdogBlockMatch = mainSrc.match(/function startBackgroundHealthWatchdog\(\)[\s\S]*?\n\}/);
   assert.ok(watchdogBlockMatch, 'startBackgroundHealthWatchdog must exist in main.js');
   const watchdogBlock = watchdogBlockMatch[0];
@@ -381,6 +475,14 @@ async function testMainJsBehavioralAndSecurity() {
   assert.ok(
     mainSrc.includes("path.join(app.getPath('userData'), 'data')"),
     'resolveDesktopDataDir must use writable userData/data in packaged perMachine builds'
+  );
+  assert.ok(
+    mainSrc.includes('function isAllowedMainWindowUrl(') &&
+      mainSrc.includes("mainWindow.webContents.on('will-redirect'") &&
+      mainSrc.includes("handleDisallowedMainNavigation(event, url, 'will-navigate')") &&
+      mainSrc.includes("handleDisallowedMainNavigation(event, url, 'will-redirect')") &&
+      mainSrc.includes('Restoring main window from external URL'),
+    'main.js must guard will-navigate, will-redirect, and showMainWindow against external URL hijacking (e.g. GitHub 404)'
   );
 
   console.log('   ✓ main.js secret, fast port bind probe, watchdog, protocol allowlist, DevTools gate, dataDir bridge wiring & temp PHI cleanup passed');

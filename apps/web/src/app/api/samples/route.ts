@@ -16,7 +16,7 @@ import {
   validationErrorResponse,
 } from '../../../lib/inputValidation';
 import { safeApiErrorResponse } from '../../../lib/safeApiError';
-import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
+import { buildCachedJsonResponse } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -28,7 +28,6 @@ interface SamplesPayloadCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
-  gzipBody: Buffer | null;
 }
 
 const SAMPLES_PAYLOAD_CACHE_TTL_MS = 60 * 1000;
@@ -103,7 +102,6 @@ export async function GET(request: Request) {
         }
         return buildCachedJsonResponse(request, {
           jsonBody: hit.jsonBody,
-          gzipBody: hit.gzipBody,
           etag: hit.etag,
         });
       }
@@ -139,35 +137,34 @@ export async function GET(request: Request) {
 
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
-      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
-      const etag = `W/"samples-${getServerBootId()}-${cacheVersion}-${hash}"`;
-      if (cache.size >= SAMPLES_PAYLOAD_CACHE_MAX) {
-        const oldestKey = cache.keys().next().value;
-        if (oldestKey !== undefined) cache.delete(oldestKey);
+      const latestVersion = getSampleRepoCacheVersion();
+      const etag = `W/"samples-${getServerBootId()}-${latestVersion}-${hash}"`;
+      if (latestVersion === cacheVersion) {
+        if (cache.size >= SAMPLES_PAYLOAD_CACHE_MAX) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey !== undefined) cache.delete(oldestKey);
+        }
+        cache.set(cacheKey, {
+          dbUrl: currentDbUrl,
+          version: latestVersion,
+          dayKey: todayKey,
+          expiresAt: Date.now() + SAMPLES_PAYLOAD_CACHE_TTL_MS,
+          etag,
+          jsonBody,
+        });
       }
-      cache.set(cacheKey, {
-        dbUrl: currentDbUrl,
-        version: getSampleRepoCacheVersion(),
-        dayKey: todayKey,
-        expiresAt: Date.now() + SAMPLES_PAYLOAD_CACHE_TTL_MS,
-        etag,
-        jsonBody,
-        gzipBody,
-      });
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
           status: 304,
           headers: {
             ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
-            Vary: 'Accept-Encoding',
           },
         });
       }
       return buildCachedJsonResponse(request, {
         jsonBody,
-        gzipBody,
         etag,
       });
     }

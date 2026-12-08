@@ -13,9 +13,12 @@ export const segment10SecurityRbacBackupAndSystem: LiveSegmentDef = {
     const ownerPass = `OwnerPass!${suffix}`;
     const recUser = `recep_${suffix}`;
     const recPass = `RecepPass!${suffix}`;
+    const accUser = `acct_${suffix}`;
+    const accPass = `AcctPass!${suffix}`;
 
     let ownerId = '';
     let recId = '';
+    let accId = '';
     const ownerClient = ctx.newApiClient();
     const recClient = ctx.newApiClient();
     const anonClient = ctx.newApiClient();
@@ -47,6 +50,19 @@ export const segment10SecurityRbacBackupAndSystem: LiveSegmentDef = {
         });
         assert.equal(createRec.status, 201, `Create RECEPTION failed: ${createRec.status} ${createRec.text}`);
         recId = createRec.json.id;
+
+        const createAcc = await ctx.api.request('/api/staff', {
+          method: 'POST',
+          body: {
+            name: `محاسب مختبر ${suffix}`,
+            username: accUser,
+            password: accPass,
+            pin: '3579',
+            role: 'ACCOUNTANT',
+          },
+        });
+        assert.equal(createAcc.status, 201, `Create ACCOUNTANT failed: ${createAcc.status} ${createAcc.text}`);
+        accId = createAcc.json.id;
 
         // Enable MULTI_USER mode
         const enableMulti = await ctx.api.request('/api/settings', {
@@ -180,6 +196,30 @@ export const segment10SecurityRbacBackupAndSystem: LiveSegmentDef = {
         await ctx.waitForAnyText(['سجل التدقيق', 'التدقيق', 'العمليات'], 20_000);
         await ctx.assertCleanPage('/audit-logs (authenticated OWNER)');
       });
+
+      await ctx.check('Live UI (/financials as ACCOUNTANT): opens cleanly with ZERO 403 errors, hides OWNER-only tabs & loads expenses + commissions', async () => {
+        // Log in as ACCOUNTANT inside live browser
+        await ctx.goto('/login');
+        await ctx.waitForText('تسجيل الدخول', 20_000);
+        await ctx.fillPlaceholder('اسم المستخدم', accUser);
+        await ctx.fillPlaceholder('كلمة المرور', accPass);
+        await ctx.clickText('تسجيل الدخول', { allowDiv: false });
+        await sleep(1_500);
+
+        await ctx.goto('/financials');
+        await ctx.waitForAnyText(['الديون والمصاريف', 'نسب الأطباء', 'الشفتات'], 20_000);
+        await sleep(800);
+        const forbidden403 = ctx.failedRequests.filter((r) => r.status === 403);
+        assert.equal(
+          forbidden403.length,
+          0,
+          `ACCOUNTANT /financials triggered unexpected HTTP 403 requests: ${forbidden403.map((r) => r.url).join(', ')}`
+        );
+        const body = normalizeText(await ctx.bodyText());
+        assert.ok(body.includes('نسب الأطباء'), 'ACCOUNTANT must see Doctor Commissions tab');
+        assert.ok(!body.includes('ربحية التحاليل'), 'OWNER-only Test Profitability tab must stay hidden for ACCOUNTANT');
+        await ctx.assertCleanPage('/financials (authenticated ACCOUNTANT)');
+      });
     } finally {
       // Always restore SINGLE_USER mode so subsequent segments & post-run state stay clean
       await ownerClient.request('/api/settings', {
@@ -188,6 +228,9 @@ export const segment10SecurityRbacBackupAndSystem: LiveSegmentDef = {
       }).catch(() => undefined);
       if (recId) {
         await ownerClient.request(`/api/staff/${recId}`, { method: 'DELETE' }).catch(() => undefined);
+      }
+      if (accId) {
+        await ownerClient.request(`/api/staff/${accId}`, { method: 'DELETE' }).catch(() => undefined);
       }
     }
   },

@@ -4,8 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
+  THIN_CLIENT_FALLBACK_STABLE_VERSION,
   getThinClientAvailability,
+  getThinClientAvailabilityAsync,
   locateThinClientInstallers,
+  resolvePublishedOnlineThinClientInfo,
+  selectBestPublishedThinClientFromReleases,
 } from '../../apps/web/src/app/api/network/shortcut/thinClientLocator';
 
 const require = createRequire(import.meta.url);
@@ -320,6 +324,25 @@ async function main() {
           customOverride.modern?.downloadUrl,
           'https://cdn.labryo.example/downloads/Labryo.LIMS.Client.Setup.2.5.4.exe'
         );
+
+        // Beta prerelease server version MUST NOT generate 404 GitHub URLs pointing to v2.5.5-beta.1
+        const betaFallback = getThinClientAvailability({
+          searchDirs: [emptyDir],
+          env: { LABRYO_APP_VERSION: '2.5.5-beta.1' },
+        });
+        assert.equal(betaFallback.modern?.version, THIN_CLIENT_FALLBACK_STABLE_VERSION);
+        assert.equal(
+          betaFallback.modern?.downloadUrl,
+          `https://github.com/hasden1999/lab-releases/releases/download/v${THIN_CLIENT_FALLBACK_STABLE_VERSION}/Labryo.LIMS.Client.Setup.${THIN_CLIENT_FALLBACK_STABLE_VERSION}.exe`
+        );
+        assert.equal(
+          betaFallback.win7?.downloadUrl,
+          `https://github.com/hasden1999/lab-releases/releases/download/v${THIN_CLIENT_FALLBACK_STABLE_VERSION}/Labryo.LIMS.Client.Win7-x64.Setup.${THIN_CLIENT_FALLBACK_STABLE_VERSION}.exe`
+        );
+        assert.ok(
+          !betaFallback.modern?.downloadUrl.includes('beta'),
+          'Beta server must never emit a broken prerelease Thin Client GitHub download URL'
+        );
       } finally {
         fs.rmSync(emptyDir, { recursive: true, force: true });
       }
@@ -328,7 +351,101 @@ async function main() {
     }
   });
 
-  await runTest('5b. Host server package excludes bundled client-installers and /connect prioritizes online download', () => {
+  await runTest('5a. Live GitHub release resolver avoids 404 tags, prefers published assets, and rejects untrusted URLs', async () => {
+    const mockReleases = [
+      {
+        tag_name: 'v2.5.5-beta.1',
+        draft: false,
+        prerelease: true,
+        assets: [
+          {
+            name: 'Labryo.LIMS.Setup.2.5.5-beta.1.exe',
+            size: 131_000_000,
+            browser_download_url:
+              'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5-beta.1/Labryo.LIMS.Setup.2.5.5-beta.1.exe',
+          },
+        ],
+      },
+      {
+        tag_name: 'v2.5.4',
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: 'Labryo.LIMS.Client.Setup.2.5.4.exe',
+            size: 114_063_000,
+            browser_download_url:
+              'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Client.Setup.2.5.4.exe',
+          },
+          {
+            name: 'Labryo.LIMS.Client.Win7-x64.Setup.2.5.4.exe',
+            size: 70_286_000,
+            browser_download_url:
+              'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Client.Win7-x64.Setup.2.5.4.exe',
+          },
+        ],
+      },
+    ];
+
+    // Running on v2.5.5-beta.1 (no client assets) -> must resolve v2.5.4 actual published assets
+    const pickedForBeta = selectBestPublishedThinClientFromReleases(mockReleases, '2.5.5-beta.1');
+    assert.equal(pickedForBeta.modern?.version, '2.5.4');
+    assert.equal(
+      pickedForBeta.modern?.downloadUrl,
+      'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Client.Setup.2.5.4.exe'
+    );
+    assert.equal(pickedForBeta.modern?.sizeMb, '108.8');
+    assert.equal(pickedForBeta.win7?.version, '2.5.4');
+    assert.equal(pickedForBeta.win7?.sizeMb, '67.0');
+
+    // Untrusted download host must be rejected
+    const spoofed = selectBestPublishedThinClientFromReleases(
+      [
+        {
+          tag_name: 'v2.5.5',
+          draft: false,
+          prerelease: false,
+          assets: [
+            {
+              name: 'Labryo.LIMS.Client.Setup.2.5.5.exe',
+              size: 100_000,
+              browser_download_url: 'https://evil.example/Labryo.LIMS.Client.Setup.2.5.5.exe',
+            },
+          ],
+        },
+      ],
+      '2.5.5'
+    );
+    assert.equal(spoofed.modern, null);
+
+    // Offline fallback on prerelease still resolves verified stable v2.5.4 (never 404 beta URL)
+    const offlineResolved = await resolvePublishedOnlineThinClientInfo({
+      env: { LABRYO_APP_VERSION: '2.5.5-beta.1' },
+      fetchReleases: async () => null,
+      bypassCache: true,
+    });
+    assert.equal(offlineResolved.modern.version, THIN_CLIENT_FALLBACK_STABLE_VERSION);
+    assert.equal(offlineResolved.win7.version, THIN_CLIENT_FALLBACK_STABLE_VERSION);
+
+    // Async availability integrates live GitHub asset sizes cleanly
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-thin-async-'));
+    try {
+      const availAsync = await getThinClientAvailabilityAsync({
+        searchDirs: [emptyDir],
+        env: { LABRYO_APP_VERSION: '2.5.5-beta.1' },
+        fetchReleases: async () => mockReleases,
+        bypassCache: true,
+      });
+      assert.equal(availAsync.available, true);
+      assert.equal(availAsync.modern?.version, '2.5.4');
+      assert.equal(availAsync.modern?.sizeMb, '108.8');
+      assert.equal(availAsync.win7?.version, '2.5.4');
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  await runTest('5b. Host server package excludes bundled client-installers and /connect + NetworkSettingsPanel open downloads externally', () => {
     const desktopPkg = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'apps', 'desktop', 'package.json'), 'utf8')
     );
@@ -346,12 +463,29 @@ async function main() {
       'utf8'
     );
     assert.ok(
-      connectSrc.includes('https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Setup.'),
-      '/connect must wire direct GitHub download for Windows 10/11 Thin Client'
+      connectSrc.includes('https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Setup.'),
+      '/connect must wire direct GitHub download for Windows 10/11 Thin Client using safe non-beta fallback version'
     );
     assert.ok(
       connectSrc.includes('Labryo.LIMS.Client.Win7-x64.Setup.'),
       '/connect must wire direct GitHub download for Windows 7/8 Thin Client'
+    );
+    assert.ok(
+      connectSrc.includes('desktopBridge.openExternal') && connectSrc.includes('target="_blank"'),
+      '/connect must open external GitHub download links via electronDesktop.openExternal / target="_blank" so Electron window never navigates away'
+    );
+
+    const networkPanelSrc = fs.readFileSync(
+      path.join(ROOT, 'apps', 'web', 'src', 'components', 'network', 'NetworkSettingsPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      networkPanelSrc.includes('desktopBridge.openExternal') && networkPanelSrc.includes("a.target = '_blank'"),
+      'NetworkSettingsPanel must open external Thin Client download URLs in system browser / new tab instead of hijacking the app window'
+    );
+    assert.ok(
+      networkPanelSrc.includes('fallbackThinClientVersion'),
+      'NetworkSettingsPanel must avoid emitting broken prerelease GitHub URLs before API hydration'
     );
     const winIdx = connectSrc.indexOf("if (activeTab === 'WINDOWS')");
     const pwaIdx = connectSrc.indexOf('if (installPromptEvent)');

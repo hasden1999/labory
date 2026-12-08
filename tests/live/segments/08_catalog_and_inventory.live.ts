@@ -158,9 +158,7 @@ export const segment08CatalogAndInventory: LiveSegmentDef = {
     await ctx.check('Live UI (/inventory): displays created reagent, active FEFO lot & tabs cleanly', async () => {
       await ctx.goto('/inventory');
       await ctx.waitForAnyText(['المخزون', 'الكواشف'], 20_000);
-      await sleep(500);
-      const body = normalizeText(await ctx.bodyText());
-      assert.ok(body.includes(`Live QA Glucose Reagent ${suffix}`), 'Created reagent item not displayed on /inventory');
+      await ctx.waitForText(`Live QA Glucose Reagent ${suffix}`, 15_000);
       await ctx.assertCleanPage('/inventory');
     });
 

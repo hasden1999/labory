@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { formatEnglishDateTime, toEnglishDigits } from '../../lib/formatters';
+import { shareReportToWhatsApp } from '../../lib/shareReportToWhatsApp';
 
 export type OutboxJobStatus =
   | 'PENDING'
@@ -106,11 +107,19 @@ export function translateOutboxErrorToArabic(rawError: string | null | undefined
     return 'انتهت مهلة الاتصال بخوادم واتساب — أعد المحاولة بعد التحقق من الإنترنت.';
   }
   if (
-    lower.includes('invalid') ||
-    lower.includes('jid') ||
-    lower.includes('not-authorized') ||
+    lower.includes('bad-request') ||
+    lower.includes('not-acceptable') ||
+    lower.includes('item-not-found')
+  ) {
+    return 'رفض خادم واتساب طلب الإرسال مؤقتاً (bad-request) رغم أن الرقم قد يكون صحيحاً — جرّب «إعادة إرسال» أو «مشاركة مباشرة» أو أعد ربط الباركود من الأعلى.';
+  }
+  if (
     lower.includes('not on whatsapp') ||
-    lower.includes('bad-request')
+    lower.includes('unregistered') ||
+    lower.includes('invalid phone') ||
+    lower.includes('invalid jid') ||
+    lower.includes('not-authorized') ||
+    lower.includes('jid')
   ) {
     return 'رقم الهاتف غير صالح أو غير مسجل في واتساب — استخدم «تعديل الرقم وإرسال».';
   }
@@ -287,6 +296,32 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
       await fetchOutbox(true);
     } catch (err: any) {
       toast.error(err?.message || 'تعذر إلغاء المهمة.');
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleDirectShareJob = async (job: OutboxJobItem) => {
+    if (!job.sampleId) return;
+    setBusyJobId(job.id);
+    try {
+      toast.info('جاري تجهيز صور التقرير وفتح واتساب سطح المكتب...');
+      const caption =
+        job.captionPreview ||
+        `تقرير التحاليل الطبية - ${job.patientName || 'المريض'}${job.sampleNumber != null ? ` (#${job.sampleNumber})` : ''}`;
+      const res = await shareReportToWhatsApp({
+        sampleId: job.sampleId,
+        phone: job.phone,
+        caption,
+        bypassWhatsAppWeb: true,
+      });
+      if (res.ok) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message || 'تعذر فتح المشاركة المباشرة مع صور التقرير.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر فتح المشاركة المباشرة عبر واتساب.');
     } finally {
       setBusyJobId(null);
     }
@@ -619,7 +654,7 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
           <AlertTriangle size={16} color="#d97706" style={{ flexShrink: 0 }} />
           <span>
             جلسة واتساب ويب غير متصلة حالياً؛ ستبقى المهام الجديدة بالانتظار حتى إعادة الربط، ويمكنك استخدام زر{' '}
-            <b>«مشاركة مباشرة»</b> لفتح محادثة المريض فوراً عبر <span dir="ltr">wa.me</span>.
+            <b>«مشاركة مباشرة»</b> لفتح محادثة المريض في واتساب مع إرفاق صور التقرير الطبي فوراً.
           </span>
         </div>
       )}
@@ -946,7 +981,31 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
                           </>
                         )}
 
-                        {showDirectShare && waFallbackHref && (
+                        {showDirectShare && job.sampleId ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDirectShareJob(job)}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '7px',
+                              border: !waConnected ? '1px solid #16a34a' : '1px solid var(--border-color)',
+                              backgroundColor: !waConnected ? '#f0fdf4' : 'var(--bg-input)',
+                              color: !waConnected ? '#15803d' : 'var(--text-main)',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: isBusy ? 'wait' : 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title="فتح محادثة المريض في واتساب سطح المكتب مع إرفاق صور التقرير"
+                          >
+                            <ExternalLink size={12} />
+                            <span>مشاركة مباشرة</span>
+                          </button>
+                        ) : showDirectShare && waFallbackHref ? (
                           <a
                             href={waFallbackHref}
                             target="_blank"
@@ -969,7 +1028,7 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
                             <ExternalLink size={12} />
                             <span>مشاركة مباشرة</span>
                           </a>
-                        )}
+                        ) : null}
 
                         {canCancel && (
                           <button

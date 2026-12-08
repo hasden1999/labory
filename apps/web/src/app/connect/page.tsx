@@ -289,8 +289,9 @@ export default function ConnectPage() {
     }
   };
 
-  const defaultOnlineModernUrl = `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
-  const defaultOnlineWin7Url = `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`;
+  const fallbackThinClientVersion = /-/.test(APP_RUNTIME_VERSION) ? '2.5.4' : APP_RUNTIME_VERSION;
+  const defaultOnlineModernUrl = `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Setup.${fallbackThinClientVersion}.exe`;
+  const defaultOnlineWin7Url = `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Win7-x64.Setup.${fallbackThinClientVersion}.exe`;
 
   const resolvedModernDownloadUrl =
     thinClientAvailability?.modern?.onlineDownloadUrl ||
@@ -304,12 +305,44 @@ export default function ConnectPage() {
     ? resolvedWin7DownloadUrl
     : resolvedModernDownloadUrl;
   const resolvedPrimaryWindowsFileName = isLegacyWindows
-    ? thinClientAvailability?.win7?.fileName || `Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
-    : thinClientAvailability?.modern?.fileName || `Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+    ? thinClientAvailability?.win7?.fileName || `Labryo.LIMS.Client.Win7-x64.Setup.${fallbackThinClientVersion}.exe`
+    : thinClientAvailability?.modern?.fileName || `Labryo.LIMS.Client.Setup.${fallbackThinClientVersion}.exe`;
   const resolvedLocalOfflineUrl =
     (isLegacyWindows
       ? thinClientAvailability?.win7?.localDownloadUrl || thinClientAvailability?.modern?.localDownloadUrl
       : thinClientAvailability?.modern?.localDownloadUrl || thinClientAvailability?.win7?.localDownloadUrl) || null;
+
+  const openDownloadSafely = (targetHref: string) => {
+    if (!targetHref) return;
+    const isExternalHttpUrl =
+      /^https?:\/\//i.test(targetHref) &&
+      (typeof window === 'undefined' || !targetHref.startsWith(window.location.origin));
+    const desktopBridge = typeof window !== 'undefined' ? (window as any).electronDesktop : null;
+    if (isExternalHttpUrl && desktopBridge && typeof desktopBridge.openExternal === 'function') {
+      desktopBridge.openExternal(targetHref);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = targetHref;
+    if (isExternalHttpUrl) {
+      a.target = '_blank';
+    }
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleExternalAnchorClick = (e: React.MouseEvent<HTMLAnchorElement>, targetHref: string) => {
+    const isExternalHttpUrl =
+      /^https?:\/\//i.test(targetHref) &&
+      (typeof window === 'undefined' || !targetHref.startsWith(window.location.origin));
+    const desktopBridge = typeof window !== 'undefined' ? (window as any).electronDesktop : null;
+    if (isExternalHttpUrl && desktopBridge && typeof desktopBridge.openExternal === 'function') {
+      e.preventDefault();
+      desktopBridge.openExternal(targetHref);
+    }
+  };
 
   useEffect(() => {
     fetchServerStatus();
@@ -463,12 +496,7 @@ export default function ConnectPage() {
       // Strictly download the dedicated standalone Electron Thin Client directly from GitHub Releases
       const targetHref = resolvedPrimaryWindowsDownloadUrl;
       if (targetHref) {
-        const a = document.createElement('a');
-        a.href = targetHref;
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        openDownloadSafely(targetHref);
       }
       setShowInstallGuideModal(true);
       return;
@@ -975,7 +1003,9 @@ export default function ConnectPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <a
                     href={resolvedModernDownloadUrl}
+                    target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalAnchorClick(e, resolvedModernDownloadUrl)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -992,13 +1022,15 @@ export default function ConnectPage() {
                   >
                     <Download size={14} />
                     <span>
-                      تحميل لـ Win 10/11 (v{thinClientAvailability?.modern?.version || APP_RUNTIME_VERSION}
+                      تحميل لـ Win 10/11 (v{thinClientAvailability?.modern?.version || fallbackThinClientVersion}
                       {thinClientAvailability?.modern?.sizeMb ? ` — ${thinClientAvailability.modern.sizeMb} MB` : ' — من الإنترنت'})
                     </span>
                   </a>
                   <a
                     href={resolvedWin7DownloadUrl}
+                    target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalAnchorClick(e, resolvedWin7DownloadUrl)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1464,7 +1496,9 @@ export default function ConnectPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
                   <a
                     href={resolvedPrimaryWindowsDownloadUrl}
+                    target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalAnchorClick(e, resolvedPrimaryWindowsDownloadUrl)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1484,7 +1518,9 @@ export default function ConnectPage() {
                   {!isLegacyWindows && (
                     <a
                       href={resolvedWin7DownloadUrl}
+                      target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => handleExternalAnchorClick(e, resolvedWin7DownloadUrl)}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',

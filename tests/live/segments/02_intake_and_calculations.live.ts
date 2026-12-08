@@ -74,11 +74,12 @@ export const segment02IntakeAndCalculations: LiveSegmentDef = {
       // Select gender Male
       await ctx.clickText('ذكر', { exact: true, allowDiv: false });
 
-      // Search & add FBS
+      // Search & add FBS (wait for cold-boot catalog seed if running --only=02 standalone)
       const searchSel = 'input[placeholder*="ابحث"]';
       await ctx.page.waitForSelector(searchSel, { visible: true, timeout: 15_000 });
       await ctx.setInputValue(searchSel, 'FBS');
-      await sleep(600);
+      await ctx.waitForAnyText(['Fasting Blood Sugar', 'FBS'], 25_000);
+      await sleep(300);
       const addedFbs = await ctx.page.evaluate(() => {
         const rows = Array.from(document.querySelectorAll('button, div')).filter((el) => {
           const r = el.getBoundingClientRect();
@@ -255,6 +256,37 @@ export const segment02IntakeAndCalculations: LiveSegmentDef = {
       assert.ok(ldlTest && Number(ldlTest.resultValue) === 160, `Expected auto-calculated LDL=160, got "${ldlTest?.resultValue}"`);
 
       ctx.shared.lipidSample = fetched.json;
+    });
+
+    await ctx.check('Clinical safety: Non-pregnant female FBS=99 evaluates NORMAL (70-99) and does NOT trigger Pregnant (<92) High flag', async () => {
+      const fbs = await ctx.findCatalogTest('FBS');
+      assert.ok(fbs?.id, 'FBS missing from catalog');
+      const fpRes = await ctx.api.request('/api/patients', {
+        method: 'POST',
+        body: { name: `مريضة سكر صائم طبيعي ${suffix}`, gender: 'FEMALE', age: 31, phone: '07705511223' },
+      });
+      assert.ok(fpRes.ok);
+      const fsRes = await ctx.api.request('/api/samples', {
+        method: 'POST',
+        body: { patientId: fpRes.json.id, tests: [fbs.id], priceTotal: 5000, paidAmount: 5000 },
+      });
+      assert.equal(fsRes.status, 201);
+      const rSave = await ctx.api.request(`/api/samples/${fsRes.json.id}/results`, {
+        method: 'POST',
+        body: { results: [{ testId: fbs.id, resultValue: '99' }], status: 'COMPLETED' },
+      });
+      assert.equal(rSave.status, 200);
+
+      const fetched = await ctx.api.request(`/api/samples/${fsRes.json.id}`);
+      const fbsRow = (fetched.json?.tests || []).find((t: any) => t.testId === fbs.id);
+      assert.equal(Boolean(fbsRow?.isAbnormal), false, 'Non-pregnant female FBS=99 must be NORMAL (not flagged abnormal)');
+
+      const printHtml = await ctx.api.request(`/api/samples/${fsRes.json.id}/print`);
+      assert.equal(printHtml.status, 200);
+      assert.ok(
+        !/Pregnant \(Gestational Diabetes threshold\)/i.test(printHtml.text),
+        'Printed FBS report for non-pregnant female must not show Pregnant gestational range as matched range'
+      );
     });
   },
 };

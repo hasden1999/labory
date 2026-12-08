@@ -31,6 +31,8 @@ interface ShareReportParams {
   paperSize?: 'A4' | 'A5';
   /** Optional hide previous results flag */
   hidePrevious?: boolean;
+  /** Skip Baileys WhatsApp Web session and force Desktop Direct Share with report images */
+  bypassWhatsAppWeb?: boolean;
 }
 
 export interface ReportPdfParams {
@@ -405,6 +407,49 @@ function notifySampleDeliveredBestEffort(sampleId: string, channel: string): voi
   } catch {}
 }
 
+async function tryCopyDataUrlImageToBrowserClipboard(dataUrl: string): Promise<boolean> {
+  if (
+    !dataUrl ||
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard?.write ||
+    typeof (window as any).ClipboardItem !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const res = await fetch(dataUrl);
+    let blob = await res.blob();
+    // Browser ClipboardItem broadly supports image/png; convert JPEG data URLs to PNG via canvas
+    if (blob.type !== 'image/png' && typeof document !== 'undefined') {
+      const img = new Image();
+      const loaded = await new Promise<boolean>((resolve) => {
+        img.onload = () => resolve(true);
+        img.onerror = () => resolve(false);
+        img.src = dataUrl;
+      });
+      if (loaded && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          const pngBlob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob((b) => resolve(b), 'image/png')
+          );
+          if (pngBlob) blob = pngBlob;
+        }
+      }
+    }
+    if (blob.type !== 'image/png') return false;
+    const ClipboardItemCtor = (window as any).ClipboardItem;
+    await navigator.clipboard.write([new ClipboardItemCtor({ 'image/png': blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function shareReportToWhatsApp({
   sampleId,
   phone,
@@ -414,58 +459,61 @@ export async function shareReportToWhatsApp({
   testIds,
   paperSize,
   hidePrevious,
+  bypassWhatsAppWeb = false,
 }: ShareReportParams): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
     return { ok: false, mode: 'desktop', message: 'رقم هاتف المريض غير متوفر أو غير صالح.' };
   }
 
-  // Priority 0: If WhatsApp Web is linked & connected, dispatch directly via the saved session!
-  try {
-    const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
-    if (statusRes.ok) {
-      const statusData = await statusRes.json();
-      if (statusData?.connected) {
-        const directRes = await autoSendReportViaWhatsAppWeb({
-          sampleId,
-          phone: cleanPhone,
-          caption,
-          section,
-          format,
-          testIds,
-          paperSize,
-          hidePrevious,
-          forceSend: true,
-        });
-        if (directRes.ok) {
-          return directRes;
+  // Priority 0: If WhatsApp Web is linked & connected (and not explicitly bypassed), dispatch directly via saved session!
+  if (!bypassWhatsAppWeb) {
+    try {
+      const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
+      if (statusRes.ok) {
+        const statusData = await statusRes.json();
+        if (statusData?.connected) {
+          const directRes = await autoSendReportViaWhatsAppWeb({
+            sampleId,
+            phone: cleanPhone,
+            caption,
+            section,
+            format,
+            testIds,
+            paperSize,
+            hidePrevious,
+            forceSend: true,
+          });
+          if (directRes.ok) {
+            return directRes;
+          }
+          // If user explicitly requested PDF and WhatsApp Web failed for a business reason (e.g. no completed tests), surface it
+          if (format === 'pdf') {
+            return directRes;
+          }
+        } else if (format === 'pdf') {
+          // WhatsApp Web is not connected; download the PDF and open WhatsApp chat so user can attach it immediately
+          const dl = await downloadReportPdf({ sampleId, section, testIds, paperSize, hidePrevious });
+          if (!dl.ok) {
+            return { ok: false, mode: 'web', message: dl.message };
+          }
+          const encodedText = caption ? `&text=${encodeURIComponent(caption)}` : '';
+          const desktopUrl = `whatsapp://send?phone=${cleanPhone}${encodedText}`;
+          try {
+            window.location.href = desktopUrl;
+          } catch {
+            window.open(desktopUrl, '_blank');
+          }
+          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
+          return {
+            ok: true,
+            mode: 'desktop',
+            message: `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
+          };
         }
-        // If user explicitly requested PDF and WhatsApp Web failed for a business reason (e.g. no completed tests), surface it
-        if (format === 'pdf') {
-          return directRes;
-        }
-      } else if (format === 'pdf') {
-        // WhatsApp Web is not connected; download the PDF and open WhatsApp chat so user can attach it immediately
-        const dl = await downloadReportPdf({ sampleId, section, testIds, paperSize, hidePrevious });
-        if (!dl.ok) {
-          return { ok: false, mode: 'web', message: dl.message };
-        }
-        const encodedText = caption ? `&text=${encodeURIComponent(caption)}` : '';
-        const desktopUrl = `whatsapp://send?phone=${cleanPhone}${encodedText}`;
-        try {
-          window.location.href = desktopUrl;
-        } catch {
-          window.open(desktopUrl, '_blank');
-        }
-        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
-        return {
-          ok: true,
-          mode: 'desktop',
-          message: `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
-        };
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   const extra = { testIds, paperSize, hidePrevious };
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
@@ -491,8 +539,8 @@ export async function shareReportToWhatsApp({
           mode: 'desktop',
           message:
             imagesBase64.length > 1
-              ? `تم فتح محادثة المريض في واتساب وإرفاق ${imagesBase64.length} صور منفصلة للتقرير — راجعها واضغط إرسال ✓`
-              : 'تم فتح محادثة المريض في واتساب وإرفاق صورة التقرير والنص — اضغط إرسال ✓',
+              ? `تم إرسال ${imagesBase64.length} صور للتقرير مع الكليشة عبر واتساب لسطح المكتب بنجاح ✓`
+              : 'تم إرسال صورة التقرير مع الكليشة عبر واتساب لسطح المكتب بنجاح ✓',
         };
       }
       if (res?.opened) {
@@ -551,7 +599,11 @@ export async function shareReportToWhatsApp({
     console.warn('[WhatsAppShare] server dispatch failed:', e);
   }
 
-  // Fallback direct user-gesture navigation if server endpoint was unreachable
+  // Fallback direct user-gesture navigation if server endpoint was unreachable (e.g. LAN browser):
+  // copy first report image to the browser clipboard so the operator can immediately paste with Ctrl+V.
+  const copiedImageToClipboard =
+    imagesBase64.length > 0 ? await tryCopyDataUrlImageToBrowserClipboard(imagesBase64[0]) : false;
+
   const encodedText = caption ? `&text=${encodeURIComponent(caption)}` : '';
   const desktopUrl = `whatsapp://send?phone=${cleanPhone}${encodedText}`;
   try {
@@ -564,6 +616,8 @@ export async function shareReportToWhatsApp({
   return {
     ok: true,
     mode: 'desktop',
-    message: 'تم فتح محادثة المريض في واتساب لسطح المكتب وإرفاق صورة التقرير الطبي مع النص بنجاح.',
+    message: copiedImageToClipboard
+      ? 'تم فتح محادثة المريض في واتساب ونسخ صورة التقرير في الحافظة — اضغط Ctrl+V داخل المحادثة لإرفاق الصورة ثم إرسال.'
+      : 'تم فتح محادثة المريض بالنص فقط لأن أتمتة سطح المكتب غير متاحة من هذا المتصفح؛ استخدم تطبيق سطح المكتب أو انسخ صور التقرير لإرفاقها.',
   };
 }

@@ -48,6 +48,17 @@ function normalizeSafeLoopbackBaseUrl(rawBaseUrl) {
   }
 }
 
+function extractSafeHttpOrigin(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 async function waitForWindowContentReady(win, maxWaitMs = 2000) {
   if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
   const wc = win.webContents;
@@ -151,6 +162,14 @@ function sendJson(res, statusCode, payload) {
 const RENDER_DOC_CSP =
   "default-src 'self'; script-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+function buildRenderDocCsp(extraLoopbackOrigin = null) {
+  const safeBase = normalizeSafeLoopbackBaseUrl(extraLoopbackOrigin);
+  if (!safeBase) {
+    return RENDER_DOC_CSP;
+  }
+  return `default-src 'self' ${safeBase}; script-src 'none'; img-src 'self' ${safeBase} data: blob:; style-src 'self' ${safeBase} 'unsafe-inline'; font-src 'self' ${safeBase} data:; object-src 'none'; base-uri 'self' ${safeBase}; form-action 'none'; frame-ancestors 'none'`;
+}
+
 /**
  * Strict SSRF URL allowlist for hidden PDF/image render windows (AUD-44).
  * Permits ONLY:
@@ -226,6 +245,8 @@ class ElectronPdfRenderer {
     this.activeTask = false;
     this.completedJobs = 0;
     this.crashRecoveries = 0;
+    this._activeJobAllowOrigin = null;
+    this._activeJobLoopbackOrigin = null;
   }
 
   _resolveBrowserWindowCtor() {
@@ -357,12 +378,14 @@ class ElectronPdfRenderer {
       // AUD-44: Strict SSRF & navigation firewall on hidden render window session
       const allowedOriginsResolver = () => {
         const list = [];
-        if (this.baseUrl) {
-          try {
-            list.push(new URL(this.baseUrl).origin);
-          } catch {}
+        const baseOrigin = extractSafeHttpOrigin(this.baseUrl);
+        if (baseOrigin) {
+          list.push(baseOrigin);
         }
-        if (this._activeJobAllowOrigin) {
+        if (this._activeJobLoopbackOrigin && !list.includes(this._activeJobLoopbackOrigin)) {
+          list.push(this._activeJobLoopbackOrigin);
+        }
+        if (this._activeJobAllowOrigin && !list.includes(this._activeJobAllowOrigin)) {
           list.push(this._activeJobAllowOrigin);
         }
         return list;
@@ -514,6 +537,8 @@ class ElectronPdfRenderer {
       item.reject(err);
     } finally {
       if (timer) clearTimeout(timer);
+      this._activeJobAllowOrigin = null;
+      this._activeJobLoopbackOrigin = null;
       this.activeTask = false;
       if (!this.destroyed && this.taskQueue.length > 0) {
         setImmediate(() => this._drainQueue());
@@ -523,12 +548,15 @@ class ElectronPdfRenderer {
     }
   }
 
-  async _loadTargetIntoWindow(win, { html, url, baseUrl, allowOrigin }) {
+  async _loadTargetIntoWindow(win, { html, url, baseUrl, allowOrigin, cookieHeader }) {
     let docId = null;
     try {
+      const normalizedAllowOrigin = extractSafeHttpOrigin(allowOrigin);
       if (typeof html === 'string' && html.length > 0) {
         let finalHtml = html;
         const safeBase = normalizeSafeLoopbackBaseUrl(baseUrl);
+        this._activeJobLoopbackOrigin = safeBase || null;
+        this._activeJobAllowOrigin = normalizedAllowOrigin;
         if (safeBase && !finalHtml.includes('<base ')) {
           if (finalHtml.includes('<head>')) {
             finalHtml = finalHtml.replace('<head>', `<head>\n  <base href="${safeBase}/">`);
@@ -539,18 +567,32 @@ class ElectronPdfRenderer {
 
         if (this.isRunning() && this.baseUrl) {
           docId = crypto.randomBytes(16).toString('hex');
-          this.pendingDocs.set(docId, finalHtml);
+          this.pendingDocs.set(docId, { html: finalHtml, baseOrigin: safeBase || null });
           await win.loadURL(`${this.baseUrl}/__doc/${docId}`);
         } else {
           await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(finalHtml));
         }
       } else if (typeof url === 'string' && url.length > 0) {
-        if (!isAllowedLoopbackUrl(url, allowOrigin || null)) {
+        if (!isAllowedLoopbackUrl(url, normalizedAllowOrigin || null)) {
           const err = new Error('Disallowed render URL (only loopback or configured LAN origin permitted)');
           err.statusCode = 400;
           throw err;
         }
-        await win.loadURL(url);
+        // Pin ONLY the validated target origin for this job so onBeforeRequest permits
+        // local app requests (e.g. 127.0.0.1:8080) and authorized LAN origins without weakening SSRF protection.
+        const targetOrigin = extractSafeHttpOrigin(url);
+        const safeLoopbackTarget = normalizeSafeLoopbackBaseUrl(url);
+        this._activeJobLoopbackOrigin = safeLoopbackTarget || null;
+        this._activeJobAllowOrigin =
+          normalizedAllowOrigin && targetOrigin === normalizedAllowOrigin ? normalizedAllowOrigin : null;
+
+        const sanitizedCookie =
+          typeof cookieHeader === 'string' ? cookieHeader.replace(/[\r\n]+/g, '').trim() : '';
+        if (sanitizedCookie) {
+          await win.loadURL(url, { extraHeaders: `Cookie: ${sanitizedCookie}\n` });
+        } else {
+          await win.loadURL(url);
+        }
       } else {
         const err = new Error('Either html or url is required for rendering');
         err.statusCode = 400;
@@ -577,6 +619,7 @@ class ElectronPdfRenderer {
         url: options.url,
         baseUrl: options.baseUrl,
         allowOrigin: options.allowOrigin,
+        cookieHeader: options.cookieHeader,
       });
 
       if (this._isWindowDestroyed(win)) {
@@ -621,6 +664,7 @@ class ElectronPdfRenderer {
         url: options.url,
         baseUrl: options.baseUrl,
         allowOrigin: options.allowOrigin,
+        cookieHeader: options.cookieHeader,
       });
 
       if (this._isWindowDestroyed(win)) {
@@ -742,12 +786,10 @@ class ElectronPdfRenderer {
       }
 
       try {
-        if (options.allowOrigin) {
-          this._activeJobAllowOrigin = String(options.allowOrigin);
-        }
         await this._loadTargetIntoWindow(win, {
           url,
           allowOrigin: options.allowOrigin,
+          cookieHeader: options.cookieHeader,
         });
         if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
           try {
@@ -766,6 +808,7 @@ class ElectronPdfRenderer {
         });
       } finally {
         this._activeJobAllowOrigin = null;
+        this._activeJobLoopbackOrigin = null;
         if (hasCustomViewport && !this._isWindowDestroyed(win)) {
           try {
             win.setContentSize(840, 1122);
@@ -784,14 +827,16 @@ class ElectronPdfRenderer {
       if (req.method === 'GET' && pathname.startsWith('/__doc/')) {
         const docId = pathname.slice('/__doc/'.length);
         if (/^[0-9a-f]{32}$/.test(docId) && this.pendingDocs.has(docId)) {
-          const html = this.pendingDocs.get(docId);
+          const docEntry = this.pendingDocs.get(docId);
           this.pendingDocs.delete(docId);
+          const html = typeof docEntry === 'string' ? docEntry : String(docEntry?.html || '');
+          const baseOrigin = typeof docEntry === 'object' && docEntry ? docEntry.baseOrigin : null;
           const buf = Buffer.from(html, 'utf8');
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Content-Length': buf.length,
             'Cache-Control': 'no-store',
-            'Content-Security-Policy': RENDER_DOC_CSP,
+            'Content-Security-Policy': buildRenderDocCsp(baseOrigin),
             'X-Content-Type-Options': 'nosniff',
           });
           res.end(buf);
@@ -961,4 +1006,5 @@ module.exports = {
   normalizeSafeLoopbackBaseUrl,
   isAllowedRenderRequestUrl,
   RENDER_DOC_CSP,
+  buildRenderDocCsp,
 };

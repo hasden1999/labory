@@ -15,7 +15,7 @@ import { withSqliteRetry } from '../../../lib/sqliteLock';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
 import { enforceApiRbac } from '../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../lib/safeApiError';
-import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
+import { buildCachedJsonResponse } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,7 +35,6 @@ interface TestsPayloadCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
-  gzipBody: Buffer | null;
 }
 
 const globalForTestFreq = globalThis as unknown as {
@@ -72,7 +71,6 @@ export async function GET(request: Request) {
         }
         return buildCachedJsonResponse(request, {
           jsonBody: payloadCache.jsonBody,
-          gzipBody: payloadCache.gzipBody,
           etag: payloadCache.etag,
         });
       }
@@ -159,31 +157,29 @@ export async function GET(request: Request) {
 
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
-      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
       const bootId = getServerBootId();
       const etag = `W/"tests-${bootId}-${latestCatalogVersion}-${hash}"`;
-      globalForTestFreq.__labryoTestsPayloadCache = {
-        dbUrl: currentDbUrl,
-        catalogVersion: latestCatalogVersion,
-        expiresAt: Date.now() + TESTS_PAYLOAD_CACHE_TTL_MS,
-        etag,
-        jsonBody,
-        gzipBody,
-      };
+      if (latestCatalogVersion === catalogVersion) {
+        globalForTestFreq.__labryoTestsPayloadCache = {
+          dbUrl: currentDbUrl,
+          catalogVersion: latestCatalogVersion,
+          expiresAt: Date.now() + TESTS_PAYLOAD_CACHE_TTL_MS,
+          etag,
+          jsonBody,
+        };
+      }
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
           status: 304,
           headers: {
             ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
-            Vary: 'Accept-Encoding',
           },
         });
       }
       return buildCachedJsonResponse(request, {
         jsonBody,
-        gzipBody,
         etag,
       });
     }

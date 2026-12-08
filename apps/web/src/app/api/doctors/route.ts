@@ -12,7 +12,7 @@ import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
 import { enforceApiRbac } from '../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../lib/safeApiError';
-import { buildCachedJsonResponse, compressJsonPayloadIfLarge } from '../../../lib/httpCompression';
+import { buildCachedJsonResponse } from '../../../lib/httpCompression';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +22,6 @@ interface DoctorsCacheEntry {
   expiresAt: number;
   etag: string;
   jsonBody: string;
-  gzipBody: Buffer | null;
 }
 
 const DOCTORS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -67,7 +66,6 @@ export async function GET(request: Request) {
         }
         return buildCachedJsonResponse(request, {
           jsonBody: hit.jsonBody,
-          gzipBody: hit.gzipBody,
           etag: hit.etag,
         });
       }
@@ -76,33 +74,31 @@ export async function GET(request: Request) {
     const payload = isLite ? await getDoctorsLiteSql() : await getDoctorsWithStatsSql();
     if (isSqlitePrimaryEnabled()) {
       const jsonBody = JSON.stringify(payload);
-      const gzipBody = compressJsonPayloadIfLarge(jsonBody);
       const hash = crypto.createHash('sha1').update(jsonBody).digest('hex').slice(0, 16);
       const etag = `W/"doctors-${getServerBootId()}-${cacheKey}-${hash}"`;
       const latestVersionKey = isLite
         ? `f:${getFinancialCacheVersion()}`
         : `s:${getSampleRepoCacheVersion()}|f:${getFinancialCacheVersion()}`;
-      cache.set(cacheKey, {
-        dbUrl: currentDbUrl,
-        versionKey: latestVersionKey,
-        expiresAt: Date.now() + DOCTORS_CACHE_TTL_MS,
-        etag,
-        jsonBody,
-        gzipBody,
-      });
+      if (latestVersionKey === versionKey) {
+        cache.set(cacheKey, {
+          dbUrl: currentDbUrl,
+          versionKey: latestVersionKey,
+          expiresAt: Date.now() + DOCTORS_CACHE_TTL_MS,
+          etag,
+          jsonBody,
+        });
+      }
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new NextResponse(null, {
           status: 304,
           headers: {
             ETag: etag,
             'Cache-Control': 'private, max-age=0, must-revalidate',
-            Vary: 'Accept-Encoding',
           },
         });
       }
       return buildCachedJsonResponse(request, {
         jsonBody,
-        gzipBody,
         etag,
       });
     }

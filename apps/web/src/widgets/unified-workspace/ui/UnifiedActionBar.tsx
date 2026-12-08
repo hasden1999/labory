@@ -105,6 +105,7 @@ export default function UnifiedActionBar({
   const knownPatientIdRef = useRef<string | null>(null);
   const resetWorkspaceAfterPrintRef = useRef<boolean>(false);
   const printingSampleNumberRef = useRef<string | number | null>(null);
+  const autoSentSampleKeyRef = useRef<string | null>(null);
 
   const { patient, selectedTests, results, invoice, doctors } = workspace;
 
@@ -510,11 +511,63 @@ export default function UnifiedActionBar({
     [persistPatientProfile, workspace, onSavedSample]
   );
 
+  const triggerAutoWhatsAppIfEligible = useCallback(
+    (
+      sampleObj: any,
+      snap: {
+        isComplete: boolean;
+        hasPhone: boolean;
+        normalizedPhone: string;
+        patientName: string;
+        currentResultsFp: string;
+      }
+    ) => {
+      if (
+        !sampleObj?.id ||
+        !snap.isComplete ||
+        !snap.hasPhone ||
+        !snap.normalizedPhone ||
+        !labProfile?.whatsappAutoSendEnabled
+      ) {
+        return;
+      }
+      const dedupKey = `${sampleObj.id}::${snap.currentResultsFp}`;
+      if (autoSentSampleKeyRef.current === dedupKey) {
+        return;
+      }
+      autoSentSampleKeyRef.current = dedupKey;
+
+      const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
+      const caption = `مرحباً ${snap.patientName || 'المريض'}، يسر (${currentLabName}) إرفاق نتائج تحاليلكم الطبية المعتمدة للعينة رقم (#${sampleObj.sampleNumber || sampleObj.id}). نتمنى لكم دوام الصحة والعافية.`;
+      toast.info('جارٍ إرسال النتيجة تلقائياً عبر واتساب ويب المربوط...');
+      void autoSendReportViaWhatsAppWeb({
+        sampleId: String(sampleObj.id),
+        phone: snap.normalizedPhone,
+        caption,
+        format: waFormat,
+        paperSize: labProfile?.paperSize || 'A4',
+      }).then((waRes) => {
+        if (waRes.ok) {
+          toast.success(waRes.message, 'واتساب التلقائي');
+        } else {
+          toast.warning(waRes.message, 'واتساب التلقائي');
+        }
+      });
+    },
+    [labProfile?.whatsappAutoSendEnabled, labProfile?.labName, labProfile?.paperSize, waFormat, toast]
+  );
+
   // Save Order (F9) or Auto-Save Sample Creation
   const executeCreateNewSample = useCallback(
-    async (options?: { silent?: boolean; throwOnError?: boolean; suppressSuccessToast?: boolean }) => {
+    async (options?: {
+      silent?: boolean;
+      throwOnError?: boolean;
+      suppressSuccessToast?: boolean;
+      skipAutoWhatsApp?: boolean;
+    }) => {
       const silent = Boolean(options?.silent);
       const suppressSuccessToast = Boolean(options?.suppressSuccessToast);
+      const skipAutoWhatsApp = Boolean(options?.skipAutoWhatsApp);
       setIsProcessing(true);
       workspace.setIsSaving(true);
 
@@ -657,23 +710,14 @@ export default function UnifiedActionBar({
           }
         }
 
-        // Auto-send via linked WhatsApp Web if enabled and all results are complete
-        if (snap.isComplete && labProfile?.whatsappAutoSendEnabled && snap.hasPhone) {
-          const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
-          const caption = `مرحباً ${currentPatient.name}، يسر (${currentLabName}) إرفاق نتائج تحاليلكم الطبية المعتمدة للعينة رقم (#${result.sampleNumber || result.id}). نتمنى لكم دوام الصحة والعافية.`;
-          toast.info('جارٍ إرسال النتيجة تلقائياً عبر واتساب ويب المربوط...');
-          autoSendReportViaWhatsAppWeb({
-            sampleId: result.id,
-            phone: snap.normalizedPhone,
-            caption,
-            format: waFormat,
-            paperSize: labProfile?.paperSize || 'A4',
-          }).then((waRes) => {
-            if (waRes.ok) {
-              toast.success(waRes.message, 'واتساب التلقائي');
-            } else {
-              toast.warning(waRes.message, 'واتساب التلقائي');
-            }
+        // Auto-send via linked WhatsApp Web on explicit save/print (not silent 900ms typing debounce)
+        if (!silent && !skipAutoWhatsApp) {
+          triggerAutoWhatsAppIfEligible(finalSample, {
+            isComplete: snap.isComplete,
+            hasPhone: snap.hasPhone,
+            normalizedPhone: snap.normalizedPhone,
+            patientName: currentPatient.name,
+            currentResultsFp: snap.currentResultsFp,
           });
         }
 
@@ -691,7 +735,7 @@ export default function UnifiedActionBar({
         workspace.setIsSaving(false);
       }
     },
-    [persistPatientProfile, labProfile, waFormat, onSavedSample, toast, workspace]
+    [persistPatientProfile, labProfile, onSavedSample, toast, workspace, triggerAutoWhatsAppIfEligible]
   );
 
   // Unified serialized auto-save / flush coordinator
@@ -1002,6 +1046,7 @@ export default function UnifiedActionBar({
       latestRef.current.savedSample = null;
       resetWorkspaceAfterPrintRef.current = false;
       printingSampleNumberRef.current = null;
+      autoSentSampleKeyRef.current = null;
       setAutoSavedPatientId(null);
 
       workspace.resetPatient();
@@ -1062,16 +1107,24 @@ export default function UnifiedActionBar({
     const activeSample = latestRef.current.savedSample;
 
     // If this session already saved a sample, update it instead of creating a duplicate visit/patient,
-    // then automatically reset workspace for the next patient.
+    // then automatically trigger WhatsApp auto-send (if enabled & complete) and reset workspace for next patient.
     if (activeSample?.id) {
       setIsProcessing(true);
       workspace.setIsSaving(true);
       try {
+        const preSaveSnap = {
+          isComplete: latestRef.current.isComplete,
+          hasPhone: latestRef.current.hasPhone,
+          normalizedPhone: latestRef.current.normalizedPhone,
+          patientName: latestRef.current.patient.name,
+          currentResultsFp: latestRef.current.currentResultsFp,
+        };
         const synced = await syncIntoExistingSample(activeSample.id, activeSample.tests || [], {
           syncTestsAndMeta: true,
         });
         if (synced?.id) {
           recordLastSavedSampleId(synced.id);
+          triggerAutoWhatsAppIfEligible(synced, preSaveSnap);
           executeNewPatientReset({
             type: 'success',
             message: `تم حفظ العينة #${synced.sampleNumber || synced.id} بنجاح — جاهز لمريض جديد`,
@@ -1112,6 +1165,7 @@ export default function UnifiedActionBar({
     findSameDayExistingVisit,
     executeCreateNewSample,
     executeNewPatientReset,
+    triggerAutoWhatsAppIfEligible,
     toast,
     workspace,
   ]);
@@ -1123,10 +1177,18 @@ export default function UnifiedActionBar({
     setIsProcessing(true);
     workspace.setIsSaving(true);
     try {
+      const preMergeSnap = {
+        isComplete: latestRef.current.isComplete,
+        hasPhone: latestRef.current.hasPhone,
+        normalizedPhone: latestRef.current.normalizedPhone,
+        patientName: latestRef.current.patient.name,
+        currentResultsFp: latestRef.current.currentResultsFp,
+      };
       const existing = await apiRequest(`/samples/${encodeURIComponent(candidate.sampleId)}`);
       const merged = await syncIntoExistingSample(candidate.sampleId, existing?.tests || []);
       if (merged?.id) {
         recordLastSavedSampleId(merged.id);
+        triggerAutoWhatsAppIfEligible(merged, preMergeSnap);
         executeNewPatientReset({
           type: 'success',
           message: `تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح — جاهز لمريض جديد`,
@@ -1138,10 +1200,10 @@ export default function UnifiedActionBar({
       setIsProcessing(false);
       workspace.setIsSaving(false);
     }
-  }, [sameDayVisitCandidate, syncIntoExistingSample, executeNewPatientReset, toast, workspace]);
+  }, [sameDayVisitCandidate, syncIntoExistingSample, triggerAutoWhatsAppIfEligible, executeNewPatientReset, toast, workspace]);
 
   // Print Report (F10) - Strictly blocks empty reports; prints only completed tests,
-  // then resets workspace for the next patient after confirmed printing.
+  // triggers WhatsApp Web auto-send when enabled & complete, then resets workspace after confirmed printing.
   const handlePrint = useCallback(async () => {
     if (previewUrl) {
       window.dispatchEvent(new CustomEvent('labryo-preview-print'));
@@ -1151,6 +1213,13 @@ export default function UnifiedActionBar({
       toast.warning('لا يمكن طباعة التقرير: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
       return;
     }
+    const prePrintSnap = {
+      isComplete: latestRef.current.isComplete,
+      hasPhone: latestRef.current.hasPhone,
+      normalizedPhone: latestRef.current.normalizedPhone,
+      patientName: latestRef.current.patient.name,
+      currentResultsFp: latestRef.current.currentResultsFp,
+    };
     let target = savedSample;
     if (!target?.id) {
       if (!canSave) {
@@ -1168,6 +1237,7 @@ export default function UnifiedActionBar({
       } catch (err) {
         console.warn('Failed to auto-sync latest results before print:', err);
       }
+      triggerAutoWhatsAppIfEligible(target, prePrintSnap);
     }
     const completedTestIds = selectedTests
       .filter((t) => {
@@ -1205,6 +1275,7 @@ export default function UnifiedActionBar({
     hasTests,
     executeCreateNewSample,
     syncIntoExistingSample,
+    triggerAutoWhatsAppIfEligible,
     selectedTests,
     results,
     labProfile?.paperSize,
@@ -1277,7 +1348,7 @@ export default function UnifiedActionBar({
         else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
         return;
       }
-      target = await executeCreateNewSample();
+      target = await executeCreateNewSample({ skipAutoWhatsApp: true });
       if (!target?.id) return;
     } else {
       try {
@@ -1306,7 +1377,7 @@ export default function UnifiedActionBar({
           else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
           return;
         }
-        target = await executeCreateNewSample();
+        target = await executeCreateNewSample({ skipAutoWhatsApp: true });
         if (!target?.id) return;
       } else {
         try {
@@ -1375,7 +1446,7 @@ export default function UnifiedActionBar({
         toast.warning('يرجى إكمال بيانات المريض أولاً قبل الإرسال.');
         return;
       }
-      target = await executeCreateNewSample();
+      target = await executeCreateNewSample({ skipAutoWhatsApp: true });
     } else {
       target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
     }

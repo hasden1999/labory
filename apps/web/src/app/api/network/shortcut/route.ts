@@ -4,9 +4,9 @@ import { NextRequest } from 'next/server';
 import { getServerStatus } from '@/lib/networkDeviceManager';
 import { buildClientInstallerExe } from './clientLauncherBuilder';
 import {
-  buildOnlineThinClientDownloadInfo,
-  getThinClientAvailability,
+  getThinClientAvailabilityAsync,
   locateThinClientInstallers,
+  resolvePublishedOnlineThinClientInfo,
   type ThinClientVariant,
 } from './thinClientLocator';
 
@@ -312,7 +312,7 @@ export async function GET(req: NextRequest) {
     const useIp = req.nextUrl?.searchParams?.get('mode') === 'ip';
 
     if (format === 'thin_client_status') {
-      const availability = getThinClientAvailability();
+      const availability = await getThinClientAvailabilityAsync();
       return new Response(JSON.stringify({ success: true, ...availability }), {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -328,7 +328,8 @@ export async function GET(req: NextRequest) {
         rawVariant === 'win7-ia32' ? 'win7-ia32' : rawVariant === 'win7' ? 'win7' : 'modern';
 
       if (source === 'remote' && variant !== 'win7-ia32') {
-        const remote = buildOnlineThinClientDownloadInfo(variant === 'win7' ? 'win7' : 'modern');
+        const published = await resolvePublishedOnlineThinClientInfo();
+        const remote = variant === 'win7' ? published.win7 : published.modern;
         return new Response(null, {
           status: 302,
           headers: {
@@ -342,7 +343,8 @@ export async function GET(req: NextRequest) {
       const artifact = located[variant] || (source === 'local' ? null : located.modern || located.win7 || located['win7-ia32']);
       if (!artifact) {
         if (source !== 'local' && variant !== 'win7-ia32') {
-          const remote = buildOnlineThinClientDownloadInfo(variant === 'win7' ? 'win7' : 'modern');
+          const published = await resolvePublishedOnlineThinClientInfo();
+          const remote = variant === 'win7' ? published.win7 : published.modern;
           return new Response(null, {
             status: 302,
             headers: {

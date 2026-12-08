@@ -717,6 +717,29 @@ function hasAnyPatientAge(patient?: PatientRangeContext): boolean {
 }
 
 /**
+ * Identifies conditional pregnancy/gestational/trimester reference brackets
+ * (excluding explicit non-pregnant baselines like "Non-pregnant" / "غير حامل").
+ * Such brackets must NOT override general/non-pregnant baselines for female patients
+ * unless explicitly selected via `patient.selectedCategoryLabel`.
+ */
+export function isPregnancyOnlyRangeLabel(label?: string | null): boolean {
+  if (!label) return false;
+  const clean = String(label).trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (
+    /\bnon[\s-]*pregnant\b|\bnot\s+pregnant\b|\bnon[\s-]*pregnancy\b/.test(lower) ||
+    /(?:ل?غير\s*(?:ال)?حامل|ل?غير\s*(?:ال)?حوامل)/.test(clean)
+  ) {
+    return false;
+  }
+  return (
+    /\bpregnant\b|\bpregnancy\b|\bgestational\b|\btrimester\b/.test(lower) ||
+    /(?:^|[\s(:\/-])(?:لل|ال|ل)?حامل(?:$|[\s):\/-])|(?:^|[\s(:\/-])(?:لل|ال|ل)?حوامل(?:$|[\s):\/-])/.test(clean)
+  );
+}
+
+/**
  * Matches applicable reference range row from multiple reference ranges for a given patient.
  */
 export function matchPatientReferenceRange(
@@ -754,8 +777,17 @@ export function matchPatientReferenceRange(
 
   if (matching.length === 0) return null;
 
+  const explicitPregnancyRequested = Boolean(
+    patient?.selectedCategoryLabel && isPregnancyOnlyRangeLabel(patient.selectedCategoryLabel)
+  );
+  const nonPregMatching =
+    matching.length > 1 && !explicitPregnancyRequested
+      ? matching.filter((r) => !isPregnancyOnlyRangeLabel(r?.label))
+      : matching;
+  const candidatePool = nonPregMatching.length > 0 ? nonPregMatching : matching;
+
   // Prioritize most specific match: specific sex over 'any', then age-bounded, then narrowest age span (e.g. 0-28d over 0-12y)
-  const sorted = [...matching].sort((a, b) => {
+  const sorted = [...candidatePool].sort((a, b) => {
     const aSex = a.sex && a.sex !== 'any' ? 1 : 0;
     const bSex = b.sex && b.sex !== 'any' ? 1 : 0;
     if (bSex !== aSex) return bSex - aSex;
@@ -882,6 +914,16 @@ export function resolveDynamicReferenceRange(
     return true;
   });
 
+  const explicitPregnancyRequested = Boolean(
+    patient?.selectedCategoryLabel && isPregnancyOnlyRangeLabel(patient.selectedCategoryLabel)
+  );
+  if (applicable.length > 1 && !explicitPregnancyRequested) {
+    const nonPregApplicable = applicable.filter((r) => !isPregnancyOnlyRangeLabel(r?.label));
+    if (nonPregApplicable.length > 0) {
+      applicable = nonPregApplicable;
+    }
+  }
+
   // Keep the most specific demographic group (sex/age/narrowest age span) while preserving all brackets within that same demographic tier
   if (applicable.length > 1) {
     const specificityOf = (r: StructuredReferenceRangeRow) => {
@@ -918,6 +960,12 @@ export function resolveDynamicReferenceRange(
           }
           return true;
         });
+        if (filteredLegacy.length > 1 && !explicitPregnancyRequested) {
+          const nonPregLegacy = filteredLegacy.filter((r) => !isPregnancyOnlyRangeLabel(r?.label));
+          if (nonPregLegacy.length > 0) {
+            filteredLegacy = nonPregLegacy;
+          }
+        }
         applicable = filteredLegacy.length > 0 ? filteredLegacy : parsedLegacy;
       }
     }

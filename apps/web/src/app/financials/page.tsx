@@ -30,6 +30,8 @@ import {
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, toLocalDayString } from '../../lib/formatters';
 import { downloadArabicCsv } from '../../lib/csvExport';
 import { formatDoctorDisplayName } from '../../lib/doctorCommissionReport';
+import { fetchCurrentAuthSession } from '../../lib/adminAuth';
+import { normalizeRoleClient, type StaffRole } from '../../lib/staffRoles';
 
 const PrintPreviewModal = dynamicImport(
   () => import('../../components/common/PrintPreviewModal'),
@@ -47,6 +49,7 @@ const DoctorCommissionsPanel = dynamicImport(
 );
 
 interface FinancialsViewSnapshot {
+  ownerScope: boolean;
   timeframe: 'today' | 'week' | 'month' | 'all';
   leftFilter: 'ALL' | 'INCOME' | 'EXPENSE';
   summaryData: {
@@ -81,14 +84,66 @@ function UnifiedFinancialsView({
   const { labProfile } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
+  const [authResolved, setAuthResolved] = useState(false);
+  const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
+  const [staffRole, setStaffRole] = useState<StaffRole>('OWNER');
+
+  const canViewOwnerFinancials = authMode !== 'MULTI_USER' || staffRole === 'OWNER';
+  const canViewDoctorCommissions =
+    authMode !== 'MULTI_USER' || staffRole === 'OWNER' || staffRole === 'ACCOUNTANT';
+  const canAddDoctor =
+    authMode !== 'MULTI_USER' ||
+    staffRole === 'OWNER' ||
+    staffRole === 'PATHOLOGIST' ||
+    staffRole === 'RECEPTION';
+
   const initialSnap =
-    _financialsViewSnapshot && _financialsViewSnapshot.leftFilter === initialLeftFilter
+    _financialsViewSnapshot &&
+    _financialsViewSnapshot.ownerScope === canViewOwnerFinancials &&
+    _financialsViewSnapshot.leftFilter === initialLeftFilter
       ? _financialsViewSnapshot
       : null;
 
   const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY'>(
     initialSection
   );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const syncAuth = (force = false) => {
+      void fetchCurrentAuthSession({ force }).then((res) => {
+        if (!active) return;
+        const nextMode = res.authMode;
+        const nextRole: StaffRole = res.user?.role ? normalizeRoleClient(res.user.role) : 'OWNER';
+        setAuthMode(nextMode);
+        setStaffRole(nextRole);
+        setAuthResolved(true);
+        const nextIsOwner = nextMode !== 'MULTI_USER' || nextRole === 'OWNER';
+        if (_financialsViewSnapshot && _financialsViewSnapshot.ownerScope !== nextIsOwner) {
+          _financialsViewSnapshot = null;
+        }
+      });
+    };
+    const onAuthChanged = () => syncAuth(true);
+    syncAuth(false);
+    window.addEventListener('labryo:auth-changed', onAuthChanged);
+    window.addEventListener('labryo:setting', onAuthChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('labryo:auth-changed', onAuthChanged);
+      window.removeEventListener('labryo:setting', onAuthChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authResolved) return;
+    if (!canViewOwnerFinancials && activeSection === 'PROFITABILITY') {
+      setActiveSection('SHIFTS');
+    } else if (!canViewDoctorCommissions && activeSection === 'DOCTORS') {
+      setActiveSection('OVERVIEW');
+    }
+  }, [authResolved, canViewOwnerFinancials, canViewDoctorCommissions, activeSection]);
   const [focusedCommissionDoctorId, setFocusedCommissionDoctorId] = useState<string | null>(null);
   const [timeframe, setTimeframe] = useState<'today' | 'week' | 'month' | 'all'>(
     () => initialSnap?.timeframe ?? 'month'
@@ -182,6 +237,7 @@ function UnifiedFinancialsView({
   }, [rightSearch, debouncedRightSearch]);
 
   const loadSummary = useCallback(async (silent?: unknown) => {
+    if (!authResolved || !canViewOwnerFinancials) return;
     const isSilent = silent === true;
     try {
       const sumRes = await apiRequest(`/financials/summary?timeframe=${encodeURIComponent(timeframe)}`);
@@ -195,6 +251,7 @@ function UnifiedFinancialsView({
         };
         setSummaryData(nextSummary);
         _financialsViewSnapshot = {
+          ownerScope: canViewOwnerFinancials,
           timeframe,
           leftFilter: _financialsViewSnapshot?.leftFilter ?? initialLeftFilter,
           summaryData: nextSummary,
@@ -215,67 +272,108 @@ function UnifiedFinancialsView({
         toast.error(msg);
       }
     }
-  }, [timeframe, toast]);
+  }, [authResolved, canViewOwnerFinancials, timeframe, toast, initialLeftFilter]);
 
   const loadLedger = useCallback(async (silent?: unknown) => {
+    if (!authResolved) return;
     const isSilent = silent === true;
     if (!isSilent) {
       setLoading(true);
       setLoadError(null);
     }
     try {
-      const ledgerParams = new URLSearchParams({
-        timeframe,
-        type: leftFilter,
-        page: String(ledgerPage),
-        limit: '50',
-      });
-      if (debouncedLeftSearch) {
-        ledgerParams.set('query', debouncedLeftSearch);
+      let mappedLedger: any[] = [];
+      let nextTotal = 0;
+      let nextTotalPages = 1;
+
+      if (canViewOwnerFinancials) {
+        const ledgerParams = new URLSearchParams({
+          timeframe,
+          type: leftFilter,
+          page: String(ledgerPage),
+          limit: '50',
+        });
+        if (debouncedLeftSearch) {
+          ledgerParams.set('query', debouncedLeftSearch);
+        }
+
+        const ledgerRes = await apiRequest(`/financials/ledger?${ledgerParams.toString()}`);
+        setLoadError(null);
+
+        const rawItems = Array.isArray(ledgerRes?.items)
+          ? ledgerRes.items
+          : Array.isArray(ledgerRes?.transactions)
+            ? ledgerRes.transactions
+            : Array.isArray(ledgerRes)
+              ? ledgerRes
+              : [];
+        mappedLedger = rawItems.map((item: any) => {
+          const isSample = item.source === 'SAMPLE';
+          const rawId = isSample
+            ? String(item.sampleId || String(item.id || '').replace(/^smp-/, ''))
+            : String(item.id || '');
+          const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
+          return {
+            id: String(item.id),
+            rawId,
+            source: String(item.source || ''),
+            sampleId: item.sampleId ?? null,
+            type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+            title: isSample
+              ? item.patientName || 'مراجع مختبر'
+              : item.description || item.category || 'حركة مالية',
+            subtitle: isSample
+              ? item.description || `عينة ${sampleNum}`
+              : item.patientName
+                ? `${item.category || 'عام'} • ${item.patientName}`
+                : item.category || 'مصاريف عامة',
+            category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
+            amount: Number(item.amount || 0),
+            date: item.createdAt || new Date().toISOString(),
+          };
+        });
+        nextTotal = typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length;
+        nextTotalPages = typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1;
+      } else {
+        // Non-OWNER billing/accounting roles (ACCOUNTANT / RECEPTION) view permitted petty-cash expenses without calling OWNER-only /financials/ledger
+        const expParams = new URLSearchParams({
+          paged: '1',
+          timeframe,
+          page: String(ledgerPage),
+          limit: '50',
+        });
+        if (debouncedLeftSearch) {
+          expParams.set('query', debouncedLeftSearch);
+        }
+        const expRes = await apiRequest(`/expenses?${expParams.toString()}`);
+        setLoadError(null);
+        const rawExpenses = Array.isArray(expRes?.expenses)
+          ? expRes.expenses
+          : Array.isArray(expRes)
+            ? expRes
+            : [];
+        mappedLedger = rawExpenses.map((item: any) => ({
+          id: String(item.id),
+          rawId: String(item.id),
+          source: 'EXPENSE',
+          sampleId: null,
+          type: 'EXPENSE' as const,
+          title: item.description || item.category || 'مصروف تشغيلي',
+          subtitle: item.staffName ? `${item.category || 'مصاريف تشغيلية'} • ${item.staffName}` : item.category || 'مصاريف تشغيلية',
+          category: item.category || 'مصاريف تشغيلية',
+          amount: Number(item.amount || 0),
+          date: item.date || item.createdAt || new Date().toISOString(),
+        }));
+        nextTotal = typeof expRes?.total === 'number' ? expRes.total : mappedLedger.length;
+        nextTotalPages = typeof expRes?.totalPages === 'number' ? Math.max(1, expRes.totalPages) : 1;
       }
 
-      const ledgerRes = await apiRequest(`/financials/ledger?${ledgerParams.toString()}`);
-      setLoadError(null);
-
-      const rawItems = Array.isArray(ledgerRes?.items)
-        ? ledgerRes.items
-        : Array.isArray(ledgerRes?.transactions)
-          ? ledgerRes.transactions
-          : Array.isArray(ledgerRes)
-            ? ledgerRes
-            : [];
-      const mappedLedger = rawItems.map((item: any) => {
-        const isSample = item.source === 'SAMPLE';
-        const rawId = isSample
-          ? String(item.sampleId || String(item.id || '').replace(/^smp-/, ''))
-          : String(item.id || '');
-        const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
-        return {
-          id: String(item.id),
-          rawId,
-          source: String(item.source || ''),
-          sampleId: item.sampleId ?? null,
-          type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
-          title: isSample
-            ? item.patientName || 'مراجع مختبر'
-            : item.description || item.category || 'حركة مالية',
-          subtitle: isSample
-            ? item.description || `عينة ${sampleNum}`
-            : item.patientName
-              ? `${item.category || 'عام'} • ${item.patientName}`
-              : item.category || 'مصاريف عامة',
-          category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
-          amount: Number(item.amount || 0),
-          date: item.createdAt || new Date().toISOString(),
-        };
-      });
-      const nextTotal = typeof ledgerRes?.total === 'number' ? ledgerRes.total : mappedLedger.length;
-      const nextTotalPages = typeof ledgerRes?.totalPages === 'number' ? Math.max(1, ledgerRes.totalPages) : 1;
       setLedgerRows(mappedLedger);
       setLedgerTotal(nextTotal);
       setLedgerTotalPages(nextTotalPages);
       if (ledgerPage === 1 && !debouncedLeftSearch) {
         _financialsViewSnapshot = {
+          ownerScope: canViewOwnerFinancials,
           timeframe,
           leftFilter,
           summaryData: _financialsViewSnapshot?.summaryData ?? summaryData,
@@ -298,7 +396,7 @@ function UnifiedFinancialsView({
     } finally {
       if (!isSilent) setLoading(false);
     }
-  }, [timeframe, leftFilter, ledgerPage, debouncedLeftSearch, toast]);
+  }, [authResolved, canViewOwnerFinancials, timeframe, leftFilter, ledgerPage, debouncedLeftSearch, toast]);
 
   const loadDebts = useCallback(async (silent?: unknown) => {
     const isSilent = silent === true;
@@ -334,6 +432,7 @@ function UnifiedFinancialsView({
       setUnpaidTotalPages(nextUnpaidPages);
       if (debtPage === 1 && !debouncedRightSearch) {
         _financialsViewSnapshot = {
+          ownerScope: canViewOwnerFinancials,
           timeframe: _financialsViewSnapshot?.timeframe ?? timeframe,
           leftFilter: _financialsViewSnapshot?.leftFilter ?? leftFilter,
           summaryData: _financialsViewSnapshot?.summaryData ?? summaryData,
@@ -561,41 +660,59 @@ function UnifiedFinancialsView({
       let rowsToExport = filteredLedger;
       if (ledgerTotal > filteredLedger.length) {
         try {
-          const exportParams = new URLSearchParams({
-            timeframe,
-            type: leftFilter,
-            page: '1',
-            limit: '200',
-          });
-          if (debouncedLeftSearch) {
-            exportParams.set('query', debouncedLeftSearch);
-          }
-          const exportRes = await apiRequest(`/financials/ledger?${exportParams.toString()}`);
-          const rawItems = Array.isArray(exportRes?.items)
-            ? exportRes.items
-            : Array.isArray(exportRes?.transactions)
-              ? exportRes.transactions
-              : [];
-          if (rawItems.length > 0) {
-            rowsToExport = rawItems.map((item: any) => {
-              const isSample = item.source === 'SAMPLE';
-              const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
-              return {
-                id: String(item.id),
-                type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
-                title: isSample
-                  ? item.patientName || 'مراجع مختبر'
-                  : item.description || item.category || 'حركة مالية',
-                subtitle: isSample
-                  ? item.description || `عينة ${sampleNum}`
-                  : item.patientName
-                    ? `${item.category || 'عام'} • ${item.patientName}`
-                    : item.category || 'مصاريف عامة',
-                category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
-                amount: Number(item.amount || 0),
-                date: item.createdAt || new Date().toISOString(),
-              };
+          if (canViewOwnerFinancials) {
+            const exportParams = new URLSearchParams({
+              timeframe,
+              type: leftFilter,
+              page: '1',
+              limit: '200',
             });
+            if (debouncedLeftSearch) {
+              exportParams.set('query', debouncedLeftSearch);
+            }
+            const exportRes = await apiRequest(`/financials/ledger?${exportParams.toString()}`);
+            const rawItems = Array.isArray(exportRes?.items)
+              ? exportRes.items
+              : Array.isArray(exportRes?.transactions)
+                ? exportRes.transactions
+                : [];
+            if (rawItems.length > 0) {
+              rowsToExport = rawItems.map((item: any) => {
+                const isSample = item.source === 'SAMPLE';
+                const sampleNum = item.sampleNumber ? `#${item.sampleNumber}` : '';
+                return {
+                  id: String(item.id),
+                  type: item.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+                  title: isSample
+                    ? item.patientName || 'مراجع مختبر'
+                    : item.description || item.category || 'حركة مالية',
+                  subtitle: isSample
+                    ? item.description || `عينة ${sampleNum}`
+                    : item.patientName
+                      ? `${item.category || 'عام'} • ${item.patientName}`
+                      : item.category || 'مصاريف عامة',
+                  category: item.category || (item.type === 'INCOME' ? 'فحوصات مخبرية' : 'مصاريف تشغيلية'),
+                  amount: Number(item.amount || 0),
+                  date: item.createdAt || new Date().toISOString(),
+                };
+              });
+            }
+          } else {
+            const expParams = new URLSearchParams({ paged: '1', timeframe, page: '1', limit: '200' });
+            if (debouncedLeftSearch) expParams.set('query', debouncedLeftSearch);
+            const expRes = await apiRequest(`/expenses?${expParams.toString()}`);
+            const rawExpenses = Array.isArray(expRes?.expenses) ? expRes.expenses : [];
+            if (rawExpenses.length > 0) {
+              rowsToExport = rawExpenses.map((item: any) => ({
+                id: String(item.id),
+                type: 'EXPENSE',
+                title: item.description || item.category || 'مصروف تشغيلي',
+                subtitle: item.staffName ? `${item.category || 'مصاريف تشغيلية'} • ${item.staffName}` : item.category || 'مصاريف تشغيلية',
+                category: item.category || 'مصاريف تشغيلية',
+                amount: Number(item.amount || 0),
+                date: item.date || item.createdAt || new Date().toISOString(),
+              }));
+            }
           }
         } catch {}
       }
@@ -744,6 +861,7 @@ function UnifiedFinancialsView({
             <span>تسجيل مصروف</span>
           </button>
 
+          {canAddDoctor && (
           <button
             type="button"
             onClick={() => {
@@ -768,6 +886,7 @@ function UnifiedFinancialsView({
             <Stethoscope size={15} />
             <span>إضافة طبيب محيل</span>
           </button>
+          )}
 
           {/* Quick Timeframe Switcher */}
           <div
@@ -810,8 +929,10 @@ function UnifiedFinancialsView({
           </div>
         </div>
 
-        {/* Right Financial Summary Pills */}
+        {/* Right Financial Summary Pills (OWNER only — matches RBAC /api/financials/summary) */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {canViewOwnerFinancials && (
+            <>
           <div
             style={{
               display: 'flex',
@@ -893,6 +1014,8 @@ function UnifiedFinancialsView({
               </strong>
             </div>
           )}
+            </>
+          )}
 
           <button
             type="button"
@@ -928,11 +1051,18 @@ function UnifiedFinancialsView({
         }}
       >
         {[
-          { id: 'OVERVIEW' as const, label: 'الملخص والصندوق', icon: Wallet },
-          { id: 'DOCTORS' as const, label: 'نسب الأطباء', icon: Stethoscope },
-          { id: 'SHIFTS' as const, label: 'الشفتات و Z-Report', icon: Clock },
-          { id: 'PROFITABILITY' as const, label: 'ربحية التحاليل', icon: TrendingUp },
-        ].map((tab) => {
+          {
+            id: 'OVERVIEW' as const,
+            label: canViewOwnerFinancials ? 'الملخص والصندوق' : 'الديون والمصاريف',
+            icon: Wallet,
+            visible: true,
+          },
+          { id: 'DOCTORS' as const, label: 'نسب الأطباء', icon: Stethoscope, visible: canViewDoctorCommissions },
+          { id: 'SHIFTS' as const, label: 'الشفتات و Z-Report', icon: Clock, visible: true },
+          { id: 'PROFITABILITY' as const, label: 'ربحية التحاليل', icon: TrendingUp, visible: canViewOwnerFinancials },
+        ]
+          .filter((tab) => tab.visible)
+          .map((tab) => {
           const Icon = tab.icon;
           const isActive = activeSection === tab.id;
           return (
@@ -1394,34 +1524,35 @@ function UnifiedFinancialsView({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)', marginLeft: '8px' }}>
-                سجل حركات الصندوق والمصاريف
+                {canViewOwnerFinancials ? 'سجل حركات الصندوق والمصاريف' : 'سجل المصاريف والنثريات'}
               </span>
-              {[
-                { id: 'ALL', label: 'كل الحركات' },
-                { id: 'INCOME', label: 'المقبوضات فقط' },
-                { id: 'EXPENSE', label: 'المصاريف فقط' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => {
-                    setLeftFilter(f.id as any);
-                    setLedgerPage(1);
-                  }}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: '999px',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    border: leftFilter === f.id ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
-                    backgroundColor: leftFilter === f.id ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
-                    color: leftFilter === f.id ? '#0f766e' : 'var(--text-muted)',
-                  }}
-                >
-                  {f.label}
-                </button>
-              ))}
+              {canViewOwnerFinancials &&
+                [
+                  { id: 'ALL', label: 'كل الحركات' },
+                  { id: 'INCOME', label: 'المقبوضات فقط' },
+                  { id: 'EXPENSE', label: 'المصاريف فقط' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setLeftFilter(f.id as any);
+                      setLedgerPage(1);
+                    }}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '999px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      border: leftFilter === f.id ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
+                      backgroundColor: leftFilter === f.id ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                      color: leftFilter === f.id ? '#0f766e' : 'var(--text-muted)',
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1569,7 +1700,7 @@ function UnifiedFinancialsView({
                                 <Receipt size={16} />
                               </button>
                             ) : null
-                          ) : item.source === 'EXPENSE' ? (
+                          ) : item.source === 'EXPENSE' && canViewOwnerFinancials ? (
                             <button
                               type="button"
                               onClick={() => handleDeleteExpense(item.rawId)}

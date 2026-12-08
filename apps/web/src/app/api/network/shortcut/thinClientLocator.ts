@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { APP_RUNTIME_VERSION } from '@/lib/appVersion';
 
@@ -6,6 +7,38 @@ export type ThinClientVariant = 'modern' | 'win7' | 'win7-ia32';
 
 export const THIN_CLIENT_GITHUB_OWNER = 'hasden1999';
 export const THIN_CLIENT_GITHUB_REPO = 'lab-releases';
+/**
+ * Last verified stable release on GitHub that contains published Thin Client
+ * `.exe` installers (`Labryo.LIMS.Client.Setup.<ver>.exe` and Win7 x64).
+ * Used as a guaranteed non-404 fallback when running a prerelease (e.g. `-beta.1`)
+ * or when offline/GitHub API is unreachable.
+ */
+export const THIN_CLIENT_FALLBACK_STABLE_VERSION = '2.5.4';
+const ALLOWED_GITHUB_DOWNLOAD_PREFIX = `https://github.com/${THIN_CLIENT_GITHUB_OWNER}/${THIN_CLIENT_GITHUB_REPO}/releases/download/`;
+const LIVE_RELEASE_SUCCESS_TTL_MS = 15 * 60 * 1000;
+const LIVE_RELEASE_ERROR_TTL_MS = 2 * 60 * 1000;
+
+export interface GitHubReleaseAssetLike {
+  name?: string;
+  size?: number;
+  browser_download_url?: string;
+}
+
+export interface GitHubReleaseLike {
+  tag_name?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubReleaseAssetLike[];
+}
+
+export interface OnlineThinClientDownloadInfo {
+  variant: 'modern' | 'win7';
+  fileName: string;
+  version: string;
+  downloadUrl: string;
+  sizeBytes?: number;
+  sizeMb?: string;
+}
 
 export interface ThinClientArtifact {
   variant: ThinClientVariant;
@@ -39,12 +72,36 @@ export interface ThinClientAvailability {
   win7Ia32: ThinClientPublicArtifact | null;
 }
 
+export function isPrereleaseSemver(version: string): boolean {
+  return /-/.test(String(version || '').trim());
+}
+
+export function resolveDefaultThinClientReleaseVersion(runtimeVersion: string): string {
+  const clean = String(runtimeVersion || '').trim().replace(/^v/i, '');
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
+    return THIN_CLIENT_FALLBACK_STABLE_VERSION;
+  }
+  // Pilot/Beta prereleases intentionally do NOT publish Thin Client production assets
+  // (enforced by publish_desktop_release.js). Always fall back to the verified stable
+  // Thin Client version unless explicitly overridden via LABRYO_THIN_CLIENT_VERSION.
+  if (isPrereleaseSemver(clean)) {
+    return THIN_CLIENT_FALLBACK_STABLE_VERSION;
+  }
+  return clean;
+}
+
 export function resolveOnlineThinClientBaseUrl(env: NodeJS.ProcessEnv = process.env): {
   baseUrl: string;
   version: string;
 } {
-  const rawVersion = (env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION || '2.5.4').trim().replace(/^v/i, '');
-  const version = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rawVersion) ? rawVersion : APP_RUNTIME_VERSION;
+  const explicitClientVersion = (env.LABRYO_THIN_CLIENT_VERSION || '').trim().replace(/^v/i, '');
+  const rawAppVersion = (env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION || THIN_CLIENT_FALLBACK_STABLE_VERSION)
+    .trim()
+    .replace(/^v/i, '');
+  const version =
+    explicitClientVersion && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(explicitClientVersion)
+      ? explicitClientVersion
+      : resolveDefaultThinClientReleaseVersion(rawAppVersion);
   const customBase = (env.LABRYO_THIN_CLIENT_BASE_URL || '').trim().replace(/\/+$/, '');
   if (customBase && /^https?:\/\//i.test(customBase)) {
     return { baseUrl: customBase, version };
@@ -58,12 +115,7 @@ export function resolveOnlineThinClientBaseUrl(env: NodeJS.ProcessEnv = process.
 export function buildOnlineThinClientDownloadInfo(
   variant: 'modern' | 'win7',
   env: NodeJS.ProcessEnv = process.env
-): {
-  variant: 'modern' | 'win7';
-  fileName: string;
-  version: string;
-  downloadUrl: string;
-} {
+): OnlineThinClientDownloadInfo {
   const { baseUrl, version } = resolveOnlineThinClientBaseUrl(env);
   const fileName =
     variant === 'win7'
@@ -74,6 +126,230 @@ export function buildOnlineThinClientDownloadInfo(
     fileName,
     version,
     downloadUrl: `${baseUrl}/${fileName}`,
+  };
+}
+
+function isTrustedGitHubReleaseDownloadUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith(ALLOWED_GITHUB_DOWNLOAD_PREFIX)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com';
+  } catch {
+    return false;
+  }
+}
+
+function extractThinClientAssetFromRelease(
+  release: GitHubReleaseLike,
+  variant: 'modern' | 'win7'
+): OnlineThinClientDownloadInfo | null {
+  if (!release || release.draft || !Array.isArray(release.assets)) return null;
+  const pattern =
+    variant === 'win7'
+      ? /^Labryo\.LIMS\.Client\.Win7(?:-x64)?\.Setup\.(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i
+      : /^Labryo\.LIMS\.Client\.Setup\.(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
+
+  for (const asset of release.assets) {
+    const name = typeof asset?.name === 'string' ? asset.name.trim() : '';
+    const m = name.match(pattern);
+    if (!m) continue;
+    if (!isTrustedGitHubReleaseDownloadUrl(asset?.browser_download_url)) continue;
+    const sizeBytes = typeof asset.size === 'number' && asset.size > 0 ? asset.size : 0;
+    return {
+      variant,
+      fileName: name,
+      version: m[1],
+      downloadUrl: asset.browser_download_url.trim(),
+      sizeBytes,
+      sizeMb: sizeBytes > 0 ? (sizeBytes / (1024 * 1024)).toFixed(1) : '',
+    };
+  }
+  return null;
+}
+
+/**
+ * Selects the best published Thin Client assets from GitHub Releases metadata.
+ * Priority per variant:
+ *   1. Exact tag matching `preferredVersion` (if that release actually has the asset)
+ *   2. Latest non-draft, non-prerelease release that contains the asset
+ *   3. Any non-draft release that contains the asset
+ * Guarantees links never point to a 404 tag (such as a beta prerelease without client assets).
+ */
+export function selectBestPublishedThinClientFromReleases(
+  releases: GitHubReleaseLike[],
+  preferredVersion?: string
+): {
+  modern: OnlineThinClientDownloadInfo | null;
+  win7: OnlineThinClientDownloadInfo | null;
+} {
+  if (!Array.isArray(releases) || releases.length === 0) {
+    return { modern: null, win7: null };
+  }
+  const cleanPreferred = String(preferredVersion || '').trim().replace(/^v/i, '').toLowerCase();
+  const nonDraft = releases.filter((r) => r && !r.draft && Array.isArray(r.assets));
+
+  const pickVariant = (variant: 'modern' | 'win7'): OnlineThinClientDownloadInfo | null => {
+    if (cleanPreferred) {
+      const exactRel = nonDraft.find(
+        (r) => String(r.tag_name || '').trim().replace(/^v/i, '').toLowerCase() === cleanPreferred
+      );
+      if (exactRel) {
+        const found = extractThinClientAssetFromRelease(exactRel, variant);
+        if (found) return found;
+      }
+    }
+    for (const rel of nonDraft) {
+      if (rel.prerelease) continue;
+      const found = extractThinClientAssetFromRelease(rel, variant);
+      if (found) return found;
+    }
+    for (const rel of nonDraft) {
+      const found = extractThinClientAssetFromRelease(rel, variant);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  return {
+    modern: pickVariant('modern'),
+    win7: pickVariant('win7'),
+  };
+}
+
+interface LiveReleaseCacheState {
+  expiresAt: number;
+  data: { modern: OnlineThinClientDownloadInfo | null; win7: OnlineThinClientDownloadInfo | null } | null;
+  inFlight: Promise<{ modern: OnlineThinClientDownloadInfo | null; win7: OnlineThinClientDownloadInfo | null } | null> | null;
+}
+
+const liveReleaseCache: LiveReleaseCacheState = {
+  expiresAt: 0,
+  data: null,
+  inFlight: null,
+};
+
+function fetchGitHubThinClientReleases(timeoutMs = 3500): Promise<GitHubReleaseLike[] | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: GitHubReleaseLike[] | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    try {
+      const req = https.get(
+        {
+          hostname: 'api.github.com',
+          path: `/repos/${THIN_CLIENT_GITHUB_OWNER}/${THIN_CLIENT_GITHUB_REPO}/releases?per_page=10`,
+          headers: {
+            'User-Agent': 'Labryo-LIMS-App',
+            Accept: 'application/vnd.github+json',
+          },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            finish(null);
+            return;
+          }
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            body += chunk;
+            if (body.length > 512 * 1024) {
+              req.destroy();
+              finish(null);
+            }
+          });
+          res.on('end', () => {
+            try {
+              const parsed = JSON.parse(body);
+              finish(Array.isArray(parsed) ? parsed : null);
+            } catch {
+              finish(null);
+            }
+          });
+        }
+      );
+      req.on('error', () => finish(null));
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        finish(null);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export async function resolvePublishedOnlineThinClientInfo(options?: {
+  env?: NodeJS.ProcessEnv;
+  fetchReleases?: () => Promise<GitHubReleaseLike[] | null>;
+  bypassCache?: boolean;
+  timeoutMs?: number;
+}): Promise<{
+  modern: OnlineThinClientDownloadInfo;
+  win7: OnlineThinClientDownloadInfo;
+}> {
+  const env = options?.env || process.env;
+  const fallbackModern = buildOnlineThinClientDownloadInfo('modern', env);
+  const fallbackWin7 = buildOnlineThinClientDownloadInfo('win7', env);
+
+  // Explicit custom CDN/override or explicit client version skips live GitHub lookup
+  const hasExplicitOverride = Boolean(
+    (env.LABRYO_THIN_CLIENT_BASE_URL || '').trim() || (env.LABRYO_THIN_CLIENT_VERSION || '').trim()
+  );
+  if (hasExplicitOverride) {
+    return { modern: fallbackModern, win7: fallbackWin7 };
+  }
+
+  const preferredVersion = (env.LABRYO_APP_VERSION || APP_RUNTIME_VERSION || '').trim().replace(/^v/i, '');
+  const useSharedCache = !options?.fetchReleases && !options?.bypassCache;
+
+  if (useSharedCache && Date.now() < liveReleaseCache.expiresAt && liveReleaseCache.data) {
+    return {
+      modern: liveReleaseCache.data.modern || fallbackModern,
+      win7: liveReleaseCache.data.win7 || fallbackWin7,
+    };
+  }
+
+  const runFetch = async () => {
+    try {
+      const releases = options?.fetchReleases
+        ? await options.fetchReleases()
+        : await fetchGitHubThinClientReleases(options?.timeoutMs ?? 3500);
+      if (!releases || releases.length === 0) return null;
+      return selectBestPublishedThinClientFromReleases(releases, preferredVersion);
+    } catch {
+      return null;
+    }
+  };
+
+  let resolved: { modern: OnlineThinClientDownloadInfo | null; win7: OnlineThinClientDownloadInfo | null } | null = null;
+  if (useSharedCache) {
+    if (!liveReleaseCache.inFlight) {
+      liveReleaseCache.inFlight = runFetch().finally(() => {
+        liveReleaseCache.inFlight = null;
+      });
+    }
+    resolved = await liveReleaseCache.inFlight;
+    if (resolved && (resolved.modern || resolved.win7)) {
+      liveReleaseCache.data = resolved;
+      liveReleaseCache.expiresAt = Date.now() + LIVE_RELEASE_SUCCESS_TTL_MS;
+    } else {
+      liveReleaseCache.data = null;
+      liveReleaseCache.expiresAt = Date.now() + LIVE_RELEASE_ERROR_TTL_MS;
+    }
+  } else {
+    resolved = await runFetch();
+  }
+
+  return {
+    modern: resolved?.modern || fallbackModern,
+    win7: resolved?.win7 || fallbackWin7,
   };
 }
 
@@ -253,15 +529,20 @@ export function locateThinClientInstallers(options?: {
 
 function toPublicArtifact(
   localArtifact: ThinClientArtifact | null,
-  onlineInfo: { variant: 'modern' | 'win7'; fileName: string; version: string; downloadUrl: string } | null
+  onlineInfo: OnlineThinClientDownloadInfo | null
 ): ThinClientPublicArtifact | null {
   if (!localArtifact && !onlineInfo) return null;
   if (onlineInfo) {
+    const sizeBytes = localArtifact?.sizeBytes || onlineInfo.sizeBytes || 0;
+    const sizeMb =
+      localArtifact?.sizeMb ||
+      onlineInfo.sizeMb ||
+      (sizeBytes > 0 ? (sizeBytes / (1024 * 1024)).toFixed(1) : '');
     return {
       variant: onlineInfo.variant,
       fileName: localArtifact?.fileName || onlineInfo.fileName,
-      sizeBytes: localArtifact?.sizeBytes || 0,
-      sizeMb: localArtifact?.sizeMb || '',
+      sizeBytes,
+      sizeMb,
       version: localArtifact?.version || onlineInfo.version,
       downloadUrl: onlineInfo.downloadUrl,
       onlineDownloadUrl: onlineInfo.downloadUrl,
@@ -291,6 +572,32 @@ export function getThinClientAvailability(options?: {
   const onlineWin7 = buildOnlineThinClientDownloadInfo('win7', options?.env);
   const modern = toPublicArtifact(located.modern, onlineModern);
   const win7 = toPublicArtifact(located.win7, onlineWin7);
+  const win7Ia32 = toPublicArtifact(located['win7-ia32'], null);
+  const localAvailable = Boolean(located.modern || located.win7 || located['win7-ia32']);
+  return {
+    available: Boolean(modern || win7 || win7Ia32),
+    onlineAvailable: Boolean(modern?.onlineDownloadUrl || win7?.onlineDownloadUrl),
+    localAvailable,
+    modern,
+    win7,
+    win7Ia32,
+  };
+}
+
+export async function getThinClientAvailabilityAsync(options?: {
+  searchDirs?: string[];
+  env?: NodeJS.ProcessEnv;
+  fetchReleases?: () => Promise<GitHubReleaseLike[] | null>;
+  bypassCache?: boolean;
+}): Promise<ThinClientAvailability> {
+  const located = locateThinClientInstallers(options);
+  const online = await resolvePublishedOnlineThinClientInfo({
+    env: options?.env,
+    fetchReleases: options?.fetchReleases,
+    bypassCache: options?.bypassCache,
+  });
+  const modern = toPublicArtifact(located.modern, online.modern);
+  const win7 = toPublicArtifact(located.win7, online.win7);
   const win7Ia32 = toPublicArtifact(located['win7-ia32'], null);
   const localAvailable = Boolean(located.modern || located.win7 || located['win7-ia32']);
   return {

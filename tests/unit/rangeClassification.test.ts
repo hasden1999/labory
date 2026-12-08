@@ -2,6 +2,7 @@ import assert from 'node:assert';
 import {
   classifyResultRange,
   formatFlaggedResultHtml,
+  isPregnancyOnlyRangeLabel,
   parseNumericBounds,
   matchPatientReferenceRange,
   parseMultiBracketLegacyText,
@@ -266,6 +267,86 @@ console.log('🧪 Starting Range Classification & Clinical Alert Unit Tests...')
   assert.strictEqual(topLevelSlash.length, 2, 'Top-level " / " outside parentheses must still split into 2 brackets');
 
   console.log('✅ 9. Parenthetical slash preservation (GUE) & top-level slash splitting passed.');
+}
+
+// 10. Clinical Safety: Pregnancy/Gestational/Trimester ranges MUST NOT override normal baselines for non-pregnant females
+{
+  assert.strictEqual(isPregnancyOnlyRangeLabel('Pregnant (Gestational Diabetes threshold)'), true);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('1st Trimester Pregnancy'), true);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('3rd Trimester'), true);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('للحوامل'), true);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('Women (Non-pregnant)'), false);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('Non-pregnant (DVT/PE Rule-out)'), false);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('غير حوامل'), false);
+  assert.strictEqual(isPregnancyOnlyRangeLabel('Normal Fasting'), false);
+
+  const fbsWithPregnancy = {
+    id: 't-fbs',
+    code: 'FBS',
+    name: 'Fasting Blood Sugar (FBS)',
+    refRangeLow: 70,
+    refRangeHigh: 100,
+    referenceRanges: [
+      { id: 'rr-1', label: 'Normal Fasting', sex: 'any', low: 70, high: 99, text: '70 - 99' },
+      { id: 'rr-2', label: 'Pre-diabetes (Impaired Fasting Glucose)', sex: 'any', low: 100, high: 125, text: '100 - 125' },
+      { id: 'rr-3', label: 'Diabetes threshold', sex: 'any', low: 126, high: 999, text: '>= 126' },
+      { id: 'rr-4', label: 'Pregnant (Gestational Diabetes threshold)', sex: 'F', low: null, high: 92, text: '< 92' },
+    ],
+  };
+
+  // Non-pregnant female with FBS = 99 MUST be NORMAL (70-99), NOT High against Pregnant < 92
+  const femaleFbs99 = classifyResultRange(99, fbsWithPregnancy, { gender: 'FEMALE', age: 31 });
+  assert.strictEqual(femaleFbs99.flag, 'NORMAL', `Expected FEMALE FBS=99 to be NORMAL, got ${femaleFbs99.flag}`);
+  assert.strictEqual(femaleFbs99.isAbnormal, false);
+  assert.strictEqual(femaleFbs99.highBound, 99);
+  assert.ok(
+    !String(femaleFbs99.matchedRangeText || '').toLowerCase().includes('pregnant'),
+    `Matched range must not show Pregnant for non-pregnant female: ${femaleFbs99.matchedRangeText}`
+  );
+
+  // Non-pregnant female with FBS = 112 MUST be HIGH against Normal Fasting (70-99)
+  const femaleFbs112 = classifyResultRange(112, fbsWithPregnancy, { gender: 'FEMALE', age: 31 });
+  assert.strictEqual(femaleFbs112.flag, 'HIGH');
+  assert.strictEqual(femaleFbs112.isAbnormal, true);
+
+  // Explicit pregnancy category selection MUST still apply Pregnant < 92
+  const pregnantFbs95 = classifyResultRange(95, fbsWithPregnancy, {
+    gender: 'FEMALE',
+    age: 31,
+    selectedCategoryLabel: 'Pregnant (Gestational Diabetes threshold)',
+  });
+  assert.strictEqual(pregnantFbs95.flag, 'HIGH', 'Explicitly selected Pregnant bracket must flag FBS=95 as HIGH (>92)');
+
+  // D-Dimer non-pregnant female MUST match Non-pregnant (< 500), not 1st Trimester
+  const ddimerTest = {
+    id: 't-ddimer',
+    code: 'DDIMER',
+    referenceRanges: [
+      { id: 'dd-1', label: 'Non-pregnant (DVT/PE Rule-out)', sex: 'any', low: null, high: 500, text: '< 500' },
+      { id: 'dd-2', label: '1st Trimester Pregnancy', sex: 'F', low: null, high: 286, text: '< 286' },
+      { id: 'dd-3', label: '3rd Trimester Pregnancy', sex: 'F', low: null, high: 1700, text: '< 1700' },
+    ],
+  };
+  const femaleDdimer = classifyResultRange(420, ddimerTest, { gender: 'FEMALE', age: 40 });
+  assert.strictEqual(femaleDdimer.flag, 'NORMAL');
+  assert.strictEqual(femaleDdimer.highBound, 500);
+
+  // matchPatientReferenceRange must also skip pregnancy-only rows by default
+  const matchedFbsRow = matchPatientReferenceRange(fbsWithPregnancy.referenceRanges, { gender: 'FEMALE', age: 31 });
+  assert.strictEqual(matchedFbsRow?.id, 'rr-1', 'matchPatientReferenceRange must pick Normal Fasting over Pregnant row');
+
+  // Pregnancy-exclusive test (ONLY pregnancy ranges) must still match cleanly
+  const pregnancyOnlyTest = {
+    id: 't-pappa',
+    code: 'PAPPA',
+    referenceRanges: [
+      { id: 'p-1', label: '1st Trimester', sex: 'F', low: 0.5, high: 2.5, text: '0.5 - 2.5' },
+    ],
+  };
+  const pappaRes = classifyResultRange(1.2, pregnancyOnlyTest, { gender: 'FEMALE', age: 29 });
+  assert.strictEqual(pappaRes.flag, 'NORMAL');
+
+  console.log('✅ 10. Clinical safety pregnancy-range exclusion (FBS, D-Dimer, explicit override, pregnancy-only fallback) passed.');
 }
 
 console.log('🎉 ALL Range Classification Unit Tests PASSED Successfully!\n');

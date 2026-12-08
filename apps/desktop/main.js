@@ -377,6 +377,66 @@ function parseAllowedExternalUrl(rawUrl) {
   }
 }
 
+/**
+ * Determines whether `mainWindow` is allowed to navigate directly to `rawUrl`.
+ * Keeps the desktop window strictly locked to the local Labryo server origin
+ * (or the paired LAN server / bundled LAN setup page in Thin Client mode),
+ * preventing external links (e.g. GitHub 404 pages) from hijacking the app window.
+ */
+function isAllowedMainWindowUrl(rawUrl, opts = {}) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed === 'about:blank') return true;
+  if (/^data:text\/html/i.test(trimmed)) return true;
+
+  if (/^blob:/i.test(trimmed)) {
+    return isAllowedMainWindowUrl(trimmed.slice(5), opts);
+  }
+
+  const lanMode = typeof opts.isLanClientMode === 'boolean' ? opts.isLanClientMode : isLanClientMode;
+  const activeLanOrigin = opts.lanServerOrigin !== undefined ? opts.lanServerOrigin : lanServerOrigin;
+  const activePort = Number(opts.webPort || WEB_PORT) || 8080;
+  const setupFileUrl =
+    opts.setupFileUrl !== undefined ? opts.setupFileUrl : lanMode ? getLanClientSetupFileUrl() : null;
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (lanMode) {
+    if (parsed.protocol === 'file:' && setupFileUrl) {
+      try {
+        const parsedSetup = new URL(setupFileUrl);
+        if (
+          parsedSetup.protocol === 'file:' &&
+          decodeURIComponent(parsed.pathname).toLowerCase() ===
+            decodeURIComponent(parsedSetup.pathname).toLowerCase()
+        ) {
+          return true;
+        }
+      } catch {}
+    }
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && activeLanOrigin) {
+      return isExactUrlOriginMatch(parsed.href, activeLanOrigin);
+    }
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:') {
+    return false;
+  }
+  const isLoopbackHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  if (!isLoopbackHost) {
+    return false;
+  }
+  const urlPort = parsed.port ? Number(parsed.port) : 80;
+  return urlPort === activePort;
+}
+
 // Canonical userData stability guard:
 // Packaged upgrades MUST preserve the exact Electron `userData` directory path
 // (`%APPDATA%\@lab-manager\desktop`) so `data/lab.db`, `config_lock_snapshot.json`,
@@ -4108,6 +4168,21 @@ function showMainWindow() {
     return;
   }
 
+  // Self-heal if the hidden/background window ever drifted onto an external page (e.g. GitHub 404)
+  try {
+    const currentUrl = String(mainWindow.webContents.getURL() || '');
+    if (currentUrl && !isAllowedMainWindowUrl(currentUrl)) {
+      const recoveryUrl = isLanClientMode && !lanServerUrl ? getLanClientSetupFileUrl() : getTargetBaseUrl();
+      console.warn(
+        `[Desktop Security] Main window drifted to disallowed URL (${currentUrl.slice(0, 120)}); restoring ${recoveryUrl}`
+      );
+      appendDesktopLog(`[Desktop Security] Restoring main window from external URL to ${recoveryUrl}`);
+      if (recoveryUrl) {
+        mainWindow.loadURL(recoveryUrl).catch(() => {});
+      }
+    }
+  } catch {}
+
   if (!mainWindow.isVisible()) {
     mainWindow.show();
     mainWindow.maximize();
@@ -4658,7 +4733,41 @@ function restoreMainWindowFocus() {
   }
 }
 
-async function executeSilentPrint(rawUrl, printOptions) {
+function resolveRendererAllowOrigin(rawUrl) {
+  if (isLanClientMode && lanServerOrigin) {
+    return lanServerOrigin;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return parsed.origin;
+    }
+  } catch {}
+  return getTargetBaseUrl();
+}
+
+async function resolveSessionCookieHeader(targetUrl, sourceSession = null) {
+  try {
+    const sess =
+      sourceSession ||
+      (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents?.session : null);
+    if (!sess || !sess.cookies || typeof sess.cookies.get !== 'function') return '';
+    const cookies = await sess.cookies.get({ url: targetUrl });
+    if (!Array.isArray(cookies) || cookies.length === 0) return '';
+    return cookies
+      .filter((c) => c && typeof c.name === 'string' && c.name && typeof c.value === 'string')
+      .map((c) => `${c.name.replace(/[\r\n;=]/g, '')}=${c.value.replace(/[\r\n;]/g, '')}`)
+      .filter((pair) => pair.indexOf('=') > 0)
+      .join('; ');
+  } catch {
+    return '';
+  }
+}
+
+async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
   const {
     cleanUrl,
     silent,
@@ -4670,9 +4779,11 @@ async function executeSilentPrint(rawUrl, printOptions) {
   if (silent) {
     try {
       const renderer = getElectronPdfRenderer();
+      const cookieHeader = await resolveSessionCookieHeader(cleanUrl, sourceSession);
       return await renderer.printUrl(cleanUrl, electronPrintOpts, {
-        allowOrigin: isLanClientMode ? lanServerOrigin : null,
+        allowOrigin: resolveRendererAllowOrigin(cleanUrl),
         viewportSize,
+        cookieHeader,
       });
     } catch (err) {
       return { success: false, error: err?.message || 'Print failed' };
@@ -4847,7 +4958,26 @@ function createMainWindow() {
   // Enforce adaptive zoom across navigations, loads, resizes, and display DPI changes
   mainWindow.webContents.on('dom-ready', () => applyAdaptiveMainWindowZoom('dom-ready'));
   mainWindow.webContents.on('did-finish-load', () => applyAdaptiveMainWindowZoom('did-finish-load'));
-  mainWindow.webContents.on('did-navigate', () => applyAdaptiveMainWindowZoom('did-navigate'));
+  mainWindow.webContents.on('did-navigate', (_event, navigatedUrl) => {
+    applyAdaptiveMainWindowZoom('did-navigate');
+    if (
+      navigatedUrl &&
+      !isAllowedMainWindowUrl(navigatedUrl) &&
+      !isQuitting &&
+      !isShuttingDown &&
+      mainWindow &&
+      !mainWindow.isDestroyed()
+    ) {
+      const recoveryUrl = isLanClientMode && !lanServerUrl ? getLanClientSetupFileUrl() : getTargetBaseUrl();
+      console.warn(
+        `[Desktop Security] Main window navigated outside app origin (${String(navigatedUrl).slice(0, 120)}); restoring ${recoveryUrl}`
+      );
+      appendDesktopLog(`[Desktop Security] Restoring main window after external did-navigate to ${recoveryUrl}`);
+      if (recoveryUrl) {
+        mainWindow.loadURL(recoveryUrl).catch(() => {});
+      }
+    }
+  });
   mainWindow.on('ready-to-show', () => applyAdaptiveMainWindowZoom('ready-to-show'));
   mainWindow.on('maximize', () => scheduleAdaptiveZoom('maximize', 40));
   mainWindow.on('unmaximize', () => scheduleAdaptiveZoom('unmaximize', 40));
@@ -4885,7 +5015,26 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
-  // Intercept fallback retry navigation from data: URL if preload wasn't used
+  const handleDisallowedMainNavigation = (event, url, sourceEvent) => {
+    if (isAllowedMainWindowUrl(url)) {
+      return false;
+    }
+    event.preventDefault();
+    const safeExternalUrl = parseAllowedExternalUrl(url);
+    if (safeExternalUrl) {
+      appendDesktopLog(
+        `[Desktop Navigation] Opening external URL in system browser (${sourceEvent}): ${safeExternalUrl.slice(0, 160)}`
+      );
+      Promise.resolve(shell.openExternal(safeExternalUrl)).catch(() => {});
+    } else {
+      console.warn(`[Desktop Security] Blocked disallowed ${sourceEvent} URL:`, String(url || '').slice(0, 120));
+      appendDesktopLog(`[Desktop Security] Blocked disallowed ${sourceEvent} URL: ${String(url || '').slice(0, 120)}`);
+    }
+    return true;
+  };
+
+  // Intercept fallback retry navigation from data: URL if preload wasn't used,
+  // and strictly prevent external navigations from hijacking the main application window.
   mainWindow.webContents.on('will-navigate', async (event, url) => {
     if (url && url.includes('__electron_retry__')) {
       event.preventDefault();
@@ -4915,7 +5064,17 @@ function createMainWindow() {
         await ensureServerStarted({ disableCompileCache: true });
       }
       startMainProcessRecoveryLoop();
+      return;
     }
+
+    handleDisallowedMainNavigation(event, url, 'will-navigate');
+  });
+
+  // Also intercept HTTP 302/307 redirects to external hosts (e.g. /api/network/shortcut?format=thin_client -> GitHub)
+  // so the system browser handles external downloads while the Labryo window stays on the app.
+  mainWindow.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame === false) return;
+    handleDisallowedMainNavigation(event, url, 'will-redirect');
   });
 
   // Self-heal if page navigation ever fails due to transient startup delay or LAN disconnect
@@ -5702,7 +5861,7 @@ ipcMain.handle('print-document', async (event, { url, printOptions }) => {
     return { success: false, error: 'Invalid print URL' };
   }
 
-  return await executeSilentPrint(url, printOptions);
+  return await executeSilentPrint(url, printOptions, event?.sender?.session || null);
 });
 
 ipcMain.handle('report:generate-image', async (_event, { sampleId, section }) => {
@@ -5715,13 +5874,15 @@ ipcMain.handle('report:generate-image', async (_event, { sampleId, section }) =>
     const qs = section ? `section=${encodeURIComponent(String(section))}&mode=single&force=true` : 'mode=single&force=true';
     const reportUrl = `${getTargetBaseUrl()}/api/samples/${safeSampleId}/print?${qs}`;
     const renderer = getElectronPdfRenderer();
+    const cookieHeader = await resolveSessionCookieHeader(reportUrl, _event?.sender?.session || null);
     const pages = await renderer.renderImages({
       url: reportUrl,
       format: 'jpeg',
       quality: 92,
       width: 840,
       height: 1122,
-      allowOrigin: isLanClientMode ? lanServerOrigin : null,
+      allowOrigin: resolveRendererAllowOrigin(reportUrl),
+      cookieHeader,
     });
     const dataUrls = pages.map((p) => p.dataUrl).filter(Boolean);
     return { success: true, dataUrl: dataUrls[0] || '', dataUrls };
@@ -5808,6 +5969,7 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
   };
   const tempPaths = [];
   let captionFile = null;
+  let opened = false;
   try {
     const allImages =
       Array.isArray(imagesBase64) && imagesBase64.length > 0
@@ -5853,9 +6015,15 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
 
     const encodedText = caption ? encodeURIComponent(caption) : '';
     const phoneOnlyUrl = 'whatsapp://send?phone=' + cleanPhone;
-    // Windows ShellExecute / Microsoft Store WhatsAppDesktop rejects long encoded URIs (> ~1000 chars).
+    // When report images are attached, launch phone-only URI so whatsappAutoPaste.ps1 pastes the
+    // Arabic caption directly into WhatsApp WebView2's Media Preview "Add a caption" field alongside
+    // the images (avoids orphaned chat-box text & Windows 1000-char ShellExecute URI limits).
     const targetUrl =
-      encodedText && encodedText.length <= 900 ? `${phoneOnlyUrl}&text=${encodedText}` : phoneOnlyUrl;
+      tempPaths.length > 0
+        ? phoneOnlyUrl
+        : encodedText && encodedText.length <= 900
+          ? `${phoneOnlyUrl}&text=${encodedText}`
+          : phoneOnlyUrl;
 
     const tryExplorerLaunch = (urlToOpen) =>
       new Promise((resolve) => {
@@ -5869,7 +6037,6 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
         }
       });
 
-    let opened = false;
     try {
       await shell.openExternal(targetUrl);
       opened = true;
@@ -5977,7 +6144,11 @@ ipcMain.handle('whatsapp:share-direct', async (_event, { phone, imageBase64, ima
     if (typeof cleanupTimer.unref === 'function') {
       cleanupTimer.unref();
     }
-    restoreMainWindowFocus();
+    // Never steal focus away from WhatsApp Desktop after opening/pasting report images;
+    // only restore focus to Labryo LIMS if WhatsApp failed to open.
+    if (!opened) {
+      restoreMainWindowFocus();
+    }
   }
 });
 
@@ -6450,6 +6621,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseListeningPidsFromNetstat,
     isSafeLabryoProcessImage,
     parseAllowedExternalUrl,
+    isAllowedMainWindowUrl,
     purgeLabryoTempReports,
     getStartCommand,
     getBackendPid,

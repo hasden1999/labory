@@ -313,7 +313,10 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
       const data = await apiRequest(`/samples?${params.toString()}`);
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
-      let list: any[] = Array.isArray(data) ? data : (Array.isArray(data?.samples) ? data.samples : []);
+      if (data === null || data === undefined || (!Array.isArray(data) && !Array.isArray(data?.samples))) {
+        throw new Error('استجابة غير صالحة من الخادم أثناء تحميل سجل المرضى');
+      }
+      let list: any[] = Array.isArray(data) ? data : data.samples;
 
       const qSampleId = searchParams?.get('sampleId') || searchParams?.get('sample');
       const qSampleNumber = searchParams?.get('sampleNumber');
@@ -1177,7 +1180,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     }
   };
 
-  const syncUnsavedActiveResults = async () => {
+  const syncUnsavedActiveResults = async (options?: { skipAutoWhatsApp?: boolean }) => {
     if (!activeVisit) return;
     const hasEditedChanges = activeVisit.tests.some((st: any) => {
       const key = st.testId || st.id;
@@ -1217,6 +1220,24 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           if (activeVisit.rawSample) activeVisit.rawSample.status = 'COMPLETED';
         }
         loadData(true);
+        const patientPhone = (activeVisit.patient?.phone || '').trim();
+        if (!options?.skipAutoWhatsApp && allHaveVal && labProfile?.whatsappAutoSendEnabled && patientPhone) {
+          const currentLabName = labProfile?.labName || 'مختبر التحليلات الطبية';
+          const caption = `مرحباً ${activeVisit.patient?.name || 'المريض'}، يسر (${currentLabName}) إرفاق نتائج تحاليلكم الطبية المعتمدة للعينة رقم (#${activeVisit.sampleNumber}). نتمنى لكم دوام الصحة والعافية.`;
+          toast.info('جارٍ إرسال النتيجة تلقائياً عبر واتساب ويب المربوط...');
+          void autoSendReportViaWhatsAppWeb({
+            sampleId: activeVisit.sampleId,
+            phone: patientPhone,
+            caption,
+            paperSize: labProfile?.paperSize || 'A4',
+          }).then((waRes) => {
+            if (waRes.ok) {
+              toast.success(waRes.message, 'واتساب التلقائي');
+            } else {
+              toast.warning(waRes.message, 'واتساب التلقائي');
+            }
+          });
+        }
       } catch {}
     }
   };
@@ -1286,7 +1307,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       toast.warning('لا يمكن الإرسال عبر واتساب: لا توجد نتائج مدخلة للفحوصات المؤشّرة.');
       return;
     }
-    await syncUnsavedActiveResults();
+    await syncUnsavedActiveResults({ skipAutoWhatsApp: true });
     try {
       const visitTests = Array.isArray(activeVisit.tests) ? activeVisit.tests : [];
       const allPriorHidden =

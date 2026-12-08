@@ -40,7 +40,7 @@ export function compressJsonPayloadIfLarge(
 }
 
 export function buildCachedJsonResponse(
-  request: Request | null | undefined,
+  _request: Request | null | undefined,
   options: {
     jsonBody: string;
     gzipBody?: Buffer | null;
@@ -54,23 +54,17 @@ export function buildCachedJsonResponse(
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': cacheControl,
-    Vary: 'Accept-Encoding',
   };
   if (options.etag) {
     baseHeaders.ETag = options.etag;
   }
 
-  if (options.gzipBody && acceptsGzipEncoding(request)) {
-    return new NextResponse(new Uint8Array(options.gzipBody), {
-      status,
-      headers: {
-        ...baseHeaders,
-        'Content-Encoding': 'gzip',
-        'Content-Length': String(options.gzipBody.length),
-      },
-    });
-  }
-
+  // IMPORTANT (Next.js 15.5.x): `next/dist/server/send-response.js` explicitly strips
+  // `content-encoding`, `content-length`, and `transfer-encoding` (FORBIDDEN_HEADERS) from
+  // every App Router NextResponse before piping the body to the Node HTTP response.
+  // Returning pre-gzipped binary bytes here therefore delivers raw 0x1f 0x8b bytes without a
+  // `Content-Encoding: gzip` header, breaking JSON.parse in browsers and Electron.
+  // Always send the uncompressed UTF-8 JSON body and rely on ETag/304 + transport compression.
   return new NextResponse(options.jsonBody, {
     status,
     headers: baseHeaders,

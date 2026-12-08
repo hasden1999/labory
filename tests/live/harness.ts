@@ -226,9 +226,12 @@ export class LiveHarness {
   }
 
   async initBrowser(): Promise<void> {
+    const profileDir = path.join(this.dataDir, `chrome-profile-${Date.now()}-${process.pid}`);
+    fs.mkdirSync(profileDir, { recursive: true });
     this.browser = await puppeteer.launch({
       headless: this.headless,
       executablePath: findChromeExecutable(),
+      userDataDir: profileDir,
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',

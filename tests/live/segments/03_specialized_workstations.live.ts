@@ -296,9 +296,7 @@ export const segment03SpecializedWorkstations: LiveSegmentDef = {
         return true;
       });
       assert.ok(openedModal, 'Could not find specialized CBC form button in patient file on /patients');
-      await sleep(700);
-      const modalBody = normalizeText(await ctx.bodyText());
-      assert.ok(/WBC|HGB|Hemoglobin|PLT/i.test(modalBody), 'CBC modal fields did not render');
+      await ctx.waitForAnyText(['WBC', 'HGB', 'Hemoglobin', 'PLT'], 15_000);
       await ctx.dismissModal();
       await ctx.assertCleanPage('/patients (CBC modal)');
     });

@@ -558,8 +558,330 @@ export class BaileysMemoryCache {
   }
 }
 
+export const USER_DEVICES_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes (matches Baileys DEFAULT_CACHE_TTLS.USER_DEVICES)
+
+export interface BaileysDeviceEntry {
+  user: string;
+  device?: number;
+  isHosted?: boolean;
+}
+
+/**
+ * Strips WhatsApp Business / Cloud API hosted devices (`device === 99` or `isHosted: true`)
+ * and malformed entries from Baileys 6.7.x `userDevicesCache`.
+ * Baileys 6.7.24 encodes hosted devices as `<user>:99@s.whatsapp.net` instead of `@hosted`,
+ * causing WhatsApp servers to reject the entire `encrypt` IQ batch with `400 bad-request`.
+ */
+export function sanitizeBaileysDeviceList(devices: unknown): BaileysDeviceEntry[] {
+  if (!Array.isArray(devices)) return [];
+  const seen = new Set<string>();
+  const clean: BaileysDeviceEntry[] = [];
+  for (const raw of devices) {
+    if (!raw || typeof raw !== 'object') continue;
+    const entry = raw as Record<string, unknown>;
+    const user = typeof entry.user === 'string' ? entry.user.trim() : '';
+    if (!user || !/^\d{5,20}$/.test(user)) continue;
+    const rawDev = entry.device;
+    const device = rawDev === undefined || rawDev === null ? undefined : Number(rawDev);
+    if (device !== undefined && (!Number.isInteger(device) || device < 0 || device === 99)) {
+      continue;
+    }
+    if (entry.isHosted === true) continue;
+    const dedupeKey = `${user}:${device ?? 0}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    clean.push(device === undefined ? { user } : { user, device });
+  }
+  return clean;
+}
+
+export class SanitizedUserDevicesCache {
+  private readonly inner: BaileysMemoryCache;
+
+  constructor(maxEntries = MAX_RETRY_CACHE_ENTRIES, ttlMs = USER_DEVICES_CACHE_TTL_MS) {
+    this.inner = new BaileysMemoryCache(maxEntries, ttlMs);
+  }
+
+  get<T>(key: string): T | undefined {
+    const val = this.inner.get<any>(key);
+    if (val === undefined) return undefined;
+    if (Array.isArray(val)) {
+      return sanitizeBaileysDeviceList(val) as unknown as T;
+    }
+    return val as T;
+  }
+
+  set<T>(key: string, value: T): void {
+    if (Array.isArray(value)) {
+      this.inner.set(key, sanitizeBaileysDeviceList(value));
+      return;
+    }
+    this.inner.set(key, value);
+  }
+
+  del(key: string): void {
+    this.inner.del(key);
+  }
+
+  flushAll(): void {
+    this.inner.flushAll();
+  }
+}
+
+export type RecipientRegistrationState = 'VERIFIED' | 'UNREGISTERED' | 'UNKNOWN';
+
+export interface ResolvedRecipientTarget {
+  pnJid: string;
+  lidJid?: string;
+  registrationState: RecipientRegistrationState;
+  cachedAt: number;
+}
+
+export function normalizeStandardPnJid(rawJid: string | null | undefined): string {
+  const trimmed = String(rawJid || '').trim();
+  if (!trimmed) return '';
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '';
+  const domain = trimmed.slice(atIdx + 1).toLowerCase();
+  if (domain !== 's.whatsapp.net' && domain !== 'c.us') return '';
+  const userPart = trimmed.slice(0, atIdx).split(':')[0].replace(/[^0-9]/g, '');
+  if (!userPart || userPart.length < 7) return '';
+  return `${userPart}@s.whatsapp.net`;
+}
+
+export function normalizeLidJid(rawJid: string | null | undefined): string {
+  const trimmed = String(rawJid || '').trim();
+  if (!trimmed) return '';
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '';
+  const domain = trimmed.slice(atIdx + 1).toLowerCase();
+  if (domain !== 'lid') return '';
+  const userPart = trimmed.slice(0, atIdx).split(':')[0].replace(/[^0-9]/g, '');
+  if (!userPart || userPart.length < 7) return '';
+  return `${userPart}@lid`;
+}
+
+export function resolveRecipientTargetFromLookup(
+  fallbackPnJid: string,
+  lookup: unknown
+): ResolvedRecipientTarget {
+  const now = Date.now();
+  if (!Array.isArray(lookup)) {
+    return {
+      pnJid: fallbackPnJid,
+      registrationState: 'UNKNOWN',
+      cachedAt: now,
+    };
+  }
+  const match = lookup.find((r: any) => r && r.exists === true && (r.jid || r.lid));
+  if (!match) {
+    return {
+      pnJid: fallbackPnJid,
+      registrationState: 'UNREGISTERED',
+      cachedAt: now,
+    };
+  }
+  const candidatePn = normalizeStandardPnJid(match.jid);
+  const candidateLid = normalizeLidJid(match.lid) || normalizeLidJid(match.jid);
+  return {
+    pnJid: candidatePn || fallbackPnJid,
+    ...(candidateLid ? { lidJid: candidateLid } : {}),
+    registrationState: 'VERIFIED',
+    cachedAt: now,
+  };
+}
+
+export function isBaileysProtocolRefusalError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as any;
+  const dataCode = Number(anyErr?.data ?? anyErr?.output?.statusCode ?? anyErr?.statusCode);
+  if (dataCode === 400 || dataCode === 404 || dataCode === 406) return true;
+  const msg = String(anyErr?.message || err || '').toLowerCase();
+  return (
+    msg.includes('bad-request') ||
+    msg.includes('not-acceptable') ||
+    msg.includes('item-not-found')
+  );
+}
+
+export function canUseBaileys6LidAddressing(meLid: string | null | undefined): boolean {
+  // Baileys 6.7.24 messages-send.js does `authState.creds?.me?.lid.split(':')[0]`;
+  // require explicit `<digits>:<device>@lid` so `.split(':')[0]` yields pure digits.
+  return typeof meLid === 'string' && /^\d{7,20}:\d+@lid$/i.test(meLid.trim());
+}
+
+const WA_ADV_DEVICE_SIG_PREFIX = Buffer.from([6, 1]);
+const WA_ADV_HOSTED_DEVICE_SIG_PREFIX = Buffer.from([6, 6]);
+
+function toRawBytes(val: unknown): Buffer | null {
+  if (!val) return null;
+  if (Buffer.isBuffer(val)) return val;
+  if (val instanceof Uint8Array) return Buffer.from(val);
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      return Buffer.from(val, 'base64');
+    } catch {
+      return null;
+    }
+  }
+  if (typeof val === 'object' && (val as any).type === 'Buffer' && Array.isArray((val as any).data)) {
+    return Buffer.from((val as any).data);
+  }
+  return null;
+}
+
+function verifyXEdDsaStrict(
+  libsignalMod: any,
+  generateSignalPubKey: ((pub: Buffer) => Buffer) | undefined,
+  pubKey: Buffer,
+  msg: Buffer,
+  sig: Buffer
+): boolean | null {
+  const verifyFn =
+    libsignalMod?.curve?.verifySignature ||
+    libsignalMod?.default?.curve?.verifySignature;
+  if (typeof verifyFn !== 'function') return null;
+  try {
+    const signalPub =
+      typeof generateSignalPubKey === 'function'
+        ? generateSignalPubKey(pubKey)
+        : pubKey.length === 32
+          ? Buffer.concat([Buffer.from([5]), pubKey])
+          : pubKey;
+    const res = verifyFn(signalPub, msg, sig);
+    // libsignal.curve.verifySignature returns boolean (false on mismatch) OR throws on malformed input
+    return res !== false;
+  } catch {
+    return false;
+  }
+}
+
+export interface AdvDeviceSignatureRepairResult {
+  repaired: boolean;
+  reason?: string;
+  accountType?: number;
+  deviceType?: number;
+}
+
+/**
+ * Repairs a critical cryptographic bug in Baileys 6.7.24 (`Utils/validate-connection.js:131`):
+ * For WhatsApp Business accounts with Meta Cloud coexistence (`ADVDeviceIdentity.accountType = 1 HOSTED`,
+ * `deviceType = 0 E2EE`), Baileys 6.7.24 signs `account.deviceSignature` with prefix `[6, 6]`
+ * (`WA_ADV_HOSTED_DEVICE_SIG_PREFIX`) instead of `[6, 1]` (`WA_ADV_DEVICE_SIG_PREFIX`).
+ * Recipient phones verify `<device-identity>` with `[6, 1]`, fail verification, reject the `pkmsg`,
+ * and display "Waiting for this message. This may take a while." permanently.
+ *
+ * Fixed upstream in Baileys 7.1.1 (`validate-connection.js:160`) by always signing `deviceMsg` with `[6, 1]`.
+ */
+export function repairAdvDeviceSignatureIfNeeded(
+  targetCreds: any,
+  baileysMod: any,
+  libsignalMod?: any,
+  identitySourceCreds?: any
+): AdvDeviceSignatureRepairResult {
+  try {
+    const account = targetCreds?.account;
+    const keySource = identitySourceCreds || targetCreds;
+    if (!account) return { repaired: false, reason: 'no_account' };
+
+    const proto =
+      baileysMod?.proto ||
+      baileysMod?.default?.proto ||
+      baileysMod?.default?.default?.proto;
+    const Curve =
+      baileysMod?.Curve ||
+      baileysMod?.default?.Curve ||
+      baileysMod?.default?.default?.Curve;
+    const generateSignalPubKey =
+      baileysMod?.generateSignalPubKey ||
+      baileysMod?.default?.generateSignalPubKey ||
+      baileysMod?.default?.default?.generateSignalPubKey;
+
+    if (!proto?.ADVDeviceIdentity?.decode || typeof Curve?.sign !== 'function') {
+      return { repaired: false, reason: 'missing_crypto_helpers' };
+    }
+
+    const detailsBuf = toRawBytes(account.details);
+    const accSigKeyBuf = toRawBytes(account.accountSignatureKey);
+    const devSigBuf = toRawBytes(account.deviceSignature);
+    const idPubBuf = toRawBytes(keySource?.signedIdentityKey?.public);
+    const idPrivBuf = toRawBytes(keySource?.signedIdentityKey?.private);
+
+    if (!detailsBuf || !accSigKeyBuf || !idPubBuf || !idPrivBuf) {
+      return { repaired: false, reason: 'incomplete_fields' };
+    }
+
+    const deviceIdentity = proto.ADVDeviceIdentity.decode(detailsBuf);
+    const hostedEnumVal =
+      typeof proto?.ADVEncryptionType?.HOSTED === 'number' ? proto.ADVEncryptionType.HOSTED : 1;
+    const accountType = Number(deviceIdentity?.accountType ?? 0);
+    const deviceType = Number(deviceIdentity?.deviceType ?? 0);
+
+    // Only E2EE companion devices (deviceType !== HOSTED) require the [6, 1] prefix.
+    if (deviceType === hostedEnumVal) {
+      return { repaired: false, reason: 'hosted_device_type', accountType, deviceType };
+    }
+
+    const msg61 = Buffer.concat([WA_ADV_DEVICE_SIG_PREFIX, detailsBuf, idPubBuf, accSigKeyBuf]);
+    const msg66 = Buffer.concat([WA_ADV_HOSTED_DEVICE_SIG_PREFIX, detailsBuf, idPubBuf, accSigKeyBuf]);
+
+    const verified61 = devSigBuf
+      ? verifyXEdDsaStrict(libsignalMod, generateSignalPubKey, idPubBuf, msg61, devSigBuf)
+      : false;
+    const verified66 = devSigBuf
+      ? verifyXEdDsaStrict(libsignalMod, generateSignalPubKey, idPubBuf, msg66, devSigBuf)
+      : false;
+
+    if (verified61 === true) {
+      return { repaired: false, reason: 'already_valid_6_1', accountType, deviceType };
+    }
+
+    // Repair whenever [6, 1] fails (and either [6, 6] matched OR accountType === HOSTED)
+    if (verified66 === true || accountType === hostedEnumVal || verified61 === false) {
+      const fixedSig = Buffer.from(Curve.sign(idPrivBuf, msg61));
+      const recheck = verifyXEdDsaStrict(libsignalMod, generateSignalPubKey, idPubBuf, msg61, fixedSig);
+      if (recheck === false) {
+        return { repaired: false, reason: 'resign_verify_failed', accountType, deviceType };
+      }
+      account.details = detailsBuf;
+      account.accountSignatureKey = accSigKeyBuf;
+      const accSigBuf = toRawBytes(account.accountSignature);
+      if (accSigBuf) account.accountSignature = accSigBuf;
+      account.deviceSignature = fixedSig;
+      return {
+        repaired: true,
+        reason: verified66 === true ? 'replaced_buggy_6_6_with_6_1' : 'resigned_6_1_for_hosted_account',
+        accountType,
+        deviceType,
+      };
+    }
+
+    return { repaired: false, reason: 'no_repair_needed', accountType, deviceType };
+  } catch {
+    return { repaired: false, reason: 'repair_error' };
+  }
+}
+
+export function sanitizeUSyncDeviceQueryResult(result: any): any {
+  if (!result || !Array.isArray(result.list)) return result;
+  for (const item of result.list) {
+    const devList = item?.devices?.deviceList;
+    if (!Array.isArray(devList)) continue;
+    item.devices.deviceList = devList.filter((entry: any) => {
+      if (!entry || typeof entry !== 'object') return false;
+      if (entry.isHosted === true) return false;
+      const devId = Number(entry.id);
+      if (devId === 99) return false;
+      return true;
+    });
+  }
+  return result;
+}
+
 class WhatsAppWebEngine {
   private sock: any = null;
+  private activeAuthCreds: any = null;
+  private preferLidForAccount: boolean = false;
   private socketGeneration: number = 0;
   private status: WhatsAppConnectionStatus = 'DISCONNECTED';
   private qrDataUrl: string | null = null;
@@ -576,9 +898,10 @@ class WhatsAppWebEngine {
   private lastInitError: string | null = null;
   private lastError: string | null = null;
   private msgRetryCounterCache = new BaileysMemoryCache();
+  private userDevicesCache = new SanitizedUserDevicesCache();
   private sentMessagesByComposite = new Map<string, { message: any; storedAt: number }>();
   private sentMessagesById = new Map<string, { message: any; storedAt: number }>();
-  private resolvedJidCache = new Map<string, { jid: string; cachedAt: number }>();
+  private resolvedTargetCache = new Map<string, ResolvedRecipientTarget>();
   private baileysBufferJson: any = null;
   private baileysProto: any = null;
   private sentCacheLoadedFromDisk = false;
@@ -699,12 +1022,12 @@ class WhatsAppWebEngine {
     return undefined;
   }
 
-  private async resolveRecipientJid(sock: any, phone: string): Promise<string> {
+  private async resolveRecipientTarget(sock: any, phone: string): Promise<ResolvedRecipientTarget | null> {
     const fallbackJid = formatToWhatsAppJID(phone);
-    if (!fallbackJid) return '';
-    const cached = this.resolvedJidCache.get(fallbackJid);
-    if (cached && Date.now() - cached.cachedAt < 15 * 60 * 1000) {
-      return cached.jid;
+    if (!fallbackJid) return null;
+    const cached = this.resolvedTargetCache.get(fallbackJid);
+    if (cached && cached.registrationState === 'VERIFIED' && Date.now() - cached.cachedAt < 15 * 60 * 1000) {
+      return cached;
     }
     try {
       if (typeof sock?.onWhatsApp === 'function') {
@@ -712,15 +1035,218 @@ class WhatsAppWebEngine {
           sock.onWhatsApp(fallbackJid),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
-        const match = Array.isArray(lookup) ? lookup.find((r: any) => r?.exists && r?.jid) : null;
-        if (match?.jid) {
-          const verifiedJid = String(match.jid);
-          this.resolvedJidCache.set(fallbackJid, { jid: verifiedJid, cachedAt: Date.now() });
-          return verifiedJid;
+        const resolved = resolveRecipientTargetFromLookup(fallbackJid, lookup);
+        if (resolved.registrationState === 'VERIFIED') {
+          this.resolvedTargetCache.set(fallbackJid, resolved);
         }
+        return resolved;
       }
     } catch {}
-    return fallbackJid;
+    return {
+      pnJid: fallbackJid,
+      registrationState: 'UNKNOWN',
+      cachedAt: Date.now(),
+    };
+  }
+
+  private extractJidUser(jid: string | null | undefined): string {
+    const raw = String(jid || '').trim();
+    if (!raw) return '';
+    return raw.split('@')[0].split(':')[0].trim();
+  }
+
+  private resolveMeIds(sock: any): { meId: string; meUser: string; meLid: string } {
+    const meId = String(sock?.authState?.creds?.me?.id || this.activeAuthCreds?.me?.id || sock?.user?.id || '').trim();
+    const meLid = String(sock?.authState?.creds?.me?.lid || this.activeAuthCreds?.me?.lid || sock?.user?.lid || '').trim();
+    return {
+      meId,
+      meUser: this.extractJidUser(meId),
+      meLid,
+    };
+  }
+
+  /**
+   * Pre-populates `this.userDevicesCache` for sender (`me`) and recipient BEFORE
+   * `sock.sendMessage` invokes Baileys 6.7.24's internal `getUSyncDevices`.
+   * This prevents hosted Business/Cloud devices (`device: 99`, `isHosted: true`) from
+   * leaking into `relayMessage`'s first uncached call and triggering `400 bad-request`.
+   */
+  private async prewarmCleanUserDevices(sock: any, targetJid: string): Promise<void> {
+    if (typeof sock?.getUSyncDevices !== 'function') return;
+    const { meId, meUser } = this.resolveMeIds(sock);
+    const targetUser = this.extractJidUser(targetJid);
+    const jidsToInspect: Array<{ user: string; jid: string }> = [];
+    if (meUser && meId && this.userDevicesCache.get(meUser) === undefined) {
+      jidsToInspect.push({ user: meUser, jid: meId });
+    }
+    if (targetUser && targetUser !== meUser && this.userDevicesCache.get(targetUser) === undefined) {
+      jidsToInspect.push({ user: targetUser, jid: targetJid });
+    }
+    if (jidsToInspect.length === 0) return;
+
+    for (const item of jidsToInspect) {
+      try {
+        const fetched = await Promise.race([
+          sock.getUSyncDevices([item.jid], false, true),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
+        if (Array.isArray(fetched)) {
+          const cleanForUser = sanitizeBaileysDeviceList(fetched).filter((d) => d.user === item.user);
+          this.userDevicesCache.set(item.user, cleanForUser);
+        }
+      } catch {
+        // Leave unset on transient failure; recovery path will isolate to primary device if needed
+      }
+    }
+  }
+
+  private setPrimaryOnlyDevicesInCache(sock: any, targetJid: string): void {
+    const { meUser } = this.resolveMeIds(sock);
+    const targetUser = this.extractJidUser(targetJid);
+    if (meUser) {
+      this.userDevicesCache.set(meUser, []);
+    }
+    if (targetUser) {
+      this.userDevicesCache.set(targetUser, []);
+    }
+  }
+
+  private async isMediaConnPoisoned(sock: any): Promise<boolean> {
+    if (typeof sock?.refreshMediaConn !== 'function') return false;
+    try {
+      await Promise.race([
+        sock.refreshMediaConn(false),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  private formatProtocolFailureError(err: any, target: ResolvedRecipientTarget): Error {
+    if (target.registrationState === 'UNREGISTERED') {
+      return new Error(
+        'رقم الهاتف غير مسجل في واتساب — يرجى التحقق من الرقم أو استخدام «تعديل الرقم وإرسال».'
+      );
+    }
+    if (isBaileysProtocolRefusalError(err)) {
+      const code = Number(err?.data ?? err?.output?.statusCode ?? err?.statusCode) || 400;
+      return new Error(
+        `رفض خادم واتساب طلب الإرسال مؤقتاً (${code}: ${err?.message || 'bad-request'}) رغم صحة الرقم — جرّب «إعادة إرسال» أو أعد ربط جلسة واتساب ويب بالباركود أو استخدم «مشاركة مباشرة».`
+      );
+    }
+    return err instanceof Error ? err : new Error(String(err || 'تعذر إرسال الرسالة عبر واتساب ويب.'));
+  }
+
+  private async dispatchWithProtocolRecovery(params: {
+    phone: string;
+    isMedia: boolean;
+    waitMs: number;
+    sendFn: (sock: any, jid: string) => Promise<any>;
+  }): Promise<{ res: any; deliveredTo: string }> {
+    let sock = await this.ensureActiveSocket(params.waitMs);
+    const target = await this.resolveRecipientTarget(sock, params.phone);
+    if (!target || !target.pnJid) {
+      throw new Error('رقم هاتف المريض غير صالح لإرسال رسائل واتساب.');
+    }
+
+    const logDiag = (stage: string, err: any, jidDomain: string) => {
+      const code = err?.data ?? err?.output?.statusCode ?? err?.statusCode ?? 'none';
+      const topFrame = String(err?.stack || '')
+        .split(/\r?\n/)
+        .slice(1, 3)
+        .map((s) => s.trim())
+        .join(' | ');
+      console.warn(
+        `[WhatsAppWebEngine] send stage=${stage} domain=${jidDomain} reg=${target.registrationState} hasLid=${Boolean(target.lidJid)} code=${code} msg=${err?.message || err}${topFrame ? ` frame=${topFrame}` : ''}`
+      );
+    };
+
+    const { meLid } = this.resolveMeIds(sock);
+    const canUseLid = Boolean(target.lidJid && canUseBaileys6LidAddressing(meLid));
+
+    // Fast path for accounts already proven to require LID addressing (avoids redundant uploads & 400 roundtrips)
+    if (this.preferLidForAccount && canUseLid && target.lidJid) {
+      await this.prewarmCleanUserDevices(sock, target.lidJid);
+      try {
+        const res = await params.sendFn(sock, target.lidJid);
+        return { res, deliveredTo: target.lidJid };
+      } catch (fastLidErr: any) {
+        logDiag('fast_lid', fastLidErr, 'lid');
+        if (!isBaileysProtocolRefusalError(fastLidErr)) {
+          throw fastLidErr;
+        }
+        try {
+          this.setPrimaryOnlyDevicesInCache(sock, target.lidJid);
+          const res = await params.sendFn(sock, target.lidJid);
+          return { res, deliveredTo: target.lidJid };
+        } catch (fastLidPrimaryErr: any) {
+          logDiag('fast_lid_primary_only', fastLidPrimaryErr, 'lid');
+          this.preferLidForAccount = false;
+        }
+      }
+    }
+
+    // Attempt 1: Standard PN JID with hosted-device-sanitized userDevicesCache
+    await this.prewarmCleanUserDevices(sock, target.pnJid);
+    try {
+      const res = await params.sendFn(sock, target.pnJid);
+      return { res, deliveredTo: target.pnJid };
+    } catch (firstErr: any) {
+      logDiag('primary_pn', firstErr, 's.whatsapp.net');
+      if (!isBaileysProtocolRefusalError(firstErr)) {
+        throw firstErr;
+      }
+
+      let lastErr: any = firstErr;
+
+      // Recovery A: In Baileys 6.7.24, a rejected `mediaConn` promise stays poisoned forever on that socket.
+      // Detect it and perform a single clean socket reconnect using saved encrypted credentials.
+      if (params.isMedia && (await this.isMediaConnPoisoned(sock))) {
+        console.warn('[WhatsAppWebEngine] Detected poisoned mediaConn promise on socket; refreshing session socket once...');
+        try {
+          if (this.hasSavedCredentials()) {
+            await this.initSocket(true);
+            sock = await this.ensureActiveSocket(Math.min(Math.max(params.waitMs, 4000), 10000));
+            await this.prewarmCleanUserDevices(sock, target.pnJid);
+            const res = await params.sendFn(sock, target.pnJid);
+            return { res, deliveredTo: target.pnJid };
+          }
+        } catch (mediaRecErr: any) {
+          lastErr = mediaRecErr;
+          logDiag('media_conn_reconnect', mediaRecErr, 's.whatsapp.net');
+        }
+      }
+
+      // Recovery B: Isolate to primary devices only (bypasses any stale/refused/hosted companion devices
+      // belonging to either sender or recipient that cause Baileys 6.7.24 assertSessions to fail the whole batch).
+      try {
+        this.setPrimaryOnlyDevicesInCache(sock, target.pnJid);
+        const res = await params.sendFn(sock, target.pnJid);
+        return { res, deliveredTo: target.pnJid };
+      } catch (primaryOnlyErr: any) {
+        lastErr = primaryOnlyErr;
+        logDiag('pn_primary_only', primaryOnlyErr, 's.whatsapp.net');
+      }
+
+      // Recovery C: LID addressing fallback for 2026 LID-enforced accounts/recipients where WhatsApp
+      // rejects PN-addressed encrypt pre-key fetches with 400 bad-request.
+      const { meLid: latestMeLid } = this.resolveMeIds(sock);
+      if (target.lidJid && canUseBaileys6LidAddressing(latestMeLid)) {
+        try {
+          this.setPrimaryOnlyDevicesInCache(sock, target.lidJid);
+          const res = await params.sendFn(sock, target.lidJid);
+          this.preferLidForAccount = true;
+          return { res, deliveredTo: target.lidJid };
+        } catch (lidErr: any) {
+          lastErr = lidErr;
+          logDiag('lid_primary_only', lidErr, 'lid');
+        }
+      }
+
+      throw this.formatProtocolFailureError(lastErr, target);
+    }
   }
 
   private cleanupSocket(sockInstance: any) {
@@ -954,7 +1480,35 @@ class WhatsAppWebEngine {
           baileysMod?.default?.default?.proto ||
           null;
         this.loadPersistedSentCacheOnce();
+        const libsignalMod = await loadNodeModule('libsignal').catch(() => null);
         const { state, saveCreds } = await encryptedMultiFileAuthState(authDir, baileysMod);
+
+        // Repair Baileys 6.7.24 ADV deviceSignature bug ([6,6] -> [6,1]) on existing Business Cloud accounts
+        // and purge stale Signal sessions that peers could not decrypt under the buggy [6,6] signature.
+        const advRepair = repairAdvDeviceSignatureIfNeeded(state.creds, baileysMod, libsignalMod);
+        if (advRepair.repaired) {
+          console.warn(
+            `[WhatsAppWebEngine] Repaired ADV deviceSignature (${advRepair.reason}, accountType=${advRepair.accountType}, deviceType=${advRepair.deviceType}); purging stale peer Signal sessions...`
+          );
+          try {
+            await saveCreds();
+          } catch {}
+          try {
+            const authFiles = fs.readdirSync(authDir);
+            let purgedSessions = 0;
+            for (const f of authFiles) {
+              if (f.startsWith('session-') && f.endsWith('.json')) {
+                try {
+                  fs.unlinkSync(path.join(authDir, f));
+                  purgedSessions += 1;
+                } catch {}
+              }
+            }
+            console.warn(`[WhatsAppWebEngine] Cleared ${purgedSessions} stale Signal session file(s) after ADV signature repair.`);
+          } catch {}
+        }
+
+        this.activeAuthCreds = state.creds;
         const logger = pino({ level: 'warn' });
 
         // Fetch latest WA Web protocol version with a short timeout fallback so offline/slow boots never hang
@@ -998,6 +1552,7 @@ class WhatsAppWebEngine {
           defaultQueryTimeoutMs: 60000,
           retryRequestDelayMs: 500,
           msgRetryCounterCache: this.msgRetryCounterCache,
+          userDevicesCache: this.userDevicesCache,
           // Critical for preventing "Waiting for this message. This may take a while" on recipient & linked phones
           getMessage: async (key: any) => {
             return this.getCachedMessage(key);
@@ -1007,7 +1562,94 @@ class WhatsAppWebEngine {
         const sock = makeWASocket(socketConfig);
         this.sock = sock;
 
-        sock.ev.on('creds.update', saveCreds);
+        // Intercept executeUSyncQuery so hosted devices (id === 99 / isHosted === true) are stripped
+        // even when Baileys calls getUSyncDevices with useUserDevicesCache=false (e.g. retry receipts).
+        if (typeof sock?.executeUSyncQuery === 'function') {
+          const origExecuteUSyncQuery = sock.executeUSyncQuery.bind(sock);
+          sock.executeUSyncQuery = async (usyncQuery: any) => {
+            const res = await origExecuteUSyncQuery(usyncQuery);
+            return sanitizeUSyncDeviceQueryResult(res);
+          };
+        }
+
+        // Replace Baileys 6.7.24's CB:iq,,pair-success listener so new QR pairings on Business accounts
+        // with Meta Cloud coexistence (accountType=1 HOSTED, deviceType=0 E2EE) ALWAYS sign pair-device-sign
+        // with WA_ADV_DEVICE_SIG_PREFIX ([6,1]) instead of buggy [6,6] (prevents "Waiting for this message").
+        const configureSuccessfulPairing =
+          baileysMod?.configureSuccessfulPairing ||
+          baileysMod?.default?.configureSuccessfulPairing ||
+          baileysMod?.default?.default?.configureSuccessfulPairing;
+        const encodeSignedDeviceIdentity =
+          baileysMod?.encodeSignedDeviceIdentity ||
+          baileysMod?.default?.encodeSignedDeviceIdentity ||
+          baileysMod?.default?.default?.encodeSignedDeviceIdentity;
+        const getBinaryNodeChild =
+          baileysMod?.getBinaryNodeChild ||
+          baileysMod?.default?.getBinaryNodeChild ||
+          baileysMod?.default?.default?.getBinaryNodeChild;
+
+        if (
+          sock?.ws &&
+          typeof sock.ws.removeAllListeners === 'function' &&
+          typeof sock.ws.on === 'function' &&
+          typeof sock.sendNode === 'function' &&
+          typeof configureSuccessfulPairing === 'function' &&
+          typeof encodeSignedDeviceIdentity === 'function'
+        ) {
+          sock.ws.removeAllListeners('CB:iq,,pair-success');
+          sock.ws.on('CB:iq,,pair-success', async (stanza: any) => {
+            try {
+              const { reply, creds: updatedCreds } = configureSuccessfulPairing(stanza, state.creds);
+              // Capture device lid if supplied by server (mirrors Baileys 7.1.1 validate-connection.js:140)
+              if (typeof getBinaryNodeChild === 'function') {
+                const pairSuccessNode = getBinaryNodeChild(stanza, 'pair-success');
+                const deviceNode = pairSuccessNode ? getBinaryNodeChild(pairSuccessNode, 'device') : null;
+                if (deviceNode?.attrs?.lid && updatedCreds?.me && !updatedCreds.me.lid) {
+                  updatedCreds.me.lid = deviceNode.attrs.lid;
+                }
+              }
+              const pairRepair = repairAdvDeviceSignatureIfNeeded(
+                updatedCreds,
+                baileysMod,
+                libsignalMod,
+                state.creds
+              );
+              if (pairRepair.repaired && updatedCreds?.account) {
+                console.warn(
+                  `[WhatsAppWebEngine] Fixed pair-device-sign ADV deviceSignature (${pairRepair.reason}) before sending pairing reply.`
+                );
+                const pairSignNode =
+                  typeof getBinaryNodeChild === 'function'
+                    ? getBinaryNodeChild(reply, 'pair-device-sign')
+                    : Array.isArray(reply?.content)
+                      ? reply.content.find((c: any) => c?.tag === 'pair-device-sign')
+                      : null;
+                const devIdNode =
+                  pairSignNode && typeof getBinaryNodeChild === 'function'
+                    ? getBinaryNodeChild(pairSignNode, 'device-identity')
+                    : Array.isArray(pairSignNode?.content)
+                      ? pairSignNode.content.find((c: any) => c?.tag === 'device-identity')
+                      : null;
+                if (devIdNode) {
+                  devIdNode.content = encodeSignedDeviceIdentity(updatedCreds.account, false);
+                }
+              }
+              sock.ev.emit('creds.update', updatedCreds);
+              sock.ev.emit('connection.update', { isNewLogin: true, qr: undefined });
+              await sock.sendNode(reply);
+            } catch (pairErr: any) {
+              console.warn('[WhatsAppWebEngine] Error in pair-success handler:', pairErr?.message || pairErr);
+              try {
+                sock.end?.(pairErr);
+              } catch {}
+            }
+          });
+        }
+
+        sock.ev.on('creds.update', async () => {
+          repairAdvDeviceSignatureIfNeeded(state.creds, baileysMod, libsignalMod);
+          await saveCreds();
+        });
 
         // Cache outgoing messages emitted by Baileys so retry receipts from the linked primary phone decrypt seamlessly
         sock.ev.on('messages.upsert', (upsert: any) => {
@@ -1272,6 +1914,10 @@ class WhatsAppWebEngine {
       this.cleanupSocket(this.sock);
       this.sock = null;
     }
+    this.activeAuthCreds = null;
+    this.preferLidForAccount = false;
+    this.userDevicesCache.flushAll();
+    this.resolvedTargetCache.clear();
     this.status = 'DISCONNECTED';
   }
 
@@ -1295,6 +1941,8 @@ class WhatsAppWebEngine {
     } catch {}
 
     this.sock = null;
+    this.activeAuthCreds = null;
+    this.preferLidForAccount = false;
     this.status = 'DISCONNECTED';
     this.qrDataUrl = null;
     this.connectedUser = null;
@@ -1303,9 +1951,10 @@ class WhatsAppWebEngine {
     this.lastInitError = null;
     this.lastError = null;
     this.msgRetryCounterCache.flushAll();
+    this.userDevicesCache.flushAll();
     this.sentMessagesByComposite.clear();
     this.sentMessagesById.clear();
-    this.resolvedJidCache.clear();
+    this.resolvedTargetCache.clear();
     this.sentCacheLoadedFromDisk = false;
 
     const authDir = getWhatsAppAuthDir();
@@ -1326,20 +1975,17 @@ class WhatsAppWebEngine {
   }
 
   public async sendTextMessage(phone: string, text: string): Promise<{ success: boolean; messageId?: string }> {
-    const sock = await this.ensureActiveSocket();
-
-    const jid = await this.resolveRecipientJid(sock, phone);
-    if (!jid) {
+    const baseJid = formatToWhatsAppJID(phone);
+    if (!baseJid) {
       throw new Error('رقم هاتف المريض غير صالح لإرسال رسائل واتساب.');
     }
 
-    try {
-      if (typeof sock.assertSessions === 'function') {
-        await sock.assertSessions([jid], false).catch(() => {});
-      }
-    } catch {}
-
-    const res = await sock.sendMessage(jid, { text });
+    const { res } = await this.dispatchWithProtocolRecovery({
+      phone,
+      isMedia: false,
+      waitMs: 10000,
+      sendFn: (sock, jid) => sock.sendMessage(jid, { text }),
+    });
     if (res?.key && res?.message) {
       this.rememberSentMessage(res.key, res.message);
     }
@@ -1373,35 +2019,35 @@ class WhatsAppWebEngine {
       throw new Error('بيانات ملف النتيجة غير صالحة.');
     }
 
+    if (params.type !== 'image' && params.type !== 'document') {
+      throw new Error(`نوع الوسائط غير مدعوم: ${params.type}`);
+    }
+
     const maxAttempts = Math.max(1, Math.min(5, Number(params.maxAttempts ?? 3)));
     const waitMs = Math.max(0, Number(params.waitForSocketMs ?? 10000));
     let lastErr: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const sock = await this.ensureActiveSocket(waitMs);
-        const jid = await this.resolveRecipientJid(sock, params.phone);
-        try {
-          if (typeof sock.assertSessions === 'function') {
-            await sock.assertSessions([jid], attempt > 0).catch(() => {});
-          }
-        } catch {}
-        let res: any;
-        if (params.type === 'image') {
-          res = await sock.sendMessage(jid, {
-            image: buffer,
-            caption: params.caption,
-            mimetype: detectedMime || 'image/png',
-          });
-        } else if (params.type === 'document') {
-          res = await sock.sendMessage(jid, {
-            document: buffer,
-            fileName: params.fileName || 'Labryo_Medical_Report.pdf',
-            mimetype: detectedMime || 'application/pdf',
-            caption: params.caption,
-          });
-        } else {
-          throw new Error(`نوع الوسائط غير مدعوم: ${params.type}`);
-        }
+        const { res, deliveredTo } = await this.dispatchWithProtocolRecovery({
+          phone: params.phone,
+          isMedia: true,
+          waitMs,
+          sendFn: (sock, jid) => {
+            if (params.type === 'image') {
+              return sock.sendMessage(jid, {
+                image: buffer,
+                caption: params.caption,
+                mimetype: detectedMime || 'image/png',
+              });
+            }
+            return sock.sendMessage(jid, {
+              document: buffer,
+              fileName: params.fileName || 'Labryo_Medical_Report.pdf',
+              mimetype: detectedMime || 'application/pdf',
+              caption: params.caption,
+            });
+          },
+        });
 
         if (res?.key && res?.message) {
           this.rememberSentMessage(res.key, res.message);
@@ -1410,7 +2056,7 @@ class WhatsAppWebEngine {
         return {
           success: true,
           messageId: res?.key?.id || undefined,
-          deliveredTo: jid,
+          deliveredTo,
         };
       } catch (err: any) {
         lastErr = err;

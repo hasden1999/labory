@@ -16,9 +16,12 @@ async function run() {
 
   try {
     // ------------------------------------------------------------------
-    // 1. HTTP GZIP Compression Helper (httpCompression.ts)
+    // 1. HTTP Cached JSON Response Helper (httpCompression.ts)
+    //    Guard against Next.js 15.5.x sendResponse() FORBIDDEN_HEADERS stripping
+    //    `content-encoding`/`content-length` which previously delivered raw 0x1f 0x8b
+    //    gzip bytes to browsers without Content-Encoding: gzip (breaking /api/tests & /api/samples).
     // ------------------------------------------------------------------
-    console.log('▶ [1/6] Testing httpCompression gzip caching & Vary headers...');
+    console.log('▶ [1/6] Testing httpCompression Next.js-safe UTF-8 JSON responses & ETag headers...');
     const {
       acceptsGzipEncoding,
       compressJsonPayloadIfLarge,
@@ -29,7 +32,7 @@ async function run() {
     assert.equal(acceptsGzipEncoding(new Request('http://127.0.0.1/api/tests', { headers: { 'Accept-Encoding': 'gzip;q=0, br' } })), false);
     assert.equal(acceptsGzipEncoding(new Request('http://127.0.0.1/api/tests')), false);
 
-    // Small payload (< 8KB) must not be compressed
+    // Small payload (< 8KB) must not be compressed by helper
     assert.equal(compressJsonPayloadIfLarge(JSON.stringify({ ok: true })), null);
 
     // Large repetitive payload (simulating 50 samples with repeated referenceRanges)
@@ -51,19 +54,24 @@ async function run() {
     };
     const bigJson = JSON.stringify({ samples: Array.from({ length: 50 }, () => sampleStub) });
     const gzBuf = compressJsonPayloadIfLarge(bigJson);
-    assert.ok(gzBuf && gzBuf.length > 0, 'Large JSON payload must produce a gzip Buffer');
-    const ratio = 1 - gzBuf.length / Buffer.byteLength(bigJson, 'utf8');
-    assert.ok(ratio > 0.85, `Expected >85% gzip reduction on repetitive samples payload, got ${(ratio * 100).toFixed(1)}%`);
+    assert.ok(gzBuf && gzBuf.length > 0, 'compressJsonPayloadIfLarge must still produce a valid gzip Buffer');
+    assert.equal(zlib.gunzipSync(gzBuf).toString('utf8'), bigJson);
 
-    const gzRes = buildCachedJsonResponse(
-      new Request('http://127.0.0.1/api/samples', { headers: { 'Accept-Encoding': 'gzip, br' } }),
+    // CRITICAL REGRESSION CHECK: Even when Accept-Encoding: gzip AND gzipBody are provided,
+    // buildCachedJsonResponse MUST return uncompressed UTF-8 JSON without Content-Encoding or Content-Length
+    // because Next.js 15.5.x strips FORBIDDEN_HEADERS (content-encoding, content-length, transfer-encoding).
+    const gzReqRes = buildCachedJsonResponse(
+      new Request('http://127.0.0.1/api/samples', { headers: { 'Accept-Encoding': 'gzip, deflate, br' } }),
       { jsonBody: bigJson, gzipBody: gzBuf, etag: 'W/"test-etag"' }
     );
-    assert.equal(gzRes.headers.get('content-encoding'), 'gzip');
-    assert.equal(gzRes.headers.get('vary'), 'Accept-Encoding');
-    assert.equal(gzRes.headers.get('etag'), 'W/"test-etag"');
-    const gzResponseBytes = Buffer.from(await gzRes.arrayBuffer());
-    assert.equal(zlib.gunzipSync(gzResponseBytes).toString('utf8'), bigJson, 'Decompressed response must match original JSON byte-for-byte');
+    assert.equal(gzReqRes.headers.get('content-encoding'), null, 'NextResponse must NEVER set Content-Encoding (stripped by Next.js 15.5.x)');
+    assert.equal(gzReqRes.headers.get('content-length'), null, 'NextResponse must NEVER set Content-Length (stripped by Next.js 15.5.x)');
+    assert.equal(gzReqRes.headers.get('etag'), 'W/"test-etag"');
+    assert.equal(gzReqRes.headers.get('content-type'), 'application/json; charset=utf-8');
+    const gzReqBytes = Buffer.from(await gzReqRes.arrayBuffer());
+    assert.notEqual(gzReqBytes[0], 0x1f, 'NextResponse body must NEVER start with raw gzip magic byte 0x1f');
+    assert.equal(gzReqBytes.toString('utf8'), bigJson, 'Response body must remain valid UTF-8 JSON byte-for-byte');
+    assert.equal(JSON.parse(gzReqBytes.toString('utf8')).samples.length, 50);
 
     const plainRes = buildCachedJsonResponse(
       new Request('http://127.0.0.1/api/samples'),
@@ -71,7 +79,7 @@ async function run() {
     );
     assert.equal(plainRes.headers.get('content-encoding'), null);
     assert.equal(await plainRes.text(), bigJson);
-    console.log(`   ✅ httpCompression verified (${(Buffer.byteLength(bigJson) / 1024).toFixed(1)} KB -> ${(gzBuf.length / 1024).toFixed(1)} KB, -${(ratio * 100).toFixed(1)}%)`);
+    console.log(`   ✅ httpCompression verified (Next.js-safe UTF-8 JSON + ETag, zero raw-gzip corruption)`);
 
     // ------------------------------------------------------------------
     // 2. ElectronPdfRenderer Idle Window Reclamation
@@ -222,19 +230,19 @@ async function run() {
     console.log('   ✅ main.js GPU upgrade cleanup, zero-zombie reaping & startup grace verified');
 
     // ------------------------------------------------------------------
-    // 5. Server Cache TTL & GZIP Route Wiring
+    // 5. Server Cache TTL & Next.js-Safe Cached JSON Route Wiring
     // ------------------------------------------------------------------
-    console.log('▶ [5/6] Verifying API route cache TTLs & pre-compressed gzip wiring...');
+    console.log('▶ [5/6] Verifying API route cache TTLs & Next.js-safe cached JSON wiring...');
     const testsRoute = fs.readFileSync(path.resolve('apps/web/src/app/api/tests/route.ts'), 'utf8');
     const samplesRoute = fs.readFileSync(path.resolve('apps/web/src/app/api/samples/route.ts'), 'utf8');
     const doctorsRoute = fs.readFileSync(path.resolve('apps/web/src/app/api/doctors/route.ts'), 'utf8');
     const catalogRepo = fs.readFileSync(path.resolve('apps/web/src/lib/repos/catalogRepo.ts'), 'utf8');
     assert.ok(testsRoute.includes('TESTS_PAYLOAD_CACHE_TTL_MS = 30 * 60 * 1000'), '/api/tests cache TTL must be 30 minutes');
     assert.ok(catalogRepo.includes('CATALOG_MEM_CACHE_TTL_MS = 30 * 60 * 1000'), 'catalogRepo memory TTL must be 30 minutes');
-    assert.ok(testsRoute.includes('buildCachedJsonResponse') && testsRoute.includes('compressJsonPayloadIfLarge'));
-    assert.ok(samplesRoute.includes('buildCachedJsonResponse') && samplesRoute.includes('summaryTests'));
-    assert.ok(doctorsRoute.includes('buildCachedJsonResponse') && doctorsRoute.includes('compressJsonPayloadIfLarge'));
-    console.log('   ✅ API cache TTLs & gzip wiring verified');
+    assert.ok(testsRoute.includes('buildCachedJsonResponse') && !testsRoute.includes('compressJsonPayloadIfLarge'));
+    assert.ok(samplesRoute.includes('buildCachedJsonResponse') && samplesRoute.includes('summaryTests') && !samplesRoute.includes('compressJsonPayloadIfLarge'));
+    assert.ok(doctorsRoute.includes('buildCachedJsonResponse') && !doctorsRoute.includes('compressJsonPayloadIfLarge'));
+    console.log('   ✅ API cache TTLs & Next.js-safe cached JSON wiring verified');
 
     // ------------------------------------------------------------------
     // 6. Frontend Non-Blocking Cache, Selective SSE Invalidation & Auth Cache

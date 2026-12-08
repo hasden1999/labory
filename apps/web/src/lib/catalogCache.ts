@@ -447,32 +447,40 @@ export const catalogCache = {
 
       if (testsOutcome.status === 'fulfilled') {
         const testsRes = testsOutcome.value;
-        if (testsRes?.catalogVersion !== undefined && testsRes?.catalogVersion !== null) {
-          const bootPrefix = getObservedServerBootId() || 'boot0';
-          incomingServerVersion = `${bootPrefix}:${String(testsRes.catalogVersion)}`;
-          if (incomingServerVersion !== lastServerCatalogVersion) {
-            serverVersionChanged = true;
+        const hasValidTestsPayload = Boolean(
+          testsRes && typeof testsRes === 'object' && Array.isArray(testsRes.tests)
+        );
+        if (!hasValidTestsPayload) {
+          testsFetchFailed = true;
+          console.warn('[CatalogCache] Background /tests returned invalid or null payload');
+        } else {
+          if (testsRes?.catalogVersion !== undefined && testsRes?.catalogVersion !== null) {
+            const bootPrefix = getObservedServerBootId() || 'boot0';
+            incomingServerVersion = `${bootPrefix}:${String(testsRes.catalogVersion)}`;
+            if (incomingServerVersion !== lastServerCatalogVersion) {
+              serverVersionChanged = true;
+            }
           }
-        }
-        if (testsRes?.tests && Array.isArray(testsRes.tests) && testsRes.tests.length > 0) {
-          const nextSig = computeTestsSignature(testsRes.tests);
-          if (serverVersionChanged || nextSig !== lastSavedTestsSig || cachedTests.length === 0) {
-            cachedTests = testsRes.tests;
-            testsChanged = true;
+          if (testsRes.tests.length > 0) {
+            const nextSig = computeTestsSignature(testsRes.tests);
+            if (serverVersionChanged || nextSig !== lastSavedTestsSig || cachedTests.length === 0) {
+              cachedTests = testsRes.tests;
+              testsChanged = true;
+            }
           }
-        }
-        if (testsRes?.panels && Array.isArray(testsRes.panels)) {
-          const nextSig = computePanelsSignature(testsRes.panels);
-          if (serverVersionChanged || nextSig !== lastSavedPanelsSig || (testsRes.panels.length > 0 && cachedPanels.length === 0)) {
-            cachedPanels = testsRes.panels;
-            panelsChanged = true;
+          if (testsRes?.panels && Array.isArray(testsRes.panels)) {
+            const nextSig = computePanelsSignature(testsRes.panels);
+            if (serverVersionChanged || nextSig !== lastSavedPanelsSig || (testsRes.panels.length > 0 && cachedPanels.length === 0)) {
+              cachedPanels = testsRes.panels;
+              panelsChanged = true;
+            }
           }
-        }
-        if (testsRes?.frequencies && typeof testsRes.frequencies === 'object') {
-          const nextSig = computeFrequenciesSignature(testsRes.frequencies);
-          if (nextSig !== lastSavedFreqsSig) {
-            cachedFrequencies = testsRes.frequencies;
-            freqsChanged = true;
+          if (testsRes?.frequencies && typeof testsRes.frequencies === 'object') {
+            const nextSig = computeFrequenciesSignature(testsRes.frequencies);
+            if (nextSig !== lastSavedFreqsSig) {
+              cachedFrequencies = testsRes.frequencies;
+              freqsChanged = true;
+            }
           }
         }
       } else {

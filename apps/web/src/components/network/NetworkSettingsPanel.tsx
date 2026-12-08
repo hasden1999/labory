@@ -179,6 +179,8 @@ export default function NetworkSettingsPanel({
         if (d && d.success) {
           setThinClientInfo({
             available: Boolean(d.available),
+            onlineAvailable: Boolean(d.onlineAvailable),
+            localAvailable: Boolean(d.localAvailable),
             modern: d.modern || null,
             win7: d.win7 || null,
           });
@@ -195,26 +197,40 @@ export default function NetworkSettingsPanel({
     return () => clearInterval(interval);
   }, [subTab]);
 
+  const fallbackThinClientVersion = /-/.test(APP_RUNTIME_VERSION) ? '2.5.4' : APP_RUNTIME_VERSION;
+
   const downloadThinClientInstaller = (variant: 'modern' | 'win7' = 'modern') => {
     const fallbackUrl =
       variant === 'win7'
-        ? `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
-        : `https://github.com/hasden1999/lab-releases/releases/download/v${APP_RUNTIME_VERSION}/Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+        ? `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Win7-x64.Setup.${fallbackThinClientVersion}.exe`
+        : `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Setup.${fallbackThinClientVersion}.exe`;
     const fallbackName =
       variant === 'win7'
-        ? `Labryo.LIMS.Client.Win7-x64.Setup.${APP_RUNTIME_VERSION}.exe`
-        : `Labryo.LIMS.Client.Setup.${APP_RUNTIME_VERSION}.exe`;
+        ? `Labryo.LIMS.Client.Win7-x64.Setup.${fallbackThinClientVersion}.exe`
+        : `Labryo.LIMS.Client.Setup.${fallbackThinClientVersion}.exe`;
     const target = variant === 'win7' ? thinClientInfo?.win7 : thinClientInfo?.modern;
     const href = target?.onlineDownloadUrl || target?.downloadUrl || fallbackUrl;
     const fileName = target?.fileName || fallbackName;
-    const a = document.createElement('a');
-    a.href = href;
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const isExternalHttpUrl =
+      /^https?:\/\//i.test(href) &&
+      (typeof window === 'undefined' || !href.startsWith(window.location.origin));
+    const desktopBridge = typeof window !== 'undefined' ? (window as any).electronDesktop : null;
+
+    if (isExternalHttpUrl && desktopBridge && typeof desktopBridge.openExternal === 'function') {
+      desktopBridge.openExternal(href);
+    } else {
+      const a = document.createElement('a');
+      a.href = href;
+      if (isExternalHttpUrl) {
+        a.target = '_blank';
+      }
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
     toast.success(
-      `جاري تحميل تطبيق العميل النحيف الرسمي من الإنترنت (${fileName})! شغّله على أي حاسبة فرعية للعمل بدون متصفح ومع طباعة باركود صامتة واكتشاف تلقائي للشبكة.`,
+      `جاري فتح رابط تحميل تطبيق العميل النحيف الرسمي في المتصفح (${fileName})! شغّله على أي حاسبة فرعية للعمل بدون متصفح ومع طباعة باركود صامتة واكتشاف تلقائي للشبكة.`,
       'تطبيق الحواسيب الفرعية (Thin Client)'
     );
   };

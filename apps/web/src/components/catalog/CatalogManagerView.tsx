@@ -251,7 +251,10 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
           ? res
           : res?.tests && Array.isArray(res.tests)
             ? res.tests
-            : [];
+            : null;
+        if (!list) {
+          throw new Error('استجابة غير صالحة من الخادم أثناء تحميل دليل التحاليل');
+        }
         setTests(list);
         if (list.length > 0) {
           catalogCache.update(list);
