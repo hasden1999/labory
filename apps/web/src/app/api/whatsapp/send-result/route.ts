@@ -350,6 +350,7 @@ export async function POST(request: Request) {
 
         let sendResult: any;
         let imagesSentCount = 0;
+        let fellBackToPdf = false;
         const outboxItems: OutboxMediaItem[] = [];
 
         if (requestedFormat === 'pdf') {
@@ -446,6 +447,7 @@ export async function POST(request: Request) {
             }
           } catch (imgErr) {
             console.warn('[WhatsAppDispatch] Multi-image generation failed, falling back to PDF document:', imgErr);
+            fellBackToPdf = true;
             // Fallback: Generate authentic Puppeteer PDF report matching the exact print template and logo
             const pdfBuffer = body.pdfBase64
               ? Buffer.from(body.pdfBase64.includes(',') ? body.pdfBase64.split(',')[1] : body.pdfBase64, 'base64')
@@ -460,6 +462,7 @@ export async function POST(request: Request) {
               throw new Error('حجم ملف التقرير يتجاوز الحد المسموح به في واتساب');
             }
 
+            imagesSentCount = 1;
             const pdfFileName = `تقرير_طبي_عينة_${sample.sampleNumber}_${safeArabicPatient}.pdf`;
             outboxItems.push({
               type: 'document',
@@ -472,10 +475,12 @@ export async function POST(request: Request) {
         }
 
         if (isSqlitePrimaryEnabled()) {
+          const allowManualResend = Boolean(body.forceSend) && !body.idempotencyKey;
           const outcome = await enqueueAndTryDispatchOutbox({
             channel: 'WHATSAPP_RESULT',
             sampleId: sample.id,
             idempotencyKey: body.idempotencyKey,
+            allowResend: allowManualResend,
             payload: {
               kind: 'WHATSAPP_RESULT',
               phone: cleanPhone,
@@ -488,18 +493,23 @@ export async function POST(request: Request) {
           });
 
           if (outcome.delivered) {
-            await withAuditActor(request, () =>
-              markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
-            );
-            broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
+            if (!outcome.deduplicated) {
+              await withAuditActor(request, () =>
+                markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
+              );
+              broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
+            }
 
             const deliveredCount = outcome.imagesSentCount ?? imagesSentCount;
-            const successMsg =
-              requestedFormat === 'pdf'
+            const successMsg = outcome.deduplicated
+              ? `تم إرسال نفس التقرير الطبي مسبقاً إلى واتساب المريض (${patient.name}) — لإعادة الإرسال يدوياً اضغط زر «إرسال واتساب».`
+              : requestedFormat === 'pdf'
                 ? `تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
-                : deliveredCount > 1
-                ? `تم إرسال ${deliveredCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
-                : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
+                : fellBackToPdf
+                  ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                  : deliveredCount > 1
+                    ? `تم إرسال ${deliveredCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                    : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
 
             return NextResponse.json({
               success: true,
@@ -575,9 +585,14 @@ export async function POST(request: Request) {
           markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
         );
 
-        const successMsg = imagesSentCount > 1
-          ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
-          : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
+        const successMsg =
+          requestedFormat === 'pdf'
+            ? `تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+            : fellBackToPdf
+              ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+              : imagesSentCount > 1
+                ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
 
         return NextResponse.json({
           success: true,

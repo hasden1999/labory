@@ -709,9 +709,10 @@ export async function enqueueOutboxJob(params: {
   payload: WhatsAppOutboxPayload;
   sampleId?: string;
   idempotencyKey?: string;
+  allowResend?: boolean;
 }): Promise<{ job: OutboxJobRecord; deduplicated: boolean }> {
   const client = await ensureDbReady();
-  const key =
+  const baseKey =
     params.idempotencyKey?.trim() ||
     computeOutboxIdempotencyKey({
       channel: params.channel,
@@ -719,15 +720,45 @@ export async function enqueueOutboxJob(params: {
       sampleId: params.sampleId ?? params.payload.sampleId,
       items: params.payload.items,
     });
+  let key = baseKey;
+  const effectiveSampleId = params.sampleId ?? params.payload.sampleId ?? null;
 
   let existing: OutboxJobRecord | null = null;
-  if (key) {
+  if (baseKey) {
     existing = await withSqliteRetry(
-      () => client.outboxJob.findUnique({ where: { idempotencyKey: key } }),
+      () => client.outboxJob.findUnique({ where: { idempotencyKey: baseKey } }),
       'outbox-idempotency-find'
     );
     if (existing && !isRetryableExistingStatus(existing.status)) {
-      return { job: existing, deduplicated: true };
+      if (params.allowResend && existing.status === 'SENT') {
+        // Explicit operator resend: allow sending identical deterministic media (e.g. report images)
+        // again as a fresh OutboxJob while still preventing duplicate concurrent clicks if an
+        // identical resend is already PENDING or PROCESSING right now.
+        const resendPrefix = `${baseKey}:resend:`;
+        const activeJobs = await withSqliteRetry(
+          () =>
+            client.outboxJob.findMany({
+              where: {
+                status: { in: ['PENDING', 'PROCESSING'] },
+                channel: params.channel,
+                ...(effectiveSampleId ? { sampleId: effectiveSampleId } : {}),
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 25,
+            }),
+          'outbox-resend-inflight-find'
+        );
+        const inFlightResend = activeJobs.find(
+          (row) => typeof row.idempotencyKey === 'string' && row.idempotencyKey.startsWith(resendPrefix)
+        );
+        if (inFlightResend) {
+          return { job: inFlightResend, deduplicated: true };
+        }
+        key = `${resendPrefix}${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        existing = null;
+      } else {
+        return { job: existing, deduplicated: true };
+      }
     }
   }
 
@@ -1124,6 +1155,7 @@ export async function enqueueAndTryDispatchOutbox(params: {
   payload: WhatsAppOutboxPayload;
   sampleId?: string;
   idempotencyKey?: string;
+  allowResend?: boolean;
   waitForSocketMs?: number;
 }): Promise<{
   jobId: string;

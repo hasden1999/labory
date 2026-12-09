@@ -6,7 +6,24 @@
 
 ## [2.5.5] - 2026-12-08
 
-- **الإصدار المستقر v2.5.5: إصلاح جذري لصلاحيات NTFS للأسماء العربية، إصلاح واتساب وتنزيل تطبيق الأجهزة الفرعية، الإغلاق الكامل عند زر `X`، تخصيص نورملات الفحوصات المتخصصة، التصفير التلقائي وتاريخ الطباعة اللحظي، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+- **الإصدار المستقر v2.5.5: إصلاح جذري لربط الأجهزة الفرعية (`/connect`)، وإعادة إرسال صور واتساب اليدوية، وصلاحيات NTFS للأسماء العربية، والإغلاق الكامل عند زر `X`، وتنزيل العميل النحيف، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+
+### Fix LAN Thin Client & Browser Redirect Leak (`localhost:<internalPort>`) and False Connected State on `/connect`
+
+- **إصلاح جذري لتعطل ربط الأجهزة الفرعية (`Labryo Thin Client` ومتصفحات الشبكة المحلية) وظهور «اتصال كاذب» على `/connect` (`apps/web/src/middleware.ts`, `apps/desktop/services/trustedSocketProxy.js`, `apps/web/src/app/connect/page.tsx`):**
+  - تشخيص السبب الجذري: عند فتح جهاز فرعي لعنوان السيرفر المركزي (`http://<LAN_IP>:8080/`) قبل الاقتران، كان `TrustedSocketProxy` يمرّر الطلب إلى `Next.js standalone` على منفذ `loopback` داخلي عشوائي (`127.0.0.1:<INTERNAL_PORT>`) مع حذف `x-forwarded-host` للأمان، فكان `NextResponse.redirect(new URL('/connect', request.url))` في `middleware.ts` يُعيد توجيهاً خاطئاً إلى `http://localhost:<INTERNAL_PORT>/connect` بدلاً من عنوان الشبكة الفعلي. هذا كان يدفع `Labryo Thin Client` لفتح الرابط في المتصفح الخارجي، حيث كانت صفحة `/connect` تعتبر `localhost` مقترناً تلقائياً (`isLocalHostBrowser()`) وتعرض «متصل ومقترن بالسيرفر» كذباً دون إرسال أي طلب اقتران، بينما يفشل زر «الانتقال لشاشة المختبر» في حلقة صامتة لتجاوز `TrustedSocketProxy` وغياب توقيع `HMAC`.
+  - إضافة `buildPublicRedirectUrl()` في `apps/web/src/middleware.ts` لبناء عنوان إعادة التوجيه إلى `/connect` من ترويسة `Host` الفعليّة للعميل (بعد فحصها بنمط صارم `SAFE_HOST_HEADER_PATTERN` يمنع حقن الـ `Host` وإعادة التوجيه المفتوحة).
+  - إضافة طبقة حماية ثانية (`rewriteInternalRedirectLocation`) في `apps/desktop/services/trustedSocketProxy.js` تعيد كتابة أي ترويسة `Location` لردود `3xx` تسرّب `http://(localhost|127.0.0.1):<targetPort>/...` إلى `Host` العميل أو مسار نسبي مع إبقاء التحويلات الخارجية الشرعية (مثل GitHub `302`) دون مساس.
+  - تحديث `apps/web/src/app/connect/page.tsx` للتحقق الفعلي من حالة الـ `loopback` والتوكن (`localStorage` أو كوكي `HttpOnly`) عبر `POST /api/network/pair` (`action: 'verify'`) قبل عرض حالة `APPROVED`، لمنع أي «اتصال كاذب» نهائياً.
+- **الاختبارات والتحقق:** توسيع `tests/unit/lanConnectAndPwa.test.ts` (شاملاً اختبار `TrustedSocketProxy` حي) و`tests/security/batch2_perimeterHardening.test.ts`؛ واجتياز `typecheck` (`0`)، `lint:boundaries` (`419/0`)، `test:domain` (`4/4`)، `test:security` (`12/12`)، `lanThinClient` (`10/10`)، `desktopResilienceAndUpdater` (`6/6`)، `step4_stateAndLanHandshake` (`8/8`)، بناء `Next.js 15.5.29` الإنتاجي (`40/40` + Edge Middleware `37.4 kB`)، والتحقق الحي على `standalone` + `TrustedSocketProxy` (`307 -> http://<LAN_IP>:<PORT>/connect` ثم اقتران كامل و`200 OK` على `/` و`SSE`).
+
+### Fix WhatsApp Manual Image Resends Silently Swallowed by Outbox `SENT` Deduplication
+
+- **إصلاح جذري لتوقف إرسال صور التقارير يدوياً عبر واتساب ويب بينما يستمر إرسال ملفات `PDF` (`apps/web/src/lib/outboxWorker.ts`, `apps/web/src/app/api/whatsapp/send-result/route.ts`):**
+  - تشخيص السبب الجذري: كانت صور التقارير المولّدة متطابقة بايت ببايت لنفس العينة، فكان `computeOutboxIdempotencyKey` يُنتج نفس بصمة `SHA-256` بشكل دائم ويطابق مهمة `SENT` سابقة في `OutboxJob`، فيتخطّى `enqueueAndTryDispatchOutbox` الإرسال الفعلي (`deduplicated: true`) مع إرجاع `delivered: true` ورسالة نجاح وهمية وتسجيل `REPORT_DELIVERED`، بينما كانت ملفات `PDF` تتجاوز القفل بالصدفة لتغيّر طابع `/CreationDate` الزمني كل ثانية.
+  - إضافة خيار `allowResend?: boolean` إلى `enqueueOutboxJob` و`enqueueAndTryDispatchOutbox`: عند `allowResend: true` (الإرسال اليدوي عبر `forceSend: true` بدون `idempotencyKey` صريح)، يُنشئ مهمة `OutboxJob` جديدة بمفتاح `:resend:` ويُرسل الصور فعلياً لواتساب مع الإبقاء على منع تكرار الضغطات المتزامنة (`PENDING`/`PROCESSING`) وحفظ سجل `SENT` التاريخي، مع بقاء منع التكرار الكامل للإرسال التلقائي (`autoSend` بدون `forceSend`) والمفاتيح الصريحة.
+  - منع تسجيل `REPORT_DELIVERED` وهمي عند التخطي التلقائي (`outcome.deduplicated`) وإظهار رسالة واضحة، وإضافة مؤشر `fellBackToPdf` للإفصاح الصريح إذا تراجع النظام طارئاً إلى `PDF` عند تعذّر توليد الصور.
+  - **الاختبارات والتحقق:** توسيع `tests/unit/phase3WhatsappOutbox.test.ts` (`10/10`)، اجتياز `whatsappEsmAndDirectShare` (`12/12`)، `typecheck` (`0`)، `lint:boundaries` (`419/0`)، `test:domain` (`4/4`)، `test:security` (`12/12`)، وبناء `Next.js 15.5.29` الإنتاجي (`40/40` + Edge Middleware `37.4 kB`).
 
 ### Fix Windows NTFS ACL Self-Lockout (`EPERM`) for Arabic/Unicode Windows Usernames & Stale Auto-Backup Alert
 

@@ -45,6 +45,7 @@ export default function ConnectPage() {
   const [originUrl, setOriginUrl] = useState<string>('');
   const [enterLabNotice, setEnterLabNotice] = useState<string>('');
   const [isThinClientDesktop, setIsThinClientDesktop] = useState<boolean>(false);
+  const [isVerifiedLoopback, setIsVerifiedLoopback] = useState<boolean>(false);
   const [thinClientAvailability, setThinClientAvailability] = useState<{
     available: boolean;
     onlineAvailable?: boolean;
@@ -141,32 +142,33 @@ export default function ConnectPage() {
       setShowInstallGuideModal(true);
     }
 
-    // Verify stored token, resume pending request, or create a pairing request
+    // Verify server-side loopback or existing device token (localStorage / HttpOnly cookie),
+    // resume pending request, or create a pairing request.
     const initPairing = async () => {
-      if (isLocalHostBrowser()) {
-        setPairingStatus('APPROVED');
-        return;
-      }
-
       const stored = localStorage.getItem('labryo_device_token');
-      if (stored) {
-        try {
-          const vRes = await fetch('/api/network/pair', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'verify', token: stored }),
-          });
-          const vData = await vRes.json();
-          if (vData?.valid) {
-            const activeToken = vData?.device?.token || stored;
-            persistApprovedToken(activeToken);
+      try {
+        const vRes = await fetch('/api/network/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'verify', ...(stored ? { token: stored } : {}) }),
+        });
+        const vData = await vRes.json().catch(() => null);
+        if (vRes.ok && vData?.valid) {
+          if (vData?.isLoopback && isLocalHostBrowser()) {
+            setIsVerifiedLoopback(true);
+            setPairingStatus('APPROVED');
             return;
           }
-          if (vRes.ok && vData?.valid === false) {
-            localStorage.removeItem('labryo_device_token');
+          const activeToken = vData?.device?.token || stored;
+          if (activeToken) {
+            persistApprovedToken(activeToken, vData?.device);
+            return;
           }
-        } catch {}
-      }
+        }
+        if (stored && vRes.ok && vData?.valid === false) {
+          localStorage.removeItem('labryo_device_token');
+        }
+      } catch {}
 
       // Check if this browser already has an active pending pairing request
       const savedReqId = localStorage.getItem('labryo_pending_request_id');
@@ -465,7 +467,7 @@ export default function ConnectPage() {
 
   // 5. Enter Lab Screen cleanly (full browser navigation avoids Next.js RSC prefetch cache redirect loop)
   const handleEnterLab = async () => {
-    if (isLocalHostBrowser()) {
+    if (isLocalHostBrowser() && isVerifiedLoopback) {
       window.location.assign('/');
       return;
     }
@@ -484,7 +486,7 @@ export default function ConnectPage() {
         `بانتظار اعتماد هذا الجهاز من الحاسبة الرئيسية: افتح (الشبكة والنسخ الاحتياطي ← ربط جهاز جديد) واضغط «قبول واعتماد» للرمز ${pairCode}.`
       );
     } else {
-      setEnterLabNotice('يجب إتمام ربط الهاتف واعتماده من الحاسبة الرئيسية أولاً قبل فتح شاشة المختبر.');
+      setEnterLabNotice('يجب إتمام ربط هذا الجهاز واعتماده من الحاسبة الرئيسية أولاً قبل فتح شاشة المختبر.');
       await handleStartPairing();
     }
     pairingCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });

@@ -735,6 +735,147 @@ async function runTests() {
     assert.ok(panelSrc.includes('https://wa.me/'));
     pass('API routes enforce RBAC (SINGLE_USER/MULTI_USER), validate phone digits, and UI panel mounts cleanly');
 
+    // -------------------------------------------------------------------------
+    // 11. Manual image resend (allowResend: true) unblocks identical SENT images
+    //     while auto-send deduplication & in-flight concurrent click guard hold
+    // -------------------------------------------------------------------------
+    const deterministicImgBase64 = makeFakeJpeg(6144).toString('base64');
+    const deterministicPayload = {
+      kind: 'WHATSAPP_RESULT' as const,
+      phone: '9647709998877',
+      sampleId: 'smp-img-resend-901',
+      sampleNumber: 901,
+      patientName: 'تجربة إعادة إرسال الصور',
+      items: [
+        {
+          type: 'image' as const,
+          mediaBase64: deterministicImgBase64,
+          fileName: 'report_901_page_1.jpg',
+          mimetype: 'image/jpeg',
+          caption: 'تقرير التحاليل الطبية - عينة #901',
+        },
+      ],
+      markDeliveredOnSuccess: false,
+    };
+
+    let imageDispatchCalls = 0;
+    let shouldFailTransiently = false;
+    registerOutboxDispatcher(async (p) => {
+      assert.equal(p.type, 'image', 'Manual image resend must dispatch type=image');
+      if (shouldFailTransiently) {
+        return { success: false, error: 'temporary socket disconnect' };
+      }
+      imageDispatchCalls += 1;
+      return { success: true, messageId: `msg-img-resend-${imageDispatchCalls}` };
+    });
+
+    // 1st send (initial)
+    const imgSend1 = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(imgSend1.delivered, true);
+    assert.equal(imgSend1.deduplicated, false);
+    assert.equal(imageDispatchCalls, 1);
+
+    // Automatic background trigger (allowResend omitted/false) with identical bytes MUST deduplicate
+    const autoDup = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      payload: deterministicPayload,
+    });
+    assert.equal(autoDup.delivered, true);
+    assert.equal(autoDup.deduplicated, true, 'Auto-send must still deduplicate identical SENT images');
+    assert.equal(autoDup.jobId, imgSend1.jobId);
+    assert.equal(imageDispatchCalls, 1, 'Auto-send duplicate must NOT call dispatcher again');
+
+    // Explicit manual resend #1 with identical bytes MUST dispatch a fresh OutboxJob
+    const manualResend1 = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(manualResend1.delivered, true);
+    assert.equal(manualResend1.deduplicated, false, 'Manual resend must NOT be silently dropped after SENT');
+    assert.notEqual(manualResend1.jobId, imgSend1.jobId, 'Manual resend must preserve original SENT row and create a new job');
+    assert.equal(imageDispatchCalls, 2, 'Manual resend #1 must actually dispatch image to WhatsApp');
+
+    // Explicit manual resend #2 with identical bytes MUST also dispatch cleanly
+    const manualResend2 = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(manualResend2.delivered, true);
+    assert.equal(manualResend2.deduplicated, false);
+    assert.notEqual(manualResend2.jobId, manualResend1.jobId);
+    assert.equal(imageDispatchCalls, 3, 'Manual resend #2 must actually dispatch image to WhatsApp');
+
+    // Rapid duplicate click while a resend is actively PENDING/queued MUST coalesce (no double-queue)
+    shouldFailTransiently = true;
+    const queuedResend = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(queuedResend.delivered, false);
+    assert.equal(queuedResend.queued, true);
+    assert.equal(queuedResend.status, 'PENDING');
+
+    const rapidDoubleClick = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(rapidDoubleClick.deduplicated, true, 'Duplicate click during in-flight PENDING resend must coalesce');
+    assert.equal(rapidDoubleClick.queued, true);
+    assert.equal(rapidDoubleClick.jobId, queuedResend.jobId);
+
+    // Once the queued resend completes (SENT), a subsequent manual resend dispatches cleanly again
+    shouldFailTransiently = false;
+    await prisma.outboxJob.update({
+      where: { id: queuedResend.jobId },
+      data: { nextRetryAt: new Date(Date.now() - 1000) },
+    });
+    const flushSummary = await processOutboxOnce();
+    assert.equal(flushSummary.sent, 1);
+    assert.equal(imageDispatchCalls, 4);
+
+    const manualResendAfterFlush = await enqueueAndTryDispatchOutbox({
+      channel: 'WHATSAPP_RESULT',
+      sampleId: 'smp-img-resend-901',
+      allowResend: true,
+      payload: deterministicPayload,
+    });
+    assert.equal(manualResendAfterFlush.delivered, true);
+    assert.equal(manualResendAfterFlush.deduplicated, false);
+    assert.equal(imageDispatchCalls, 5);
+
+    // Verify send-result route wires allowResend for forceSend, skips fake AuditLog on deduplicated, & flags PDF fallback
+    const sendResultRouteSrc = fs.readFileSync(
+      path.join(ROOT, 'apps', 'web', 'src', 'app', 'api', 'whatsapp', 'send-result', 'route.ts'),
+      'utf8'
+    );
+    assert.ok(
+      sendResultRouteSrc.includes('allowResend: allowManualResend'),
+      'send-result route must enable allowResend for manual forceSend requests'
+    );
+    assert.ok(
+      sendResultRouteSrc.includes('if (!outcome.deduplicated)'),
+      'send-result route must not record duplicate REPORT_DELIVERED audit log when deduplicated'
+    );
+    assert.ok(
+      sendResultRouteSrc.includes('fellBackToPdf'),
+      'send-result route must honestly report fallback when image generation falls back to PDF'
+    );
+    pass('Manual image resends (allowResend) bypass historical SENT dedup while preserving auto-send dedup and in-flight coalescing');
+
     console.log(`\n✅ phase3WhatsappOutbox.test.ts: All ${passed}/${passed} checks passed!`);
   } finally {
     stopOutboxWorker();

@@ -226,6 +226,37 @@ async function runTests() {
     );
     assert.strictEqual(shutdownNoSecret.status, 403, '/api/internal/shutdown must require x-labryo-bridge-secret');
 
+    // Unpaired LAN browser hitting GET / behind TrustedSocketProxy (Next.js internal request.url = http://localhost:<port>/)
+    // MUST be redirected to the client-facing LAN Host (http://192.168.1.104:8080/connect), never internal localhost:<port>
+    const lanUnpairedBrowserReq = new NextRequest('http://localhost:59778/', {
+      headers: {
+        host: '192.168.1.104:8080',
+        ...lanPeerHeaders,
+      },
+    });
+    const lanRedirectRes = await middleware(lanUnpairedBrowserReq);
+    assert.strictEqual(lanRedirectRes.status, 307, 'Unpaired LAN page request must return 307 redirect to /connect');
+    assert.strictEqual(
+      lanRedirectRes.headers.get('location'),
+      'http://192.168.1.104:8080/connect',
+      'Middleware must redirect unpaired LAN browsers to client-facing Host/connect, never internal localhost:<port>'
+    );
+
+    // Malformed Host header injection attempt on redirect must fall back safely (never open-redirect)
+    const badHostRedirectReq = new NextRequest('http://localhost:59778/', {
+      headers: {
+        host: 'evil.example.com/attacker@192.168.1.104:8080',
+        ...lanPeerHeaders,
+      },
+    });
+    const badHostRedirectRes = await middleware(badHostRedirectReq);
+    assert.strictEqual(badHostRedirectRes.status, 307);
+    assert.ok(
+      String(badHostRedirectRes.headers.get('location') || '').endsWith('/connect') &&
+        !String(badHostRedirectRes.headers.get('location') || '').includes('evil.example.com'),
+      'Malformed Host header must never produce an open redirect'
+    );
+
     // Genuine signed loopback passes middleware
     const genuineLoopbackReq = new NextRequest('http://127.0.0.1:8080/api/patients', {
       headers: { host: '127.0.0.1:8080', ...loopbackPeerHeaders },

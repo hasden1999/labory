@@ -56,10 +56,93 @@ async function run() {
     'Edge device token verification must resolve LABRYO_DEVICE_SECRET || JWT_SECRET, not BACKUP_ADMIN_SECRET'
   );
 
-  // 3. Connect page avoids stale Next.js <Link href="/"> prefetch loop
+  // 3. Connect page avoids stale Next.js <Link href="/"> prefetch loop and verifies loopback via /api/network/pair
   const connectSrc = fs.readFileSync(path.join(root, 'apps/web/src/app/connect/page.tsx'), 'utf8');
   assert.ok(!connectSrc.includes('href="/"'), '/connect must use window.location.assign("/") via handleEnterLab');
   assert.ok(connectSrc.includes("window.location.assign('/')"));
+  assert.ok(
+    connectSrc.includes('isVerifiedLoopback') && connectSrc.includes("vData?.isLoopback"),
+    '/connect must verify loopback status via server /api/network/pair instead of blindly trusting window.location.hostname'
+  );
+
+  // 3b. Middleware /connect redirect & TrustedSocketProxy internal-port Location rewrite
+  assert.ok(
+    middlewareSrc.includes('buildPublicRedirectUrl'),
+    'middleware must construct /connect redirect URL from client-facing Host header (never internal proxy loopback port)'
+  );
+  const {
+    TrustedSocketProxy,
+    rewriteInternalRedirectLocation,
+    allocateInternalLoopbackPort,
+  } = require(path.join(root, 'apps/desktop/services/trustedSocketProxy.js'));
+  assert.strictEqual(
+    rewriteInternalRedirectLocation('http://localhost:59778/connect', '192.168.0.104:8080', 59778),
+    'http://192.168.0.104:8080/connect',
+    'TrustedSocketProxy must rewrite internal localhost:<targetPort> redirects to client-facing Host'
+  );
+  assert.strictEqual(
+    rewriteInternalRedirectLocation('http://127.0.0.1:59778/connect?from=lan', 'DESKTOP-LAB:8080', 59778),
+    'http://DESKTOP-LAB:8080/connect?from=lan',
+    'TrustedSocketProxy must rewrite internal 127.0.0.1:<targetPort> redirects to hostname Host'
+  );
+  assert.strictEqual(
+    rewriteInternalRedirectLocation('http://localhost:59778/connect', 'evil.com/path', 59778),
+    '/connect',
+    'TrustedSocketProxy must fall back to origin-relative path if client Host header is invalid'
+  );
+  assert.strictEqual(
+    rewriteInternalRedirectLocation('https://github.com/hasden1999/lab-releases/releases/download/v2.5.5/a.exe', '192.168.0.104:8080', 59778),
+    'https://github.com/hasden1999/lab-releases/releases/download/v2.5.5/a.exe',
+    'TrustedSocketProxy must preserve legitimate external 302 redirects untouched'
+  );
+
+  // Live proxy round-trip verifying upstream 307 to internal localhost:<port>/connect is rewritten cleanly
+  {
+    const httpMod = await import('node:http');
+    const upPort = await allocateInternalLoopbackPort();
+    const pubPort = await allocateInternalLoopbackPort();
+    const upSrv = httpMod.createServer((_req, res) => {
+      res.writeHead(307, { Location: `http://localhost:${upPort}/connect` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => upSrv.listen(upPort, '127.0.0.1', () => resolve()));
+    const testProxy = new TrustedSocketProxy({
+      listenHost: '127.0.0.1',
+      listenPort: pubPort,
+      targetHost: '127.0.0.1',
+      targetPort: upPort,
+      hmacKey: crypto.randomBytes(32).toString('hex'),
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    await testProxy.start();
+    try {
+      const proxyRedirectLoc = await new Promise<string>((resolve, reject) => {
+        const req = httpMod.request(
+          {
+            hostname: '127.0.0.1',
+            port: pubPort,
+            path: '/',
+            method: 'GET',
+            headers: { Host: '192.168.0.104:8080' },
+          },
+          (res) => {
+            res.resume();
+            resolve(String(res.headers.location || ''));
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      assert.strictEqual(
+        proxyRedirectLoc,
+        'http://192.168.0.104:8080/connect',
+        'Live TrustedSocketProxy must rewrite leaked internal redirect to client Host'
+      );
+    } finally {
+      await testProxy.stop();
+      await new Promise<void>((resolve) => upSrv.close(() => resolve()));
+    }
+  }
 
   // 4. Runtime device token signing uses per-install device_seal.key / LABRYO_DEVICE_SECRET & self-heals mismatched tokens
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-net-test-'));

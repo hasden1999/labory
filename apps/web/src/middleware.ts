@@ -125,6 +125,26 @@ async function verifyDeviceTokenActiveViaLoopback(
   }
 }
 
+const SAFE_HOST_HEADER_PATTERN = /^(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/;
+
+function buildPublicRedirectUrl(request: NextRequest, targetPath: string): URL {
+  const rawHost = (request.headers.get('host') || '').trim();
+  const hostMatch = rawHost ? SAFE_HOST_HEADER_PATTERN.exec(rawHost) : null;
+  if (hostMatch) {
+    const portStr = hostMatch[1];
+    const portNum = portStr ? Number(portStr) : null;
+    if (portNum === null || (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535)) {
+      const proto = request.nextUrl.protocol === 'https:' ? 'https:' : 'http:';
+      try {
+        return new URL(targetPath, `${proto}//${rawHost}`);
+      } catch {
+        // Fall through to request.url fallback
+      }
+    }
+  }
+  return new URL(targetPath, request.url);
+}
+
 async function isLoopback(req: NextRequest): Promise<boolean> {
   return isVerifiedLoopbackRequest(req);
 }
@@ -282,8 +302,8 @@ async function handleMiddlewareRequest(request: NextRequest): Promise<NextRespon
       );
     }
 
-    // Redirect browser to connect page and clear stale/revoked device cookie
-    const connectUrl = new URL('/connect', request.url);
+    // Redirect browser to connect page using the client-facing Host header (never the internal proxy loopback port)
+    const connectUrl = buildPublicRedirectUrl(request, '/connect');
     const redirectRes = NextResponse.redirect(connectUrl);
     if (request.cookies.get('labryo_device_token')?.value) {
       redirectRes.cookies.delete('labryo_device_token');

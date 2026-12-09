@@ -70,6 +70,50 @@ function buildSanitizedUpstreamHeaders(incomingHeaders, peerIp, hmacKey, nowSec)
   return out;
 }
 
+const SAFE_CLIENT_HOST_RE = /^(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/;
+const INTERNAL_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/**
+ * Rewrites upstream 3xx `Location` headers that accidentally leak Next.js's
+ * internal loopback port (`http://localhost:<targetPort>/...`) back to the
+ * client-facing `Host` header (or an origin-relative path) so LAN browsers
+ * and Thin Clients never get redirected to an unreachable localhost port.
+ */
+function rewriteInternalRedirectLocation(locationHeader, clientHost, targetPort) {
+  if (typeof locationHeader !== 'string' || !locationHeader.trim()) {
+    return locationHeader;
+  }
+  const internalPortStr = String(Number(targetPort) || '');
+  if (!internalPortStr) return locationHeader;
+
+  let parsed;
+  try {
+    parsed = new URL(locationHeader);
+  } catch {
+    return locationHeader;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return locationHeader;
+  }
+
+  const hostLower = (parsed.hostname || '').toLowerCase();
+  if (!INTERNAL_LOOPBACK_HOSTS.has(hostLower) || parsed.port !== internalPortStr) {
+    return locationHeader;
+  }
+
+  const relativeTarget = `${parsed.pathname || '/'}${parsed.search || ''}${parsed.hash || ''}`;
+  const cleanClientHost = typeof clientHost === 'string' ? clientHost.trim() : '';
+  const match = cleanClientHost ? SAFE_CLIENT_HOST_RE.exec(cleanClientHost) : null;
+  if (match) {
+    const portNum = match[1] ? Number(match[1]) : null;
+    if (portNum === null || (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535)) {
+      return `${parsed.protocol}//${cleanClientHost}${relativeTarget}`;
+    }
+  }
+  return relativeTarget;
+}
+
 function isHtmlNavigationRequest(clientReq) {
   if (!clientReq || typeof clientReq !== 'object') return false;
   const method = String(clientReq.method || 'GET').toUpperCase();
@@ -315,19 +359,32 @@ class TrustedSocketProxy {
       (upstreamRes) => {
         const resContentType = String(upstreamRes.headers['content-type'] || '').toLowerCase();
         const isSseResponse = resContentType.includes('text/event-stream');
+        const statusCode = upstreamRes.statusCode || 200;
+        const responseHeaders = { ...upstreamRes.headers };
+        if (
+          statusCode >= 300 &&
+          statusCode < 400 &&
+          typeof responseHeaders.location === 'string'
+        ) {
+          responseHeaders.location = rewriteInternalRedirectLocation(
+            responseHeaders.location,
+            clientReq.headers?.host,
+            this.targetPort
+          );
+        }
 
         try {
           if (isSseResponse) {
             clientRes.socket?.setNoDelay?.(true);
-            clientRes.writeHead(upstreamRes.statusCode || 200, {
-              ...upstreamRes.headers,
+            clientRes.writeHead(statusCode, {
+              ...responseHeaders,
               'x-accel-buffering': 'no',
             });
             if (typeof clientRes.flushHeaders === 'function') {
               clientRes.flushHeaders();
             }
           } else {
-            clientRes.writeHead(upstreamRes.statusCode || 200, upstreamRes.headers);
+            clientRes.writeHead(statusCode, responseHeaders);
           }
         } catch {
           upstreamRes.resume();
@@ -469,6 +526,7 @@ module.exports = {
   normalizePeerIp,
   signPeerIdentity,
   buildSanitizedUpstreamHeaders,
+  rewriteInternalRedirectLocation,
   isHtmlNavigationRequest,
   buildBackendStartingHtml,
   allocateInternalLoopbackPort,
