@@ -5273,34 +5273,9 @@ function createMainWindow() {
     }
   });
 
-  // AUD-22: Pressing X minimizes the window to System Tray so the LAN server & analyzer bridge stay online 24/7
-  mainWindow.on('close', (event) => {
-    if (!isQuitting && !isUpdateInstallQuit && !isLanClientMode) {
-      event.preventDefault();
-      try {
-        if (!tray) createTray();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.hide();
-        }
-        if (!hasShownTrayMinimizeToast) {
-          hasShownTrayMinimizeToast = true;
-          if (tray && typeof tray.displayBalloon === 'function' && process.platform === 'win32') {
-            tray.displayBalloon({
-              title: 'لابريو يعمل في الخلفية',
-              content:
-                'لا يزال خادم المختبر وجسر الأجهزة نشطين لخدمة الشبكة. انقر على أيقونة لابريو بجانب الساعة لإظهار النافذة أو الإغلاق الكامل.',
-            });
-          } else if (Notification && typeof Notification.isSupported === 'function' && Notification.isSupported()) {
-            new Notification({
-              title: 'لابريو يعمل في الخلفية',
-              body: 'لا يزال خادم المختبر وجسر الأجهزة نشطين لخدمة الشبكة. انقر على أيقونة لابريو في شريط النظام لإظهار النافذة.',
-            }).show();
-          }
-        }
-      } catch {}
-      return;
-    }
-
+  // Pressing X always performs a clean full shutdown (closes server, services, and tray)
+  mainWindow.on('close', () => {
+    isQuitting = true;
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
@@ -5308,6 +5283,10 @@ function createMainWindow() {
       if (splashWindow && !splashWindow.isDestroyed()) {
         splashWindow.destroy();
         splashWindow = null;
+      }
+      if (tray && typeof tray.isDestroyed === 'function' && !tray.isDestroyed()) {
+        tray.destroy();
+        tray = null;
       }
     } catch (err) {}
 
@@ -6171,6 +6150,12 @@ function triggerGracefulQuit() {
       splashWindow = null;
     } catch (e) {}
   }
+  if (tray && typeof tray.isDestroyed === 'function' && !tray.isDestroyed()) {
+    try {
+      tray.destroy();
+      tray = null;
+    } catch (e) {}
+  }
   if (gracefulQuitPromise) {
     return gracefulQuitPromise;
   }
@@ -6586,10 +6571,6 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  // AUD-22: When host is minimized to System Tray, keep server & analyzer bridge running in background
-  if (!isQuitting && !isUpdateInstallQuit && !isLanClientMode && tray) {
-    return;
-  }
   isQuitting = true;
   if (process.platform === 'darwin') {
     killBackendProcess();

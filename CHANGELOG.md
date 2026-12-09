@@ -6,7 +6,13 @@
 
 ## [2.5.5] - 2026-12-08
 
-- **الإصدار المستقر v2.5.5: إصلاح جذري لواتساب وتنزيل تطبيق الأجهزة الفرعية، تخصيص نورملات الفحوصات المتخصصة، التصفير التلقائي وتاريخ الطباعة اللحظي، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+- **الإصدار المستقر v2.5.5: إصلاح جذري لواتساب وتنزيل تطبيق الأجهزة الفرعية، الإغلاق الكامل عند زر `X`، تخصيص نورملات الفحوصات المتخصصة، التصفير التلقائي وتاريخ الطباعة اللحظي، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+
+### Desktop Close Button (`X`) Performs Full Clean Shutdown
+
+- **تحويل زر الإغلاق `X` في تطبيق سطح المكتب إلى إغلاق كامل ونظيف (`apps/desktop/main.js`, `tests/unit/batch6_reliabilityAndChromium.test.ts`):**
+  - تعديل `mainWindow.on('close')` و`app.on('window-all-closed')` و`triggerGracefulQuit()` لإيقاف الخادم والخدمات (مع `WAL checkpoint` وحفظ `ConfigLock`) وإزالة أيقونة شريط النظام (`tray.destroy()`) والخروج الكامل من التطبيق فور الضغط على زر الإغلاق `X` بدلاً من التصغير إلى الخلفية (`System Tray`).
+  - تحديث `tests/unit/batch6_reliabilityAndChromium.test.ts` (`10/10`) واجتياز `desktopResilienceAndUpdater` (`6/6`) و`typecheck` (`0`) و`lint:boundaries` (`419/0`).
 
 ### Fix Thin Client Download `404` & Electron Main Window External-Navigation Trap
 

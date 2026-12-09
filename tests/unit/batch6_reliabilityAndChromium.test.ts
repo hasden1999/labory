@@ -125,8 +125,15 @@ async function run() {
       'main.js must NOT forcibly wipe auto-launch on startup'
     );
     assert.ok(mainJsSrc.includes('createTray();') && mainJsSrc.includes('applyPersistedAutoLaunchOnBoot();'), 'main.js must initialize Tray and persisted autostart on boot');
-    assert.ok(mainJsSrc.includes("mainWindow.on('close', (event) =>") && mainJsSrc.includes('event.preventDefault()'), 'Closing window must minimize to System Tray');
-    assert.ok(mainJsSrc.includes('confirmAndTriggerFullQuit()'), 'Full server quit must prompt for confirmation');
+    const closeBlockMatch = mainJsSrc.match(/mainWindow\.on\('close',[\s\S]*?triggerGracefulQuit\(\);\s*\}\);/);
+    assert.ok(
+      closeBlockMatch &&
+        closeBlockMatch[0].includes('isQuitting = true;') &&
+        closeBlockMatch[0].includes('tray.destroy()') &&
+        !closeBlockMatch[0].includes('event.preventDefault()'),
+      'Closing mainWindow with X must perform a clean full quit (stop server and destroy tray without minimizing to background)'
+    );
+    assert.ok(mainJsSrc.includes('confirmAndTriggerFullQuit()'), 'Tray/IPC full server quit helper must remain available');
 
     const networkStatusSrc = fs.readFileSync(path.resolve('apps/web/src/app/api/network/status/route.ts'), 'utf8');
     assert.equal(networkStatusSrc.includes('[InternetShortcut]'), false, 'AUD-63: network/status must no longer create broken .url startup shortcuts');
