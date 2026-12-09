@@ -44,10 +44,9 @@
   DetailPrint "Starting active Windows Services if installed..."
   nsExec::Exec 'powershell -NoProfile -Command "Get-Service -Name LabryoLIMS, LabryoService, LabManager -ErrorAction SilentlyContinue | Where-Object { $$_.StartType -ne \"Disabled\" } | Start-Service -ErrorAction SilentlyContinue"'
 
-  ; تأكيد عدم المساس بمجلد بيانات المستخدم وتشديد صلاحيات NTFS ACLs على مجلد البيانات والأسرار (AUD-42)
+  ; تأكيد عدم المساس بمجلد بيانات المستخدم وتشديد صلاحيات NTFS ACLs على مجلد البيانات والأسرار باستخدام SID المستخدم (AUD-42)
   DetailPrint "Preserving customer database and applying NTFS ACLs to sensitive lab data directories..."
-  nsExec::Exec 'icacls "$APPDATA\@lab-manager\desktop\data" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "%USERNAME%:(OI)(CI)F"'
-  nsExec::Exec 'icacls "$APPDATA\@lab-manager\desktop\data\secrets" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "%USERNAME%:(OI)(CI)F"'
+  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($$sid -match $\'\AS-1-\d+(?:-\d+)+\z$\') { $$root = Join-Path (Join-Path (Join-Path $$env:APPDATA $\'@lab-manager$\') $\'desktop$\') $\'data$\'; foreach ($$sub in @($\'$\', $\'secrets$\', $\'backups$\', $\'archives$\', $\'whatsapp_auth$\', $\'outbox_media$\')) { $$d = if ($$sub) { Join-Path $$root $$sub } else { $$root }; if (Test-Path -LiteralPath $$d -PathType Container) { $$grants = @($\'*S-1-5-18:(OI)(CI)F$\', $\'*S-1-5-32-544:(OI)(CI)F$\', ($\'*$\' + $$sid + $\':(OI)(CI)F$\')); try { $$ownerSid = (Get-Acl -LiteralPath $$d).GetOwner([System.Security.Principal.SecurityIdentifier]).Value; if ($$ownerSid -match $\'\AS-1-(?:5-21|12-1)(?:-\d+)+\z$\' -and $$ownerSid -ne $$sid) { $$grants += ($\'*$\' + $$ownerSid + $\':(OI)(CI)F$\') } } catch {}; & icacls $$d /inheritance:r /grant:r $$grants | Out-Null } } }"'
 
   ; 4. فتح منافذ الشبكة المحلية تلقائياً في جدار الحماية (مقيّدة حصراً بالشبكة المحلية remoteip=localsubnet / RFC1918 — AUD-90):
   ;    - الإبقاء على قواعد الشبكة الخاصة (Private) مقيّدة بـ remoteip=localsubnet

@@ -48,13 +48,76 @@ async function runTests() {
     const aclHelper = require(path.join(ROOT, 'apps', 'desktop', 'services', 'windowsAclHelper.js'));
 
     const icaclsArgs = aclHelper.buildIcaclsArgs(path.join(tmpDir, 'secrets'), { currentUser: 'lab_operator' });
+    assert.ok(Array.isArray(icaclsArgs), 'icacls args must be built when currentUser is valid');
     assert.ok(icaclsArgs.includes('/inheritance:r'), 'icacls must strip inherited ACLs');
     assert.ok(icaclsArgs.includes('/grant:r'), 'icacls must replace grants explicitly');
     assert.ok(icaclsArgs.includes('*S-1-5-18:(OI)(CI)F'), 'icacls must grant locale-neutral SYSTEM SID');
     assert.ok(icaclsArgs.includes('*S-1-5-32-544:(OI)(CI)F'), 'icacls must grant locale-neutral Administrators SID');
     assert.ok(icaclsArgs.includes('lab_operator:(OI)(CI)F'), 'icacls must grant current OS user');
-    // Injection guard on currentUser
+
+    // Arabic / Unicode Windows usernames & SID resolution regression checks (prevent EPERM self-lockout)
+    assert.equal(aclHelper.resolveCurrentPrincipal('البرق'), 'البرق', 'Arabic Windows username must be accepted');
+    assert.equal(
+      aclHelper.resolveCurrentPrincipal('DESKTOP-LAB\\البرق'),
+      'DESKTOP-LAB\\البرق',
+      'Domain-qualified Arabic Windows username must be accepted'
+    );
+    const arabicArgs = aclHelper.buildIcaclsArgs(path.join(tmpDir, 'secrets'), { currentUser: 'البرق' });
+    assert.ok(Array.isArray(arabicArgs) && arabicArgs.includes('البرق:(OI)(CI)F'), 'icacls must grant Arabic currentUser when explicitly supplied');
+
+    const sidArgs = aclHelper.buildIcaclsArgs(path.join(tmpDir, 'secrets'), {
+      platform: 'win32',
+      execFileSync: () => '"DESKTOP-LAB\\البرق","S-1-5-21-111111-222222-333333-1001"\r\n',
+    });
+    assert.ok(
+      Array.isArray(sidArgs) && sidArgs.includes('*S-1-5-21-111111-222222-333333-1001:(OI)(CI)F'),
+      'icacls must prefer language/encoding-independent Windows user SID when available'
+    );
+
+    // Injection & flag-smuggling guards on currentUser
     assert.equal(aclHelper.resolveCurrentPrincipal('user & calc.exe'), null, 'Shell metacharacters in username must be rejected');
+    assert.equal(aclHelper.resolveCurrentPrincipal('%USERNAME%'), null, 'Unexpanded %ENV% variable must be rejected');
+    assert.equal(aclHelper.resolveCurrentPrincipal('user:F'), null, 'Colon permission separator must be rejected');
+    assert.equal(aclHelper.resolveCurrentPrincipal('-grant'), null, 'Leading dash flag must be rejected');
+    assert.equal(aclHelper.resolveCurrentPrincipal('/grant'), null, 'Leading slash flag must be rejected');
+
+    // Fail-safe against self-lockout: NEVER emit /inheritance:r or invoke icacls when current user principal is unresolved
+    assert.equal(aclHelper.buildIcaclsArgs(path.join(tmpDir, 'secrets'), { currentUser: null }), null, 'buildIcaclsArgs must refuse to strip inheritance without current user');
+    assert.equal(aclHelper.buildIcaclsArgs(path.join(tmpDir, 'secrets'), { currentUser: 'user & calc.exe' }), null, 'buildIcaclsArgs must refuse invalid currentUser');
+    let invokedOnMissingPrincipal = false;
+    const skippedRes = await aclHelper.applyPathAcl(path.join(tmpDir, 'secrets'), {
+      platform: 'win32',
+      ensureExists: true,
+      currentUser: null,
+      execFile: () => {
+        invokedOnMissingPrincipal = true;
+      },
+    });
+    assert.equal(invokedOnMissingPrincipal, false, 'icacls must NEVER be invoked when current user principal is unresolved');
+    assert.equal(skippedRes.skipped, true);
+    assert.equal(skippedRes.reason, 'unresolved_current_principal');
+
+    // installer.nsh must NOT pass literal unexpanded %USERNAME% to icacls and must resolve SID safely
+    const installerNshAclSrc = fs.readFileSync(path.join(ROOT, 'apps', 'desktop', 'installer.nsh'), 'utf8');
+    assert.ok(!installerNshAclSrc.includes('%USERNAME%:(OI)(CI)F'), 'installer.nsh must not pass literal unexpanded %USERNAME% to icacls');
+    assert.ok(
+      installerNshAclSrc.includes('WindowsIdentity]::GetCurrent().User.Value'),
+      'installer.nsh must resolve current user SID via WindowsIdentity'
+    );
+
+    // Live Windows NTFS test on an Arabic folder path: hardening via real user SID must preserve mkdir/write access (no EPERM)
+    if (process.platform === 'win32') {
+      const liveSid = aclHelper.resolveCurrentUserSid({ bypassCache: true });
+      assert.ok(liveSid && liveSid.startsWith('*S-1-'), `Expected live Windows SID, got ${liveSid}`);
+      const arabicDataDir = path.join(tmpDir, 'البرق', 'data');
+      fs.mkdirSync(path.join(arabicDataDir, 'backups'), { recursive: true });
+      const liveAclReport = await aclHelper.hardenSensitiveDirectories(arabicDataDir);
+      assert.equal(liveAclReport.failed, 0, `Live Windows ACL hardening failed on Arabic path: ${JSON.stringify(liveAclReport)}`);
+      const probeSubdir = path.join(arabicDataDir, 'backups', '.probe-ok');
+      fs.mkdirSync(probeSubdir, { recursive: true });
+      fs.writeFileSync(path.join(probeSubdir, 'ok.txt'), 'writable', 'utf8');
+      assert.equal(fs.readFileSync(path.join(probeSubdir, 'ok.txt'), 'utf8'), 'writable');
+    }
 
     // Test hardenSensitiveDirectories with mocked execFile so it verifies exact invocation on all platforms
     const invokedDirs: string[] = [];

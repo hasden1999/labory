@@ -6,7 +6,19 @@
 
 ## [2.5.5] - 2026-12-08
 
-- **الإصدار المستقر v2.5.5: إصلاح جذري لواتساب وتنزيل تطبيق الأجهزة الفرعية، الإغلاق الكامل عند زر `X`، تخصيص نورملات الفحوصات المتخصصة، التصفير التلقائي وتاريخ الطباعة اللحظي، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+- **الإصدار المستقر v2.5.5: إصلاح جذري لصلاحيات NTFS للأسماء العربية، إصلاح واتساب وتنزيل تطبيق الأجهزة الفرعية، الإغلاق الكامل عند زر `X`، تخصيص نورملات الفحوصات المتخصصة، التصفير التلقائي وتاريخ الطباعة اللحظي، وتدقيق 83 فحصاً مع تسريع الأداء الشامل**
+
+### Fix Windows NTFS ACL Self-Lockout (`EPERM`) for Arabic/Unicode Windows Usernames & Stale Auto-Backup Alert
+
+- **إصلاح جذري لخطأ `EPERM: operation not permitted, mkdir '...\data\backups'` على حسابات ويندوز ذات الأسماء العربية واليونيكود (`apps/desktop/services/windowsAclHelper.js`):**
+  - تشخيص السبب الجذري: كان التعبير النمطي `SAFE_USERNAME_RE` يقبل الأحرف اللاتينية فقط (`A-Za-z0-9`) ويرفض الأسماء العربية (مثل `البرق`) فيعيد `null`، ومع ذلك يستمر `buildIcaclsArgs()` بتنفيذ `/inheritance:r` بدون منح المستخدم الحالي الصلاحية، ما كان يقفل المستخدم خارج مجلده (`data`, `secrets`, `backups`) عند تشغيل البرنامج بدون رفع صلاحيات `UAC`.
+  - اعتماد معرّف الأمان الفريد للمستخدم الحالي (`resolveCurrentUserSid` عبر `whoami /user /fo csv /nh` بصيغة `*S-1-5-21-...` مخبّأ بالذاكرة) كخيار أول محايد للغة والترميز (ويصلح تلقائياً المجلدات المقفلة على الأجهزة المتأثرة فور التحديث)، مع دعم أسماء ويندوز العربية واليونيكود في التحقق الاحتياطي (`isValidWindowsUsername`) والإبقاء الصارم على منع محارف الحقن والأعلام.
+  - إضافة حارس أمان صارم (`Fail-Safe`) يمنع توليد أو تنفيذ `icacls /inheritance:r` نهائياً (`unresolved_current_principal`) إذا تعذّر تحديد هوية المستخدم الحالي.
+- **تصحيح سطري `icacls` في مثبّت سطح المكتب (`apps/desktop/installer.nsh`):**
+  - استبدال `%USERNAME%` غير المُوسَّع داخل `nsExec::Exec` بحل `SID` المستخدم الحالي (ومالك المجلد عند الاختلاف) عبر `WindowsIdentity::GetCurrent().User.Value` على المجلدات الحساسة الموجودة مع حارس التحقق من صيغة الـ `SID`.
+- **إخفاء تنبيه فشل النسخ التلقائي القديم فور نجاح نسخة احتياطية أحدث (`apps/web/src/lib/backupScheduler.ts`):**
+  - إضافة `isFailureSupersededByNewerBackup` في `getAutoBackupHealthSummary` و`runAutoBackupIfDue` لإزالة تنبيه الفشل السابق (`FAILED`) تلقائياً عند وجود نسخة `.labbak` سليمة أحدث من وقت المحاولة الفاشلة.
+- **الاختبارات والتحقق:** توسيع `tests/security/batch8_hardeningAndSsrf.test.ts` (شاملاً اسم مستخدم عربي `البرق`، `SID` عبر `whoami`، حارس منع `/inheritance:r`، واختبار `Windows NTFS` حي على مسار عربي) و`tests/security/batch4_resilienceAndRecovery.test.ts`؛ واجتياز `typecheck` (`0`)، `lint:boundaries` (`419/0`)، `test:security` (`12/12`)، `test:domain` (`4/4`)، اختبارات سطح المكتب والمثبّت الخمسة (`desktopResilienceAndUpdater`, `batch6_reliabilityAndChromium`, `lanThinClient`, `phase2DesktopPackagingAndPdf`, `golden/updater`)، وبناء `Next.js 15.5.29` الإنتاجي (`40/40` + Edge Middleware `37.2 kB`).
 
 ### Desktop Close Button (`X`) Performs Full Clean Shutdown
 

@@ -15,42 +15,162 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 
 const DPAPI_PREFIX = 'DPAPIv1:';
-const SAFE_USERNAME_RE = /^[A-Za-z0-9._\\@ -]{1,128}$/;
+const WINDOWS_SID_RE = /^S-1-\d+(?:-\d+){1,15}$/;
+// Support Unicode Windows usernames (Arabic, Kurdish, Latin, etc.) while strictly blocking
+// control characters and icacls/shell metacharacters (`:`, `*`, `%`, `&`, quotes, redirects, etc.).
+const DISALLOWED_USERNAME_CHARS_RE = /[\x00-\x1f\x7f:*?"'`<>|/;,&$^%=()\[\]{}+!]/;
+
+let cachedWindowsUserSid;
+
+/**
+ * Validates and normalizes a Windows SID into icacls `*S-1-...` syntax.
+ */
+function normalizeWindowsSid(value) {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  const bare = raw.startsWith('*') ? raw.slice(1) : raw;
+  if (!WINDOWS_SID_RE.test(bare)) return null;
+  return `*${bare}`;
+}
+
+/**
+ * Validates a Windows account principal (including Unicode / Arabic usernames and `DOMAIN\User` or `user@domain`),
+ * rejecting control characters, leading flag markers, and icacls/shell metacharacters.
+ */
+function isValidWindowsUsername(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128) return false;
+  if (
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    trimmed.endsWith('\\') ||
+    trimmed.includes('\\\\')
+  ) {
+    return false;
+  }
+  if (DISALLOWED_USERNAME_CHARS_RE.test(trimmed)) return false;
+  return true;
+}
+
+/**
+ * Resolves the current Windows user's language- and encoding-independent SID (`*S-1-5-21-...`)
+ * via `whoami /user /fo csv /nh` (cached per process). Immune to Arabic/Unicode username encoding
+ * issues, spaces, Microsoft Accounts, and domain prefixes.
+ */
+function resolveCurrentUserSid(options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32') return null;
+
+  if (options.currentUserSid !== undefined) {
+    return normalizeWindowsSid(options.currentUserSid);
+  }
+
+  const useCache = typeof options.execFileSync !== 'function' && options.bypassCache !== true;
+  if (useCache && cachedWindowsUserSid !== undefined) {
+    return cachedWindowsUserSid;
+  }
+
+  const execSyncFn = typeof options.execFileSync === 'function' ? options.execFileSync : execFileSync;
+  const timeoutMs = Number(options.sidTimeoutMs) > 0 ? Number(options.sidTimeoutMs) : 4000;
+  let resolved = null;
+
+  try {
+    const out = execSyncFn('whoami', ['/user', '/fo', 'csv', '/nh'], {
+      windowsHide: true,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const text = String(out || '');
+    const match = /\b(S-1-\d+(?:-\d+){1,15})\b/.exec(text);
+    if (match && match[1]) {
+      resolved = normalizeWindowsSid(match[1]);
+    }
+  } catch {
+    resolved = null;
+  }
+
+  if (useCache) {
+    cachedWindowsUserSid = resolved;
+  }
+  return resolved;
+}
 
 /**
  * Resolves the sanitized current Windows user principal for `icacls` grants.
+ * - When `explicitUser` is provided: validates SID or Unicode username directly (no silent fallback on invalid input).
+ * - When omitted: prefers the current Windows user's SID (`*S-1-5-21-...`), falling back to `os.userInfo()` / `USERNAME`.
  */
-function resolveCurrentPrincipal(explicitUser) {
-  let candidate = typeof explicitUser === 'string' ? explicitUser.trim() : '';
-  if (!candidate) {
-    try {
-      const info = os.userInfo();
-      if (info && typeof info.username === 'string' && info.username.trim()) {
-        candidate = info.username.trim();
-      }
-    } catch {}
+function resolveCurrentPrincipal(explicitUser, options = {}) {
+  if (explicitUser === null) {
+    return null;
   }
+
+  if (typeof explicitUser === 'string') {
+    const trimmed = explicitUser.trim();
+    if (trimmed) {
+      const asSid = normalizeWindowsSid(trimmed);
+      if (asSid) return asSid;
+      return isValidWindowsUsername(trimmed) ? trimmed : null;
+    }
+    if (options.noFallback === true) {
+      return null;
+    }
+  } else if (explicitUser !== undefined) {
+    return null;
+  }
+
+  const sid = resolveCurrentUserSid(options);
+  if (sid) {
+    return sid;
+  }
+
+  let candidate = '';
+  try {
+    const info = os.userInfo();
+    if (info && typeof info.username === 'string' && info.username.trim()) {
+      candidate = info.username.trim();
+    }
+  } catch {}
+
   if (!candidate) {
     candidate = String(process.env.USERNAME || process.env.USER || '').trim();
   }
-  if (!candidate || !SAFE_USERNAME_RE.test(candidate)) {
-    return null;
-  }
-  return candidate;
+
+  const candidateSid = normalizeWindowsSid(candidate);
+  if (candidateSid) return candidateSid;
+  return isValidWindowsUsername(candidate) ? candidate : null;
 }
 
 /**
  * Builds deterministic, injection-safe `icacls` argument vector for a sensitive directory.
  * Uses locale-independent Windows SIDs (*S-1-5-18 SYSTEM, *S-1-5-32-544 Administrators)
- * so it succeeds identically on Arabic, English, French, or German Windows installations.
+ * plus the current user's SID/principal.
+ *
+ * Fail-safe: returns `null` if the current user principal cannot be resolved so `/inheritance:r`
+ * can NEVER strip the active user's access and cause self-lockout.
  */
 function buildIcaclsArgs(targetPath, options = {}) {
   const resolved = path.resolve(String(targetPath || ''));
   const isDirectory = options.isDirectory !== false;
   const inheritFlags = isDirectory ? '(OI)(CI)F' : 'F';
+  const currentUser = resolveCurrentPrincipal(options.currentUser, {
+    platform: options.platform || 'win32',
+    currentUserSid: options.currentUserSid,
+    execFileSync: options.execFileSync,
+    bypassCache: options.bypassCache,
+    sidTimeoutMs: options.sidTimeoutMs,
+    noFallback: options.currentUser === '',
+  });
+  if (!currentUser && options.allowMissingCurrentUser !== true) {
+    return null;
+  }
   const args = [
     resolved,
     '/inheritance:r',
@@ -58,8 +178,7 @@ function buildIcaclsArgs(targetPath, options = {}) {
     `*S-1-5-18:${inheritFlags}`,
     `*S-1-5-32-544:${inheritFlags}`,
   ];
-  const currentUser = resolveCurrentPrincipal(options.currentUser);
-  if (currentUser) {
+  if (currentUser && currentUser !== '*S-1-5-18' && currentUser !== '*S-1-5-32-544') {
     args.push(`${currentUser}:${inheritFlags}`);
   }
   return args;
@@ -104,7 +223,21 @@ function applyPathAcl(targetPath, options = {}) {
     const args = buildIcaclsArgs(resolved, {
       isDirectory,
       currentUser: options.currentUser,
+      currentUserSid: options.currentUserSid,
+      execFileSync: options.execFileSync,
+      bypassCache: options.bypassCache,
+      sidTimeoutMs: options.sidTimeoutMs,
+      platform,
     });
+    if (!args) {
+      return resolve({
+        path: resolved,
+        ok: false,
+        skipped: true,
+        mode: 'win32-icacls',
+        reason: 'unresolved_current_principal',
+      });
+    }
     const execFileFn = typeof options.execFile === 'function' ? options.execFile : execFile;
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 10000;
 
@@ -281,6 +414,9 @@ function readOrMigrateDpapiSecretFile(filePath, options = {}) {
 
 module.exports = {
   DPAPI_PREFIX,
+  normalizeWindowsSid,
+  isValidWindowsUsername,
+  resolveCurrentUserSid,
   resolveCurrentPrincipal,
   buildIcaclsArgs,
   applyPathAcl,

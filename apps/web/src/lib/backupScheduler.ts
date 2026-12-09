@@ -121,6 +121,20 @@ function resolveLatestHealthyBackupMs(kvStatus: AutoBackupPersistedStatus | null
   return latestMs;
 }
 
+function isFailureSupersededByNewerBackup(
+  kv: AutoBackupPersistedStatus | null,
+  latestMs: number | null
+): boolean {
+  if (!kv || kv.lastStatus !== 'FAILED' || latestMs === null) {
+    return false;
+  }
+  if (!kv.lastAttemptAt) {
+    return true;
+  }
+  const attemptMs = Date.parse(kv.lastAttemptAt);
+  return Number.isFinite(attemptMs) && latestMs > attemptMs;
+}
+
 /**
  * Evaluates whether an automatic encrypted `.labbak` backup is due (`>= maxAgeMs`) and runs it
  * safely with disk-space and single-flight guards (Batch 4 / AUD-12).
@@ -156,12 +170,13 @@ export async function runAutoBackupIfDue(options?: {
 
     const latestMs = resolveLatestHealthyBackupMs(prev);
     if (!options?.force && latestMs !== null && nowMs - latestMs < maxAgeMs) {
+      const recovered = isFailureSupersededByNewerBackup(prev, latestMs);
       return {
         lastSuccessAt: new Date(latestMs).toISOString(),
         lastAttemptAt: prev?.lastAttemptAt ?? new Date(latestMs).toISOString(),
-        lastStatus: prev?.lastStatus === 'FAILED' ? 'FAILED' : 'SUCCESS',
+        lastStatus: prev?.lastStatus === 'FAILED' && !recovered ? 'FAILED' : 'SUCCESS',
         lastFileName: prev?.lastFileName ?? null,
-        lastError: prev?.lastError ?? null,
+        lastError: recovered ? null : (prev?.lastError ?? null),
         lastTrigger: prev?.lastTrigger ?? trigger,
       };
     }
@@ -309,22 +324,28 @@ export async function getAutoBackupHealthSummary(nowMs = Date.now()): Promise<Au
       ? kv?.lastStatus === 'FAILED'
       : nowMs - latestMs >= BACKUP_ALERT_OVERDUE_MS;
 
+  const recoveredAfterFailure = isFailureSupersededByNewerBackup(kv, latestMs);
+  const effectiveStatus: AutoBackupPersistedStatus['lastStatus'] = recoveredAfterFailure
+    ? 'SUCCESS'
+    : (kv?.lastStatus ?? (latestMs !== null ? 'SUCCESS' : 'NEVER'));
+  const effectiveError = recoveredAfterFailure ? null : (kv?.lastError ?? null);
+
   let warningMessage: string | null = null;
   if (overdue48h) {
     warningMessage =
       hoursSinceLastBackup !== null
         ? `تنبيه النسخ الاحتياطي: مضى أكثر من ${Math.floor(hoursSinceLastBackup)} ساعة دون نسخة احتياطية سليمة. يرجى أخذ نسخة احتياطية الآن.`
         : 'تنبيه النسخ الاحتياطي: فشل آخر نسخ احتياطي تلقائي ولا توجد نسخة سليمة حديثة.';
-  } else if (kv?.lastStatus === 'FAILED' && kv.lastError) {
-    warningMessage = `فشلت آخر محاولة نسخ احتياطي تلقائي: ${kv.lastError}`;
+  } else if (effectiveStatus === 'FAILED' && effectiveError) {
+    warningMessage = `فشلت آخر محاولة نسخ احتياطي تلقائي: ${effectiveError}`;
   }
 
   return {
     lastSuccessAt: latestMs !== null ? new Date(latestMs).toISOString() : null,
     lastAttemptAt: kv?.lastAttemptAt ?? null,
-    lastStatus: kv?.lastStatus ?? (latestMs !== null ? 'SUCCESS' : 'NEVER'),
+    lastStatus: effectiveStatus,
     lastFileName: kv?.lastFileName ?? null,
-    lastError: kv?.lastError ?? null,
+    lastError: effectiveError,
     lastTrigger: kv?.lastTrigger ?? null,
     overdue48h,
     hoursSinceLastBackup,

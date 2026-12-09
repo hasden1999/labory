@@ -377,6 +377,60 @@ async function runTests() {
     const healthFuture = await getAutoBackupHealthSummary(Date.now() + 49 * 60 * 60 * 1000);
     assert.strictEqual(healthFuture.overdue48h, true, 'Must raise >48h overdue warning after 49 hours');
     assert.ok(healthFuture.warningMessage && healthFuture.warningMessage.length > 0);
+
+    // Regression: stale FAILED auto-backup alert must clear automatically once a newer healthy backup succeeds,
+    // while a failure AFTER the latest healthy backup must still raise the alert.
+    const pastAttemptIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await prisma.systemKV.upsert({
+      where: { key: 'backup:lastAutoStatus' },
+      create: {
+        key: 'backup:lastAutoStatus',
+        valueJson: JSON.stringify({
+          lastSuccessAt: pastAttemptIso,
+          lastAttemptAt: pastAttemptIso,
+          lastStatus: 'FAILED',
+          lastError: 'EPERM: stale failure before recovery',
+          lastTrigger: 'auto_daily',
+        }),
+      },
+      update: {
+        valueJson: JSON.stringify({
+          lastSuccessAt: pastAttemptIso,
+          lastAttemptAt: pastAttemptIso,
+          lastStatus: 'FAILED',
+          lastError: 'EPERM: stale failure before recovery',
+          lastTrigger: 'auto_daily',
+        }),
+      },
+    });
+    const recoveredHealth = await getAutoBackupHealthSummary(Date.now());
+    assert.strictEqual(recoveredHealth.lastStatus, 'SUCCESS', 'Newer healthy backup must clear stale FAILED status');
+    assert.strictEqual(recoveredHealth.warningMessage, null, 'Newer healthy backup must clear stale failure warningMessage');
+
+    const futureFailIso = new Date(Date.now() + 60_000).toISOString();
+    await prisma.systemKV.update({
+      where: { key: 'backup:lastAutoStatus' },
+      data: {
+        valueJson: JSON.stringify({
+          lastSuccessAt: pastAttemptIso,
+          lastAttemptAt: futureFailIso,
+          lastStatus: 'FAILED',
+          lastError: 'EPERM: active unresolved failure',
+          lastTrigger: 'auto_daily',
+        }),
+      },
+    });
+    const unresolvedHealth = await getAutoBackupHealthSummary(Date.now() + 65_000);
+    assert.strictEqual(unresolvedHealth.lastStatus, 'FAILED', 'Unresolved failure after latest backup must stay FAILED');
+    assert.ok(
+      unresolvedHealth.warningMessage && unresolvedHealth.warningMessage.includes('active unresolved failure'),
+      'Unresolved failure must surface warningMessage'
+    );
+    // Restore clean SUCCESS KV state for downstream assertions
+    await prisma.systemKV.update({
+      where: { key: 'backup:lastAutoStatus' },
+      data: { valueJson: JSON.stringify(autoRes) },
+    });
     stopBackupScheduler();
     console.log('   ✅ PASS\n');
 
