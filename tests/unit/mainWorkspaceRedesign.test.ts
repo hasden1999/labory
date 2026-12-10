@@ -15,6 +15,8 @@ const headerSrc = read('apps/web/src/widgets/unified-workspace/ui/ReceptionHeade
 const patientSrc = read('apps/web/src/widgets/unified-workspace/ui/PatientCardPanel.tsx');
 const catalogSrc = read('apps/web/src/widgets/unified-workspace/ui/CatalogCartPanel.tsx');
 const resultsSrc = read('apps/web/src/widgets/unified-workspace/ui/ResultsGridPanel.tsx');
+const actionBarSrc = read('apps/web/src/widgets/unified-workspace/ui/UnifiedActionBar.tsx');
+const globalsCssSrc = read('apps/web/src/app/globals.css');
 const settingsSrc = read('apps/web/src/app/settings/page.tsx');
 const catalogPageSrc = read('apps/web/src/app/catalog/page.tsx');
 const catalogManagerSrc = read('apps/web/src/components/catalog/CatalogManagerView.tsx');
@@ -164,6 +166,21 @@ assert.equal(
   fullSweep.orderedVisibleTestIds.length,
   uniqueCatalogIds.size,
   'Zero tests from INITIAL_TESTS_CATALOG may ever be omitted from ResultsGridPanel'
+);
+
+// 9. Bottom UnifiedActionBar must stay strictly single-line (no wrap) and omit redundant patient auto-save status text
+assert.ok(
+  !actionBarSrc.includes('تم حفظ بيانات المريض تلقائياً'),
+  'UnifiedActionBar must not render redundant "تم حفظ بيانات المريض تلقائياً" status text in the bottom bar'
+);
+assert.ok(
+  !actionBarSrc.includes("flexWrap: 'wrap'") && actionBarSrc.includes("flexWrap: 'nowrap'"),
+  'UnifiedActionBar must stay strictly on a single fixed line without flex wrapping'
+);
+assert.ok(
+  !globalsCssSrc.match(/\.unified-action-bar(?:-group)?\s*\{[^}]*flex-wrap:\s*wrap/s) &&
+    globalsCssSrc.includes('.unified-action-bar {'),
+  'globals.css must enforce single-line nowrap layout for .unified-action-bar across viewports'
 );
 
 console.log('✅ Main Workspace Redesign Verification Unit Tests PASSED!');

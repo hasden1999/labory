@@ -72,6 +72,8 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
   const legacyOnly = argv.includes('--legacy-only');
   const win7x64Only = argv.includes('--win7x64-only') || argv.includes('--win7-x64-only');
   const includeWin7x64 = argv.includes('--with-win7x64') || argv.includes('--include-win7x64');
+  const includeThinClient = argv.includes('--with-thin-client') || argv.includes('--include-thin-client');
+  const skipSmartInstaller = argv.includes('--skip-smart-installer');
 
   const exclusiveCount = [modernOnly, legacyOnly, win7x64Only].filter(Boolean).length;
   if (exclusiveCount > 1) {
@@ -121,6 +123,8 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
     legacyOnly,
     win7x64Only,
     includeWin7x64,
+    includeThinClient,
+    skipSmartInstaller,
     shouldBuild: argv.includes('--build'),
     shouldPublish: argv.includes('--publish'),
     allowSameVersion: argv.includes('--allow-same-version'),
@@ -1031,6 +1035,41 @@ function inspectThinClientBuilds(expectedVersion, tag = `v${expectedVersion}`) {
   return { meta, artifacts };
 }
 
+function detectDesktopShellChangedSinceTag(repoRoot, sinceTag) {
+  const cleanTag = String(sinceTag || '').trim();
+  if (!cleanTag) {
+    return { checked: false, changed: false, files: [] };
+  }
+  const desktopShellPaths = [
+    'apps/desktop/main.js',
+    'apps/desktop/preload.js',
+    'apps/desktop/services',
+    'apps/desktop/package.json',
+    'apps/desktop/electron-builder-lan-client.json',
+    'apps/desktop/electron-builder-lan-client-win7.json',
+    'apps/desktop/installer-lan-client.nsh',
+  ];
+  try {
+    const out = execFileSync(
+      'git',
+      ['diff', '--name-only', `${cleanTag}..HEAD`, '--', ...desktopShellPaths],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      }
+    );
+    const files = String(out || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return { checked: true, changed: files.length > 0, files };
+  } catch {
+    return { checked: false, changed: false, files: [] };
+  }
+}
+
 async function runCli() {
   const parsedArgs = parsePublishArgs(process.argv.slice(2));
   const VERSION = desktopPkg.version || '1.0.2';
@@ -1073,6 +1112,11 @@ async function runCli() {
           stdio: 'inherit',
         });
       }
+      if (parsedArgs.includeThinClient && !parsedArgs.isBetaChannel) {
+        console.log('جاري بناء مثبّتَي الأجهزة الفرعية (Thin Client modern + win7) بطلب صريح (--with-thin-client)...');
+        execSync('node tools/build-lan-client-installer.js', { cwd: rootDir, stdio: 'inherit' });
+        execSync('node tools/build-lan-client-installer.js --target=win7', { cwd: rootDir, stdio: 'inherit' });
+      }
     }
   }
 
@@ -1087,7 +1131,9 @@ async function runCli() {
     (!existingManifest ||
       !isValidChannelEntry(existingManifest.legacy) ||
       ((parsedArgs.legacyOnly || parsedArgs.win7x64Only) && !isValidChannelEntry(existingManifest.modern)) ||
-      (!parsedArgs.win7x64Only && !isValidChannelEntry(existingManifest.win7x64)))
+      (!parsedArgs.win7x64Only && !isValidChannelEntry(existingManifest.win7x64)) ||
+      (!parsedArgs.includeThinClient && !isValidChannelEntry(existingManifest.thinClient?.modern)) ||
+      (parsedArgs.skipSmartInstaller && !isValidSha256(existingManifest.smartInstaller?.sha256)))
   ) {
     const remoteManifest = await fetchJsonUrl(
       `https://github.com/${OWNER}/${REPO}/releases/latest/download/latest.json`
@@ -1105,6 +1151,15 @@ async function runCli() {
         legacy: isValidChannelEntry(existingManifest?.legacy)
           ? existingManifest.legacy
           : remoteManifest.legacy,
+        thinClient:
+          existingManifest?.thinClient &&
+          (isValidChannelEntry(existingManifest.thinClient.modern) ||
+            isValidChannelEntry(existingManifest.thinClient.win7))
+            ? existingManifest.thinClient
+            : remoteManifest.thinClient,
+        smartInstaller: isValidSha256(existingManifest?.smartInstaller?.sha256)
+          ? existingManifest.smartInstaller
+          : remoteManifest.smartInstaller,
       };
     }
   }
@@ -1161,10 +1216,31 @@ async function runCli() {
     );
   }
 
-  const smartInstallerResult = inspectSmartInstaller(releaseTag);
-  const thinClientResult = !parsedArgs.isBetaChannel
-    ? inspectThinClientBuilds(releaseVersion, releaseTag)
-    : null;
+  const smartInstallerResult = parsedArgs.skipSmartInstaller ? null : inspectSmartInstaller(releaseTag);
+  const thinClientResult =
+    !parsedArgs.isBetaChannel && parsedArgs.includeThinClient
+      ? inspectThinClientBuilds(releaseVersion, releaseTag)
+      : null;
+
+  if (!parsedArgs.isBetaChannel && !parsedArgs.includeThinClient) {
+    const preservedThinTag =
+      existingManifest?.thinClient?.modern?.tag || existingManifest?.thinClient?.win7?.tag || '';
+    console.log(
+      `🔒 تم تخطي رفع ملفات الأجهزة الفرعية (Thin Client ~176 MB) افتراضياً لعدم تمرير --with-thin-client؛ سيتم الحفاظ على بيانات آخر نسخة منشورة (${preservedThinTag || 'السابقة'}) في latest.json.`
+    );
+    if (preservedThinTag) {
+      const shellDiff = detectDesktopShellChangedSinceTag(rootDir, preservedThinTag);
+      if (shellDiff.checked && shellDiff.changed) {
+        console.log(
+          `💡 ملاحظة: تم رصد تعديلات في غلاف سطح المكتب (apps/desktop/) منذ ${preservedThinTag} (${shellDiff.files.slice(0, 4).join(', ')}${shellDiff.files.length > 4 ? '...' : ''}). إذا أردت تحديث عميل الأجهزة الفرعية بهذه التعديلات أعد التشغيل مع --with-thin-client.`
+        );
+      }
+    }
+  } else if (!parsedArgs.isBetaChannel && parsedArgs.includeThinClient && !thinClientResult) {
+    throw new Error(
+      `تم تمرير --with-thin-client لكن لم يتم العثور على مثبّتَي العميل الفرعي للإصدار ${releaseVersion} داخل apps/desktop/dist-client (أضف --build أو ابنِهما بـ tools/build-lan-client-installer.js).`
+    );
+  }
 
   // 2. توليد بيان التحديث متعدد القنوات latest.json (يُستخدم للقناة المستقرة stable فقط؛ beta لا يكتب فوق الإنتاج)
   const manifest = buildDualChannelManifest({
@@ -1500,6 +1576,7 @@ module.exports = {
   resolveRolloutPolicy,
   inspectWin7X64Build,
   inspectThinClientBuilds,
+  detectDesktopShellChangedSinceTag,
   buildDualChannelManifest,
   collectUploadPlan,
 };

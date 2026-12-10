@@ -13,7 +13,7 @@ export const THIN_CLIENT_GITHUB_REPO = 'lab-releases';
  * Used as a guaranteed non-404 fallback when running a prerelease (e.g. `-beta.1`)
  * or when offline/GitHub API is unreachable.
  */
-export const THIN_CLIENT_FALLBACK_STABLE_VERSION = '2.5.4';
+export const THIN_CLIENT_FALLBACK_STABLE_VERSION = '2.5.6';
 const ALLOWED_GITHUB_DOWNLOAD_PREFIX = `https://github.com/${THIN_CLIENT_GITHUB_OWNER}/${THIN_CLIENT_GITHUB_REPO}/releases/download/`;
 const LIVE_RELEASE_SUCCESS_TTL_MS = 15 * 60 * 1000;
 const LIVE_RELEASE_ERROR_TTL_MS = 2 * 60 * 1000;
@@ -76,6 +76,16 @@ export function isPrereleaseSemver(version: string): boolean {
   return /-/.test(String(version || '').trim());
 }
 
+function compareSemverCoreAsc(a: string, b: string): number {
+  const pa = String(a || '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export function resolveDefaultThinClientReleaseVersion(runtimeVersion: string): string {
   const clean = String(runtimeVersion || '').trim().replace(/^v/i, '');
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
@@ -85,6 +95,12 @@ export function resolveDefaultThinClientReleaseVersion(runtimeVersion: string): 
   // (enforced by publish_desktop_release.js). Always fall back to the verified stable
   // Thin Client version unless explicitly overridden via LABRYO_THIN_CLIENT_VERSION.
   if (isPrereleaseSemver(clean)) {
+    return THIN_CLIENT_FALLBACK_STABLE_VERSION;
+  }
+  // Thin Client installers are decoupled from web-only server releases (only rebuilt/uploaded
+  // with --with-thin-client when apps/desktop changes). Cap offline/initial fallback at the
+  // last verified published Thin Client version so newer server releases never synthesize 404 URLs.
+  if (compareSemverCoreAsc(clean, THIN_CLIENT_FALLBACK_STABLE_VERSION) > 0) {
     return THIN_CLIENT_FALLBACK_STABLE_VERSION;
   }
   return clean;

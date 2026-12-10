@@ -19,18 +19,18 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     setMounted(true);
     const savedTheme = localStorage.getItem('lab_theme_v2') as Theme | null;
-    if (savedTheme === 'light' || savedTheme === 'dark') {
-      setThemeState(savedTheme);
-      document.documentElement.setAttribute('data-theme', savedTheme);
-      document.body.setAttribute('data-theme', savedTheme);
-    } else {
+    const resolvedTheme: Theme = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'light';
+    if (savedTheme !== 'light' && savedTheme !== 'dark') {
       // Force default to the new Clean Clinical Light theme and clear old legacy dark theme
       localStorage.removeItem('lab_theme');
       localStorage.setItem('lab_theme_v2', 'light');
-      setThemeState('light');
-      document.documentElement.setAttribute('data-theme', 'light');
-      document.body.setAttribute('data-theme', 'light');
     }
+    setThemeState(resolvedTheme);
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+    document.body.setAttribute('data-theme', resolvedTheme);
+    try {
+      (window as any).electronDesktop?.setThemePreference?.(resolvedTheme);
+    } catch {}
   }, []);
 
   const setTheme = (newTheme: Theme) => {
@@ -38,6 +38,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.setItem('lab_theme_v2', newTheme);
     document.documentElement.setAttribute('data-theme', newTheme);
     document.body.setAttribute('data-theme', newTheme);
+    try {
+      (window as any).electronDesktop?.setThemePreference?.(newTheme);
+    } catch {}
   };
 
   const toggleTheme = () => {

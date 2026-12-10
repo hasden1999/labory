@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLab } from '../../components/LabContext';
 import { formatSupervisorsInline, resolveLabSupervisors } from '../../lib/supervisors';
-import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
 import {
   Wifi,
   Smartphone,
@@ -291,7 +290,9 @@ export default function ConnectPage() {
     }
   };
 
-  const fallbackThinClientVersion = /-/.test(APP_RUNTIME_VERSION) ? '2.5.4' : APP_RUNTIME_VERSION;
+  // Decoupled from web-only server releases: always fall back to the latest verified published Thin Client
+  // before live GitHub metadata hydrates (live /api/network/shortcut?format=thin_client_status overrides this).
+  const fallbackThinClientVersion = '2.5.6';
   const defaultOnlineModernUrl = `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Setup.${fallbackThinClientVersion}.exe`;
   const defaultOnlineWin7Url = `https://github.com/hasden1999/lab-releases/releases/download/v${fallbackThinClientVersion}/Labryo.LIMS.Client.Win7-x64.Setup.${fallbackThinClientVersion}.exe`;
 

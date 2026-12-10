@@ -511,7 +511,17 @@ async function testMainJsPhase2StartupAndRunAsNode() {
     assert.equal(startCfg.cmd, process.execPath, 'Packaged x64 must spawn Electron process.execPath');
     assert.equal(startCfg.shell, false, 'Spawn of process.execPath with Arabic/spaces MUST set shell: false');
     assert.equal(startCfg.extraEnv.ELECTRON_RUN_AS_NODE, '1', 'Packaged x64 must set ELECTRON_RUN_AS_NODE=1');
-    assert.equal(startCfg.extraEnv.NODE_COMPILE_CACHE, undefined, 'NODE_COMPILE_CACHE must be omitted on Node 20 Electron');
+    assert.equal(mainExports.supportsNodeCompileCache('24.23.0'), true, 'Electron 45 / Node 24 supports NODE_COMPILE_CACHE');
+    assert.equal(mainExports.supportsNodeCompileCache('20.18.0'), false, 'Legacy Node 20 Electron omits NODE_COMPILE_CACHE');
+    assert.equal(mainExports.supportsNodeCompileCache('18.20.7'), false, 'Legacy Node 18 Win7 omits NODE_COMPILE_CACHE');
+    if (mainExports.supportsNodeCompileCache()) {
+      assert.ok(
+        typeof startCfg.extraEnv.NODE_COMPILE_CACHE === 'string' && startCfg.extraEnv.NODE_COMPILE_CACHE.includes('compile-cache'),
+        'NODE_COMPILE_CACHE must be enabled on Node >= 22 (Electron 45) for fast cold startups'
+      );
+    } else {
+      assert.equal(startCfg.extraEnv.NODE_COMPILE_CACHE, undefined, 'NODE_COMPILE_CACHE must be omitted on Node < 22 Electron');
+    }
     assert.match(startCfg.extraEnv.LABRYO_DEVICE_SECRET, /^[0-9a-f]{64}$/);
   } finally {
     (Module as any)._load = origLoad;

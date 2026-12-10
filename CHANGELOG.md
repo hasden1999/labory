@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-11
+
+- **الإصدار المستقر v2.5.7: تسريع الإقلاع البارد، إلغاء الشاشة السوداء عند الفتح، منع التحميل المزدوج للتحديثات، فصل رفع العميل الفرعي، وتثبيت الشريط السفلي على سطر واحد**
+
+### 1. تسريع الإقلاع البارد وإلغاء الشاشة السوداء عند فتح الواجهة (`apps/desktop/main.js`, `preload.js`, `windowsAutostartService.js`, `Providers.tsx`, `ThemeContext.tsx`)
+- **إلغاء الشاشة السوداء عند فتح الواجهة:** استبدال خلفية `mainWindow` الداكنة `#090d16` بلون متطابق مع الثيم (`#f8fafc` افتراضياً للثيم الفاتح و`#0b1120` عند اختيار الثيم الداكن عبر `ui-theme.json` وIPC `window:theme-changed`)، واستبدال الإظهار المبكر (`dom-ready + 20ms` ومهلة `2000ms` القسرية) بمنسّق `createCoordinatedWindowRevealer` ينتظر إشارة الرسم الفعلي `window:ui-ready` من `<DesktopUiReadyBeacon />` (بعد `2x requestAnimationFrame`) مع `ready-to-show` وتكبير النافذة قبل إغلاق شاشة `Splash` بفارق `60ms`.
+- **تسريع الإقلاع البارد:** تفعيل `NODE_COMPILE_CACHE` على `Electron 45` (`Node 24 >= 22`) عبر `supportsNodeCompileCache()` مع بقاء حماية الإلغاء التلقائي عند الفشل وعزل `Node < 22`؛ تحويل فحص `Task Scheduler` (`schtasks.exe`) في `applyPersistedAutoLaunchOnBoot()` إلى استدعاء غير متزامن مؤجل (`isWindowsStartupTaskInstalledAsync` / `installWindowsStartupTaskAsync`)؛ إظهار `Splash` فوراً قبل التري/الكاش؛ تأجيل تنظيف ملفات temp وتقسية `icacls` عن مسار الإقلاع الحرج (`2.5s`/`4s`)؛ وإنشاء `mainWindow` المخفية بالتوازي أثناء إقلاع خادم `Next.js`.
+
+### 2. منع التحميل المزدوج للتحديثات وفصل رفع ملفات الأجهزة الفرعية (`updateService.js`, `publish_desktop_release.js`, `thinClientLocator.ts`)
+- **منع التحميل المزدوج للتحديثات (`0→100%` ثم إعادة تنزيل `131 MB`):** تفعيل `autoUpdater.disableDifferentialDownload = true` و`autoUpdater.disableWebInstaller = true` في `updateService.js` لتجاوز مسار `.blockmap` الهش مع ضغط `NSIS LZMA` الصلب وإجراء تنزيل واحد مباشر وموثّق بـ `SHA-512`.
+- **فصل رفع ملفات الأجهزة الفرعية (`Thin Client ~176 MB`) عن تحديثات الويب:** جعل بناء ورفع مثبّتَي العميل الفرعي في `publish_desktop_release.js` اختيارياً عبر `--with-thin-client` مع الحفاظ التلقائي على `thinClient` في `latest.json` وتنبيه تلقائي عند تغيّر `apps/desktop/` عبر `detectDesktopShellChangedSinceTag`؛ وتحديث `THIN_CLIENT_FALLBACK_STABLE_VERSION = '2.5.6'` مع سقف أمان ضد روابط `404` في `thinClientLocator.ts` و`/connect` و`NetworkSettingsPanel.tsx`.
+
+### 3. تثبيت الشريط السفلي في شاشة تسجيل المرضى على سطر واحد (`UnifiedActionBar.tsx`, `globals.css`)
+- إزالة العبارة غير الضرورية «تم حفظ بيانات المريض تلقائياً» وحالة `autoSavedPatientId` وعبارة «جاهز» من الشريط السفلي، مع الإبقاء على عمل الحفظ التلقائي بالخلفية وإظهار شارة مضغوطة (`#رقم_العينة`) فقط عند تعديل عينة محفوظة أو أيقونة تحميل صغيرة أثناء الحفظ الفعلي.
+- تثبيت ارتفاع الشريط السفلي `.unified-action-bar` على سطر واحد صارم (`height: 50px`, `flex-wrap: nowrap`) مع ضغط المسافات وحقول «المستلم» و«بعد الخصم» والأزرار وتكييف شارات الاختصارات (`action-kbd-hint`) على الشاشات `<= 1360px` وإضافة تمرير أفقي صامت للحالات القصوى حتى لا ينكسر الشريط إلى سطرين أبداً.
+- **الاختبارات والتحقق:** توسيع اختبارات `desktopResilienceAndUpdater` و`phase2DesktopPackagingAndPdf` و`lanThinClient` و`mainWorkspaceRedesign`؛ اجتياز `verify_build_version.js --strict` (`2.5.7 > 2.5.6`)، `typecheck` (`0`)، `lint:boundaries` (`438/0`)، `test:domain` (`4/4`)، `test:security` (`12/12`)، الحزم المستهدفة (`6/6 PASS`)، وبناء `Next.js 15.5.29` الإنتاجي (`0` أخطاء).
+
 ## [2.5.6] - 2026-12-10
 
 - **الإصدار المستقر v2.5.6: الملصق التعريفي الإضافي المخصص للباركود، نظام التنبيهات الفورية للحاسبات المتصلة (`LAN`), الدردشة الداخلية السريعة بين الحاسبات، وميزة مراجعة المشرف المرنة مع المشاركة المباشرة عبر واتساب**

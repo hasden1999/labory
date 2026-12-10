@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
 const { writeFileAtomicDurable } = require('./desktopFsGuard');
 
 const TASK_NAME = 'LabryoLIMSAutoStart';
@@ -183,6 +183,73 @@ function isWindowsStartupTaskInstalled(taskName = TASK_NAME) {
   }
 }
 
+function isWindowsStartupTaskInstalledAsync(taskName = TASK_NAME) {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        'schtasks.exe',
+        ['/Query', '/TN', taskName],
+        { windowsHide: true, timeout: 4000 },
+        (err) => {
+          resolve(!err);
+        }
+      );
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function installWindowsStartupTaskAsync({ exePath, taskName = TASK_NAME, delaySeconds = 30 } = {}) {
+  if (process.platform !== 'win32' || !exePath) {
+    return { ok: false, mode: 'UNSUPPORTED', error: 'Not running on Windows or missing exePath' };
+  }
+
+  cleanupLegacyStartupUrlShortcut();
+
+  const tryCreateWithModeAsync = (triggerMode, runHighest) =>
+    new Promise((resolve) => {
+      const tmpXml = path.join(os.tmpdir(), `labryo-task-${process.pid}-${Date.now()}.xml`);
+      const cleanupTmp = () => {
+        fs.promises.unlink(tmpXml).catch(() => {});
+      };
+      try {
+        const xml = buildStartupTaskXml({ exePath, args: '--hidden', triggerMode, delaySeconds, runHighest });
+        const bom = Buffer.from([0xff, 0xfe]);
+        const body = Buffer.from(xml, 'utf16le');
+        fs.promises
+          .writeFile(tmpXml, Buffer.concat([bom, body]))
+          .then(() => {
+            execFile(
+              'schtasks.exe',
+              ['/Create', '/TN', taskName, '/XML', tmpXml, '/F'],
+              { windowsHide: true, timeout: 6000 },
+              (err) => {
+                cleanupTmp();
+                resolve(!err);
+              }
+            );
+          })
+          .catch(() => {
+            cleanupTmp();
+            resolve(false);
+          });
+      } catch {
+        cleanupTmp();
+        resolve(false);
+      }
+    });
+
+  if (await tryCreateWithModeAsync('BOOT_AND_LOGON', true)) {
+    return { ok: true, mode: 'TASK_SCHEDULER_BOOT', taskName };
+  }
+  if (await tryCreateWithModeAsync('LOGON_ONLY', false)) {
+    return { ok: true, mode: 'TASK_SCHEDULER_LOGON', taskName };
+  }
+  return { ok: false, mode: 'LOGIN_ITEM_FALLBACK' };
+}
+
 function installWindowsStartupTask({ exePath, taskName = TASK_NAME, delaySeconds = 30 } = {}) {
   if (process.platform !== 'win32' || !exePath) {
     return { ok: false, mode: 'UNSUPPORTED', error: 'Not running on Windows or missing exePath' };
@@ -250,6 +317,8 @@ module.exports = {
   cleanupLegacyStartupUrlShortcut,
   buildStartupTaskXml,
   isWindowsStartupTaskInstalled,
+  isWindowsStartupTaskInstalledAsync,
   installWindowsStartupTask,
+  installWindowsStartupTaskAsync,
   removeWindowsStartupTask,
 };

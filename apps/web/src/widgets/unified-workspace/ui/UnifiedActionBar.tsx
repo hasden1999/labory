@@ -80,7 +80,6 @@ export default function UnifiedActionBar({
   const [savedSample, setSavedSample] = useState<any>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isAutoSaving, setIsAutoSaving] = useState(false);
-  const [autoSavedPatientId, setAutoSavedPatientId] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -257,13 +256,11 @@ export default function UnifiedActionBar({
     if (!pid) {
       knownPatientIdRef.current = null;
       lastSavedPatientFpRef.current = null;
-      setAutoSavedPatientId(null);
       return;
     }
     if (pid !== knownPatientIdRef.current) {
       knownPatientIdRef.current = pid;
       lastSavedPatientFpRef.current = currentPatientFp;
-      setAutoSavedPatientId(pid);
       if (savedSample?.patientId && savedSample.patientId !== pid) {
         setSavedSample(null);
         lastSavedSampleFpRef.current = null;
@@ -308,7 +305,6 @@ export default function UnifiedActionBar({
           if (createdId) {
             knownPatientIdRef.current = createdId;
             lastSavedPatientFpRef.current = fp;
-            setAutoSavedPatientId(createdId);
             latestRef.current.patient = { ...latestRef.current.patient, id: createdId };
             workspace.updatePatientField('id', createdId);
           }
@@ -318,7 +314,6 @@ export default function UnifiedActionBar({
             const dupId = String(err.duplicatePatientId);
             knownPatientIdRef.current = dupId;
             lastSavedPatientFpRef.current = fp;
-            setAutoSavedPatientId(dupId);
             latestRef.current.patient = { ...latestRef.current.patient, id: dupId };
             workspace.updatePatientField('id', dupId);
             return dupId;
@@ -333,7 +328,6 @@ export default function UnifiedActionBar({
 
       await apiRequest(`/patients/${encodeURIComponent(targetPatient.id)}`, 'PATCH', payload);
       lastSavedPatientFpRef.current = fp;
-      setAutoSavedPatientId(targetPatient.id);
       return targetPatient.id;
     },
     [workspace]
@@ -623,7 +617,6 @@ export default function UnifiedActionBar({
         if (result?.patientId) {
           knownPatientIdRef.current = result.patientId;
           lastSavedPatientFpRef.current = computePatientProfileFingerprint(currentPatient);
-          setAutoSavedPatientId(result.patientId);
           if (!currentPatient.id) {
             latestRef.current.patient = { ...latestRef.current.patient, id: result.patientId };
             workspace.updatePatientField('id', result.patientId);
@@ -1056,7 +1049,6 @@ export default function UnifiedActionBar({
       resetWorkspaceAfterPrintRef.current = false;
       printingSampleNumberRef.current = null;
       autoSentSampleKeyRef.current = null;
-      setAutoSavedPatientId(null);
 
       workspace.resetPatient();
       workspace.setActiveSampleId?.(null);
@@ -1629,7 +1621,6 @@ export default function UnifiedActionBar({
       }
       const pId = sample.patientId || sample.patient?.id || null;
       knownPatientIdRef.current = pId ? String(pId) : null;
-      setAutoSavedPatientId(pId ? String(pId) : null);
       latestRef.current.savedSample = sample;
       setSavedSample(sample);
       setIsEditingNetPrice(false);
@@ -1706,55 +1697,71 @@ export default function UnifiedActionBar({
     <div
       className="unified-action-bar"
       style={{
-        minHeight: '54px',
+        height: '50px',
+        minHeight: '50px',
+        maxHeight: '50px',
         backgroundColor: 'var(--bg-card)',
         borderTop: '1px solid var(--border-color)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '6px 10px',
-        padding: '6px 12px',
+        flexWrap: 'nowrap',
+        gap: '8px',
+        padding: '0 10px',
         boxSizing: 'border-box',
         flexShrink: 0,
+        overflowX: 'auto',
+        overflowY: 'hidden',
         zIndex: 20,
         transition: 'background-color 0.15s ease, border-color 0.15s ease',
         ...style,
       }}
     >
       {/* 1. Right to Left Actions (In RTL layout: Save is rightmost) */}
-      <div className="unified-action-bar-group" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+      <div
+        className="unified-action-bar-group"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+          flexWrap: 'nowrap',
+          flexShrink: 0,
+        }}
+      >
         {/* Save (F9) Primary Teal */}
         <button
           type="button"
           data-shift-nav="save-btn"
           onClick={handleSave}
           disabled={!canSave}
+          title="حفظ الطلب والنتائج (F9)"
           style={{
-            height: '36px',
-            padding: '0 14px',
+            height: '34px',
+            padding: '0 10px',
             backgroundColor: canSave ? '#0f766e' : 'var(--border-color)',
             color: canSave ? '#ffffff' : 'var(--text-dim)',
             border: 'none',
-            borderRadius: '8px',
-            fontSize: '13px',
+            borderRadius: '7px',
+            fontSize: '12.5px',
             fontWeight: 700,
             cursor: canSave ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'background-color 0.15s ease',
           }}
         >
-          {isProcessing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+          {isProcessing ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
           <span>حفظ</span>
           <span
+            className="action-kbd-hint"
             style={{
-              fontSize: '11px',
+              fontSize: '10px',
               backgroundColor: canSave ? '#0b5f58' : 'var(--bg-card-subtle)',
               color: canSave ? '#ffffff' : 'var(--text-dim)',
-              padding: '1px 5px',
+              padding: '1px 4px',
               borderRadius: '4px',
               direction: 'ltr',
               unicodeBidi: 'isolate',
@@ -1769,31 +1776,34 @@ export default function UnifiedActionBar({
           type="button"
           onClick={handlePrint}
           disabled={!canPrint}
+          title="طباعة التقرير (F10)"
           style={{
-            height: '36px',
-            padding: '0 11px',
+            height: '34px',
+            padding: '0 7px',
             backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '12.5px',
+            borderRadius: '7px',
+            fontSize: '12px',
             fontWeight: 600,
             cursor: canPrint ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'all 0.15s ease',
           }}
         >
-          <Printer size={14} />
-          <span>طباعة التقرير</span>
+          <Printer size={13} />
+          <span>طباعة</span>
           <span
+            className="action-kbd-hint"
             style={{
-              fontSize: '11px',
+              fontSize: '10px',
               color: 'var(--text-muted)',
               backgroundColor: 'var(--bg-card-hover)',
-              padding: '1px 5px',
+              padding: '1px 4px',
               borderRadius: '4px',
               direction: 'ltr',
               unicodeBidi: 'isolate',
@@ -1804,41 +1814,43 @@ export default function UnifiedActionBar({
         </button>
 
         {/* Barcode Tube Labels Split Button (F6 = Instant Print, Icon = Manage Tubes Modal) */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
           <button
             type="button"
             onClick={() => void handleBarcode(false)}
             disabled={!canPrint || isPrintingBarcode}
             title="طباعة ملصقات باركود الأنابيب مباشرة على الطابعة الحرارية (F6) — أو Shift+F6 لإدارة الأنابيب"
             style={{
-              height: '36px',
-              padding: '0 10px',
+              height: '34px',
+              padding: '0 7px',
               backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
               color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
               border: '1px solid var(--border-color)',
-              borderRadius: '8px',
-              fontSize: '12.5px',
+              borderRadius: '7px',
+              fontSize: '12px',
               fontWeight: 600,
               cursor: canPrint && !isPrintingBarcode ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
-              gap: '5px',
+              gap: '4px',
               whiteSpace: 'nowrap',
+              flexShrink: 0,
               transition: 'all 0.15s ease',
             }}
           >
             {isPrintingBarcode ? (
-              <Loader2 size={14} className="animate-spin" color="#7c3aed" />
+              <Loader2 size={13} className="animate-spin" color="#7c3aed" />
             ) : (
-              <Barcode size={14} color="#7c3aed" />
+              <Barcode size={13} color="#7c3aed" />
             )}
             <span>باركود</span>
             <span
+              className="action-kbd-hint"
               style={{
-                fontSize: '11px',
+                fontSize: '10px',
                 color: 'var(--text-muted)',
                 backgroundColor: 'var(--bg-card-hover)',
-                padding: '1px 5px',
+                padding: '1px 4px',
                 borderRadius: '4px',
                 direction: 'ltr',
                 unicodeBidi: 'isolate',
@@ -1854,21 +1866,22 @@ export default function UnifiedActionBar({
             aria-label="إدارة أنابيب وملصقات الباركود"
             title="فتح نافذة إدارة الأنابيب (سحب، طباعة أنبوب منفرد، رفض وإعادة سحب، أنبوب فرعي)"
             style={{
-              height: '36px',
-              width: '30px',
+              height: '34px',
+              width: '28px',
               padding: 0,
               backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
               color: canPrint ? '#7c3aed' : 'var(--text-dim)',
               border: '1px solid var(--border-color)',
-              borderRadius: '8px',
+              borderRadius: '7px',
               cursor: canPrint && !isPrintingBarcode ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
               transition: 'all 0.15s ease',
             }}
           >
-            <SlidersHorizontal size={14} />
+            <SlidersHorizontal size={13} />
           </button>
         </div>
 
@@ -1877,32 +1890,34 @@ export default function UnifiedActionBar({
           type="button"
           onClick={handleReceipt}
           disabled={!canPrint}
-          title="طباعة وصل مالي رسمي لغرض الضمان الاجتماعي أو التأمين"
+          title="طباعة وصل مالي رسمي لغرض الضمان الاجتماعي أو التأمين (F7)"
           style={{
-            height: '36px',
-            padding: '0 10px',
+            height: '34px',
+            padding: '0 7px',
             backgroundColor: canPrint ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: canPrint ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '12.5px',
+            borderRadius: '7px',
+            fontSize: '12px',
             fontWeight: 600,
             cursor: canPrint ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'all 0.15s ease',
           }}
         >
-          <Receipt size={14} color="#0284c7" />
+          <Receipt size={13} color="#0284c7" />
           <span>وصل ضمان</span>
           <span
+            className="action-kbd-hint"
             style={{
-              fontSize: '11px',
+              fontSize: '10px',
               color: 'var(--text-muted)',
               backgroundColor: 'var(--bg-card-hover)',
-              padding: '1px 5px',
+              padding: '1px 4px',
               borderRadius: '4px',
               direction: 'ltr',
               unicodeBidi: 'isolate',
@@ -1923,28 +1938,29 @@ export default function UnifiedActionBar({
               : 'حفظ النتيجة كملف PDF'
           }
           style={{
-            height: '36px',
-            padding: '0 10px',
+            height: '34px',
+            padding: '0 7px',
             backgroundColor: completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
             color: completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
             border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '12.5px',
+            borderRadius: '7px',
+            fontSize: '12px',
             fontWeight: 600,
             cursor: completedCount > 0 && !isDownloadingPdf ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'all 0.15s ease',
           }}
         >
-          {isDownloadingPdf ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} color="#dc2626" />}
+          {isDownloadingPdf ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} color="#dc2626" />}
           <span>PDF</span>
         </button>
 
         {/* WhatsApp (F8) + Image/PDF toggle */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
           <button
             type="button"
             onClick={() => handleWhatsApp()}
@@ -1955,34 +1971,36 @@ export default function UnifiedActionBar({
                 : completedCount === 0
                 ? 'أدخل نتيجة لفحص واحد على الأقل للإرسال عبر واتساب'
                 : waFormat === 'pdf'
-                ? 'إرسال التقرير كملف PDF عبر واتساب'
-                : 'إرسال التقرير كصورة عبر واتساب'
+                ? 'إرسال التقرير كملف PDF عبر واتساب (F8)'
+                : 'إرسال التقرير كصورة عبر واتساب (F8)'
             }
             style={{
-              height: '36px',
-              padding: '0 10px',
+              height: '34px',
+              padding: '0 7px',
               backgroundColor: hasPhone && completedCount > 0 ? 'var(--bg-input)' : 'var(--bg-card-subtle)',
               color: hasPhone && completedCount > 0 ? 'var(--text-main)' : 'var(--text-dim)',
               border: '1px solid var(--border-color)',
-              borderRadius: '8px',
-              fontSize: '12.5px',
+              borderRadius: '7px',
+              fontSize: '12px',
               fontWeight: 600,
               cursor: hasPhone && completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
-              gap: '5px',
+              gap: '4px',
               whiteSpace: 'nowrap',
+              flexShrink: 0,
               transition: 'all 0.15s ease',
             }}
           >
-            <Send size={14} color="#16a34a" />
-            <span>{waFormat === 'pdf' ? 'واتساب PDF' : 'واتساب'}</span>
+            <Send size={13} color="#16a34a" />
+            <span>واتساب</span>
             <span
+              className="action-kbd-hint"
               style={{
-                fontSize: '11px',
+                fontSize: '10px',
                 color: 'var(--text-muted)',
                 backgroundColor: 'var(--bg-card-hover)',
-                padding: '1px 5px',
+                padding: '1px 4px',
                 borderRadius: '4px',
                 direction: 'ltr',
                 unicodeBidi: 'isolate',
@@ -1996,15 +2014,16 @@ export default function UnifiedActionBar({
             onClick={() => setWaFormat((prev) => (prev === 'image' ? 'pdf' : 'image'))}
             title={waFormat === 'image' ? 'التبديل لإرسال النتيجة كملف PDF' : 'التبديل لإرسال النتيجة كصورة'}
             style={{
-              height: '36px',
-              padding: '0 7px',
+              height: '34px',
+              padding: '0 6px',
               backgroundColor: waFormat === 'pdf' ? 'rgba(220, 38, 38, 0.1)' : 'var(--bg-input)',
               color: waFormat === 'pdf' ? '#dc2626' : 'var(--text-muted)',
               border: waFormat === 'pdf' ? '1px solid rgba(220, 38, 38, 0.35)' : '1px solid var(--border-color)',
-              borderRadius: '8px',
-              fontSize: '11px',
+              borderRadius: '7px',
+              fontSize: '10.5px',
               fontWeight: 800,
               whiteSpace: 'nowrap',
+              flexShrink: 0,
               cursor: 'pointer',
             }}
           >
@@ -2019,23 +2038,24 @@ export default function UnifiedActionBar({
           disabled={!(completedCount > 0 && !isProcessing)}
           title="مراجعة المشرف داخل البرنامج أو مشاركة التقرير مباشرةً لواتساب المشرف (بدون قفل التسليم)"
           style={{
-            height: '36px',
-            padding: '0 10px',
+            height: '34px',
+            padding: '0 7px',
             backgroundColor: completedCount > 0 ? 'rgba(217, 119, 6, 0.1)' : 'var(--bg-card-subtle)',
             color: completedCount > 0 ? '#b45309' : 'var(--text-dim)',
             border: completedCount > 0 ? '1px solid rgba(217, 119, 6, 0.4)' : '1px solid var(--border-color)',
-            borderRadius: '8px',
+            borderRadius: '7px',
             fontSize: '12px',
             fontWeight: 700,
             cursor: completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'all 0.15s ease',
           }}
         >
-          <UserCheck size={14} />
+          <UserCheck size={13} />
           <span>المشرف</span>
         </button>
 
@@ -2043,31 +2063,34 @@ export default function UnifiedActionBar({
         <button
           type="button"
           onClick={handleNewPatient}
+          title="بدء مريض جديد (F1)"
           style={{
-            height: '36px',
-            padding: '0 10px',
+            height: '34px',
+            padding: '0 7px',
             backgroundColor: 'var(--bg-input)',
             color: 'var(--text-main)',
             border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '12.5px',
+            borderRadius: '7px',
+            fontSize: '12px',
             fontWeight: 600,
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
             whiteSpace: 'nowrap',
+            flexShrink: 0,
             transition: 'all 0.15s ease',
           }}
         >
-          <UserPlus size={14} />
+          <UserPlus size={13} />
           <span>مريض جديد</span>
           <span
+            className="action-kbd-hint"
             style={{
-              fontSize: '11px',
+              fontSize: '10px',
               color: 'var(--text-muted)',
               backgroundColor: 'var(--bg-card-hover)',
-              padding: '1px 5px',
+              padding: '1px 4px',
               borderRadius: '4px',
               direction: 'ltr',
               unicodeBidi: 'isolate',
@@ -2078,16 +2101,16 @@ export default function UnifiedActionBar({
         </button>
       </div>
 
-      {/* 2. Middle & Left Side: Discount Control + Status + Test Count + Total */}
+      {/* 2. Middle & Left Side: Discount Control + Compact Sample Pill + Test Count + Total */}
       <div
         className="unified-action-bar-group"
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '10px',
-          flexWrap: 'wrap',
+          gap: '8px',
+          flexWrap: 'nowrap',
           justifyContent: 'flex-end',
-          minWidth: 0,
+          flexShrink: 0,
         }}
       >
         {/* Interactive Payment & Discount Controls: Received Amount Input + Direct Post-Discount Net Price Input */}
@@ -2096,33 +2119,33 @@ export default function UnifiedActionBar({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '7px',
+              gap: '6px',
               backgroundColor: 'var(--bg-card-subtle)',
               border:
                 invoice.remainingBalance > 0
                   ? '1px solid rgba(220, 38, 38, 0.45)'
                   : '1px solid var(--border-color)',
-              borderRadius: '8px',
-              padding: '2px 8px',
-              height: '36px',
+              borderRadius: '7px',
+              padding: '2px 7px',
+              height: '34px',
               flexShrink: 0,
             }}
           >
             {/* Received Amount Input (defaults to full netTotal; editing below netTotal records debt) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
               <label
                 htmlFor="labryo-paid-amount-input"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '3px',
-                  fontSize: '11.5px',
+                  fontSize: '11px',
                   fontWeight: 700,
                   color: invoice.remainingBalance > 0 ? '#dc2626' : 'var(--text-muted)',
                   whiteSpace: 'nowrap',
                 }}
               >
-                <Banknote size={13} color={invoice.remainingBalance > 0 ? '#dc2626' : 'var(--accent-teal)'} />
+                <Banknote size={12} color={invoice.remainingBalance > 0 ? '#dc2626' : 'var(--accent-teal)'} />
                 <span>المستلم:</span>
               </label>
               <input
@@ -2175,10 +2198,10 @@ export default function UnifiedActionBar({
                   }
                 }}
                 style={{
-                  width: '78px',
-                  height: '26px',
-                  padding: '0 6px',
-                  fontSize: '12px',
+                  width: '68px',
+                  height: '24px',
+                  padding: '0 5px',
+                  fontSize: '11.5px',
                   fontWeight: 800,
                   color: invoice.remainingBalance > 0 ? '#dc2626' : 'var(--text-main)',
                   backgroundColor: 'var(--bg-input)',
@@ -2186,7 +2209,7 @@ export default function UnifiedActionBar({
                     invoice.remainingBalance > 0
                       ? '1.5px solid #dc2626'
                       : '1px solid var(--border-color)',
-                  borderRadius: '6px',
+                  borderRadius: '5px',
                   outline: 'none',
                   textAlign: 'center',
                   direction: 'ltr',
@@ -2198,13 +2221,13 @@ export default function UnifiedActionBar({
                 <span
                   title={`المتبقي غير المسدد (دين على المريض): ${invoice.remainingBalance.toLocaleString('en-US')} د.ع`}
                   style={{
-                    fontSize: '11px',
+                    fontSize: '10.5px',
                     fontWeight: 800,
                     color: '#dc2626',
                     backgroundColor: 'rgba(220, 38, 38, 0.1)',
                     border: '1px solid rgba(220, 38, 38, 0.3)',
                     borderRadius: '5px',
-                    padding: '1px 6px',
+                    padding: '1px 5px',
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -2221,14 +2244,14 @@ export default function UnifiedActionBar({
               aria-hidden="true"
               style={{
                 width: '1px',
-                height: '20px',
+                height: '18px',
                 backgroundColor: 'var(--border-color)',
                 flexShrink: 0,
               }}
             />
 
             {/* Direct Post-Discount Net Price Input */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
               <label
                 htmlFor="labryo-net-price-input"
                 style={{
@@ -2298,10 +2321,10 @@ export default function UnifiedActionBar({
                   }
                 }}
                 style={{
-                  width: '74px',
-                  height: '26px',
-                  padding: '0 6px',
-                  fontSize: '12px',
+                  width: '66px',
+                  height: '24px',
+                  padding: '0 5px',
+                  fontSize: '11.5px',
                   fontWeight: 800,
                   color: invoice.discountMode === 'CUSTOM_NET' ? 'var(--accent-teal)' : 'var(--text-main)',
                   backgroundColor: 'var(--bg-input)',
@@ -2309,7 +2332,7 @@ export default function UnifiedActionBar({
                     invoice.discountMode === 'CUSTOM_NET'
                       ? '1.5px solid var(--accent-teal)'
                       : '1px solid var(--border-color)',
-                  borderRadius: '6px',
+                  borderRadius: '5px',
                   outline: 'none',
                   textAlign: 'center',
                   direction: 'ltr',
@@ -2318,11 +2341,11 @@ export default function UnifiedActionBar({
                 }}
               />
               {invoice.discountAmount > 0 && (
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
                   <span
                     title={`قيمة الخصم: ${invoice.discountAmount.toLocaleString('en-US')} د.ع (${invoice.discountPercent}%)`}
                     style={{
-                      fontSize: '11px',
+                      fontSize: '10.5px',
                       fontWeight: 700,
                       color: '#f59e0b',
                       direction: 'ltr',
@@ -2351,7 +2374,7 @@ export default function UnifiedActionBar({
                       borderRadius: '4px',
                     }}
                   >
-                    <X size={12} />
+                    <X size={11} />
                   </button>
                 </div>
               )}
@@ -2359,43 +2382,58 @@ export default function UnifiedActionBar({
           </div>
         )}
 
-        {/* Real Status Indicator */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '12px',
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
-          }}
-        >
-          {isAutoSaving || isProcessing ? (
-            <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Loader2 size={13} className="animate-spin" />
-              {isAutoSaving ? 'جارٍ الحفظ التلقائي...' : 'جارٍ حفظ الطلب...'}
-            </span>
-          ) : savedSample ? (
-            <span style={{ color: 'var(--accent-teal)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <CheckCircle2 size={14} color="var(--accent-teal)" />
-              تم الحفظ على هذا الجهاز (#{savedSample.sampleNumber || savedSample.id})
-            </span>
-          ) : autoSavedPatientId ? (
-            <span style={{ color: '#059669', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <CheckCircle2 size={14} color="#059669" />
-              تم حفظ بيانات المريض تلقائياً
-            </span>
-          ) : (
-            <span style={{ color: 'var(--text-muted)' }}>جاهز</span>
-          )}
-        </div>
+        {/* Compact Save Indicator (only shown when actively saving or editing a bound sample; never shows redundant patient auto-save phrase) */}
+        {(isAutoSaving || isProcessing || savedSample) && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              fontSize: '11.5px',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {isAutoSaving || isProcessing ? (
+              <span
+                title={isAutoSaving ? 'جارٍ الحفظ التلقائي...' : 'جارٍ حفظ الطلب...'}
+                aria-label={isAutoSaving ? 'جارٍ الحفظ التلقائي' : 'جارٍ حفظ الطلب'}
+                style={{ color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center' }}
+              >
+                <Loader2 size={13} className="animate-spin" />
+              </span>
+            ) : savedSample ? (
+              <span
+                title={`تم الحفظ على هذا الجهاز (#${savedSample.sampleNumber || savedSample.id})`}
+                style={{
+                  color: 'var(--accent-teal)',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  backgroundColor: 'rgba(13, 148, 136, 0.09)',
+                  border: '1px solid rgba(13, 148, 136, 0.25)',
+                  borderRadius: '6px',
+                  padding: '2px 6px',
+                  direction: 'ltr',
+                  unicodeBidi: 'isolate',
+                }}
+              >
+                <CheckCircle2 size={12} color="var(--accent-teal)" />
+                #{savedSample.sampleNumber || savedSample.id}
+              </span>
+            ) : null}
+          </div>
+        )}
 
         {/* Test Count */}
         <div
           style={{
-            fontSize: '13px',
+            fontSize: '12px',
             fontWeight: 600,
             color: 'var(--text-muted)',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
           }}
         >
           {selectedTests.length} فحص
@@ -2405,26 +2443,31 @@ export default function UnifiedActionBar({
         <div
           dir="ltr"
           style={{
-            fontSize: '16px',
+            fontSize: '15px',
             fontWeight: 800,
             color: 'var(--text-main)',
             display: 'flex',
             alignItems: 'center',
-            gap: '6px',
+            gap: '5px',
             direction: 'ltr',
             unicodeBidi: 'isolate',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
           }}
         >
-          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted)' }}>الإجمالي:</span>
+          <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+            الإجمالي:
+          </span>
           {invoice.discountAmount > 0 && (
             <span
               style={{
-                fontSize: '13px',
+                fontSize: '12px',
                 fontWeight: 600,
                 color: 'var(--text-dim)',
                 textDecoration: 'line-through',
                 direction: 'ltr',
                 unicodeBidi: 'isolate',
+                whiteSpace: 'nowrap',
               }}
             >
               {invoice.grossTotal.toLocaleString('en-US')}
@@ -2433,10 +2476,11 @@ export default function UnifiedActionBar({
           <span
             style={{
               color: 'var(--accent-teal)',
-              fontSize: '17px',
+              fontSize: '15.5px',
               fontWeight: 900,
               direction: 'ltr',
               unicodeBidi: 'isolate',
+              whiteSpace: 'nowrap',
             }}
           >
             {invoice.netTotal.toLocaleString('en-US')} د.ع

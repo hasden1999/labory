@@ -543,6 +543,10 @@ class UpdateService {
     // Disable silent quit-install to prevent non-elevated corruption in C:\Program Files
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowDowngrade = false;
+    // Prevent double-download UX (0->100% differential blockmap pass failing SHA-512 on solid LZMA NSIS
+    // archives and falling back to a second full 0->100% download). Perform one clean, verified download.
+    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.disableWebInstaller = true;
     autoUpdater.allowPrerelease = this.state.channel === 'beta';
     autoUpdater.channel = this.state.channel;
 

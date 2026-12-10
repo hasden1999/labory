@@ -27,7 +27,6 @@ import {
 import { useToast } from '../Toast';
 import { useConfirmDialog } from '../common/ConfirmModal';
 import { formatEnglishTime } from '../../lib/formatters';
-import { APP_RUNTIME_VERSION } from '../../lib/appVersion';
 
 interface NetworkSettingsPanelProps {
   labProfile: any;
@@ -197,7 +196,8 @@ export default function NetworkSettingsPanel({
     return () => clearInterval(interval);
   }, [subTab]);
 
-  const fallbackThinClientVersion = /-/.test(APP_RUNTIME_VERSION) ? '2.5.4' : APP_RUNTIME_VERSION;
+  // Decoupled from web-only server releases: safe verified Thin Client fallback before live API hydrates
+  const fallbackThinClientVersion = '2.5.6';
 
   const downloadThinClientInstaller = (variant: 'modern' | 'win7' = 'modern') => {
     const fallbackUrl =

@@ -180,6 +180,172 @@ const WATCHDOG_MAX_RESTARTS_PER_WINDOW = 5;
 const WATCHDOG_WINDOW_MS = 10 * 60 * 1000;
 const MAX_RENDER_CRASHES_IN_WINDOW = 3;
 const RENDER_CRASH_WINDOW_MS = 5 * 60 * 1000;
+const MAIN_WINDOW_BG_LIGHT = '#f8fafc';
+const MAIN_WINDOW_BG_DARK = '#0b1120';
+const REVEAL_SAFETY_FALLBACK_MS = 8000;
+let pendingMainWindowUiReadyCallback = null;
+
+function resolveMainWindowBackgroundColor(userDataDir = null) {
+  try {
+    const dir = userDataDir || app.getPath('userData');
+    if (dir) {
+      const themePath = path.join(dir, 'ui-theme.json');
+      if (fs.existsSync(themePath)) {
+        const parsed = JSON.parse(fs.readFileSync(themePath, 'utf8'));
+        if (parsed && parsed.theme === 'dark') {
+          return MAIN_WINDOW_BG_DARK;
+        }
+      }
+    }
+  } catch {}
+  // Default to Clean Clinical Light theme so window paint never flashes dark/black on boot
+  return MAIN_WINDOW_BG_LIGHT;
+}
+
+function saveMainWindowThemePreference(theme, userDataDir = null) {
+  const normalized = theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : null;
+  if (!normalized) return false;
+  const bg = normalized === 'dark' ? MAIN_WINDOW_BG_DARK : MAIN_WINDOW_BG_LIGHT;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setBackgroundColor === 'function') {
+      mainWindow.setBackgroundColor(bg);
+    }
+  } catch {}
+  try {
+    const dir = userDataDir || app.getPath('userData');
+    if (!dir) return false;
+    const themePath = path.join(dir, 'ui-theme.json');
+    const tmpPath = `${themePath}.tmp.${process.pid}`;
+    const serialized = JSON.stringify({ theme: normalized, updatedAt: new Date().toISOString() });
+    void fs.promises
+      .mkdir(dir, { recursive: true })
+      .then(() => fs.promises.writeFile(tmpPath, serialized, 'utf8'))
+      .then(() => fs.promises.rename(tmpPath, themePath))
+      .catch(() => {
+        fs.promises.unlink(tmpPath).catch(() => {});
+      });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function supportsNodeCompileCache(nodeVersion = process.versions && process.versions.node) {
+  const major = Number(String(nodeVersion || '0').split('.')[0]) || 0;
+  return major >= 22;
+}
+
+/**
+ * Coordinates seamless Splash -> MainWindow handoff without flashing an unpainted black canvas.
+ * Waits for the renderer's `window:ui-ready` signal (sent after React mount + 2x rAF) alongside
+ * Electron `ready-to-show`, with safe `did-finish-load`, `did-fail-load`, and hard timeout fallbacks.
+ */
+function createCoordinatedWindowRevealer({
+  win,
+  onReveal,
+  safetyTimeoutMs = REVEAL_SAFETY_FALLBACK_MS,
+  finishLoadGraceMs = 450,
+  readyToShowGraceMs = 150,
+} = {}) {
+  let revealed = false;
+  let readyToShowFired = false;
+  let uiReadyFired = false;
+  let safetyTimer = null;
+  let finishLoadTimer = null;
+  let readyToShowGraceTimer = null;
+
+  const cleanup = () => {
+    if (safetyTimer) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    if (finishLoadTimer) {
+      clearTimeout(finishLoadTimer);
+      finishLoadTimer = null;
+    }
+    if (readyToShowGraceTimer) {
+      clearTimeout(readyToShowGraceTimer);
+      readyToShowGraceTimer = null;
+    }
+    if (pendingMainWindowUiReadyCallback === handleUiReady) {
+      pendingMainWindowUiReadyCallback = null;
+    }
+  };
+
+  const revealNow = (triggerReason) => {
+    if (revealed) return;
+    revealed = true;
+    cleanup();
+    try {
+      if (typeof onReveal === 'function') {
+        onReveal(triggerReason);
+      }
+    } catch {}
+  };
+
+  const handleUiReady = () => {
+    if (revealed || uiReadyFired) return;
+    uiReadyFired = true;
+    if (finishLoadTimer) {
+      clearTimeout(finishLoadTimer);
+      finishLoadTimer = null;
+    }
+    if (readyToShowFired) {
+      revealNow('ui-ready+ready-to-show');
+      return;
+    }
+    readyToShowGraceTimer = setTimeout(() => {
+      revealNow('ui-ready');
+    }, readyToShowGraceMs);
+    if (typeof readyToShowGraceTimer.unref === 'function') readyToShowGraceTimer.unref();
+  };
+
+  pendingMainWindowUiReadyCallback = handleUiReady;
+
+  if (win && typeof win.once === 'function') {
+    win.once('ready-to-show', () => {
+      readyToShowFired = true;
+      if (uiReadyFired) {
+        revealNow('ready-to-show+ui-ready');
+      }
+    });
+  }
+
+  if (win && win.webContents && typeof win.webContents.once === 'function') {
+    win.webContents.once('dom-ready', () => {
+      tracer.mark('DOM Content Ready (T4.5)');
+    });
+    win.webContents.once('did-finish-load', () => {
+      if (revealed) return;
+      if (uiReadyFired) {
+        revealNow('did-finish-load+ui-ready');
+        return;
+      }
+      // Grace period for React hydration + 2x rAF on app pages, while ensuring non-React fallback pages reveal promptly
+      finishLoadTimer = setTimeout(() => {
+        revealNow('did-finish-load-fallback');
+      }, finishLoadGraceMs);
+      if (typeof finishLoadTimer.unref === 'function') finishLoadTimer.unref();
+    });
+    win.webContents.once('did-fail-load', (_event, errorCode) => {
+      // Ignore ERR_ABORTED (-3) caused by intentional redirects/reloads
+      if (errorCode === -3) return;
+      revealNow('did-fail-load');
+    });
+  }
+
+  safetyTimer = setTimeout(() => {
+    revealNow('safety-timeout');
+  }, safetyTimeoutMs);
+  if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
+
+  return {
+    triggerUiReady: handleUiReady,
+    revealNow,
+    cleanup,
+    isRevealed: () => revealed,
+  };
+}
 
 function closeActiveEngineLogStream() {
   if (activeEngineLogStream) {
@@ -1627,6 +1793,7 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT, proxyOptions = {}) {
 
     const deviceSealSecret = ensureDeviceSealSecret(userDataDir);
     const useElectronNode = shouldUseElectronRunAsNode();
+    const enableCompileCache = supportsNodeCompileCache();
     const renderEnv =
       _electronRenderEnv && _electronRenderEnv.url && _electronRenderEnv.token
         ? {
@@ -1646,7 +1813,8 @@ function getStartCommand(projectRoot, portToUse = WEB_PORT, proxyOptions = {}) {
       NODE_SKIP_PLATFORM_CHECK: '1',
       ...trustedProxyEnv,
       ...renderEnv,
-      ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : { NODE_COMPILE_CACHE: compileCacheDir }),
+      ...(enableCompileCache ? { NODE_COMPILE_CACHE: compileCacheDir } : {}),
+      ...(useElectronNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       ...(is32BitArch && !isLanClientMode ? { LAB_32BIT_LOCAL_MODE: '1' } : {}),
     };
 
@@ -3897,32 +4065,35 @@ async function startAndLoadApp(serverStartPromise = null) {
       }
 
       tracer.mark('Navigating Main Window to LAN Server URL (T4)');
-      mainWindow.loadURL(lanServerUrl);
-
-      let windowShown = false;
-      const revealLanWindow = () => {
-        if (windowShown) return;
-        windowShown = true;
-        isPreWarmed = true;
-        tracer.mark('Revealing Main Window (LAN Client TTI - T5)');
-        tracer.summary();
-        if (splashWindow && !splashWindow.isDestroyed()) {
-          splashWindow.destroy();
+      createCoordinatedWindowRevealer({
+        win: mainWindow,
+        onReveal: (reason) => {
+          isPreWarmed = true;
+          tracer.mark(`Revealing Main Window (LAN Client TTI - T5 [${reason}])`);
+          tracer.summary();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            try {
+              if (typeof mainWindow.__applyAdaptiveZoom === 'function') {
+                mainWindow.__applyAdaptiveZoom('before-reveal');
+              }
+            } catch {}
+            mainWindow.maximize();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+          const splashRef = splashWindow;
           splashWindow = null;
-        }
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.show();
-          mainWindow.maximize();
-          mainWindow.focus();
-        }
-      };
-
-      mainWindow.once('ready-to-show', revealLanWindow);
-      mainWindow.webContents.once('dom-ready', () => {
-        tracer.mark('DOM Content Ready (T4.5)');
-        setTimeout(revealLanWindow, 20);
+          if (splashRef && !splashRef.isDestroyed()) {
+            const closeTimer = setTimeout(() => {
+              try {
+                if (!splashRef.isDestroyed()) splashRef.destroy();
+              } catch {}
+            }, 60);
+            if (typeof closeTimer.unref === 'function') closeTimer.unref();
+          }
+        },
       });
-      setTimeout(revealLanWindow, 2000);
+      mainWindow.loadURL(lanServerUrl);
     } else {
       const setupHint =
         scannedServers.length > 1
@@ -3951,6 +4122,17 @@ async function startAndLoadApp(serverStartPromise = null) {
     }
   } catch (err) {
     console.error('[Desktop] Error awaiting server start promise:', err);
+  }
+
+  // Pre-create the hidden BrowserWindow concurrently while Next.js boots so Chromium renderer init
+  // (~400-900ms) overlaps completely with server startup instead of running sequentially afterwards.
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    try {
+      createMainWindow();
+      tracer.mark('Main Window Pre-Created Hidden (Overlapped with Backend Boot)');
+    } catch (preCreateErr) {
+      console.warn('[Desktop] Hidden mainWindow pre-create deferred:', preCreateErr?.message || preCreateErr);
+    }
   }
 
   let ready = false;
@@ -4044,81 +4226,89 @@ async function startAndLoadApp(serverStartPromise = null) {
     } catch {}
 
     tracer.mark('Navigating Main Window to App URL (T4)');
-    mainWindow.loadURL(appUrl);
-
-    let windowShown = false;
-    const revealMainWindow = () => {
-      if (windowShown) return;
-      windowShown = true;
-      isPreWarmed = true;
-      tracer.mark('Revealing Main Window (TTI - T5)');
-      tracer.summary();
-      if (splashWindow && !splashWindow.isDestroyed()) {
-        splashWindow.destroy();
+    createCoordinatedWindowRevealer({
+      win: mainWindow,
+      onReveal: (reason) => {
+        isPreWarmed = true;
+        tracer.mark(`Revealing Main Window (TTI - T5 [${reason}])`);
+        tracer.summary();
+        if (mainWindow && !mainWindow.isDestroyed() && !isHiddenBoot) {
+          try {
+            if (typeof mainWindow.__applyAdaptiveZoom === 'function') {
+              mainWindow.__applyAdaptiveZoom('before-reveal');
+            }
+          } catch {}
+          mainWindow.maximize();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        const splashRef = splashWindow;
         splashWindow = null;
-      }
-      if (mainWindow && !mainWindow.isDestroyed() && !isHiddenBoot) {
-        mainWindow.show();
-        mainWindow.maximize();
-        mainWindow.focus();
-      }
+        if (splashRef && !splashRef.isDestroyed()) {
+          if (isHiddenBoot) {
+            try {
+              splashRef.destroy();
+            } catch {}
+          } else {
+            // Brief 60ms bridge lets Windows DWM composite the painted mainWindow beneath alwaysOnTop splash
+            const closeTimer = setTimeout(() => {
+              try {
+                if (!splashRef.isDestroyed()) splashRef.destroy();
+              } catch {}
+            }, 60);
+            if (typeof closeTimer.unref === 'function') closeTimer.unref();
+          }
+        }
 
-      // Non-blocking Win7-safe notice when running locally on 32-bit (ia32)
-      if (is32BitArch && !isLanClientMode) {
-        setTimeout(notify32BitLocalLimitOnce, 1200);
-      }
+        // Non-blocking Win7-safe notice when running locally on 32-bit (ia32)
+        if (is32BitArch && !isLanClientMode) {
+          setTimeout(notify32BitLocalLimitOnce, 1200);
+        }
 
-      // Pre-warm hot catalog + primary API routes so V8 compiles route chunks & fills payload caches
-      // (especially important under ELECTRON_RUN_AS_NODE=1 where NODE_COMPILE_CACHE is unavailable)
-      setTimeout(() => {
-        try {
-          const hotEndpoints = [
-            '/api/doctors?lite=1',
-            '/api/samples?page=1&limit=1&includeDeltaCheck=false',
-            '/api/financials/summary',
-            '/api/devices',
-          ];
-          hotEndpoints.forEach((endpoint, i) => {
-            setTimeout(() => {
-              if (isQuitting || isShuttingDown) return;
-              http
-                .get(`http://127.0.0.1:${WEB_PORT}${endpoint}`, (res) => {
-                  res.resume();
-                })
-                .on('error', () => {});
-            }, i * 250);
-          });
-        } catch (e) {}
-      }, 400);
-
-      // Pre-warm pooled hidden PDF/Image Electron window ONLY on machines with > 4.5 GB RAM;
-      // on 4 GB RAM lab PCs keep it lazy until first print (auto-reclaimed after 5m idle) to prevent swapping.
-      const totalMemBytes = typeof os.totalmem === 'function' ? os.totalmem() : 0;
-      if (totalMemBytes > 4.5 * 1024 * 1024 * 1024) {
+        // Pre-warm hot catalog + primary API routes so V8 compiles route chunks & fills payload caches
         setTimeout(() => {
           try {
-            if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
-              _electronPdfRenderer.preWarm().catch(() => {});
-            }
+            const hotEndpoints = [
+              '/api/doctors?lite=1',
+              '/api/samples?page=1&limit=1&includeDeltaCheck=false',
+              '/api/financials/summary',
+              '/api/devices',
+            ];
+            hotEndpoints.forEach((endpoint, i) => {
+              setTimeout(() => {
+                if (isQuitting || isShuttingDown) return;
+                http
+                  .get(`http://127.0.0.1:${WEB_PORT}${endpoint}`, (res) => {
+                    res.resume();
+                  })
+                  .on('error', () => {});
+              }, i * 250);
+            });
           } catch (e) {}
-        }, 12000);
-      }
+        }, 400);
 
-      // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
-      if (deviceBridgeService) {
-        setTimeout(() => {
-          startDeviceBridgeBestEffort();
-        }, 1500);
-      }
-    };
+        // Pre-warm pooled hidden PDF/Image Electron window ONLY on machines with > 4.5 GB RAM;
+        // on 4 GB RAM lab PCs keep it lazy until first print (auto-reclaimed after 5m idle) to prevent swapping.
+        const totalMemBytes = typeof os.totalmem === 'function' ? os.totalmem() : 0;
+        if (totalMemBytes > 4.5 * 1024 * 1024 * 1024) {
+          setTimeout(() => {
+            try {
+              if (!isQuitting && !isShuttingDown && _electronPdfRenderer) {
+                _electronPdfRenderer.preWarm().catch(() => {});
+              }
+            } catch (e) {}
+          }, 12000);
+        }
 
-    mainWindow.once('ready-to-show', revealMainWindow);
-    mainWindow.webContents.once('dom-ready', () => {
-      tracer.mark('DOM Content Ready (T4.5)');
-      setTimeout(revealMainWindow, 20);
+        // Start Medical Device Bridge Daemon on 0.0.0.0:5000 (ASTM E1381/HL7)
+        if (deviceBridgeService) {
+          setTimeout(() => {
+            startDeviceBridgeBestEffort();
+          }, 1500);
+        }
+      },
     });
-
-    setTimeout(revealMainWindow, 2000);
+    mainWindow.loadURL(appUrl);
   } else {
     // Even after 120s, keep main-process auto-recovery polling active so it enters automatically
     if (splashWindow && !splashWindow.isDestroyed()) {
@@ -4140,7 +4330,7 @@ async function startAndLoadApp(serverStartPromise = null) {
 
 // Show or restore main window instantly
 function showMainWindow() {
-  if (isStartingUp && (!mainWindow || mainWindow.isDestroyed() || (!isPreWarmed && !mainWindow.webContents.getURL()))) {
+  if (isStartingUp && !isPreWarmed) {
     if (!splashWindow || splashWindow.isDestroyed()) {
       createSplashWindow();
     }
@@ -4384,36 +4574,60 @@ function setDesktopAutoLaunch(enable, options = {}) {
 }
 
 function applyPersistedAutoLaunchOnBoot() {
-  try {
-    windowsAutostart.cleanupLegacyStartupUrlShortcut();
-    if (!app.isPackaged) {
-      return;
-    }
-    const status = getDesktopAutoLaunchStatus();
-    if (isLanClientMode) {
-      try {
-        app.setLoginItemSettings({
-          openAtLogin: Boolean(status.enabled),
-          path: process.execPath,
-          args: [],
-        });
-      } catch {}
-      return;
-    }
-    if (status.enabled) {
-      if (!status.taskInstalled) {
-        windowsAutostart.installWindowsStartupTask({
-          exePath: process.execPath,
-          delaySeconds: 30,
-        });
+  // Defer Task Scheduler reconciliation asynchronously after cold boot so `schtasks.exe`
+  // never blocks Electron's main thread or delays splash/server startup (0ms critical-path cost).
+  const runDeferred = async () => {
+    if (isQuitting || isShuttingDown) return;
+    try {
+      windowsAutostart.cleanupLegacyStartupUrlShortcut();
+      if (!app.isPackaged) {
+        return;
       }
-      configureAutoLaunch(true);
-    } else {
-      configureAutoLaunch(false);
+      const userDataDir = (() => {
+        try {
+          return app.getPath('userData');
+        } catch {
+          return '';
+        }
+      })();
+      const defaultEnabled = Boolean(!isLanClientMode && app.isPackaged);
+      const pref = windowsAutostart.loadAutostartPreference(userDataDir, defaultEnabled);
+
+      if (isLanClientMode) {
+        try {
+          app.setLoginItemSettings({
+            openAtLogin: Boolean(pref.enabled),
+            path: process.execPath,
+            args: [],
+          });
+        } catch {}
+        return;
+      }
+
+      if (pref.enabled) {
+        const taskInstalled =
+          process.platform === 'win32'
+            ? await windowsAutostart.isWindowsStartupTaskInstalledAsync()
+            : false;
+        if (!taskInstalled && !isQuitting && !isShuttingDown) {
+          await windowsAutostart.installWindowsStartupTaskAsync({
+            exePath: process.execPath,
+            delaySeconds: 30,
+          });
+        }
+        configureAutoLaunch(true);
+      } else {
+        configureAutoLaunch(false);
+      }
+    } catch (err) {
+      console.warn('[Desktop] Persisted auto-launch check notice:', err?.message || err);
     }
-  } catch (err) {
-    console.warn('[Desktop] Persisted auto-launch check notice:', err?.message || err);
-  }
+  };
+
+  const timer = setTimeout(() => {
+    void runDeferred();
+  }, 2500);
+  if (typeof timer.unref === 'function') timer.unref();
 }
 
 function confirmAndTriggerFullQuit() {
@@ -4885,7 +5099,7 @@ function createMainWindow() {
     title: isLanClientMode
       ? 'Labryo LIMS — عميل الشبكة المحلي (Thin Client)'
       : 'Labryo (لابريو) - نظام إدارة المختبرات الطبية والتشخيص الذكي',
-    backgroundColor: '#090d16',
+    backgroundColor: resolveMainWindowBackgroundColor(),
     autoHideMenuBar: true,
     show: false,
     icon: winIcon,
@@ -4954,6 +5168,7 @@ function createMainWindow() {
       applyAdaptiveMainWindowZoom(reason);
     }, delayMs);
   };
+  mainWindow.__applyAdaptiveZoom = applyAdaptiveMainWindowZoom;
 
   // Enforce adaptive zoom across navigations, loads, resizes, and display DPI changes
   mainWindow.webContents.on('dom-ready', () => applyAdaptiveMainWindowZoom('dom-ready'));
@@ -5376,6 +5591,26 @@ ipcMain.on('window-close', () => {
 
 ipcMain.on('app-exit', () => {
   confirmAndTriggerFullQuit();
+});
+
+ipcMain.on('window:ui-ready', (event) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    return;
+  }
+  if (typeof pendingMainWindowUiReadyCallback === 'function') {
+    const cb = pendingMainWindowUiReadyCallback;
+    pendingMainWindowUiReadyCallback = null;
+    try {
+      cb();
+    } catch {}
+  }
+});
+
+ipcMain.on('window:theme-changed', (event, theme) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    return;
+  }
+  saveMainWindowThemePreference(theme);
 });
 
 ipcMain.handle('autostart:get-status', (event) => {
@@ -6341,11 +6576,18 @@ app.whenReady().then(async () => {
     console.log(`[Desktop GPU] ${clearedStaleGpuSafeFlagInfo}`);
     appendDesktopLog(`[Desktop GPU] ${clearedStaleGpuSafeFlagInfo}`);
   }
-  // Wipe any leftover temporary patient report images/captions from prior sessions
-  purgeLabryoTempReports();
   applyDesktopRuntimeConfig();
 
+  // Defer temp PHI cleanup slightly off the critical startup path (still runs synchronously on exit)
+  const startupTempPurgeTimer = setTimeout(() => {
+    if (!isQuitting && !isShuttingDown) {
+      purgeLabryoTempReports();
+    }
+  }, 2500);
+  if (typeof startupTempPurgeTimer.unref === 'function') startupTempPurgeTimer.unref();
+
   // Ensure writable LABRYO_DATA_DIR & persistent per-install LABRYO_DEVICE_SECRET are initialized in main process (shared with deviceBridgeService & backend)
+  let deferredAclDataDir = null;
   try {
     if (!isLanClientMode) {
       lastUserDataGuardResult = verifyCanonicalUserDataGuard();
@@ -6378,19 +6620,45 @@ app.whenReady().then(async () => {
     }
     if (!isLanClientMode) {
       ensureDeviceSealSecret(initialDataDir);
-      // AUD-42: Enforce restrictive Windows NTFS ACLs (icacls) on sensitive PHI & secrets directories
       if (initialDataDir) {
-        void windowsAclHelper
-          .hardenSensitiveDirectories(initialDataDir)
-          .then((aclRes) => {
-            if (aclRes && aclRes.failed > 0) {
-              console.warn(`[Desktop ACL] Hardened ${aclRes.applied} dir(s), ${aclRes.failed} failed`);
-            }
-          })
-          .catch(() => {});
+        deferredAclDataDir = initialDataDir;
       }
     }
   } catch {}
+
+  // Show lightweight splash window IMMEDIATELY on interactive launches before tray/cache/ACL work
+  if (!isHiddenBoot) {
+    createSplashWindow();
+    tracer.mark('Splash Window Created');
+  } else {
+    tracer.mark('Hidden Boot Mode — Running Silently in System Tray');
+  }
+
+  // In LAN Client Mode (e.g. ia32 thin client), never spawn local Next.js server or DB writer
+  const serverStartPromise = isLanClientMode ? Promise.resolve(true) : ensureServerStarted();
+  const trackedStartPromise = Promise.resolve(serverStartPromise).finally(() => {
+    if (activeServerStartPromise === trackedStartPromise) {
+      activeServerStartPromise = null;
+    }
+  });
+  activeServerStartPromise = trackedStartPromise;
+
+  // AUD-42: Enforce restrictive Windows NTFS ACLs (icacls) on sensitive PHI & secrets directories
+  // Deferred 4s off critical boot path so icacls processes never compete with Next.js cold startup I/O
+  if (deferredAclDataDir) {
+    const aclTimer = setTimeout(() => {
+      if (isQuitting || isShuttingDown) return;
+      void windowsAclHelper
+        .hardenSensitiveDirectories(deferredAclDataDir)
+        .then((aclRes) => {
+          if (aclRes && aclRes.failed > 0) {
+            console.warn(`[Desktop ACL] Hardened ${aclRes.applied} dir(s), ${aclRes.failed} failed`);
+          }
+        })
+        .catch(() => {});
+    }, 4000);
+    if (typeof aclTimer.unref === 'function') aclTimer.unref();
+  }
 
   if (powerMonitor && typeof powerMonitor.on === 'function') {
     powerMonitor.on('resume', () => {
@@ -6437,30 +6705,13 @@ app.whenReady().then(async () => {
     }
   });
 
-  // In LAN Client Mode (e.g. ia32 thin client), never spawn local Next.js server or DB writer
-  const serverStartPromise = isLanClientMode ? Promise.resolve(true) : ensureServerStarted();
-  const trackedStartPromise = Promise.resolve(serverStartPromise).finally(() => {
-    if (activeServerStartPromise === trackedStartPromise) {
-      activeServerStartPromise = null;
-    }
-  });
-  activeServerStartPromise = trackedStartPromise;
-
   if (!isLanClientMode) {
     startLanDiscoveryResponder();
   }
 
-  // AUD-21 & AUD-22: Activate System Tray & respect persisted Windows auto-launch (no forced wipe!)
+  // AUD-21 & AUD-22: Activate System Tray & respect persisted Windows auto-launch (non-blocking deferred check)
   createTray();
   applyPersistedAutoLaunchOnBoot();
-
-  // Show lightweight splash window on interactive launches (stay silent in tray on --hidden boot after power cut)
-  if (!isHiddenBoot) {
-    createSplashWindow();
-    tracer.mark('Splash Window Created');
-  } else {
-    tracer.mark('Hidden Boot Mode — Running Silently in System Tray');
-  }
 
   // Run version-stamped Chromium cache hygiene & attach /_next/static self-heal in parallel with backend startup,
   // ensuring stale HTTP/Code/SW caches are purged BEFORE mainWindow sends its first request (preserves data/, localStorage & cookies).
@@ -6621,5 +6872,10 @@ if (typeof module !== 'undefined' && module.exports) {
     buildElectronPrintOptions,
     resolveDesktopRuntimeConfig,
     getLanClientSetupFileUrl,
+    resolveMainWindowBackgroundColor,
+    saveMainWindowThemePreference,
+    supportsNodeCompileCache,
+    createCoordinatedWindowRevealer,
+    REVEAL_SAFETY_FALLBACK_MS,
   };
 }

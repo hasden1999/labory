@@ -427,6 +427,66 @@ async function testMainJsBehavioralAndSecurity() {
       'ElectronPdfRenderer.printUrl must resize hidden window to label viewport and restore 840x1122 in finally'
     );
     await pdfRenderer.destroy();
+
+    // 1e-4. Black-screen elimination & seamless reveal coordination
+    const themeDir = path.join(tmpRoot, 'theme-ud');
+    fs.mkdirSync(themeDir, { recursive: true });
+    assert.strictEqual(
+      mainExports.resolveMainWindowBackgroundColor(themeDir),
+      '#f8fafc',
+      'Default mainWindow backgroundColor must match Clean Clinical Light theme (#f8fafc), never dark/black #090d16'
+    );
+    fs.writeFileSync(path.join(themeDir, 'ui-theme.json'), JSON.stringify({ theme: 'dark' }), 'utf8');
+    assert.strictEqual(
+      mainExports.resolveMainWindowBackgroundColor(themeDir),
+      '#0b1120',
+      'Persisted dark theme must resolve #0b1120 backgroundColor'
+    );
+    assert.ok(
+      mainExports.REVEAL_SAFETY_FALLBACK_MS >= 6000,
+      'Safety reveal timeout must be >= 6000ms (never premature 2000ms black-screen flash)'
+    );
+
+    // Verify createCoordinatedWindowRevealer ignores premature dom-ready and reveals on ready-to-show + ui-ready
+    const winOnceListeners: Record<string, (...args: any[]) => void> = {};
+    const wcOnceListeners: Record<string, (...args: any[]) => void> = {};
+    const fakeRevealWin = {
+      once: (ev: string, fn: (...args: any[]) => void) => {
+        winOnceListeners[ev] = fn;
+      },
+      webContents: {
+        once: (ev: string, fn: (...args: any[]) => void) => {
+          wcOnceListeners[ev] = fn;
+        },
+      },
+    };
+    const revealReasons: string[] = [];
+    const revealer = mainExports.createCoordinatedWindowRevealer({
+      win: fakeRevealWin,
+      onReveal: (reason: string) => revealReasons.push(reason),
+      safetyTimeoutMs: 5000,
+      finishLoadGraceMs: 400,
+      readyToShowGraceMs: 150,
+    });
+    // Premature dom-ready MUST NOT reveal the window
+    wcOnceListeners['dom-ready']?.();
+    assert.strictEqual(revealReasons.length, 0, 'dom-ready alone must NOT prematurely reveal unpainted mainWindow');
+    // ERR_ABORTED (-3) must NOT prematurely reveal
+    wcOnceListeners['did-fail-load']?.({}, -3);
+    assert.strictEqual(revealReasons.length, 0, 'ERR_ABORTED (-3) must be ignored by coordinated revealer');
+    // ready-to-show + ui-ready triggers immediate single reveal
+    winOnceListeners['ready-to-show']?.();
+    assert.strictEqual(revealReasons.length, 0, 'Waiting for React ui-ready beacon before revealing');
+    revealer.triggerUiReady();
+    assert.deepStrictEqual(revealReasons, ['ui-ready+ready-to-show']);
+    // Subsequent triggers are strictly idempotent
+    revealer.revealNow('duplicate');
+    assert.strictEqual(revealReasons.length, 1);
+
+    // 1e-5. Non-blocking async autostart service helpers exist
+    const windowsAutostart = require(path.join(DESKTOP_DIR, 'services', 'windowsAutostartService.js'));
+    assert.strictEqual(typeof windowsAutostart.isWindowsStartupTaskInstalledAsync, 'function');
+    assert.strictEqual(typeof windowsAutostart.installWindowsStartupTaskAsync, 'function');
   } finally {
     (Module as any)._load = origLoad;
     if (origEnvSecret === undefined) delete process.env.LABRYO_DEVICE_SECRET;
@@ -484,6 +544,18 @@ async function testMainJsBehavioralAndSecurity() {
       mainSrc.includes('Restoring main window from external URL'),
     'main.js must guard will-navigate, will-redirect, and showMainWindow against external URL hijacking (e.g. GitHub 404)'
   );
+  assert.ok(
+    mainSrc.includes('backgroundColor: resolveMainWindowBackgroundColor()') &&
+      mainSrc.includes("ipcMain.on('window:ui-ready'") &&
+      mainSrc.includes('isWindowsStartupTaskInstalledAsync()') &&
+      !mainSrc.includes('setTimeout(revealMainWindow, 20);'),
+    'main.js must use theme-matched backgroundColor, coordinated window:ui-ready reveal (no premature dom-ready+20ms), and non-blocking async autostart'
+  );
+  const providersSrc = fs.readFileSync(path.join(ROOT, 'apps', 'web', 'src', 'components', 'Providers.tsx'), 'utf8');
+  assert.ok(
+    providersSrc.includes('DesktopUiReadyBeacon') && providersSrc.includes('desktop.notifyUiReady()'),
+    'Providers.tsx must notify Electron after React mount + double rAF paint'
+  );
 
   console.log('   ✓ main.js secret, fast port bind probe, watchdog, protocol allowlist, DevTools gate, dataDir bridge wiring & temp PHI cleanup passed');
 }
@@ -497,6 +569,8 @@ function testPreloadAndWhatsappScript() {
   assert.ok(!preloadSrc.includes('labryo-preload.log'), 'preload.js must NOT write labryo-preload.log');
   assert.ok(preloadSrc.includes("contextBridge.exposeInMainWorld('electronDesktop'"), 'preload.js must keep electronDesktop bridge intact');
   assert.ok(preloadSrc.includes("resetLoopLock: () => ipcRenderer.invoke('updater:reset-loop-lock')"), 'preload.js must expose updater.resetLoopLock');
+  assert.ok(preloadSrc.includes("notifyUiReady: () => ipcRenderer.send('window:ui-ready')"), 'preload.js must expose notifyUiReady');
+  assert.ok(preloadSrc.includes("setThemePreference: (theme) => ipcRenderer.send('window:theme-changed', theme)"), 'preload.js must expose setThemePreference');
 
   const ps1Src = readDesktopFile('services', 'whatsappAutoPaste.ps1');
   assert.ok(!ps1Src.includes('labryo-whatsapp-paste.log'), 'whatsappAutoPaste.ps1 must NOT log to labryo-whatsapp-paste.log');
@@ -636,6 +710,17 @@ async function testUpdateServiceResilience() {
     ipcHandlers.clear();
     const modernSvc = new UpdateService();
     modernSvc.log = () => {};
+    modernSvc.configureAutoUpdater();
+    assert.strictEqual(
+      mockAutoUpdater.disableDifferentialDownload,
+      true,
+      'updateService MUST set autoUpdater.disableDifferentialDownload = true to prevent 0->100% double downloads'
+    );
+    assert.strictEqual(
+      mockAutoUpdater.disableWebInstaller,
+      true,
+      'updateService MUST disable web installer fallback explicitly'
+    );
     modernSvc.setupIpcHandlers();
 
     const modernSetChannelIpc = ipcHandlers.get('updater:set-channel')!;

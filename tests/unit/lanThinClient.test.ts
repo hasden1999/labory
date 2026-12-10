@@ -343,6 +343,18 @@ async function main() {
           !betaFallback.modern?.downloadUrl.includes('beta'),
           'Beta server must never emit a broken prerelease Thin Client GitHub download URL'
         );
+
+        // Decoupled newer server release (e.g. 2.5.7 with web-only changes, no Thin Client upload)
+        // MUST cap offline fallback to verified THIN_CLIENT_FALLBACK_STABLE_VERSION (never 404 v2.5.7 URL)
+        const newerServerFallback = getThinClientAvailability({
+          searchDirs: [emptyDir],
+          env: { LABRYO_APP_VERSION: '2.5.7' },
+        });
+        assert.equal(newerServerFallback.modern?.version, THIN_CLIENT_FALLBACK_STABLE_VERSION);
+        assert.equal(
+          newerServerFallback.modern?.downloadUrl,
+          `https://github.com/hasden1999/lab-releases/releases/download/v${THIN_CLIENT_FALLBACK_STABLE_VERSION}/Labryo.LIMS.Client.Setup.${THIN_CLIENT_FALLBACK_STABLE_VERSION}.exe`
+        );
       } finally {
         fs.rmSync(emptyDir, { recursive: true, force: true });
       }
@@ -494,9 +506,44 @@ async function main() {
       'handleInstallAction must prioritize direct Windows installer download before PWA beforeinstallprompt'
     );
 
-    // Verify publish_desktop_release.js supports thinClient metadata & upload plan
+    // Verify publish_desktop_release.js decouples Thin Client uploads by default (--with-thin-client opt-in)
     const pub = require(path.join(ROOT, 'tools', 'deploy', 'publish_desktop_release.js'));
     assert.equal(typeof pub.inspectThinClientBuilds, 'function');
+    assert.equal(typeof pub.detectDesktopShellChangedSinceTag, 'function');
+    const defaultParsed = pub.parsePublishArgs(['--modern-only', '--publish']);
+    assert.equal(defaultParsed.includeThinClient, false, 'Thin Client upload must be opt-in by default (saves ~176 MB on web-only releases)');
+    assert.equal(defaultParsed.skipSmartInstaller, false, 'Smart Installer (111 KB) remains enabled by default so /releases/latest/download/ never 404s');
+    const optInParsed = pub.parsePublishArgs(['--modern-only', '--with-thin-client', '--publish']);
+    assert.equal(optInParsed.includeThinClient, true, '--with-thin-client must explicitly enable Thin Client build/upload');
+    const preservedManifest = pub.buildDualChannelManifest({
+      mode: 'modern-only',
+      freshModern: {
+        version: '2.5.7',
+        tag: 'v2.5.7',
+        filename: 'Labryo.LIMS.Setup.2.5.7.exe',
+        url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.7/Labryo.LIMS.Setup.2.5.7.exe',
+        sha256: 'b'.repeat(64),
+        sizeBytes: 138_000_000,
+      },
+      existingManifest: {
+        thinClient: {
+          modern: {
+            version: '2.5.6',
+            tag: 'v2.5.6',
+            filename: 'Labryo.LIMS.Client.Setup.2.5.6.exe',
+            url: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.6/Labryo.LIMS.Client.Setup.2.5.6.exe',
+            sha256: 'c'.repeat(64),
+            sizeBytes: 114_070_776,
+          },
+        },
+      },
+      thinClient: null,
+    });
+    assert.equal(
+      preservedManifest.thinClient?.modern?.version,
+      '2.5.6',
+      'buildDualChannelManifest must preserve existing published thinClient metadata in latest.json when Thin Client is skipped'
+    );
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-pub-tc-'));
     try {
       const dummyExe = path.join(tmpDir, 'Labryo.LIMS.Client.Setup.2.5.4.exe');

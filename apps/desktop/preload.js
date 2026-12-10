@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('electronDesktop', {
   generateReportImage: (params) => ipcRenderer.invoke('report:generate-image', params),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   openExternal: (url) => ipcRenderer.send('open-external', url),
+  notifyUiReady: () => ipcRenderer.send('window:ui-ready'),
+  setThemePreference: (theme) => ipcRenderer.send('window:theme-changed', theme),
   exitApp: () => ipcRenderer.send('app-exit'),
   retryServer: () => ipcRenderer.send('server:retry-now'),
   readClipboardText: () => ipcRenderer.invoke('clipboard:read-text'),
