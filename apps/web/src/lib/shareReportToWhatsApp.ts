@@ -33,6 +33,8 @@ interface ShareReportParams {
   hidePrevious?: boolean;
   /** Skip Baileys WhatsApp Web session and force Desktop Direct Share with report images */
   bypassWhatsAppWeb?: boolean;
+  /** Whether sharing should also mark the sample as DELIVERED to the patient (default: true; set false for supervisor review shares) */
+  markDelivered?: boolean;
 }
 
 export interface ReportPdfParams {
@@ -460,10 +462,11 @@ export async function shareReportToWhatsApp({
   paperSize,
   hidePrevious,
   bypassWhatsAppWeb = false,
+  markDelivered = true,
 }: ShareReportParams): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
-    return { ok: false, mode: 'desktop', message: 'رقم هاتف المريض غير متوفر أو غير صالح.' };
+    return { ok: false, mode: 'desktop', message: 'رقم الهاتف غير متوفر أو غير صالح.' };
   }
 
   // Priority 0: If WhatsApp Web is linked & connected (and not explicitly bypassed), dispatch directly via saved session!
@@ -504,7 +507,9 @@ export async function shareReportToWhatsApp({
           } catch {
             window.open(desktopUrl, '_blank');
           }
-          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
+          if (markDelivered) {
+            notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
+          }
           return {
             ok: true,
             mode: 'desktop',
@@ -533,7 +538,9 @@ export async function shareReportToWhatsApp({
         caption,
       });
       if (res?.success) {
-        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
+        if (markDelivered) {
+          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
+        }
         return {
           ok: true,
           mode: 'desktop',
@@ -544,13 +551,15 @@ export async function shareReportToWhatsApp({
         };
       }
       if (res?.opened) {
-        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
+        if (markDelivered) {
+          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
+        }
         return {
           ok: true,
           mode: 'desktop',
           message:
             res?.error ||
-            'تم فتح محادثة المريض في واتساب ونسخ صور التقرير في الحافظة — اضغط Ctrl+V للإرفاق والإرسال.',
+            'تم فتح المحادثة في واتساب ونسخ صور التقرير في الحافظة — اضغط Ctrl+V للإرفاق والإرسال.',
         };
       }
       return { ok: false, mode: 'desktop', message: res?.error || 'تعذر فتح تطبيق واتساب لسطح المكتب.' };
@@ -586,13 +595,15 @@ export async function shareReportToWhatsApp({
       }),
     });
     if (res.ok) {
-      notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
+      if (markDelivered) {
+        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
+      }
       return {
         ok: true,
         mode: 'desktop',
         message: imagesBase64.length > 1
-          ? `تم فتح محادثة المريض في واتساب لسطح المكتب وإرفاق ${imagesBase64.length} صور منفصلة مع النص بنجاح.`
-          : 'تم فتح محادثة المريض في واتساب لسطح المكتب وإرفاق صورة التقرير الطبي مع النص بنجاح.',
+          ? `تم فتح المحادثة في واتساب لسطح المكتب وإرفاق ${imagesBase64.length} صور منفصلة مع النص بنجاح.`
+          : 'تم فتح المحادثة في واتساب لسطح المكتب وإرفاق صورة التقرير الطبي مع النص بنجاح.',
       };
     }
   } catch (e) {
@@ -611,13 +622,15 @@ export async function shareReportToWhatsApp({
   } catch {
     window.open(desktopUrl, '_blank');
   }
-  notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_LINK');
+  if (markDelivered) {
+    notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_LINK');
+  }
 
   return {
     ok: true,
     mode: 'desktop',
     message: copiedImageToClipboard
-      ? 'تم فتح محادثة المريض في واتساب ونسخ صورة التقرير في الحافظة — اضغط Ctrl+V داخل المحادثة لإرفاق الصورة ثم إرسال.'
-      : 'تم فتح محادثة المريض بالنص فقط لأن أتمتة سطح المكتب غير متاحة من هذا المتصفح؛ استخدم تطبيق سطح المكتب أو انسخ صور التقرير لإرفاقها.',
+      ? 'تم فتح المحادثة في واتساب ونسخ صورة التقرير في الحافظة — اضغط Ctrl+V داخل المحادثة لإرفاق الصورة ثم إرسال.'
+      : 'تم فتح المحادثة بالنص فقط لأن أتمتة سطح المكتب غير متاحة من هذا المتصفح؛ استخدم تطبيق سطح المكتب أو انسخ صور التقرير لإرفاقها.',
   };
 }

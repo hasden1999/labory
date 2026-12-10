@@ -1,11 +1,25 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { usePathname, useRouter } from 'next/navigation';
 import { Menu, FlaskConical, HardDrive, Lock } from 'lucide-react';
 import UpdateNotificationBanner from './common/UpdateNotificationBanner';
 import ReceptionSidebar from '../widgets/unified-workspace/ui/ReceptionSidebar';
 import { fetchCurrentAuthSession } from '../lib/adminAuth';
+
+const LanNotificationsHub = dynamic(
+  () => import('../features/lan-notifications').then((m) => m.LanNotificationsHub),
+  { ssr: false }
+);
+const LanChatHub = dynamic(
+  () => import('../features/lan-chat').then((m) => m.LanChatHub),
+  { ssr: false }
+);
+const SupervisorReviewInboxHub = dynamic(
+  () => import('../features/supervisor-review').then((m) => m.SupervisorReviewInboxHub),
+  { ssr: false }
+);
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -295,6 +309,24 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         >
           {children}
         </main>
+      </div>
+
+      {/* 3. Unified Floating LAN Collaboration Dock (Notifications + Internal Chat + Supervisor Reviews) */}
+      <div
+        className="no-print"
+        style={{
+          position: 'fixed',
+          bottom: '70px',
+          left: '14px',
+          zIndex: 8800,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+        }}
+      >
+        <LanNotificationsHub />
+        <LanChatHub />
+        <SupervisorReviewInboxHub />
       </div>
     </div>
   );

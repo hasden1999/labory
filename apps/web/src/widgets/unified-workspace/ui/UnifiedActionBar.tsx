@@ -15,6 +15,7 @@ import {
   X,
   Barcode,
   SlidersHorizontal,
+  UserCheck,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
 const PrintPreviewModal = nextDynamic(
@@ -23,6 +24,10 @@ const PrintPreviewModal = nextDynamic(
 );
 const BarcodePrintModal = nextDynamic(
   () => import('../../../features/barcode-labels').then((m) => m.BarcodePrintModal),
+  { ssr: false }
+);
+const SupervisorReviewModal = nextDynamic(
+  () => import('../../../features/supervisor-review').then((m) => m.SupervisorReviewModal),
   { ssr: false }
 );
 import { printSampleBarcodeLabels } from '../../../features/barcode-labels';
@@ -71,7 +76,7 @@ export default function UnifiedActionBar({
   style,
 }: UnifiedActionBarProps) {
   const toast = useToast();
-  const { labProfile } = useLab();
+  const { labProfile, updateLabProfile } = useLab();
   const [savedSample, setSavedSample] = useState<any>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isAutoSaving, setIsAutoSaving] = useState(false);
@@ -85,6 +90,10 @@ export default function UnifiedActionBar({
   } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
+  const [supervisorReviewTarget, setSupervisorReviewTarget] = useState<{
+    sampleId: string;
+    sampleNumber?: number | string;
+  } | null>(null);
   const [isPrintingBarcode, setIsPrintingBarcode] = useState<boolean>(false);
   const [netPriceDraft, setNetPriceDraft] = useState<string>('');
   const [isEditingNetPrice, setIsEditingNetPrice] = useState<boolean>(false);
@@ -1428,6 +1437,32 @@ export default function UnifiedActionBar({
     ]
   );
 
+  // Open non-blocking Supervisor Review & Direct WhatsApp Share Modal
+  const handleOpenSupervisorReview = useCallback(async () => {
+    let target = savedSample;
+    if (!target?.id) {
+      if (!canSave) {
+        if (!hasName) toast.warning('يرجى إدخال اسم المريض أولاً لمشاركة التقرير مع المشرف');
+        else if (!hasAge) toast.warning('يرجى إدخال عمر المريض');
+        else if (!hasSex) toast.warning('يرجى تحديد جنس المريض');
+        else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
+        return;
+      }
+      target = await executeCreateNewSample({ skipAutoWhatsApp: true });
+      if (!target?.id) return;
+    } else {
+      try {
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+      } catch (err) {
+        console.warn('[SupervisorReview] Failed pre-review sample sync:', err);
+      }
+    }
+    setSupervisorReviewTarget({
+      sampleId: String(target.id),
+      sampleNumber: target.sampleNumber,
+    });
+  }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, syncIntoExistingSample, toast]);
+
   // Send WhatsApp (F8) - Supports image or PDF format
   const handleWhatsApp = useCallback(async (overrideFormat?: 'image' | 'pdf') => {
     const activeFormat = overrideFormat || waFormat;
@@ -1977,6 +2012,33 @@ export default function UnifiedActionBar({
           </button>
         </div>
 
+        {/* Advisory Supervisor Review & Direct WhatsApp Share (non-blocking) */}
+        <button
+          type="button"
+          onClick={() => void handleOpenSupervisorReview()}
+          disabled={!(completedCount > 0 && !isProcessing)}
+          title="مراجعة المشرف داخل البرنامج أو مشاركة التقرير مباشرةً لواتساب المشرف (بدون قفل التسليم)"
+          style={{
+            height: '36px',
+            padding: '0 10px',
+            backgroundColor: completedCount > 0 ? 'rgba(217, 119, 6, 0.1)' : 'var(--bg-card-subtle)',
+            color: completedCount > 0 ? '#b45309' : 'var(--text-dim)',
+            border: completedCount > 0 ? '1px solid rgba(217, 119, 6, 0.4)' : '1px solid var(--border-color)',
+            borderRadius: '8px',
+            fontSize: '12px',
+            fontWeight: 700,
+            cursor: completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '5px',
+            whiteSpace: 'nowrap',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          <UserCheck size={14} />
+          <span>المشرف</span>
+        </button>
+
         {/* New patient (F1) */}
         <button
           type="button"
@@ -2450,6 +2512,38 @@ export default function UnifiedActionBar({
           sampleId={barcodeModalSampleId}
           labProfile={labProfile}
           onClose={() => setBarcodeModalSampleId(null)}
+          onNotify={(type, msg) => {
+            if (type === 'success') toast.success(msg);
+            else if (type === 'error') toast.error(msg);
+            else if (type === 'warning') toast.warning(msg);
+            else toast.info(msg);
+          }}
+        />
+      )}
+      {/* Supervisor Advisory Review & Direct WhatsApp Share Modal */}
+      {supervisorReviewTarget && (
+        <SupervisorReviewModal
+          isOpen={true}
+          sampleId={supervisorReviewTarget.sampleId}
+          sampleNumber={supervisorReviewTarget.sampleNumber}
+          patientName={patient.name}
+          patientAgeSex={
+            patient.ageYears
+              ? `${patient.ageYears}y/${patient.gender === 'FEMALE' ? 'F' : 'M'}`
+              : patient.gender === 'FEMALE'
+                ? 'أنثى'
+                : 'ذكر'
+          }
+          abnormalTests={selectedTests
+            .filter((t) => {
+              const st = results[t.id]?.status;
+              return st === 'HIGH' || st === 'LOW' || st === 'PANIC';
+            })
+            .map((t) => t.code || t.name)}
+          hasCritical={selectedTests.some((t) => results[t.id]?.status === 'PANIC')}
+          labProfile={labProfile}
+          onUpdateLabProfile={updateLabProfile}
+          onClose={() => setSupervisorReviewTarget(null)}
           onNotify={(type, msg) => {
             if (type === 'success') toast.success(msg);
             else if (type === 'error') toast.error(msg);

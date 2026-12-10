@@ -278,7 +278,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
           window.dispatchEvent(new CustomEvent('labryo:event', { detail: parsed }));
           if (parsed.type) {
             const evtType = String(parsed.type).toLowerCase();
-            if (evtType === 'sample' || evtType === 'patient' || evtType === 'result') {
+            if (evtType === 'sample' || evtType === 'patient' || evtType === 'result' || evtType === 'review') {
               invalidateApiCache('/samples');
               invalidateApiCache('/patients');
               invalidateApiCache('/financials');

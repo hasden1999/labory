@@ -185,6 +185,20 @@ export interface LabSettings {
   barcodeShowTime?: boolean;
   barcodeShowTestCodes?: boolean;
   barcodeShowTubeColor?: boolean;
+  // Extra Custom Patient / Info Barcode Label Settings
+  barcodeExtraLabelEnabled?: boolean;
+  barcodeExtraLabelAutoWithTubes?: boolean;
+  barcodeExtraLabelCopies?: number;
+  barcodeExtraLabelPreset?: 'PATIENT_INFO' | 'WORKSHEET_SLIP' | 'CUSTOM';
+  barcodeExtraLabelTitle?: string;
+  barcodeExtraLabelCustomNote?: string;
+  barcodeExtraLabelShowAgeSex?: boolean;
+  barcodeExtraLabelShowPhone?: boolean;
+  barcodeExtraLabelShowDoctor?: boolean;
+  barcodeExtraLabelShowAllTests?: boolean;
+  barcodeExtraLabelShowPayment?: boolean;
+  barcodeExtraLabelShowBarcode?: boolean;
+  barcodeExtraLabelShowTime?: boolean;
 }
 
 export interface LicenseStore {

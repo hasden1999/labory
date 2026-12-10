@@ -4,7 +4,7 @@ import {
   updateTubeStatusSql,
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
-import { broadcastEvent } from '../../../../lib/networkDeviceManager';
+import { broadcastEvent, readActorWorkstationId } from '../../../../lib/networkDeviceManager';
 import { enforceApiRbac } from '../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
@@ -43,10 +43,14 @@ export async function PATCH(
     }
 
     if (isSqlitePrimaryEnabled()) {
+      const actorWorkstationId = readActorWorkstationId(request);
       broadcastEvent('SAMPLE', 'UPDATE', result.tube.sampleId, {
         tubeId: result.tube.id,
         tubeAction: action,
         tubeStatus: result.tube.status,
+        ...(result.tube.sampleNumber !== undefined ? { sampleNumber: result.tube.sampleNumber } : {}),
+        ...(action === 'COLLECT' ? { eventSubtype: 'TUBES_COLLECTED' } : {}),
+        ...(actorWorkstationId ? { actorWorkstationId } : {}),
       });
     }
 

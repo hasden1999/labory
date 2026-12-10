@@ -139,6 +139,14 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
     },
   },
   {
+    id: '/api/network/chat',
+    pattern: /^\/api\/network\/chat$/,
+    methods: {
+      GET: protect(ROLE_GROUPS.ALL_STAFF),
+      POST: protect(ROLE_GROUPS.ALL_STAFF),
+    },
+  },
+  {
     id: '/api/network/diagnostics',
     pattern: /^\/api\/network\/diagnostics$/,
     methods: {
@@ -289,6 +297,21 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
   {
     id: '/api/samples',
     pattern: /^\/api\/samples$/,
+    methods: {
+      GET: protect(ROLE_GROUPS.ALL_STAFF),
+      POST: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL),
+    },
+  },
+  {
+    id: '/api/samples/reviews',
+    pattern: /^\/api\/samples\/reviews$/,
+    methods: {
+      GET: protect(ROLE_GROUPS.ALL_STAFF),
+    },
+  },
+  {
+    id: '/api/samples/[id]/review',
+    pattern: /^\/api\/samples\/[^/]+\/review$/,
     methods: {
       GET: protect(ROLE_GROUPS.ALL_STAFF),
       POST: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL),

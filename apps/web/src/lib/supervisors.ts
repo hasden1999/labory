@@ -1,6 +1,7 @@
 export interface LabSupervisor {
   name: string;
   title: string;
+  phone?: string;
 }
 
 export interface LabSupervisorSource {
@@ -22,8 +23,9 @@ export function normalizeSupervisorsList(raw: unknown): LabSupervisor[] {
     if (!item || typeof item !== 'object') continue;
     const name = String((item as any).name ?? '').trim();
     const title = String((item as any).title ?? '').trim();
-    if (name.length > 0 || title.length > 0) {
-      normalized.push({ name, title });
+    const phone = String((item as any).phone ?? '').trim();
+    if (name.length > 0 || title.length > 0 || phone.length > 0) {
+      normalized.push(phone ? { name, title, phone } : { name, title });
     }
   }
   return normalized;

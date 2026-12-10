@@ -2014,13 +2014,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   );
 
   // Auto-restore active sample when returning from direct Reference Ranges editing (/catalog?editRanges=...)
+  // or when opened live from LAN Notifications / LAN Chat (#sample click)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    try {
-      const returnSampleId = sessionStorage.getItem('labryo_return_sample_id');
-      if (!returnSampleId) return;
-      sessionStorage.removeItem('labryo_return_sample_id');
-      void apiRequest(`/samples/${encodeURIComponent(returnSampleId)}`)
+    const loadBySampleId = (targetId: string) => {
+      if (!targetId) return;
+      void apiRequest(`/samples/${encodeURIComponent(targetId)}`)
         .then((fetched) => {
           if (fetched?.id) {
             loadSampleIntoWorkspace(fetched);
@@ -2032,7 +2031,26 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           }
         })
         .catch(() => {});
+    };
+
+    try {
+      const returnSampleId = sessionStorage.getItem('labryo_return_sample_id');
+      if (returnSampleId) {
+        sessionStorage.removeItem('labryo_return_sample_id');
+        loadBySampleId(returnSampleId);
+      }
     } catch {}
+
+    const onOpenSample = (event: Event) => {
+      const detail = (event as CustomEvent<{ sampleId?: string }>)?.detail;
+      if (detail?.sampleId) {
+        loadBySampleId(String(detail.sampleId));
+      }
+    };
+    window.addEventListener('labryo:open-sample-in-workspace', onOpenSample);
+    return () => {
+      window.removeEventListener('labryo:open-sample-in-workspace', onOpenSample);
+    };
   }, [loadSampleIntoWorkspace]);
 
   // -------------------------------------------------------------

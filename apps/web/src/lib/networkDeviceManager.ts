@@ -34,11 +34,18 @@ export interface PendingPairRequest {
 
 export interface NetworkEvent {
   eventId: number;
-  type: 'SAMPLE' | 'PATIENT' | 'RESULT' | 'FINANCIAL' | 'INVENTORY' | 'SETTING' | 'SYSTEM';
+  type: 'SAMPLE' | 'PATIENT' | 'RESULT' | 'FINANCIAL' | 'INVENTORY' | 'SETTING' | 'SYSTEM' | 'CHAT' | 'REVIEW';
   action: 'CREATE' | 'UPDATE' | 'DELETE' | 'PING' | 'DEVICE_UPDATE';
   recordId: string;
   timestamp: number;
   data?: any;
+}
+
+export function readActorWorkstationId(req?: Request | null): string | undefined {
+  if (!req || !req.headers) return undefined;
+  const raw = req.headers.get('x-workstation-id')?.trim();
+  if (!raw || !/^[a-zA-Z0-9_-]{2,48}$/.test(raw)) return undefined;
+  return raw;
 }
 
 export interface NetworkDiagnosticLog {
@@ -827,6 +834,58 @@ export function checkPairingStatus(requestId: string): { status: 'PENDING' | 'AP
 export function getPairedDevices(): PairedDevice[] {
   loadPersistedDevices();
   return Array.from(state.pairedDevices.values()).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+}
+
+export function getOnlineConnectedDevicesSummary(): Array<{
+  id: string;
+  name: string;
+  platform: PairedDevice['platform'];
+  role: PairedDevice['role'];
+  online: boolean;
+  lastSeenAt: number;
+}> {
+  loadPersistedDevices();
+  const activePrefixes = new Set<string>();
+  let hostOnline = false;
+  for (const clientId of Array.from(state.sseClients.keys())) {
+    if (clientId.startsWith('loopback_')) {
+      hostOnline = true;
+    } else {
+      const prefix = clientId.split('_')[0];
+      if (prefix) activePrefixes.add(prefix);
+    }
+  }
+  const list: Array<{
+    id: string;
+    name: string;
+    platform: PairedDevice['platform'];
+    role: PairedDevice['role'];
+    online: boolean;
+    lastSeenAt: number;
+  }> = [
+    {
+      id: 'host_server',
+      name: 'الحاسبة الرئيسية (السيرفر)',
+      platform: 'windows',
+      role: 'ADMIN',
+      online: hostOnline,
+      lastSeenAt: Date.now(),
+    },
+  ];
+  const now = Date.now();
+  for (const dev of Array.from(state.pairedDevices.values())) {
+    if (dev.isBlocked) continue;
+    const online = activePrefixes.has(dev.id) || now - (dev.lastSeenAt || 0) < 45_000;
+    list.push({
+      id: dev.id,
+      name: dev.name,
+      platform: dev.platform,
+      role: dev.role,
+      online,
+      lastSeenAt: dev.lastSeenAt,
+    });
+  }
+  return list;
 }
 
 function disconnectDeviceSseClients(deviceId: string) {

@@ -55,6 +55,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const singleTubeId = url.searchParams.get('tubeId')?.trim() || '';
   const tubeIdsParam = url.searchParams.get('tubeIds')?.trim() || '';
   const includeRejected = url.searchParams.get('includeRejected') === '1';
+  const extraOnly = url.searchParams.get('extraOnly') === '1' || url.searchParams.get('extraOnly') === 'true';
+  const includeExtraParam = url.searchParams.get('includeExtra');
 
   const ensured = await ensureSampleTubesSql(params.id, { syncNewTests: true });
   if (!ensured) {
@@ -106,7 +108,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     selectedTubes = ensured.tubes;
   }
 
-  if (trackPrint && selectedTubes.length > 0) {
+  if (trackPrint && !extraOnly && selectedTubes.length > 0) {
     try {
       await markTubesPrintedSql(selectedTubes.map((t) => t.id));
     } catch (err) {
@@ -150,6 +152,35 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const showTubeColor = settings.barcodeShowTubeColor !== false;
   const showQrAlongside = settings.barcodeSymbology === 'CODE128_WITH_QR';
   const barcodeFormat = (settings.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode;
+
+  // Extra Custom Patient / Master Info Label configuration
+  const isSingleTubeFilter = filterIdSet.size > 0;
+  const shouldIncludeExtraLabel = extraOnly
+    ? true
+    : includeExtraParam !== null
+      ? includeExtraParam === '1' || includeExtraParam === 'true'
+      : !isSingleTubeFilter &&
+        Boolean(settings.barcodeExtraLabelEnabled) &&
+        settings.barcodeExtraLabelAutoWithTubes !== false;
+  const extraCopies = Math.trunc(
+    clampNumber(
+      extraOnly && url.searchParams.has('copies')
+        ? url.searchParams.get('copies')
+        : settings.barcodeExtraLabelCopies ?? 1,
+      1,
+      3,
+      1
+    )
+  );
+  const extraTitle = String(settings.barcodeExtraLabelTitle ?? 'بطاقة تعريف المريض').trim() || settings.labName || 'بطاقة المريض';
+  const extraCustomNote = String(settings.barcodeExtraLabelCustomNote ?? '').trim();
+  const extraShowAgeSex = settings.barcodeExtraLabelShowAgeSex !== false;
+  const extraShowPhone = settings.barcodeExtraLabelShowPhone !== false;
+  const extraShowDoctor = settings.barcodeExtraLabelShowDoctor !== false;
+  const extraShowAllTests = settings.barcodeExtraLabelShowAllTests !== false;
+  const extraShowPayment = Boolean(settings.barcodeExtraLabelShowPayment);
+  const extraShowBarcode = settings.barcodeExtraLabelShowBarcode !== false;
+  const extraShowTime = settings.barcodeExtraLabelShowTime !== false;
 
   const isTinyHeight = heightMm <= 21;
   const isCompactLabel = isTinyHeight || widthMm <= 40;
@@ -197,11 +228,136 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   // Build expanded list (respecting copies per tube)
   const renderItems: Array<{ tube: SampleTubeDto; copyIndex: number; renderIdx: number }> = [];
   let rIdx = 1;
-  for (const tube of selectedTubes) {
-    for (let c = 1; c <= copies; c++) {
-      renderItems.push({ tube, copyIndex: c, renderIdx: rIdx++ });
+  if (!extraOnly) {
+    for (const tube of selectedTubes) {
+      for (let c = 1; c <= copies; c++) {
+        renderItems.push({ tube, copyIndex: c, renderIdx: rIdx++ });
+      }
     }
   }
+
+  const allSampleTestCodes: string[] = [];
+  const seenCodeSet = new Set<string>();
+  for (const tb of ensured.tubes) {
+    if (tb.status === 'REJECTED') continue;
+    for (const t of tb.tests || []) {
+      const code = String(t.code || t.name || '').trim();
+      if (!code || seenCodeSet.has(code.toUpperCase())) continue;
+      seenCodeSet.add(code.toUpperCase());
+      allSampleTestCodes.push(code);
+    }
+  }
+  if (allSampleTestCodes.length === 0 && Array.isArray(sample.tests)) {
+    for (const st of sample.tests) {
+      const code = String(st?.test?.code || st?.test?.name || '').trim();
+      if (!code || seenCodeSet.has(code.toUpperCase())) continue;
+      seenCodeSet.add(code.toUpperCase());
+      allSampleTestCodes.push(code);
+    }
+  }
+
+  const extraAgeSexText = escapeHtml(formatCompactAgeSex(patient, extraShowAgeSex));
+  const extraPhoneText = extraShowPhone && patient?.phone ? escapeHtml(String(patient.phone).trim()) : '';
+  const extraDoctorRaw = String(sample.referringDoctorName || patient?.referringDoctorName || '').trim();
+  const extraDoctorText = extraShowDoctor && extraDoctorRaw ? escapeHtml(extraDoctorRaw) : '';
+  const extraAllTestsText = extraShowAllTests ? escapeHtml(allSampleTestCodes.join(', ')) : '';
+  const remainingAmt = Math.max(0, Number(sample.remainingAmount ?? 0));
+  const currencyLabel = escapeHtml(String(settings.currency || 'د.ع').trim() || 'د.ع');
+  const extraPaymentText = extraShowPayment
+    ? remainingAmt > 0
+      ? `متبقي: ${remainingAmt.toLocaleString('en-US')} ${currencyLabel}`
+      : 'خالص ✓'
+    : '';
+  const extraMasterCode = `S${sample.sampleNumber}`;
+  const extraBarcodeHeightPx = isLargeLabel ? 26 : isTinyHeight ? 14 : isMediumLabel ? 20 : 16;
+  const extraBarcodeSvg = extraShowBarcode
+    ? generateRealCode128Svg(extraMasterCode, extraBarcodeHeightPx, {
+        moduleWidth: isCompactLabel ? 1.05 : 1.25,
+        quietZoneModules: 8,
+        maxWidth: showQrAlongside ? `${Math.max(20, widthMm - 16)}mm` : '100%',
+      })
+    : '';
+  const extraQrSvg =
+    extraShowBarcode && showQrAlongside
+      ? generateRealQrSvg(
+          `${extraMasterCode}|#${sample.sampleNumber}|${patient.name || ''}`,
+          isLargeLabel ? 36 : 24,
+          '#000000'
+        )
+      : '';
+
+  const extraLabelPages: string[] = [];
+  if (shouldIncludeExtraLabel) {
+    for (let c = 1; c <= extraCopies; c++) {
+      const thisIdx = rIdx++;
+      const copyTag = extraCopies > 1 ? ` (C${c})` : '';
+      const infoChips: string[] = [];
+      if (extraPhoneText) infoChips.push(`<span class="extra-chip" dir="ltr">${extraPhoneText}</span>`);
+      if (extraDoctorText) infoChips.push(`<span class="extra-chip">د. ${extraDoctorText}</span>`);
+      if (extraPaymentText) infoChips.push(`<span class="extra-chip extra-chip-bold">${escapeHtml(extraPaymentText)}</span>`);
+
+      extraLabelPages.push(`
+    <div class="label-wrapper" id="tube-wrapper-${thisIdx}" data-tube-index="${thisIdx}" data-tube-id="__EXTRA_PATIENT_LABEL__">
+      <div class="screen-tube-header no-print">
+        <div class="tube-title-badge" style="background: #0f766e;">
+          <span>ملصق تعريفي إضافي: ${escapeHtml(extraTitle)}</span>
+          <small>(#${safeSampleNumber}${escapeHtml(copyTag)})</small>
+        </div>
+        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${thisIdx}">
+          طباعة هذا الملصق فقط
+        </button>
+      </div>
+
+      <div class="label-page extra-label-page" id="label-page-${thisIdx}" dir="rtl">
+        <div class="label-inner" dir="rtl">
+          <div class="header-row">
+            <div class="lab-title">${escapeHtml(extraTitle)}</div>
+            <div class="sample-meta-group">
+              ${sample.isUrgent ? '<span class="stat-badge">STAT</span>' : ''}
+              <span class="sample-num">#${safeSampleNumber}</span>
+              <span class="tube-seq">INFO</span>
+            </div>
+          </div>
+
+          <div class="patient-row">
+            <div class="patient-name ${extraShowBarcode ? '' : 'extra-patient-name-lg'}">${safePatientName}</div>
+            ${extraAgeSexText ? `<div class="patient-meta">${extraAgeSexText}</div>` : ''}
+          </div>
+
+          ${
+            infoChips.length > 0
+              ? `<div class="extra-meta-row">${infoChips.join('<span class="extra-sep">·</span>')}</div>`
+              : ''
+          }
+
+          ${
+            extraCustomNote
+              ? `<div class="extra-custom-note">${escapeHtml(extraCustomNote)}</div>`
+              : ''
+          }
+
+          ${
+            extraShowBarcode
+              ? `<div class="barcode-row extra-barcode-row">
+            <div class="barcode-main">
+              <div class="barcode-svg-wrap extra-barcode-svg">${extraBarcodeSvg}</div>
+              <div class="barcode-text">${escapeHtml(extraMasterCode)}</div>
+            </div>
+            ${showQrAlongside ? `<div class="qr-side">${extraQrSvg}</div>` : ''}
+          </div>`
+              : ''
+          }
+
+          <div class="footer-row">
+            ${extraAllTestsText ? `<div class="tests-summary" title="${extraAllTestsText}">${extraAllTestsText}</div>` : '<div class="tests-summary"></div>'}
+            ${extraShowTime ? `<div class="timestamp">${dateStr} ${timeStr}</div>` : ''}
+          </div>
+        </div>
+      </div>
+    </div>`);
+    }
+  }
+  const totalRenderedLabels = renderItems.length + extraLabelPages.length;
 
   const labelPagesHtml = renderItems
     .map(({ tube, copyIndex, renderIdx }) => {
@@ -282,19 +438,29 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       </div>
     </div>`;
     })
-    .join('\n');
+    .join('\n') + (extraLabelPages.length > 0 ? '\n' + extraLabelPages.join('\n') : '');
 
-  const filterTabsHtml = selectedTubes
-    .map((tube, idx) => {
-      const safeLabel = escapeHtml(`#${tube.tubeSequence}: ${tube.shortTagAr} (${tube.barcode})`);
-      return `
+  const filterTabsHtml =
+    (extraOnly
+      ? ''
+      : selectedTubes
+          .map((tube, idx) => {
+            const safeLabel = escapeHtml(`#${tube.tubeSequence}: ${tube.shortTagAr} (${tube.barcode})`);
+            return `
     <button type="button" class="filter-tab" id="tab-btn-${idx + 1}" data-action="show-tube-id" data-tube-id="${escapeHtml(tube.id)}">
       <span class="tab-dot" style="background: ${escapeHtml(tube.colorHex)};"></span>
       <span>${safeLabel}</span>
       <small>(${tube.tests.length})</small>
     </button>`;
-    })
-    .join('\n');
+          })
+          .join('\n')) +
+    (shouldIncludeExtraLabel
+      ? `\n    <button type="button" class="filter-tab${extraOnly ? ' active' : ''}" id="tab-btn-extra" data-action="show-tube-id" data-tube-id="__EXTRA_PATIENT_LABEL__">
+      <span class="tab-dot" style="background: #14b8a6;"></span>
+      <span>ملصق إضافي: ${escapeHtml(extraTitle)}</span>
+      <small>(${extraCopies})</small>
+    </button>`
+      : '');
 
   const cspNonce = crypto.randomBytes(16).toString('base64');
   const safeHeightInner = Math.max(14, Math.round((heightMm - 0.5) * 10) / 10);
@@ -728,6 +894,56 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       white-space: nowrap;
       flex-shrink: 0;
     }
+    .extra-patient-name-lg {
+      font-size: ${isTinyHeight ? '6pt' : isCompactLabel ? '6.4pt' : isLargeLabel ? '9.5pt' : isMediumLabel ? '7.8pt' : '7.2pt'} !important;
+    }
+    .extra-meta-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 0.7mm;
+      overflow: hidden;
+      line-height: 1.05;
+      font-size: ${isTinyHeight ? '4pt' : isCompactLabel ? '4.2pt' : isLargeLabel ? '6pt' : isMediumLabel ? '4.9pt' : '4.5pt'};
+      font-weight: 800;
+      color: #000000;
+    }
+    .extra-chip {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: ${Math.round(widthMm * 0.45)}mm;
+    }
+    .extra-chip-bold {
+      background: #000000;
+      color: #ffffff;
+      padding: 0.08mm 0.55mm;
+      border-radius: 0.4mm;
+      font-weight: 900;
+      flex-shrink: 0;
+    }
+    .extra-sep {
+      opacity: 0.65;
+      flex-shrink: 0;
+    }
+    .extra-custom-note {
+      font-size: ${isTinyHeight ? '3.9pt' : isCompactLabel ? '4.1pt' : isLargeLabel ? '5.8pt' : isMediumLabel ? '4.7pt' : '4.4pt'};
+      font-weight: 800;
+      color: #000000;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.08;
+      border-right: 0.5mm solid #000000;
+      padding-right: 0.8mm;
+    }
+    .extra-barcode-svg {
+      height: ${Math.max(3.6, Math.round((barcodeHeightMm * 0.74) * 10) / 10)}mm !important;
+    }
+    .extra-barcode-svg svg {
+      height: ${Math.max(3.6, Math.round((barcodeHeightMm * 0.74) * 10) / 10)}mm !important;
+      max-height: ${Math.max(3.6, Math.round((barcodeHeightMm * 0.74) * 10) / 10)}mm !important;
+    }
 
     @media print {
       @page {
@@ -800,18 +1016,22 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   <div class="top-toolbar no-print">
     <div class="toolbar-left">
       <div class="sample-title-tag">
-        <span>ملصقات أنابيب العينة #${safeSampleNumber}</span>
-        <span class="tubes-count-badge">${renderItems.length} ملصق (${widthMm}×${heightMm}mm)</span>
+        <span>${extraOnly ? `الملصق التعريفي الإضافي #${safeSampleNumber}` : `ملصقات أنابيب العينة #${safeSampleNumber}`}</span>
+        <span class="tubes-count-badge">${totalRenderedLabels} ملصق (${widthMm}×${heightMm}mm)</span>
       </div>
       <div class="tabs-group">
-        <button type="button" class="filter-tab active" id="tab-all" data-action="show-all">
-          <span>كافة الأنابيب (${selectedTubes.length})</span>
-        </button>
+        ${
+          extraOnly
+            ? ''
+            : `<button type="button" class="filter-tab active" id="tab-all" data-action="show-all">
+          <span>كافة الملصقات (${totalRenderedLabels})</span>
+        </button>`
+        }
         ${filterTabsHtml}
       </div>
     </div>
     <button type="button" class="btn-print-all" data-action="print-all">
-      <span>طباعة كافة الملصقات (${renderItems.length})</span>
+      <span>طباعة كافة الملصقات (${totalRenderedLabels})</span>
     </button>
   </div>
 

@@ -4,7 +4,7 @@ import {
   saveSampleResultsSql,
   SaveSampleResultEntry,
 } from '../../../../../lib/repos';
-import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { broadcastEvent, readActorWorkstationId } from '../../../../../lib/networkDeviceManager';
 import { withAuditActor } from '../../../../../lib/auditContext';
 import { enforceApiRbac, ROLE_GROUPS } from '../../../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
@@ -117,9 +117,28 @@ async function handleSaveResults(request: Request, params: { id: string }) {
       ? (updated as any).reagentAlerts
       : [];
 
+    const actorWorkstationId = readActorWorkstationId(request);
+    const hasCritical =
+      normalizedEntries.some((entry) => Boolean(entry.isCritical)) ||
+      (Array.isArray((updated as any).tests) &&
+        (updated as any).tests.some((t: any) => Boolean(t?.isCritical)));
+    const isCompletedNow =
+      markReady ||
+      String(updated.status || '').toUpperCase() === 'READY' ||
+      String(updated.status || '').toUpperCase() === 'COMPLETED';
+    const eventSubtype = hasCritical
+      ? 'PANIC_VALUE'
+      : isCompletedNow
+        ? 'RESULT_READY'
+        : 'RESULT_UPDATED';
+
     broadcastEvent('RESULT', 'UPDATE', updated.id, {
       sampleNumber: updated.sampleNumber,
       status: updated.status,
+      isUrgent: Boolean((updated as any).isUrgent),
+      hasCritical,
+      eventSubtype,
+      ...(actorWorkstationId ? { actorWorkstationId } : {}),
     });
     if (normalizedEntries.length > 0) {
       broadcastEvent('INVENTORY', 'UPDATE', updated.id, {

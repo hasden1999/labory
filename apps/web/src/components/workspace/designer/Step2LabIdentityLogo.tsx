@@ -507,7 +507,7 @@ export default function Step2LabIdentityLogo({
               key={idx}
               style={{
                 display: 'grid',
-                gridTemplateColumns: state.supervisors.length > 1 ? '1fr 1fr auto' : '1fr 1fr',
+                gridTemplateColumns: state.supervisors.length > 1 ? '1fr 1fr 0.85fr auto' : '1fr 1fr 0.85fr',
                 gap: '8px',
                 alignItems: 'end',
                 padding: '9px 10px',
@@ -559,6 +559,31 @@ export default function Step2LabIdentityLogo({
                   }}
                   placeholder="مثال: استشاري التحليلات المرضية"
                   style={{ height: '33px', fontSize: '11.5px' }}
+                />
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11px' }}>
+                  واتساب المشرف (للمراجعة)
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  lang="en"
+                  className="input-control"
+                  value={sup.phone || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    update(
+                      (prev) => ({
+                        ...prev,
+                        supervisors: prev.supervisors.map((item, i) => (i === idx ? { ...item, phone: val } : item)),
+                      }),
+                      { coalesceKey: `sup-phone-${idx}` }
+                    );
+                  }}
+                  placeholder="0770xxxxxxx"
+                  style={{ height: '33px', fontSize: '11.5px', fontFamily: 'monospace' }}
                 />
               </div>
 

@@ -533,8 +533,14 @@ export async function POST(request: Request) {
         : [];
       for (const sampleNum of broadcastSamples) {
         if (Number.isFinite(sampleNum)) {
-          broadcastEvent('RESULT', 'UPDATE', String(sampleNum));
-          broadcastEvent('SAMPLE', 'UPDATE', String(sampleNum));
+          broadcastEvent('RESULT', 'UPDATE', String(sampleNum), {
+            sampleNumber: sampleNum,
+            eventSubtype: 'DEVICE_IMPORT',
+          });
+          broadcastEvent('SAMPLE', 'UPDATE', String(sampleNum), {
+            sampleNumber: sampleNum,
+            eventSubtype: 'DEVICE_IMPORT',
+          });
         }
       }
     }

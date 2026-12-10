@@ -172,6 +172,19 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   barcodeShowTime: true,
   barcodeShowTestCodes: true,
   barcodeShowTubeColor: true,
+  barcodeExtraLabelEnabled: false,
+  barcodeExtraLabelAutoWithTubes: true,
+  barcodeExtraLabelCopies: 1,
+  barcodeExtraLabelPreset: 'PATIENT_INFO',
+  barcodeExtraLabelTitle: 'بطاقة تعريف المريض',
+  barcodeExtraLabelCustomNote: '',
+  barcodeExtraLabelShowAgeSex: true,
+  barcodeExtraLabelShowPhone: true,
+  barcodeExtraLabelShowDoctor: true,
+  barcodeExtraLabelShowAllTests: true,
+  barcodeExtraLabelShowPayment: false,
+  barcodeExtraLabelShowBarcode: true,
+  barcodeExtraLabelShowTime: true,
 };
 
 function normalizeFavoriteTestIds(val: unknown): string[] {
@@ -594,6 +607,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
             title: String(
               sanitizedPatch.doctorTitle !== undefined ? sanitizedPatch.doctorTitle : (existingSups[0]?.title ?? '')
             ).trim(),
+            ...(existingSups[0]?.phone ? { phone: existingSups[0].phone } : {}),
           };
           const rest = existingSups.slice(1);
           const combined = nextFirst.name || nextFirst.title ? [nextFirst, ...rest] : rest;

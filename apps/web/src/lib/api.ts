@@ -196,6 +196,16 @@ export async function apiRequest<T = any>(
     if (deviceToken) {
       headers['x-device-token'] = deviceToken;
     }
+    try {
+      let wsId = localStorage.getItem('labryo_workstation_id');
+      if (!wsId) {
+        wsId = `ws-${Math.random().toString(36).slice(2, 10)}`;
+        localStorage.setItem('labryo_workstation_id', wsId);
+      }
+      if (wsId) {
+        headers['x-workstation-id'] = wsId;
+      }
+    } catch {}
   }
 
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : '/' + endpoint;

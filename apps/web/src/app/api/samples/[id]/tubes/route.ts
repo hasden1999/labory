@@ -6,7 +6,7 @@ import {
   isSqlitePrimaryEnabled,
 } from '../../../../../lib/repos';
 import { withAuditActor } from '../../../../../lib/auditContext';
-import { broadcastEvent } from '../../../../../lib/networkDeviceManager';
+import { broadcastEvent, readActorWorkstationId } from '../../../../../lib/networkDeviceManager';
 import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 
@@ -59,7 +59,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         return NextResponse.json({ message: 'العينة غير موجودة' }, { status: 404 });
       }
       if (isSqlitePrimaryEnabled()) {
-        broadcastEvent('SAMPLE', 'UPDATE', params.id, { tubeAction: 'COLLECT_ALL' });
+        const actorWorkstationId = readActorWorkstationId(request);
+        broadcastEvent('SAMPLE', 'UPDATE', params.id, {
+          tubeAction: 'COLLECT_ALL',
+          eventSubtype: 'TUBES_COLLECTED',
+          ...(tubes[0]?.sampleNumber !== undefined ? { sampleNumber: tubes[0].sampleNumber } : {}),
+          ...(actorWorkstationId ? { actorWorkstationId } : {}),
+        });
       }
       return NextResponse.json({ success: true, tubes });
     }

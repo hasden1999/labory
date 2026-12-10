@@ -8,7 +8,7 @@ import {
   listSamplesSql,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
-import { broadcastEvent, getServerBootId } from '../../../lib/networkDeviceManager';
+import { broadcastEvent, getServerBootId, readActorWorkstationId } from '../../../lib/networkDeviceManager';
 import { enforceApiRbac, ROLE_GROUPS } from '../../../lib/rbacPolicy';
 import {
   assertPlainObject,
@@ -221,9 +221,14 @@ export async function POST(request: Request) {
     }
 
     if (isSqlitePrimaryEnabled()) {
+      const actorWorkstationId = readActorWorkstationId(request);
       broadcastEvent('SAMPLE', 'CREATE', newSample.id, {
         sampleNumber: newSample.sampleNumber,
         status: newSample.status,
+        isUrgent: Boolean(newSample.isUrgent),
+        testsCount: Array.isArray((newSample as any).tests) ? (newSample as any).tests.length : 0,
+        eventSubtype: 'SAMPLE_CREATED',
+        ...(actorWorkstationId ? { actorWorkstationId } : {}),
       });
     }
 

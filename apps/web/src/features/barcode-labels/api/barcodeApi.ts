@@ -209,6 +209,8 @@ export function buildSampleBarcodeUrl(params: {
   offsetYMm?: number;
   scale?: number;
   trackPrint?: boolean;
+  extraOnly?: boolean;
+  includeExtra?: boolean;
   labProfile?: any;
 }): string {
   const dims = resolveBarcodeLabelDimensions(params.labProfile);
@@ -230,7 +232,9 @@ export function buildSampleBarcodeUrl(params: {
   if (params.tubeId) qs.set('tubeId', params.tubeId);
   if (params.tubeIds && params.tubeIds.length > 0) qs.set('tubeIds', params.tubeIds.join(','));
   if (params.copies && params.copies >= 1) qs.set('copies', String(params.copies));
-  if (params.trackPrint !== false) qs.set('trackPrint', '1');
+  if (params.extraOnly) qs.set('extraOnly', '1');
+  if (params.includeExtra !== undefined) qs.set('includeExtra', params.includeExtra ? '1' : '0');
+  if (params.trackPrint !== false && !params.extraOnly) qs.set('trackPrint', '1');
   return `/api/samples/${encodeURIComponent(params.sampleId)}/barcode?${qs.toString()}`;
 }
 
@@ -246,6 +250,8 @@ export async function printSampleBarcodeLabels(params: {
   tubeId?: string;
   tubeIds?: string[];
   copies?: number;
+  extraOnly?: boolean;
+  includeExtra?: boolean;
   labProfile?: any;
   silent?: boolean;
 }): Promise<DirectPrintResult> {
@@ -256,7 +262,9 @@ export async function printSampleBarcodeLabels(params: {
     tubeId: params.tubeId,
     tubeIds: params.tubeIds,
     copies: params.copies,
-    trackPrint: true,
+    extraOnly: params.extraOnly,
+    includeExtra: params.includeExtra,
+    trackPrint: !params.extraOnly,
     labProfile: params.labProfile,
   });
 

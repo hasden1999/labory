@@ -60,6 +60,7 @@ export default function BarcodePrintModal({
   const [loading, setLoading] = useState(false);
   const [busyTubeId, setBusyTubeId] = useState<string | null>(null);
   const [printingAll, setPrintingAll] = useState(false);
+  const [printingExtra, setPrintingExtra] = useState(false);
   const [collectingAll, setCollectingAll] = useState(false);
   const [copies, setCopies] = useState<number>(Number(labProfile?.barcodeCopiesPerTube || 1));
 
@@ -100,6 +101,11 @@ export default function BarcodePrintModal({
   const tubes = data?.tubes || [];
   const activeTubes = tubes.filter((t) => t.status !== 'REJECTED');
   const pendingCount = tubes.filter((t) => t.status === 'PENDING_DRAW').length;
+  const extraAutoCount =
+    Boolean(labProfile?.barcodeExtraLabelEnabled) && labProfile?.barcodeExtraLabelAutoWithTubes !== false
+      ? Math.max(1, Math.min(3, Math.trunc(Number(labProfile?.barcodeExtraLabelCopies || 1))))
+      : 0;
+  const totalAllLabelsCount = activeTubes.length * copies + extraAutoCount;
 
   const handlePrintAll = async () => {
     setPrintingAll(true);
@@ -111,13 +117,37 @@ export default function BarcodePrintModal({
         silent: true,
       });
       if (res.success) {
-        onNotify?.('success', `تم إرسال ${activeTubes.length * copies} ملصق باركود للطباعة`);
+        onNotify?.(
+          'success',
+          extraAutoCount > 0
+            ? `تم إرسال ${totalAllLabelsCount} ملصق باركود للطباعة (شاملاً ${extraAutoCount} ملصق تعريفي إضافي)`
+            : `تم إرسال ${activeTubes.length * copies} ملصق باركود للطباعة`
+        );
         void loadTubes();
       } else {
         onNotify?.('error', res.error || 'تعذر إرسال ملصقات الباركود للطباعة');
       }
     } finally {
       setPrintingAll(false);
+    }
+  };
+
+  const handlePrintExtraLabelOnly = async () => {
+    setPrintingExtra(true);
+    try {
+      const res = await printSampleBarcodeLabels({
+        sampleId,
+        extraOnly: true,
+        labProfile,
+        silent: true,
+      });
+      if (res.success) {
+        onNotify?.('success', 'تم إرسال الملصق التعريفي الإضافي للمريض للطباعة');
+      } else {
+        onNotify?.('error', res.error || 'تعذر طباعة الملصق التعريفي الإضافي');
+      }
+    } finally {
+      setPrintingExtra(false);
     }
   };
 
@@ -368,7 +398,31 @@ export default function BarcodePrintModal({
               }}
             >
               {printingAll ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
-              <span>طباعة كافة الملصقات ({activeTubes.length * copies})</span>
+              <span>طباعة كافة الملصقات ({totalAllLabelsCount})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrintExtraLabelOnly}
+              disabled={printingExtra}
+              title="طباعة ملصق تعريفي إضافي يحمل اسم المريض وتفاصيله المخصصة"
+              style={{
+                height: '34px',
+                padding: '0 12px',
+                borderRadius: '8px',
+                border: '1px solid rgba(15, 118, 110, 0.45)',
+                backgroundColor: 'rgba(15, 118, 110, 0.1)',
+                color: '#0f766e',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: printingExtra ? 'wait' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              {printingExtra ? <Loader2 size={14} className="animate-spin" /> : <Barcode size={14} />}
+              <span>ملصق المريض الإضافي</span>
             </button>
 
             {pendingCount > 0 && (
