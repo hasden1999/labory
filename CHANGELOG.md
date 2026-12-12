@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Native Win32 x86 Smart Installer v2.0 (Zero `.NET`, Zero `VC++ Redistributable`, Zero `UCRT`)
+- إعادة بناء المثبّت الذكي `Labryo-LIMS-Smart-Installer.exe` (`tools/smart-installer/LabryoSmartInstaller.cpp`, `win32_minimal.h`, `build-smart-installer.js`, `app.manifest`, `README.md`) كملف تنفيذي أصلي `Native Win32 x86` (`130 KB`, `/NODEFAULTLIB`, `Subsystem 6.0`) بدون أي اعتماد على `.NET Framework` (إلغاء رسالة `.NET Framework Initialization Error: v4.0.30319` على أجهزة `Windows 7` ورسالة `.NET 3.5` على `Windows 10/11` نهائياً) وبدون أي اعتماد على `VCRUNTIME140.dll` أو `UCRTBASE.dll` أو `api-ms-win-crt-*`، مع استيراد `8` مكتبات نظام أساسية لـ `Windows 7+` فقط (`kernel32`, `advapi32`, `shell32`, `version`, `winhttp`, `comctl32`, `user32`, `gdi32`)، وتوليد موارد `.res` (الأيقونة والمانيفست وبيانات الإصدار `2.0.0.0`) والمكتبات المستوردة برمجياً دون حاجة لـ `Windows SDK`.
+- الحفاظ الكامل على كافة الميزات الأمنية والواجهات: واجهة `Win32` عربية أصلية (`WS_EX_LAYOUTRTL` + دعم `High-DPI`)، التوجيه ثلاثي القنوات (`modern`/`win7x64`/`legacy`)، كشف `USB` أوفلاين، `WinHTTP` مع تفاوض `TLS 1.3/1.2/1.1` ورسالة توجيه عربية واضحة لأجهزة `Windows 7` غير المحدّثة (`KB3140245`)، فرض `rollout`/`blockedVersions`، تقسية `NTFS ACL`، قفل `TOCTOU` (`FILE_SHARE_READ`)، النسخ الاحتياطي الذري `pre_update_*` وحارس `lab.db.lock`، وكافة أوضاع `CLI` الخمسة.
+- إضافة بوابة فحص `PE Zero-Dependency Audit` تلقائية في `build-smart-installer.js` و`tests/unit/phase3SmartInstaller.test.ts` لمنع أي تراجع مستقبلي نحو `.NET` أو `CRT/VC++`.
+
+
 ## [2.5.7] - 2026-12-11
 
 - **الإصدار المستقر v2.5.7: تسريع الإقلاع البارد، إلغاء الشاشة السوداء عند الفتح، منع التحميل المزدوج للتحديثات، فصل رفع العميل الفرعي، وتثبيت الشريط السفلي على سطر واحد**

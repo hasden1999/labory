@@ -131,7 +131,40 @@ function testCompiledBinaryArtifact(): void {
   assert.match(actualSha, /^[0-9a-f]{64}$/);
   assert.equal(recordedSha, actualSha, '.sha256 sidecar must match actual compiled executable SHA-256');
 
-  console.log(`   ✓ Verified native PE binary: ${sizeKb.toFixed(2)} KB (${stats.size} bytes), SHA-256=${actualSha.slice(0, 16)}...`);
+  // Verify Zero-.NET & Zero-CRT/VC++ runtime imports (works on fresh Windows 7-11 32/64-bit)
+  const builder = require('../../tools/smart-installer/build-smart-installer.js');
+  const peAudit = builder.auditPeZeroDependencies(SMART_EXE);
+  assert.equal(peAudit.machine, 'x86', 'Smart Installer must be 32-bit x86 so it runs on both 32-bit and 64-bit Windows');
+  assert.equal(peAudit.hasDotNetClr, false, 'Smart Installer must NEVER depend on .NET Framework CLR');
+  assert.ok(
+    peAudit.importedDlls.length > 0 &&
+      !peAudit.importedDlls.some((d: string) => /mscoree|vcruntime|msvcp|msvcr|ucrtbase|api-ms-win/i.test(d)),
+    `Smart Installer must import ONLY Win7-universal OS DLLs (got: ${peAudit.importedDlls.join(', ')})`
+  );
+
+  // Verify WhatsApp-safe ZIP package (`Labryo-LIMS-Smart-Installer.zip`) opens natively on Windows
+  const smartZip = SMART_EXE.replace(/\.exe$/i, '.zip');
+  assert.ok(fs.existsSync(smartZip), `Smart Installer ZIP archive missing: ${smartZip}`);
+  const zipHead = fs.readFileSync(smartZip).subarray(0, 4);
+  assert.equal(zipHead.toString('hex'), '504b0304', 'ZIP archive must start with valid PKZIP signature');
+  const unzipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-smart-zip-'));
+  try {
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${smartZip}' -DestinationPath '${unzipDir}' -Force`],
+      { cwd: ROOT, stdio: 'pipe', windowsHide: true }
+    );
+    const extractedExe = path.join(unzipDir, path.basename(SMART_EXE));
+    assert.ok(fs.existsSync(extractedExe), 'ZIP archive must contain Labryo-LIMS-Smart-Installer.exe at root');
+    assert.equal(sha256Hex(fs.readFileSync(extractedExe)), actualSha, 'Extracted ZIP exe SHA-256 must match source byte-for-byte');
+  } finally {
+    fs.rmSync(unzipDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    `   ✓ Verified zero-dependency native PE binary: ${sizeKb.toFixed(2)} KB (${stats.size} bytes), ` +
+      `${peAudit.machine}, .NET=none, DLLs=[${peAudit.importedDlls.join(',')}], ZIP=${(fs.statSync(smartZip).size / 1024).toFixed(2)} KB, SHA-256=${actualSha.slice(0, 16)}...`
+  );
 }
 
 function testHostInspectJson(): void {

@@ -548,6 +548,14 @@ function buildDualChannelManifest({
       url: smartInstaller.url,
       sha256: smartInstaller.sha256.toLowerCase(),
       sizeBytes: Number(smartInstaller.sizeBytes) || 0,
+      ...(smartInstaller.zipFilename && smartInstaller.zipUrl
+        ? {
+            zipFilename: smartInstaller.zipFilename,
+            zipUrl: smartInstaller.zipUrl,
+            ...(isValidSha256(smartInstaller.zipSha256) ? { zipSha256: smartInstaller.zipSha256.toLowerCase() } : {}),
+            ...(Number(smartInstaller.zipSizeBytes) > 0 ? { zipSizeBytes: Number(smartInstaller.zipSizeBytes) } : {}),
+          }
+        : {}),
     };
   } else if (
     existingManifest &&
@@ -702,6 +710,12 @@ function collectUploadPlan({
       items.push({
         localFile: smartInstallerArtifacts.sha256Path,
         remoteName: `${smartInstallerArtifacts.remoteName}.sha256`,
+      });
+    }
+    if (smartInstallerArtifacts.zipPath && fs.existsSync(smartInstallerArtifacts.zipPath) && smartInstallerArtifacts.zipRemoteName) {
+      items.push({
+        localFile: smartInstallerArtifacts.zipPath,
+        remoteName: smartInstallerArtifacts.zipRemoteName,
       });
     }
   }
@@ -966,17 +980,34 @@ function inspectSmartInstaller(tag) {
   const sha256Path = `${exePath}.sha256`;
   fs.writeFileSync(sha256Path, `${sha256}\n`, 'utf8');
 
+  const zipRemoteName = 'Labryo-LIMS-Smart-Installer.zip';
+  const zipPath = path.join(distDir, zipRemoteName);
+  let zipMeta = {};
+  if (fs.existsSync(zipPath)) {
+    const zStats = fs.statSync(zipPath);
+    const zSha = crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
+    zipMeta = {
+      zipFilename: zipRemoteName,
+      zipUrl: `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${zipRemoteName}`,
+      zipSha256: zSha,
+      zipSizeBytes: zStats.size,
+    };
+  }
+
   return {
     meta: {
       filename: remoteName,
       url: `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${remoteName}`,
       sha256,
       sizeBytes: stats.size,
+      ...zipMeta,
     },
     artifacts: {
       exePath,
       remoteName,
       sha256Path,
+      zipPath: fs.existsSync(zipPath) ? zipPath : null,
+      zipRemoteName,
     },
   };
 }

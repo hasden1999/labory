@@ -1,8 +1,11 @@
 <div dir="rtl" style="text-align: right; direction: rtl;">
 
-# المثبّت الذكي لنظام `Labryo LIMS` (`Labryo-LIMS-Smart-Installer.exe` — `v1.1`)
+# المثبّت الذكي لنظام `Labryo LIMS` (`Labryo-LIMS-Smart-Installer.exe` — `v2.0` Native Win32)
 
-أداة تثبيت أصلية خفيفة جداً (`~111.5 KB`) مبنية بلغة `C#` (.NET Framework 4.0 Client Profile، `/platform:x86`) تعمل مباشرة على كافة أنظمة **Windows 7 SP1 / 8 / 8.1 / 10 / 11** (بمعماريتي **32-bit** و**64-bit**) دون الحاجة لتحميل أي مكتبات تشغيل إضافية.
+أداة تثبيت أصلية خفيفة جداً (`~130 KB`) مبنية بلغة `C++` الأصلي (`Native Win32 x86`، `/NODEFAULTLIB`، `Subsystem 6.0`) تعمل مباشرة على كافة أنظمة **Windows 7 (RTM/SP1) / 8 / 8.1 / 10 / 11** (بمعماريتي **32-bit** و**64-bit**) **بصفر اعتماديات خارجية**:
+- **بدون `.NET Framework`** (لا يطلب `v4.0.30319` على ويندوز 7 ولا `v3.5` على ويندوز 10/11).
+- **بدون `Visual C++ Redistributable`** (`vcruntime140.dll` / `msvcp140.dll` / `api-ms-win-crt-*`).
+- يستورد فقط `8` مكتبات نظام أساسية موجودة في كل نسخة ويندوز منذ Windows 7 RTM (`kernel32.dll`, `advapi32.dll`, `shell32.dll`, `version.dll`, `winhttp.dll`, `comctl32.dll`, `user32.dll`, `gdi32.dll`) مع فحص `PE` تلقائي في وقت البناء والاختبار.
 
 ## آلية الاختيار الذكي (القنوات الثلاث)
 
