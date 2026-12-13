@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Banknote,
   Calendar,
@@ -46,6 +47,8 @@ import {
 import { formatEnglishDate, formatEnglishDateTime, toEnglishDigits } from '../../lib/formatters';
 import { useLab } from '../LabContext';
 import { useToast } from '../Toast';
+
+const PrintPreviewModal = dynamic(() => import('../common/PrintPreviewModal'), { ssr: false });
 
 export interface DoctorCommissionsPanelProps {
   initialDoctorId?: string | null;
@@ -130,9 +133,9 @@ export default function DoctorCommissionsPanel({
   const [reportError, setReportError] = useState<string | null>(null);
   const [downloadingImage, setDownloadingImage] = useState<boolean>(false);
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [doctorPrintPreviewUrl, setDoctorPrintPreviewUrl] = useState<string | null>(null);
 
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const hiddenPrintIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   // ==================== ADD / EDIT DOCTOR MODAL ====================
   const [doctorModalOpen, setDoctorModalOpen] = useState(false);
@@ -504,18 +507,17 @@ export default function DoctorCommissionsPanel({
 
   // ==================== PRINT / DOWNLOAD IMAGE / DOWNLOAD PDF / CSV ====================
   const handlePrintDoctorReport = () => {
-    if (!reportPreviewHtml) {
+    if (!selectedDoctorId || !doctorReport) {
       toast.warning('لا يوجد تقرير جاهز للطباعة');
       return;
     }
-    const targetIframe =
-      detailTab === 'PREVIEW' ? previewIframeRef.current : hiddenPrintIframeRef.current;
-    if (targetIframe?.contentWindow) {
-      targetIframe.contentWindow.focus();
-      targetIframe.contentWindow.print();
-    } else {
-      toast.error('تعذر تجهيز نافذة الطباعة');
-    }
+    const qs = buildPeriodQueryParams({
+      detail: detailMode,
+      format: 'html',
+      paperSize: 'A4',
+      _t: String(Date.now()),
+    });
+    setDoctorPrintPreviewUrl(`/api/doctors/${encodeURIComponent(selectedDoctorId)}/report?${qs.toString()}`);
   };
 
   const handleDownloadReportImages = async (docId: string, mode: DoctorReportDetailMode) => {
@@ -878,16 +880,6 @@ export default function DoctorCommissionsPanel({
         overflow: 'hidden',
       }}
     >
-      {/* Hidden iframe used when printing directly from Samples/Payouts tabs */}
-      {reportPreviewHtml && detailTab !== 'PREVIEW' && (
-        <iframe
-          ref={hiddenPrintIframeRef}
-          title="طباعة تقرير نسبة الطبيب"
-          srcDoc={reportPreviewHtml}
-          style={{ position: 'absolute', width: 0, height: 0, border: 'none', visibility: 'hidden' }}
-        />
-      )}
-
       {/* 1. Top Control Strip: Period Type + Period Navigation + Global Actions */}
       <section
         style={{
@@ -3238,6 +3230,14 @@ export default function DoctorCommissionsPanel({
           </div>
         </div>
       )}
+
+      {/* Unified Print Preview Modal for Doctor Commission Reports (avoids 0x0 hidden iframe distortion) */}
+      <PrintPreviewModal
+        previewUrl={doctorPrintPreviewUrl}
+        onClose={() => setDoctorPrintPreviewUrl(null)}
+        onChangeUrl={setDoctorPrintPreviewUrl}
+        defaultPaperSize="A4"
+      />
     </div>
   );
 }

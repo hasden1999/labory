@@ -159,6 +159,9 @@ export default function PrintPreviewModal({
   const isReceiptPreview = Boolean(previewUrl?.includes('/receipt'));
   const isBarcodePreview = Boolean(previewUrl?.includes('/barcode'));
   const isBlankPreview = Boolean(previewUrl?.includes('/templates/blank/print'));
+  const isDoctorReportPreview = Boolean(
+    previewUrl?.includes('/api/doctors/') && previewUrl?.includes('/report')
+  );
   const isLetterheadPreview = Boolean(
     isBlankPreview && (previewUrl?.includes('mode=letterhead') || previewUrl?.includes('letterhead=1'))
   );
@@ -512,10 +515,10 @@ export default function PrintPreviewModal({
   }, [labProfile?.labName, isLetterheadPreview, previewUrl, currentPaperSize]);
 
   const handleDownloadPdf = useCallback(async () => {
-    if ((!parsedReportPdfMeta && !isBlankPreview) || isExportingPdf) return;
+    if ((!parsedReportPdfMeta && !isBlankPreview && !isDoctorReportPreview) || isExportingPdf) return;
     setIsExportingPdf(true);
     try {
-      if (isBlankPreview && previewUrl) {
+      if ((isBlankPreview || isDoctorReportPreview) && previewUrl) {
         const pdfUrl = setUrlQueryParam(previewUrl, {
           format: 'pdf',
           download: '1',
@@ -527,11 +530,13 @@ export default function PrintPreviewModal({
         const res = await fetch(pdfUrl, { cache: 'no-store' });
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          toast.error(errText || 'تعذر توليد ملف PDF للفورمة.', 'تعذر حفظ PDF');
+          toast.error(errText || 'تعذر توليد ملف PDF للتقرير.', 'تعذر حفظ PDF');
           return;
         }
         const blob = await res.blob();
-        const fileName = buildBlankPdfFileName();
+        const fileName = isDoctorReportPreview
+          ? `تقرير_نسبة_الطبيب_${currentPaperSize}.pdf`
+          : buildBlankPdfFileName();
         const objectUrl = URL.createObjectURL(blob);
         try {
           const a = document.createElement('a');
@@ -566,13 +571,13 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, isDoctorReportPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
 
   const handleSharePdf = useCallback(async () => {
-    if ((!parsedReportPdfMeta && !isBlankPreview) || isExportingPdf) return;
+    if ((!parsedReportPdfMeta && !isBlankPreview && !isDoctorReportPreview) || isExportingPdf) return;
     setIsExportingPdf(true);
     try {
-      if (isBlankPreview && previewUrl) {
+      if ((isBlankPreview || isDoctorReportPreview) && previewUrl) {
         const pdfUrl = setUrlQueryParam(previewUrl, {
           format: 'pdf',
           download: null,
@@ -583,11 +588,13 @@ export default function PrintPreviewModal({
         });
         const res = await fetch(pdfUrl, { cache: 'no-store' });
         if (!res.ok) {
-          toast.error('تعذر تجهيز ملف PDF للفورمة للمشاركة.', 'مشاركة PDF');
+          toast.error('تعذر تجهيز ملف PDF للتقرير للمشاركة.', 'مشاركة PDF');
           return;
         }
         const blob = await res.blob();
-        const fileName = buildBlankPdfFileName();
+        const fileName = isDoctorReportPreview
+          ? `تقرير_نسبة_الطبيب_${currentPaperSize}.pdf`
+          : buildBlankPdfFileName();
         if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
           try {
             const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
@@ -641,7 +648,7 @@ export default function PrintPreviewModal({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [parsedReportPdfMeta, isBlankPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
+  }, [parsedReportPdfMeta, isBlankPreview, isDoctorReportPreview, previewUrl, isExportingPdf, currentPaperSize, buildBlankPdfFileName, resolvePendingReportDate, toast]);
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -669,6 +676,8 @@ export default function PrintPreviewModal({
     ? 'معاينة وطباعة ملصقات باركود الأنابيب (50×25mm)'
     : isReceiptPreview
     ? 'معاينة وصل الضمان الاجتماعي'
+    : isDoctorReportPreview
+    ? 'معاينة وطباعة تقرير نسبة الطبيب'
     : isLetterheadPreview
     ? 'معاينة وطباعة الفورمة الجاهزة (ترويسة فقط / CBC)'
     : isBlankPreview
@@ -681,6 +690,8 @@ export default function PrintPreviewModal({
     ? 'طباعة الباركود'
     : isReceiptPreview
     ? 'طباعة الوصل'
+    : isDoctorReportPreview
+    ? 'طباعة تقرير الطبيب'
     : isBlankPreview
     ? 'طباعة الفورمة'
     : 'طباعة التقرير';
@@ -917,7 +928,7 @@ export default function PrintPreviewModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {(parsedReportPdfMeta || isBlankPreview) && (
+            {(parsedReportPdfMeta || isBlankPreview || isDoctorReportPreview) && (
               <>
                 <button
                   type="button"

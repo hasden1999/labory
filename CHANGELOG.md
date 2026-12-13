@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [2.5.9] - 2026-12-13
+
+### إصلاح جذري لتشوّه طباعة تقرير نسب الأطباء (`DoctorCommissionsPanel` & `doctorCommissionReport`)
+- **`apps/web/src/components/financials/DoctorCommissionsPanel.tsx` & `PrintPreviewModal.tsx`:**
+  - إزالة الـ `iframe` المخفي بأبعاد `0×0` (`hiddenPrintIframeRef` مع `visibility: hidden`) الذي كان يسبّب انهيار وتكدّس الأعمدة والنصوص عند استدعاء `iframe.contentWindow.print()` مباشرةً، وربط زر «طباعة» بنافذة المعاينة والطباعة الرسمية الموحّدة `PrintPreviewModal` عبر المسار الخادمي `/api/doctors/[id]/report?format=html&paperSize=A4` مع دعم اختيار الطابعة والقياس (`A4`/`A5`) والطباعة الصامتة أو بحوار الطابعة وحفظ/مشاركة `PDF`.
+- **`apps/web/src/lib/doctorCommissionReport.ts` & `apps/web/src/app/api/doctors/[id]/report/route.ts`:**
+  - تضمين الخطوط العربية المدمجة أوفلاين (`Cairo` و`Tajawal` من `/fonts/*.woff2`) لضمان سلامة رسم الحروف العربية في الطباعة و`PDF`.
+  - إصلاح `@media print` بتحويل `.pages-container` من `display: flex` (الذي يكسر تقسيم الصفحات في Chromium) إلى `display: block !important` ومنع انقسام الصفوف والتواقيع وبطاقات الملخص (`break-inside: avoid`).
+  - تثبيت أعمدة جدول الحالات (`table-layout: fixed` بنسب مئوية متوازنة مع `colgroup`) ومنع فيضان التحاليل الطويلة وعزل اتجاه الأرقام عن العملة العربية (`money-wrap`)، مع دعم قياس `A4` و`A5`.
+- **`tests/unit/doctorCommissionsSystem.test.ts`:** توسيع الاختبارات (`9/9 PASS`) للتحقق من تضمين الخطوط العربية و`table-layout: fixed` و`display: block !important` في الطباعة ودعم `A5` وإزالة `hiddenPrintIframeRef`.
+
 ## [2.5.8] - 2026-12-13
 
 ### توحيد معاينة الفورمة مع الطباعة الفعلية وإصلاح قياس الأوراق وحماية التذييل (بصفر تأثير على المختبرات المثبّتة مسبقاً)

@@ -208,6 +208,11 @@ function formatMoney(amount: number, currency: string): string {
   return `${safe.toLocaleString('en-US')} ${currency}`;
 }
 
+function formatMoneyHtml(amount: number, currency: string): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `<span class="money-wrap"><span class="money-num" dir="ltr">${safe.toLocaleString('en-US')}</span> <span class="money-cur">${escapeHtml(currency)}</span></span>`;
+}
+
 export function formatDoctorDisplayName(name: string | null | undefined): string {
   const clean = String(name || '').trim();
   if (!clean) return 'د. غير محدد';
@@ -457,7 +462,13 @@ function sanitizeSafeLogoSrc(raw: string | null | undefined): string | null {
  * Doctor Commission Report HTML document with paginated `.report-card` pages.
  * Each `.report-card` is captured as a separate crisp 2x Retina image when sent over WhatsApp.
  */
-export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportData): string {
+export function buildDoctorCommissionReportHtml(
+  report: DoctorCommissionReportData,
+  options?: { paperSize?: 'A4' | 'A5' | string }
+): string {
+  const paperSize: 'A4' | 'A5' =
+    String(options?.paperSize || 'A4').toUpperCase().trim() === 'A5' ? 'A5' : 'A4';
+  const isA5 = paperSize === 'A5';
   const currency = String(report.labProfile?.currency || 'د.ع').trim() || 'د.ع';
   const labName = String(report.labProfile?.labName || 'مختبر التحليلات الطبية').trim();
   const labSubtitle = String(report.labProfile?.labSubtitle || '').trim();
@@ -547,20 +558,20 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
       </div>
       <div class="kpi-card">
         <div class="kpi-label">صافي التحاليل (بعد الخصم)</div>
-        <div class="kpi-value" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.netRevenue, currency))}</div>
-        <div class="kpi-sub">إجمالي قبل الخصم: <span dir="ltr">${escapeHtml(formatMoney(report.periodSummary.grossTotal, currency))}</span></div>
+        <div class="kpi-value">${formatMoneyHtml(report.periodSummary.netRevenue, currency)}</div>
+        <div class="kpi-sub">إجمالي قبل الخصم: ${formatMoneyHtml(report.periodSummary.grossTotal, currency)}</div>
       </div>
       <div class="kpi-card highlight">
         <div class="kpi-label">مستحق النسبة للفترة</div>
-        <div class="kpi-value accent" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.commissionTotal, currency))}</div>
-        <div class="kpi-sub">المدفوع بالفترة: <span dir="ltr">${escapeHtml(formatMoney(report.periodSummary.payoutTotal, currency))}</span></div>
+        <div class="kpi-value accent">${formatMoneyHtml(report.periodSummary.commissionTotal, currency)}</div>
+        <div class="kpi-sub">المدفوع بالفترة: ${formatMoneyHtml(report.periodSummary.payoutTotal, currency)}</div>
       </div>
       <div class="kpi-card ${report.allTimeSummary.remainingBalance > 0 ? 'warn' : 'ok'}">
         <div class="kpi-label">الرصيد المتبقي الكلي</div>
-        <div class="kpi-value ${report.allTimeSummary.remainingBalance > 0 ? 'warn-text' : 'ok-text'}" dir="ltr">
-          ${escapeHtml(formatMoney(report.allTimeSummary.remainingBalance, currency))}
+        <div class="kpi-value ${report.allTimeSummary.remainingBalance > 0 ? 'warn-text' : 'ok-text'}">
+          ${formatMoneyHtml(report.allTimeSummary.remainingBalance, currency)}
         </div>
-        <div class="kpi-sub">إجمالي المصروف: <span dir="ltr">${escapeHtml(formatMoney(report.allTimeSummary.payoutTotal, currency))}</span></div>
+        <div class="kpi-sub">إجمالي المصروف: ${formatMoneyHtml(report.allTimeSummary.payoutTotal, currency)}</div>
       </div>
     </section>
   `;
@@ -572,15 +583,24 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
         <span class="section-note">تُحتسب النسبة من صافي الفاتورة بعد الخصم</span>
       </div>
       <table class="data-table">
+        <colgroup>
+          <col style="width: 5%;" />
+          <col style="width: 9%;" />
+          <col style="width: 12%;" />
+          <col style="width: 20%;" />
+          <col style="width: 28%;" />
+          <col style="width: 13%;" />
+          <col style="width: 13%;" />
+        </colgroup>
         <thead>
           <tr>
-            <th style="width: 34px; text-align: center;">#</th>
-            <th style="width: 72px; text-align: center;">العينة</th>
-            <th style="width: 82px; text-align: center;">التاريخ</th>
-            <th style="width: 150px;">اسم المريض</th>
+            <th class="center">#</th>
+            <th class="center">العينة</th>
+            <th class="center">التاريخ</th>
+            <th>اسم المريض</th>
             <th>التحاليل المطلوبة</th>
-            <th style="width: 96px; text-align: left;">صافي الفاتورة</th>
-            <th style="width: 96px; text-align: left;">نسبة الطبيب</th>
+            <th style="text-align: left;">صافي الفاتورة</th>
+            <th style="text-align: left;">نسبة الطبيب</th>
           </tr>
         </thead>
         <tbody>
@@ -592,9 +612,9 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
               <td class="num center" dir="ltr">#${s.sampleNumber}</td>
               <td class="num center" dir="ltr">${escapeHtml(formatDateOnlyEnglish(s.createdAt))}</td>
               <td class="patient-cell">${escapeHtml(s.patientName)}</td>
-              <td class="tests-cell">${escapeHtml(s.testsSummary || `${s.testCount} فحص`)}</td>
-              <td class="money" dir="ltr">${escapeHtml(formatMoney(s.netTotal, currency))}</td>
-              <td class="money commission" dir="ltr">${escapeHtml(formatMoney(s.doctorCommission, currency))}</td>
+              <td class="tests-cell" dir="auto">${escapeHtml(s.testsSummary || `${s.testCount} فحص`)}</td>
+              <td class="money">${formatMoneyHtml(s.netTotal, currency)}</td>
+              <td class="money commission">${formatMoneyHtml(s.doctorCommission, currency)}</td>
             </tr>
           `
             )
@@ -606,8 +626,8 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
         <tfoot>
           <tr class="totals-row">
             <td colspan="5" style="text-align: right;">المجموع الكلي لحالات الفترة (${report.periodSummary.sampleCount} حالة)</td>
-            <td class="money" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.netRevenue, currency))}</td>
-            <td class="money commission" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.commissionTotal, currency))}</td>
+            <td class="money">${formatMoneyHtml(report.periodSummary.netRevenue, currency)}</td>
+            <td class="money commission">${formatMoneyHtml(report.periodSummary.commissionTotal, currency)}</td>
           </tr>
         </tfoot>
         `
@@ -627,32 +647,32 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
           <tbody>
             <tr>
               <th>عدد الحالات المحالة خلال الفترة</th>
-              <td class="money" dir="ltr">${report.periodSummary.sampleCount.toLocaleString('en-US')} حالة</td>
+              <td class="money"><span dir="ltr">${report.periodSummary.sampleCount.toLocaleString('en-US')}</span> حالة</td>
             </tr>
             <tr>
               <th>إجمالي التحاليل قبل الخصم</th>
-              <td class="money" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.grossTotal, currency))}</td>
+              <td class="money">${formatMoneyHtml(report.periodSummary.grossTotal, currency)}</td>
             </tr>
             <tr>
               <th>إجمالي التخفيضات الممنوحة للمرضى</th>
-              <td class="money muted" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.discountTotal, currency))}</td>
+              <td class="money muted">${formatMoneyHtml(report.periodSummary.discountTotal, currency)}</td>
             </tr>
             <tr>
               <th>صافي قيمة التحاليل المعتمدة للنسبة</th>
-              <td class="money" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.netRevenue, currency))}</td>
+              <td class="money">${formatMoneyHtml(report.periodSummary.netRevenue, currency)}</td>
             </tr>
             <tr class="accent-row">
               <th>مستحق نسبة الطبيب خلال الفترة (${Number(report.doctor.commissionPercent || 0)}%)</th>
-              <td class="money commission" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.commissionTotal, currency))}</td>
+              <td class="money commission">${formatMoneyHtml(report.periodSummary.commissionTotal, currency)}</td>
             </tr>
             <tr>
               <th>الدفعات المسددة خلال الفترة</th>
-              <td class="money ok-text" dir="ltr">${escapeHtml(formatMoney(report.periodSummary.payoutTotal, currency))}</td>
+              <td class="money ok-text">${formatMoneyHtml(report.periodSummary.payoutTotal, currency)}</td>
             </tr>
             <tr class="accent-row">
               <th>الرصيد المتبقي الكلي بذمة المختبر</th>
-              <td class="money ${report.allTimeSummary.remainingBalance > 0 ? 'warn-text' : 'ok-text'}" dir="ltr">
-                ${escapeHtml(formatMoney(report.allTimeSummary.remainingBalance, currency))}
+              <td class="money ${report.allTimeSummary.remainingBalance > 0 ? 'warn-text' : 'ok-text'}">
+                ${formatMoneyHtml(report.allTimeSummary.remainingBalance, currency)}
               </td>
             </tr>
           </tbody>
@@ -688,7 +708,7 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
                 <td class="num center" dir="ltr">${escapeHtml(formatDateOnlyEnglish(p.createdAt))}</td>
                 <td class="center">${escapeHtml(p.paymentMethod)}</td>
                 <td>${escapeHtml(p.notes || p.description)}</td>
-                <td class="money ok-text" dir="ltr">${escapeHtml(formatMoney(p.amount, currency))}</td>
+                <td class="money ok-text">${formatMoneyHtml(p.amount, currency)}</td>
               </tr>
             `
               )
@@ -751,16 +771,45 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(`${report.period.shortTitleAr} - ${docDisplay}`)}</title>
   <style>
-    * { box-sizing: border-box; }
+    @font-face {
+      font-family: 'Cairo';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('/fonts/cairo-arabic-400.woff2') format('woff2'), url('/fonts/cairo-latin-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Cairo';
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url('/fonts/cairo-arabic-700.woff2') format('woff2'), url('/fonts/cairo-latin-700.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Tajawal';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('/fonts/tajawal-arabic-400.woff2') format('woff2'), url('/fonts/tajawal-latin-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Tajawal';
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url('/fonts/tajawal-arabic-700.woff2') format('woff2'), url('/fonts/tajawal-latin-700.woff2') format('woff2');
+    }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     html, body {
       margin: 0;
       padding: 0;
       background: #f1f5f9;
       color: #0f172a;
-      font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+      font-family: 'Cairo', 'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif;
       direction: rtl;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
+      text-align: right;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
     }
     .pages-container {
       display: flex;
@@ -771,11 +820,11 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
     }
     .report-card {
       width: 100%;
-      max-width: 800px;
+      max-width: ${isA5 ? '560px' : '794px'};
       background: #ffffff;
       border: 1px solid #cbd5e1;
       border-radius: 12px;
-      padding: 20px 22px 16px 22px;
+      padding: ${isA5 ? '14px 14px 12px 14px' : '20px 22px 16px 22px'};
       box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
       page-break-after: always;
       break-after: page;
@@ -903,9 +952,9 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
     .meta-value.accent { color: ${accent}; font-weight: 900; font-size: 13.5px; }
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 14px;
+      grid-template-columns: repeat(${isA5 ? 2 : 4}, minmax(0, 1fr));
+      gap: ${isA5 ? '6px' : '8px'};
+      margin-bottom: ${isA5 ? '10px' : '14px'};
     }
     .kpi-card {
       border: 1px solid #e2e8f0;
@@ -967,24 +1016,35 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
     }
     table.data-table {
       width: 100%;
+      table-layout: fixed;
       border-collapse: collapse;
-      font-size: 11.5px;
+      font-size: ${isA5 ? '9.8px' : '11.2px'};
       border: 1px solid #cbd5e1;
+    }
+    table.data-table thead {
+      display: table-header-group;
     }
     table.data-table thead th {
       background: #f1f5f9;
       color: #334155;
       font-weight: 800;
-      padding: 7px 7px;
+      padding: ${isA5 ? '5px 4px' : '7px 6px'};
       text-align: right;
       border-bottom: 1.5px solid #cbd5e1;
       border-left: 1px solid #e2e8f0;
+      overflow-wrap: break-word;
     }
     table.data-table tbody td {
-      padding: 6px 7px;
+      padding: ${isA5 ? '4.5px 4px' : '6px 6px'};
       border-bottom: 1px solid #e2e8f0;
       border-left: 1px solid #f1f5f9;
       vertical-align: middle;
+      overflow-wrap: break-word;
+      word-break: break-word;
+    }
+    table.data-table tbody tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     table.data-table tbody tr:nth-child(even) {
       background: #f8fafc;
@@ -993,18 +1053,35 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
       background: #f0fdfa;
       border-top: 2px solid ${accent};
       font-weight: 900;
-      padding: 8px 7px;
-      font-size: 12px;
+      padding: ${isA5 ? '6px 4px' : '8px 6px'};
+      font-size: ${isA5 ? '10.2px' : '11.5px'};
     }
     .center { text-align: center !important; }
     .num { font-variant-numeric: tabular-nums; font-weight: 700; color: #334155; }
-    .patient-cell { font-weight: 800; color: #0f172a; }
-    .tests-cell { color: #475569; font-size: 11px; line-height: 1.35; }
+    .patient-cell { font-weight: 800; color: #0f172a; line-height: 1.3; }
+    .tests-cell { color: #475569; font-size: ${isA5 ? '9px' : '10.5px'}; line-height: 1.35; overflow-wrap: break-word; word-break: break-word; }
     .money {
       text-align: left !important;
       font-weight: 800;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+    }
+    .money-wrap {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 3px;
+      direction: rtl;
+      unicode-bidi: isolate;
+      white-space: nowrap;
+    }
+    .money-num {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-variant-numeric: tabular-nums;
+    }
+    .money-cur {
+      font-size: 0.9em;
+      font-weight: 700;
     }
     .money.commission { color: ${accent}; }
     .ok-text { color: #15803d; }
@@ -1074,16 +1151,41 @@ export function buildDoctorCommissionReportHtml(report: DoctorCommissionReportDa
       color: #64748b;
       font-weight: 600;
     }
-    @page { size: A4 portrait; margin: 8mm; }
+    @page { size: ${paperSize} portrait; margin: ${isA5 ? '6mm' : '9mm'}; }
     @media print {
-      html, body { background: #ffffff; }
-      .pages-container { padding: 0; gap: 0; }
+      html, body {
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+      }
+      /* Block layout is mandatory in @media print because flex containers break multi-page pagination in Chromium */
+      .pages-container {
+        display: block !important;
+        width: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        gap: 0 !important;
+      }
       .report-card {
-        max-width: 100%;
-        border: none;
-        border-radius: 0;
-        box-shadow: none;
-        padding: 6px;
+        display: block !important;
+        width: 100% !important;
+        max-width: none !important;
+        margin: 0 !important;
+        border: none !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+        page-break-after: always;
+        break-after: page;
+      }
+      .report-card:last-child {
+        page-break-after: auto !important;
+        break-after: auto !important;
+      }
+      .header, .meta-grid, .kpi-grid, .signatures, .footer-meta, .totals-row {
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
       }
     }
   </style>

@@ -214,6 +214,13 @@ async function runTests() {
     assert.ok(!detailedHtml.includes('javascript:alert(1)'), 'Unsafe javascript: logoUrl must be dropped');
     assert.ok(!detailedHtml.includes('background:url(evil)'), 'Unsafe CSS primaryColor must fall back safely');
     assert.ok(detailedHtml.includes('صفحة 1 من 2') && detailedHtml.includes('صفحة 2 من 2'));
+    assert.ok(detailedHtml.includes('/fonts/cairo-arabic-400.woff2'), 'Doctor report must embed bundled offline Arabic font');
+    assert.ok(detailedHtml.includes('table-layout: fixed;'), 'Doctor report table must use fixed layout to prevent print distortion');
+    assert.ok(detailedHtml.includes('display: block !important;'), '@media print must switch pages-container from flex to block');
+    assert.ok(detailedHtml.includes('class="money-wrap"'), 'Money cells must isolate RTL currency from LTR digits');
+
+    const a5Html = buildDoctorCommissionReportHtml(mockReport, { paperSize: 'A5' });
+    assert.ok(a5Html.includes('size: A5 portrait'), 'A5 option must emit A5 @page rule');
 
     const summaryHtml = buildDoctorCommissionReportHtml({ ...mockReport, detailMode: 'summary' });
     assert.equal(
@@ -556,6 +563,8 @@ async function runTests() {
     assert.ok(panelSrc.includes('تقرير أسبوعي') && panelSrc.includes('تقرير شهري'), 'Panel must support weekly and monthly reports');
     assert.ok(panelSrc.includes('اختر الطبيب المستلم'), 'WhatsApp modal must allow selecting any doctor to send report to');
     assert.ok(panelSrc.includes('/payouts'), 'Panel must support recording & voiding doctor commission payouts');
+    assert.ok(!panelSrc.includes('hiddenPrintIframeRef'), 'Doctor report printing must NOT use collapsed 0x0 hidden iframe');
+    assert.ok(panelSrc.includes('PrintPreviewModal'), 'Doctor report printing must route through unified PrintPreviewModal');
 
     pass('financials/page.tsx and DoctorCommissionsPanel.tsx satisfy lazy-loading, /doctors routing, and WhatsApp UI contracts');
   }

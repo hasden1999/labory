@@ -42,6 +42,8 @@ export async function GET(
         ? 'jpeg'
         : 'png';
     const isDownload = searchParams.get('download') === '1' || searchParams.get('download') === 'true';
+    const paperSize: 'A4' | 'A5' =
+      String(searchParams.get('paperSize') || 'A4').trim().toUpperCase() === 'A5' ? 'A5' : 'A4';
 
     const report = await getDoctorCommissionReportSql(params.id, {
       periodType,
@@ -60,7 +62,7 @@ export async function GET(
     const whatsappMessage = buildDoctorWhatsAppMessage(report);
 
     if (format === 'html') {
-      const html = buildDoctorCommissionReportHtml(report);
+      const html = buildDoctorCommissionReportHtml(report, { paperSize });
       return new NextResponse(html, {
         status: 200,
         headers: {
@@ -71,9 +73,9 @@ export async function GET(
     }
 
     if (format === 'pdf') {
-      const html = buildDoctorCommissionReportHtml(report);
+      const html = buildDoctorCommissionReportHtml(report, { paperSize });
       const pdfBuffer = await renderHtmlToPdfBuffer(html, {
-        paperSize: 'A4',
+        paperSize,
         requestUrl: request.url,
       });
       const safeDocName = report.doctor.name.replace(/[\\/:*?"<>|\s]+/g, '_');
