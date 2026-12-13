@@ -4,6 +4,92 @@
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-13
+
+### توحيد معاينة الفورمة مع الطباعة الفعلية وإصلاح قياس الأوراق وحماية التذييل (بصفر تأثير على المختبرات المثبّتة مسبقاً)
+- **`apps/web/src/app/api/templates/preview/route.ts` & `apps/web/src/app/api/templates/blank/print/route.ts` & `apps/web/src/app/api/samples/[id]/print/route.ts`:**
+  - إزالة النصوص الافتراضية الوهمية الخادعة (`بغداد - شارع الكندي`، `07700000000`، اسم المختبر الافتراضي، ونص التذييل الإنجليزي البديل) من معاينة المصمم وطباعة الفورمة الفارغة و`renderFooter` لتعرض المعاينة ما سيُطبع فعلياً 1:1 دون تضليل، وتوحيد شرط `isPreprinted` عند استخدام خلفية فورمة جاهزة (`hasLetterheadBg`).
+  - إضافة هامش أمان ارتفاع داخل `@media print` (`295mm` لـ `A4` و`207mm` لـ `A5`) مع `break-inside: avoid` على `.report-footer-pinned` لمنع قصّ التذييل أو طرده لصفحة ثانية فارغة، وتسجيل `paperSize` الفعلي في سجل التدقيق و`markSamplePrintedSql`.
+- **`apps/web/src/app/api/samples/[id]/print/PrintHeader.ts`:**
+  - جعل القوالب الـ 27 الكلاسيكية والحديثة تحترم خيار `contactPlacement` و`ownerPlacement` عند ضبطه صراحةً على `footer` أو `none`، ومنع طباعة فواصل يتيمة عند فراغ العنوان والهاتف، مع الحفاظ على سلوك المختبرات القائمة 100% عند عدم تعيين هذه الحقول.
+- **`apps/web/src/app/api/samples/[id]/print/PrintBody.ts`:**
+  - توسيع `computeGeneralPageMaxWeight` بمعاملات اختيارية (`hasModernFooterOwner`, `hasModernFooterContact`, `headerPaddingY`, `supervisorsInHeaderCount`, `logoWidthMm`) لاحتساب المساحة العمودية الفعلية للتذييل الحديث والترويسات الطويلة ومنع فيضان التذييل خارج الورقة دون تغيير أي أرقام توافقية للمختبرات الكلاسيكية.
+- **`apps/web/src/lib/printHelper.ts` & `apps/web/src/components/LabContext.tsx` & `apps/web/src/components/common/PrintPreviewModal.tsx`:**
+  - إضافة `resolveSafeReportPaperSize` لضمان تمرير قياس ورق محدّد (`A4`/`A5`) دائماً إلى الطباعة الصامتة في Electron (مع مزامنة `labryo_default_paper_size` في `LabContext`)، لإغلاق ثغرة سقوط الطابعة على `US Letter` الأقصر بـ `17.6mm` والذي كان يقصّ التذييل.
+  - إضافة زر «بحوار الطابعة» (`silent: false`) بجانب زر الطباعة الفورية الصامتة داخل `PrintPreviewModal` لتعريفات الطابعات التي تتطلب تأكيد درج `A5` يدوياً.
+- **`apps/web/src/components/workspace/PaperDesignerV2.tsx` & `Step3PaperTable.tsx`:**
+  - إضافة `flushPendingAutoSave` عبر `keepalive: true` عند `pagehide`/`beforeunload`/unmount حتى لا تضيع تعديلات المصمم قبل انتهاء نافذة الـ `800ms`.
+  - إضافة تنبيه هادئ غير حاجب عند ضبط الهوامش دون الحد الآمن للطابعات الورقية (`<8mm` أعلى/أسفل أو `<6mm` جانبياً) مع زر «ضبط هوامش آمنة تلقائياً» دون تعديل إعدادات أي مختبر مثبّت مسبقاً.
+- **`tests/unit/printPreviewParityAndPaperSize.test.ts`:** اختبار وحدة وتكامل جديد (`5/5 PASS`) يثبّت جميع النقاط مع التحقق من التوافق الخلفي الكامل.
+- **التحقق:** اجتياز `typecheck` (`0`)، `lint:boundaries` (`443/0`)، `test:domain` (`4/4`)، `printPreviewParityAndPaperSize`، `printPaginationAndOverflow`، `designerPreviewPrintParity`، `previewHeaderSelection`، `letterheadBlankFormExport`، `tests/golden/pdf_render.test.ts`، `test:upgrade` (`5/5`، `0` انحراف)، وبناء الإنتاج `npm run build` (`Next.js 15.5.29`, `40/40` + `Middleware 37.4 kB`).
+
+### إظهار جميع خيارات مصمم الفورمة (`PaperDesignerV2`) بشكل دائم ومباشر
+- **`apps/web/src/components/workspace/designer/DesignerPrimitives.tsx`:**
+  - تحويل مكوّن `DesignerDisclosure` من قائمة مطوية قابلة للفتح والإغلاق (`<details>`/`<summary>` + أيقونة السهم) إلى قسم فرعي مفتوح وظاهر دائماً، مما يُظهر كافة خيارات الضبط السريع، القائمة المنسدلة للقوالب، الألوان اليدوية، تنسيق اسم المختبر، الرمز الكلاسيكي، الهوامش، الخطوط الـ 14، أحجام الخطوط، أعمدة الجدول، وإعدادات التذييل والختم مباشرةً دون الحاجة للنقر على العنوان.
+- **`apps/web/src/components/workspace/designer/Step4SecurityReports.tsx` & `apps/web/src/components/workspace/PaperDesignerV2.tsx`:**
+  - إزالة غلاف الطيّ الزائد عن بطاقتَي «مفاتيح إظهار وإخفاء عناصر التقرير (8 عناصر)» و«العملة وتحويل أسعار الكتالوج» مع دمج كلمات البحث في البطاقة الأم، وتنظيف قواعد CSS المهملة الخاصة بـ `<details>`/`<summary>`.
+- **`tests/unit/reportDesignerFixes.test.ts`:**
+  - إضافة فحص انحدار (القسم 7) يضمن عدم استخدام `<details>` أو `<summary>` أو غلاف الطيّ داخل ملفات `PaperDesignerV2` وخطواته الأربع.
+- **التحقق:** اجتياز `typecheck` (`0`)، `lint:boundaries` (`443/0`)، `test:domain` (`4/4`)، `reportDesignerFixes`، `designerPreviewPrintParity`، `cbcDiagramsAndLayoutSync` (`5/5`)، وبناء الإنتاج `npm run build` (`Next.js 15.5.29`, `40/40` + `Middleware 37.4 kB`).
+
+### خيار دايكرام (منحنيات) صورة الدم للإدخال اليدوي + مزامنة تغيير الجهاز وإصلاح معاينة `CBC` الحية
+- **`apps/web/src/app/api/samples/[id]/print/cbc/CbcPrintTemplates.ts`:**
+  - إضافة المولّد النقي `buildIllustrativeCbcHistograms(parsed)` لتوليد منحنيات `WBC / RBC / PLT` توضيحية متكيّفة مع قيم المريض الفعلية (`MCV` و`RDW` و`MPV` و`PDW` ونسب التفريق الخلوي)، مع تفعيلها **فقط** عند تمكين خيار `settings.showManualCbcHistograms === true` وغياب منحنيات جهاز تحليل حقيقية في `SampleHistogram` (مما يحفظ قاعدة السلامة السريرية `AUD-38` مغلقة افتراضياً 100% وأولوية منحنيات الأجهزة الحقيقية دائماً).
+- **`apps/web/src/lib/cbcDeviceConfig.ts`:**
+  - مزامنة `cbcLayoutTemplate` تلقائياً عند تغيير **«نوع الجهاز»** في نافذة `CbcModal` (`saveLastSelectedCbcDevice`) للأجهزة الأربعة (`SWELAB_3PART` / `MINDRAY_3PART` / `MINDRAY_5PART` / `SYSMEX_3PART`) حتى ينعكس التغيير فوراً في المعاينة والطباعة دون تعارض مع اختيار القالب من `/settings`.
+- **`apps/web/src/components/workspace/designer/{Step4SecurityReports.tsx,designerState.ts}` & `PaperDesignerV2.tsx` & `LabContext.tsx` & `labStoreTypes.ts` & `settingsLicenseRepo.ts`:**
+  - إضافة مفتاح **«إظهار دايكرام (منحنيات) صورة الدم عند الإدخال اليدوي»** (`showManualCbcHistograms`، مغلق افتراضياً `false` ومحفوظ في `Settings.extendedJson`) داخل بطاقة «فورمات أجهزة صورة الدم الشامل (CBC)» في `/settings`.
+  - إصلاح زر «طباعة تجريبية لتصميم CBC المختار» في `PaperDesignerV2.tsx` للبحث عن أول عينة تحتوي فعلياً على `CBC` ضمن آخر `25` عينة مع تراجع تلقائي إلى معاينة `CBC` الحية بالقالب المختار بدلاً من عرض صفحة فارغة.
+- **`apps/web/src/app/api/templates/preview/route.ts`:**
+  - إصلاح `buildSampleFixture('cbc')` لإرجاع فحص `CBC` مجمّع فعلي (`code: 'CBC'` وبنية `ERYTHROID`/`PLATELETS`/`LEUKOCYTES`/`DIFFERENTIAL`) بدلاً من `8` فحوصات منفردة، ودعم `?cbcLayout=` في `GET`، لتعمل معاينة `CBC` الحية والتبديل بين التصاميم الـ 5 ومفتاح المنحنيات لحظياً 1:1.
+- **`tests/unit/cbcDiagramsAndLayoutSync.test.ts`:** حزمة اختبارات وحدة وتكامل جديدة (`5/5 PASS`) تغطي الحفاظ على `AUD-38` عند الإيقاف الافتراضي، التفعيل الاختياري عبر التصاميم الـ 5، تكيّف قمة `RBC` مع `MCV` وأولوية المنحنيات الحقيقية، معاينة `CBC` الحية (`ON/OFF`)، ومزامنة `CbcModal -> cbcLayoutTemplate`.
+- **التحقق:** اجتياز `typecheck` (`0`)، `lint:boundaries` (`443/0`)، `test:domain` (`4/4`)، `cbcDiagramsAndLayoutSync` (`5/5`)، `batch1_clinicalSafety`، `designerPreviewPrintParity`، وبناء الإنتاج `npm run build` (`Next.js 15.5.29` + `Middleware 37.4 kB`).
+
+### تفعيل حظر مستخدمي البرنامج عن بُعد عبر قائمة موقّعة (`Ed25519`) على GitHub (`Fail-Open`)
+- **`apps/web/src/lib/licensing.ts` & `apps/web/src/lib/labStoreTypes.ts`:**
+  - إضافة التحقق التشفيري لقائمة الحظر الموقّعة بـ `Ed25519` (`verifyRevocationManifest`, `buildCanonicalRevocationPayload`, `hashHardwareIdForRevocation`, `findRevocationEntryForMachine`) مع ختم محلي مستقل (`createRevocationSeal`/`verifyRevocationSeal`) وحقول اختيارية في `LicenseStore` بدون المساس مطلقاً بحساب `tamperSeal` أو تراخيص المختبرات المفعّلة مسبقاً (`LIC2-`/`LIC-`).
+  - دعم فك الحظر أوفلاين عبر أي مفتاح `LIC2-` جديد صادر بعد تاريخ الحظر (`isLicenseSupersedingRevocation`).
+- **`apps/web/src/lib/licenseRevocation.ts`:**
+  - وحدة فحص ومزامنة خلفية غير حاجبة (`0ms` على زمن الإقلاع) تقرأ `https://raw.githubusercontent.com/hasden1999/lab-releases/HEAD/revoked.json` مع سياسة **Fail-Open صارمة 100%** (لا يتأثر أي مختبر مفعّل عند انقطاع الإنترنت أو `HTTP 404` أو توقيع غير صالح)، وتثبّت الحظر محلياً بشكل مختوم عند تطابق بصمة الجهاز لمنع الالتفاف بقطع الإنترنت، وتزيله تلقائياً عند فك الحظر أونلاين.
+- **`apps/web/src/app/api/license/status/route.ts` & `apps/web/src/app/api/license/activate/route.ts` & `apps/web/src/components/TrialLockGuard.tsx`:**
+  - إعادة حالة `REVOKED` عند تطابق الحظر مع دعم `?refreshRevocation=1` لزر إعادة الفحص الفوري، ومنع إعادة استخدام مفتاح قديم أثناء الحظر (`HTTP 403`) مع قبول المفتاح الجديد الصادر بعد تاريخ الإيقاف، وعرض شاشة قفل `REVOKED` على تطبيق سطح المكتب ومتصفحات `LAN` مع إبقاء سلوك المختبرات غير المحظورة دون أي تغيير.
+- **`scripts/license-keygen.mjs`:**
+  - إضافة أوامر إدارة الحظر والنشر المباشر إلى GitHub: `ban` و`unban` و`ban-list` و`ban-check` و`ban-publish` مع تشفير البصمات بـ `SHA-256` والتوقيع التلقائي بـ `Ed25519`.
+- **`tests/unit/remoteLicenseRevocation.test.ts`:** اختبار وحدة وتكامل شامل (`6/6 PASS`) يغطي سلامة المختبرات المفعّلة (`404`/أوفلاين/تزوير/حظر مختبر آخر)، استمرارية الحظر أوفلاين، منع إعادة تشغيل المفتاح القديم، وفك الحظر أوفلاين وأونلاين.
+- **التحقق:** اجتياز `typecheck` (`0`)، `lint:boundaries` (`443/0`)، `remoteLicenseRevocation.test.ts` (`6/6`)، `firstRunTrialAndOnboarding.test.ts` (`10/10`)، `test:security` (`12/12`)، وبناء الإنتاج `npm run build` (`Next.js 15.5.29`, `40/40` + `Middleware 37.4 kB`).
+
+### إصلاح جذري لفيضان صفحات طباعة التقرير (`RELAXED` + `LARGE` + `ALL` + `AMENDED`) وكسر كلمة `Negative`
+- **`apps/web/src/app/api/samples/[id]/print/PrintBody.ts`:**
+  - استبدال فحص `paddingStr.includes('4px')` المعيب (الذي كان يطابق `11px 14px` لتباعد «واسع ورحب `RELAXED`» بالخطأ فيرفع سعة الصفحة إلى `22` بدل خفضها، مسبباً فيضان ورقة ثانية مبتورة بلا ترويسة ولا اسم مريض) بدوال نقية مصدّرة: `parseVerticalPaddingPx` و`computeGeneralPageMaxWeight` (بدعم تقليل السعة عند الخط الكبير `>= 13.5px` وعند وجود شريط التعديل `AMENDED / REVISED REPORT`).
+  - إضافة `computeGeneralTestRowWeight` لاحتساب الوزن الفعلي للأسطر المتعددة في عمود `Reference Range` عند تفعيل «كافة المديات المرجعية `ALL`» (شاملاً الفحوصات ذات المديين و`TSH` والمديات النصية متعددة الأسطر وأسماء الفحوصات الطويلة) ومنع ترك عنوان قسم يتيم أسفل الصفحة.
+  - استبدال `overflow-wrap: anywhere` في خلية النتيجة بـ `overflow-wrap: break-word; word-break: normal; min-width: 76px` لمنع انكسار الكلمات القصيرة مثل `Negative` إلى `Negativ / e` في الـ `PDF`.
+  - تكييف حشوة جدول `G.U.E` بمقدار طفيف (`3px 10px`) عند وجود شريط `AMENDED` أو ملاحظات طويلة لمنع سقوط سطر التذييل الأخير على ورقة فارغة، مع إبقاء فورمة `G.U.E` القياسية دون أي تغيير.
+- **`tests/unit/printPaginationAndOverflow.test.ts`:** حزمة اختبارات انحدار جديدة (`5/5 PASS`) تغطي تحليل الحشوة العمودية، سعات الصفحات، أوزان الأسطر المتعددة، إعادة تمثيل التقرير متعدد الأقسام (`23` فحصاً) بصفر عناوين يتيمة، وتوازن `G.U.E` مع `AMENDED`.
+- **التحقق:** اجتياز `typecheck` (`0`)، `lint:boundaries` (`442/0`)، `test:domain` (`4/4`)، `test:unit` (`72/72`)، `test:security` (`12/12`)، `test:acceptance` (`1/1`)، `test:upgrade` (`5/5`)، `tests/golden/pdf_render.test.ts`، وبناء الإنتاج `npm run build` (`Next.js 15.5.29`, `40/40` + `Middleware 37.4 kB`).
+
+### إضافة قسم «الفحوصات الحاسبية» داخل شاشة التحاليل والأسعار (`/catalog` و`/admin/catalog`)
+- `apps/web/src/components/catalog/CatalogManagerView.tsx`: إضافة زر **«الفحوصات الحاسبية»** في الشريط العلوي بجانب زر «أدوات تحديث الدليل» مع عدّاد حي للفحوصات المفعّلة بالمعادلات، وتبديل عرض كامل داخل الصفحة مع تحميل كسول (`next/dynamic`, `ssr: false`) وزر عودة واضح لكل التحاليل.
+- `apps/web/src/components/catalog/CalculatedTestsPanel.tsx` و`apps/web/src/components/catalog/calculatedTestsHelpers.ts`: مكوّن معزول للقراءة والاستعراض (بصفر تعديلات على DB أو API أو محرك المعادلات) يعرض كافة الفحوصات الحاسبية في الدليل (`168` فحصاً / `161` معادلة سريرية)، تصنيف التشغيل (`تلقائي بالكامل` / `تلقائي أو مباشر` / `بحاسبة مساعدة`)، البحث والفلترة حسب التخصص والنوع، المعادلة الرياضية معزولة بـ `dir="ltr"` مع النسخ السريع، المدخلات المطلوبة، بيانات السعر والوحدة والمعدل الطبيعي، اختصارات لتعديل الشرائح والانتقال لجدول الأسعار، ومحاكي تجريبي فوري بالذاكرة (`computeAllDerivedTests`) بدون أي حفظ في قاعدة البيانات.
+- `tests/unit/calculatedTestsCatalogPanel.test.ts`: اختبار وحدة شامل للتحقق من استخراج وتصنيف الـ `168` فحصاً، الفلترة، المحاكي التجريبي (`eGFR` للبالغين والأطفال، `INR` بتفاوت `ISI`)، وربط الشريط العلوي والتحميل الكسول.
+
+### تفعيل الحساب التلقائي لمعامل `HCT` في فورمة صورة الدم (`CBC`)
+- `packages/domain/src/clinicalIntelligence.ts`: إضافة الدالة النقية `calculateHctFromRbcMcv(rbc, mcv)` لحساب الهيماتوكريت وفق معادلة أجهزة التحليل الآلية الدقيقة `HCT (%) = (RBC × MCV) / 10`.
+- `apps/web/src/components/workstations/CbcModal.tsx`: إضافة الدالة المصدّرة `applyCbcErythroidChange` وربط حقول `RBC`/`HGB`/`HCT`/`MCV`/`MCH`/`MCHC` لحساب `HCT` تلقائياً عند إدخال `RBC` و`MCV` مع تتبّع الحقول المعبّأة تلقائياً (`Auto`) لمنع تعليق الكتابة الجزئية وحماية القيم اليدوية وقيم الأجهزة من الكتابة الفوقية، ودعم زر `Auto HCT/MCV` في الاتجاهين.
+- `tests/unit/cbcAutoHct.test.ts`: إضافة اختبار وحدة شامل (8 سيناريوهات: المعادلة النقية، الكتابة التدريجية، حساب `MCH/MCHC` المتتابع، حماية التعديل اليدوي ونتائج الأجهزة، التصفير عند مسح المدخلات، الاتجاه الكلاسيكي، والأرقام العربية).
+
+### إضافة واجهة الأرشفة السنوية الذكية وعرض الزيارات المؤرشفة في ملف المريض
+- `apps/web/src/components/settings/AnnualArchivePanel.tsx` و`SystemSettingsView.tsx`: إضافة بطاقة **«الأرشفة السنوية الذكية»** محمّلة كسولاً (`dynamicImport`) داخل صفحة النظام (`/system` ← تبويب النسخ الاحتياطي والتحديثات) بحماية `OWNER-only` وتأكيد مزدوج عبر `ConfirmModal`، تعرض السنوات القديمة المؤهلة وعدد عيناتها المسدّدة وغير المسدّدة، اختيار مدة الاحتفاظ النشط (`2–5` سنوات)، تشغيل الأرشفة لسنة واحدة أو لكل السنوات المؤهلة (`POST /api/archive/run`)، قائمة ملفات `archive_YYYY.db` مع الحجم وشارة `SHA-256 ✓` ومسار مجلد الأرشيف.
+- `apps/web/src/components/patients/PatientArchivedVisitsSection.tsx` و`apps/web/src/app/patients/page.tsx`: إضافة قسم **«الزيارات المؤرشفة في الأرشيف السنوي»** محمّلاً كسولاً داخل نافذة «ملف المريض» في `/patients` (`GET /api/patients/[id]/archived-samples`) مع زر «عرض النتائج» القابل للتوسيع وزر «طباعة تقرير هذه العينة» المرتبط مباشرة بـ `PrintPreviewModal` عبر `?archiveYear=YYYY`.
+- `tests/unit/batch5b_smartArchivingAndScale.test.ts`: إضافة اختبار تحقق (`9/9 PASS`) لعقود ربط واجهتَي `AnnualArchivePanel` و`PatientArchivedVisitsSection` وتوليد رابط الطباعة المؤرشفة `buildArchivedVisitPrintUrl`.
+
+### تسريع الإقلاع البارد عبر استثناءات Windows Defender التلقائية في المثبّتات
+- **السبب الجذري المُثبت ميدانياً:** فحص Windows Defender الفوري لآلاف ملفات `resources/engine/standalone/node_modules` عند كل إقلاع بارد رفع زمن `Ready` لخادم `Next.js` إلى `22.7s` (وحتى `91.6s`) مع فشل فحوصات الـ Watchdog وإعادة تشغيل الخادم؛ بعد الاستثناء نزل إلى `0.6s` بلا أي فشل.
+- `apps/desktop/installer.nsh`: إضافة `Add-MpPreference -ExclusionPath` لـ `$INSTDIR` و`%APPDATA%\@lab-manager` و`-ExclusionProcess` للملف التنفيذي في `customInstall`، وإزالتها (`Remove-MpPreference`) لمجلد التثبيت والملف التنفيذي في `customUnInstall` مع الإبقاء على بيانات المختبر.
+- `apps/desktop/installer-legacy.nsh` (قناتا `win7x64`/`legacy`): نفس الاستثناءات بحارس `Get-Command Add-MpPreference` للتخطي الصامت على Windows 7.
+- `apps/desktop/installer-lan-client.nsh`: استثناءات `LabryoClient.exe` و`%APPDATA%\Labryo LIMS Client`.
+- كل الأوامر غير حاجبة (`-ErrorAction SilentlyContinue` + `try/catch`) فلا يفشل التثبيت عند إدارة Defender بسياسة مؤسسة أو وجود مضاد فيروسات آخر.
+- `tests/unit/desktopResilienceAndUpdater.test.ts`: تحقق إلزامي من وجود الاستثناءات وتنظيفها في المثبّتات الثلاثة.
+
 ### Native Win32 x86 Smart Installer v2.0 (Zero `.NET`, Zero `VC++ Redistributable`, Zero `UCRT`)
 - إعادة بناء المثبّت الذكي `Labryo-LIMS-Smart-Installer.exe` (`tools/smart-installer/LabryoSmartInstaller.cpp`, `win32_minimal.h`, `build-smart-installer.js`, `app.manifest`, `README.md`) كملف تنفيذي أصلي `Native Win32 x86` (`130 KB`, `/NODEFAULTLIB`, `Subsystem 6.0`) بدون أي اعتماد على `.NET Framework` (إلغاء رسالة `.NET Framework Initialization Error: v4.0.30319` على أجهزة `Windows 7` ورسالة `.NET 3.5` على `Windows 10/11` نهائياً) وبدون أي اعتماد على `VCRUNTIME140.dll` أو `UCRTBASE.dll` أو `api-ms-win-crt-*`، مع استيراد `8` مكتبات نظام أساسية لـ `Windows 7+` فقط (`kernel32`, `advapi32`, `shell32`, `version`, `winhttp`, `comctl32`, `user32`, `gdi32`)، وتوليد موارد `.res` (الأيقونة والمانيفست وبيانات الإصدار `2.0.0.0`) والمكتبات المستوردة برمجياً دون حاجة لـ `Windows SDK`.
 - الحفاظ الكامل على كافة الميزات الأمنية والواجهات: واجهة `Win32` عربية أصلية (`WS_EX_LAYOUTRTL` + دعم `High-DPI`)، التوجيه ثلاثي القنوات (`modern`/`win7x64`/`legacy`)، كشف `USB` أوفلاين، `WinHTTP` مع تفاوض `TLS 1.3/1.2/1.1` ورسالة توجيه عربية واضحة لأجهزة `Windows 7` غير المحدّثة (`KB3140245`)، فرض `rollout`/`blockedVersions`، تقسية `NTFS ACL`، قفل `TOCTOU` (`FILE_SHARE_READ`)، النسخ الاحتياطي الذري `pre_update_*` وحارس `lab.db.lock`، وكافة أوضاع `CLI` الخمسة.

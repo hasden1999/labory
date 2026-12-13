@@ -821,7 +821,19 @@ export function calculateMentzerIndex(mcv: number, rbc: number): MentzerIndexRes
 // MCV = (HCT * 10) / RBC
 // MCH = (HGB * 10) / RBC
 // MCHC = (HGB * 100) / HCT
+// HCT (automated analyzer formula) = (RBC * MCV) / 10
 // --------------------------------------------------------------------------
+export function calculateHctFromRbcMcv(rbc: number, mcv: number): number | undefined {
+  if (
+    typeof rbc !== 'number' || typeof mcv !== 'number' ||
+    !Number.isFinite(rbc) || !Number.isFinite(mcv) ||
+    rbc <= 0 || mcv <= 0
+  ) {
+    return undefined;
+  }
+  return Math.round(((rbc * mcv) / 10) * 10) / 10;
+}
+
 export function calculateCbcIndices(rbc: number, hgb: number, hct: number): CbcIndicesResult {
   if (
     isNaN(rbc) || isNaN(hgb) || isNaN(hct) ||

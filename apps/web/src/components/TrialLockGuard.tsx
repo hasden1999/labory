@@ -17,6 +17,7 @@ import {
   X,
   Clock,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 
 export default function TrialLockGuard({ children }: { children: React.ReactNode }) {
@@ -30,20 +31,33 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
   const [activating, setActivating] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showActivateModal, setShowActivateModal] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
 
   const DEVELOPER_PHONE = '07764271130';
   const DEVELOPER_WHATSAPP = '9647764271130';
 
-  const checkLicense = async () => {
+  const checkLicense = async (forceRevocationRefresh = false) => {
     try {
-      const res = await apiRequest('/license/status');
+      if (forceRevocationRefresh) setRechecking(true);
+      const endpoint = forceRevocationRefresh
+        ? '/license/status?refreshRevocation=1'
+        : '/license/status';
+      const res = await apiRequest(endpoint);
       if (res) {
         setLicenseStatus(res);
+        if (forceRevocationRefresh) {
+          if (res.isRevoked || res.status === 'REVOKED') {
+            toast.warning('النسخة لا تزال موقوفة من قِبل الإدارة. يرجى التواصل مع الدعم الفني.');
+          } else {
+            toast.success('تم التحقق بنجاح وإعادة تنشيط النسخة!');
+          }
+        }
       }
     } catch (err) {
       console.error('Failed to check license status', err);
     } finally {
       setLoading(false);
+      if (forceRevocationRefresh) setRechecking(false);
     }
   };
 
@@ -55,18 +69,21 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
         /electron/i.test(navigator.userAgent || ''));
     setIsDesktop(desktopDetected);
 
-    // 2. If NOT desktop app (running via web browser link, mobile, patient portal, etc.), skip license check completely!
+    // 2. Non-desktop browsers (LAN / Chrome) never block initial render for trial/expiry,
+    //    but still check passively for explicit remote revocation (status === 'REVOKED').
     if (!desktopDetected) {
       setLoading(false);
-      return;
     }
 
-    // 3. For desktop app only, check license status on initial load
+    // 3. Initial check + one fast follow-up after 8s (picks up background GitHub revocation sync)
+    //    + periodic check every 5 minutes
     checkLicense();
-
-    // 4. Periodic license check every 5 minutes
-    const intervalId = setInterval(checkLicense, 5 * 60 * 1000);
-    return () => clearInterval(intervalId);
+    const followUpId = setTimeout(() => checkLicense(false), 8000);
+    const intervalId = setInterval(() => checkLicense(false), 5 * 60 * 1000);
+    return () => {
+      clearTimeout(followUpId);
+      clearInterval(intervalId);
+    };
   }, []);
 
   useEffect(() => {
@@ -147,16 +164,20 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
     }
   };
 
-  // If NOT running in Electron desktop app, or if it's a public verification route -> NEVER lock!
+  // Public verification/showcase routes are NEVER locked.
+  // Non-desktop browsers (LAN / Chrome) are ONLY locked on explicit remote revocation (REVOKED).
   const isPublicRoute = pathname?.startsWith('/verify') || pathname?.startsWith('/showcase');
-  if (!isDesktop || isPublicRoute) {
+  const isRevoked = Boolean(licenseStatus?.isRevoked || licenseStatus?.status === 'REVOKED');
+  if (isPublicRoute || (!isDesktop && !isRevoked)) {
     return <>{children}</>;
   }
 
   const isLocked =
     !loading &&
     licenseStatus &&
-    (!licenseStatus.isLicensed || licenseStatus.isExpired || licenseStatus.isClockTampered);
+    (isRevoked ||
+      (isDesktop &&
+        (!licenseStatus.isLicensed || licenseStatus.isExpired || licenseStatus.isClockTampered)));
 
   const whatsappMsg = encodeURIComponent(
     `مرحباً، أود تفعيل ترخيص برنامج إدارة المختبرات الطبية (Labryo LIMS).\nكود بصمة جهازي (HWID):\n${licenseStatus?.hardwareId || ''}\nيرجى تزويدي بكود التفعيل.`
@@ -201,34 +222,72 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
               width: '70px',
               height: '70px',
               borderRadius: '20px',
-              background: 'linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(2, 132, 199, 0.2))',
-              border: '1px solid rgba(6, 182, 212, 0.4)',
+              background: isRevoked || licenseStatus.isClockTampered
+                ? 'linear-gradient(135deg, rgba(244, 63, 94, 0.2), rgba(190, 18, 60, 0.2))'
+                : 'linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(2, 132, 199, 0.2))',
+              border: isRevoked || licenseStatus.isClockTampered
+                ? '1px solid rgba(244, 63, 94, 0.45)'
+                : '1px solid rgba(6, 182, 212, 0.4)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#38bdf8',
+              color: isRevoked || licenseStatus.isClockTampered ? '#f43f5e' : '#38bdf8',
               marginBottom: '16px',
-              boxShadow: '0 8px 24px rgba(6, 182, 212, 0.25)',
+              boxShadow: isRevoked || licenseStatus.isClockTampered
+                ? '0 8px 24px rgba(244, 63, 94, 0.25)'
+                : '0 8px 24px rgba(6, 182, 212, 0.25)',
             }}
           >
-            {licenseStatus.isClockTampered ? <AlertTriangle size={36} color="#f43f5e" /> : <Lock size={36} />}
+            {isRevoked || licenseStatus.isClockTampered ? <AlertTriangle size={36} color="#f43f5e" /> : <Lock size={36} />}
           </div>
 
           <h2 style={{ fontSize: '22px', fontWeight: 900, color: '#ffffff', margin: '0 0 8px 0' }}>
-            {licenseStatus.isClockTampered
-              ? 'تم اكتشاف تلاعب في ساعة النظام!'
-              : licenseStatus.isExpired
-                ? 'انتهت الفترة التجريبية المجانية (48 ساعة)'
-                : 'تفعيل نسخة البرنامج لسطح المكتب'}
+            {isRevoked
+              ? 'تم إيقاف هذه النسخة من قِبل الإدارة'
+              : licenseStatus.isClockTampered
+                ? 'تم اكتشاف تلاعب في ساعة النظام!'
+                : licenseStatus.isExpired
+                  ? 'انتهت الفترة التجريبية المجانية (48 ساعة)'
+                  : 'تفعيل نسخة البرنامج لسطح المكتب'}
           </h2>
 
           <p style={{ fontSize: '13.5px', color: '#94a3b8', lineHeight: 1.6, margin: '0 0 20px 0' }}>
-            {licenseStatus.isClockTampered
-              ? 'يرجى ضبط تاريخ ووقت الكمبيوتر بشكل دقيق لإعادة تنشيط النظام.'
-              : licenseStatus.isExpired
-                ? 'لقد انتهت فترة التجربة المجانية للنظام (48 ساعة). للاستمرار في استخدام البرنامج وتفعيل نسختك، يرجى إرسال كود بصمة الجهاز إلى المطور للحصول على مفتاح التفعيل.'
-                : 'تم تثبيت البرنامج بنجاح. لتشغيل النظام وإعداد بيانات مختبرك، يرجى إرسال كود بصمة الجهاز إلى الأدمن للحصول على كود التفعيل.'}
+            {isRevoked
+              ? (licenseStatus.revokedReason ||
+                  licenseStatus.message ||
+                  'تم إيقاف هذه النسخة من البرنامج من قِبل الإدارة. يرجى التواصل مع الدعم الفني لإعادة التفعيل.')
+              : licenseStatus.isClockTampered
+                ? 'يرجى ضبط تاريخ ووقت الكمبيوتر بشكل دقيق لإعادة تنشيط النظام.'
+                : licenseStatus.isExpired
+                  ? 'لقد انتهت فترة التجربة المجانية للنظام (48 ساعة). للاستمرار في استخدام البرنامج وتفعيل نسختك، يرجى إرسال كود بصمة الجهاز إلى المطور للحصول على مفتاح التفعيل.'
+                  : 'تم تثبيت البرنامج بنجاح. لتشغيل النظام وإعداد بيانات مختبرك، يرجى إرسال كود بصمة الجهاز إلى الأدمن للحصول على كود التفعيل.'}
           </p>
+
+          {isRevoked && (
+            <div style={{ marginBottom: '18px' }}>
+              <button
+                type="button"
+                onClick={() => checkLicense(true)}
+                disabled={rechecking}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '8px 16px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  background: 'rgba(2, 132, 199, 0.16)',
+                  color: '#38bdf8',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: rechecking ? 'wait' : 'pointer',
+                }}
+              >
+                <RefreshCw size={15} />
+                <span>{rechecking ? 'جاري التحقق من حالة النسخة...' : 'إعادة التحقق من حالة النسخة الآن'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Steps Card */}
           <div
@@ -427,7 +486,7 @@ export default function TrialLockGuard({ children }: { children: React.ReactNode
     );
   }
 
-  const showTrialBanner = Boolean(licenseStatus?.isTrial && !licenseStatus?.isExpired);
+  const showTrialBanner = Boolean(isDesktop && licenseStatus?.isTrial && !licenseStatus?.isExpired && !isRevoked);
 
   if (!showTrialBanner) {
     return <>{children}</>;

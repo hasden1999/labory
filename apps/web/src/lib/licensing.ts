@@ -561,3 +561,215 @@ export function verifyLicenseTamperSeal(
   const expected = createLicenseTamperSeal(params);
   return seal.toUpperCase() === expected;
 }
+
+// ============================================================================
+// 5. Remote Hardware-ID Revocation (Signed Ed25519 Manifest + Separate HMAC Seal)
+//    - Never modifies existing tamperSeal calculations (100% safe for activated labs)
+//    - Strict Ed25519 signature verification using the embedded public key
+//    - Offline unban supported via any valid LIC2- key issued strictly after revokedAt
+// ============================================================================
+
+export interface RevocationEntry {
+  hwidHash: string;
+  revokedAt: string;
+  reason?: string;
+}
+
+export interface SignedRevocationManifest {
+  version: 1;
+  updatedAt: string;
+  entries: RevocationEntry[];
+  signature: string;
+}
+
+const MAX_REVOCATION_ENTRIES = 50_000;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+export function hashHardwareIdForRevocation(hwid: string): string {
+  const normalized = String(hwid || '').trim().toUpperCase();
+  if (!normalized) return '';
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex').toLowerCase();
+}
+
+export function sanitizeRevocationReason(reason?: string): string {
+  return String(reason || '')
+    .replace(/[\r\n|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+export function buildCanonicalRevocationPayload(manifest: {
+  version: number;
+  updatedAt: string;
+  entries: RevocationEntry[];
+}): string {
+  const normalizedEntries = [...manifest.entries]
+    .map((entry) => ({
+      hwidHash: String(entry.hwidHash || '').trim().toLowerCase(),
+      revokedAt: String(entry.revokedAt || '').trim(),
+      reason: sanitizeRevocationReason(entry.reason),
+    }))
+    .sort((a, b) => {
+      const hashCmp = a.hwidHash.localeCompare(b.hwidHash);
+      if (hashCmp !== 0) return hashCmp;
+      return a.revokedAt.localeCompare(b.revokedAt);
+    });
+
+  const serializedEntries = normalizedEntries
+    .map((entry) => `${entry.hwidHash}:${entry.revokedAt}:${entry.reason}`)
+    .join(',');
+
+  return `v${manifest.version}|${String(manifest.updatedAt || '').trim()}|${serializedEntries}`;
+}
+
+export function verifyRevocationManifest(
+  raw: unknown
+): { valid: boolean; manifest?: SignedRevocationManifest; error?: string } {
+  try {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { valid: false, error: 'Revocation manifest is not an object' };
+    }
+
+    const obj = raw as Record<string, unknown>;
+    if (obj.version !== 1) {
+      return { valid: false, error: 'Unsupported revocation manifest version' };
+    }
+
+    const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt.trim() : '';
+    if (!updatedAt || !Number.isFinite(Date.parse(updatedAt))) {
+      return { valid: false, error: 'Invalid updatedAt timestamp' };
+    }
+
+    if (!Array.isArray(obj.entries) || obj.entries.length > MAX_REVOCATION_ENTRIES) {
+      return { valid: false, error: 'Invalid entries array' };
+    }
+
+    const entries: RevocationEntry[] = [];
+    for (const item of obj.entries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { valid: false, error: 'Malformed revocation entry' };
+      }
+      const entryObj = item as Record<string, unknown>;
+      const hwidHash = typeof entryObj.hwidHash === 'string' ? entryObj.hwidHash.trim().toLowerCase() : '';
+      const revokedAt = typeof entryObj.revokedAt === 'string' ? entryObj.revokedAt.trim() : '';
+      const reason = typeof entryObj.reason === 'string' ? sanitizeRevocationReason(entryObj.reason) : '';
+
+      if (!SHA256_HEX_RE.test(hwidHash)) {
+        return { valid: false, error: 'Invalid hwidHash format' };
+      }
+      if (!revokedAt || !Number.isFinite(Date.parse(revokedAt))) {
+        return { valid: false, error: 'Invalid entry revokedAt timestamp' };
+      }
+
+      entries.push(reason ? { hwidHash, revokedAt, reason } : { hwidHash, revokedAt });
+    }
+
+    const signatureStr = typeof obj.signature === 'string' ? obj.signature.trim() : '';
+    if (!signatureStr) {
+      return { valid: false, error: 'Missing Ed25519 signature' };
+    }
+
+    const publicKey = getLicensePublicKey();
+    if (!publicKey) {
+      return { valid: false, error: 'License public key unavailable' };
+    }
+
+    const canonical = buildCanonicalRevocationPayload({
+      version: 1,
+      updatedAt,
+      entries,
+    });
+    const signatureBuf = Buffer.from(signatureStr, 'base64url');
+    const verified = crypto.verify(null, Buffer.from(canonical, 'utf8'), publicKey, signatureBuf);
+
+    if (!verified) {
+      return { valid: false, error: 'Invalid Ed25519 revocation signature' };
+    }
+
+    return {
+      valid: true,
+      manifest: {
+        version: 1,
+        updatedAt,
+        entries,
+        signature: signatureStr,
+      },
+    };
+  } catch (err: any) {
+    return { valid: false, error: err?.message || 'Revocation verification error' };
+  }
+}
+
+export function findRevocationEntryForMachine(
+  manifest: SignedRevocationManifest,
+  candidateHwids: string[]
+): RevocationEntry | null {
+  if (!manifest || !Array.isArray(manifest.entries) || manifest.entries.length === 0) {
+    return null;
+  }
+
+  const targetHashes = new Set<string>();
+  for (const hwid of candidateHwids) {
+    const hashed = hashHardwareIdForRevocation(hwid);
+    if (hashed) targetHashes.add(hashed);
+  }
+  if (targetHashes.size === 0) return null;
+
+  let matched: RevocationEntry | null = null;
+  let matchedMs = -Infinity;
+  for (const entry of manifest.entries) {
+    if (!targetHashes.has(entry.hwidHash.toLowerCase())) continue;
+    const ts = Date.parse(entry.revokedAt);
+    const score = Number.isFinite(ts) ? ts : 0;
+    if (!matched || score >= matchedMs) {
+      matched = entry;
+      matchedMs = score;
+    }
+  }
+  return matched;
+}
+
+export function createRevocationSeal(params: {
+  hardwareId: string;
+  revokedAt: string;
+  revokedReason?: string;
+}): string {
+  const payload = [
+    'REVOKED_V1',
+    String(params.hardwareId || '').trim().toUpperCase(),
+    String(params.revokedAt || '').trim(),
+    sanitizeRevocationReason(params.revokedReason),
+  ].join('##');
+
+  return crypto
+    .createHmac('sha256', getTamperSealSecret())
+    .update(payload)
+    .digest('hex')
+    .substring(0, 20)
+    .toUpperCase();
+}
+
+export function verifyRevocationSeal(
+  params: {
+    hardwareId: string;
+    revokedAt: string;
+    revokedReason?: string;
+  },
+  seal?: string
+): boolean {
+  if (!seal || typeof seal !== 'string') return false;
+  const expected = createRevocationSeal(params);
+  return safeEqualText(seal.trim().toUpperCase(), expected);
+}
+
+export function isLicenseSupersedingRevocation(
+  licenseIssuedAt?: string | null,
+  revokedAt?: string | null
+): boolean {
+  if (!licenseIssuedAt || !revokedAt) return false;
+  const issuedMs = Date.parse(String(licenseIssuedAt).trim());
+  const revokedMs = Date.parse(String(revokedAt).trim());
+  if (!Number.isFinite(issuedMs) || !Number.isFinite(revokedMs)) return false;
+  return issuedMs > revokedMs;
+}

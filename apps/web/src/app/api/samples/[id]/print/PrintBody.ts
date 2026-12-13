@@ -22,6 +22,7 @@ import {
   normalizeClinicalGender,
   parseClinicalNumericValue,
   parseManualFlagOverride,
+  isArchitecturalTemplate,
 } from '@lab-manager/domain';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { evaluateClinicalResult } from '../../../../../lib/formatters';
@@ -89,6 +90,7 @@ import {
   PrintHeaderParams,
   PatientMetaBoxParams,
 } from './PrintHeader';
+import { hasModernBottomFooterEnabled } from './ReportFooterBuilder';
 
 export {
   isCbcTest,
@@ -394,6 +396,136 @@ export function renderClinicalFindingBadge(p: string, isPositive?: boolean, text
   const borderCol = isPositive ? '#fecaca' : '#e2e8f0';
   const bgCol = isPositive ? '#fef2f2' : '#f8fafc';
   return `<div style="background: ${bgCol}; border: 1px solid ${borderCol}; padding: 6px 10px; border-radius: 4px; font-size: ${badgeFontSize}px; text-align: left; direction: ltr; unicode-bidi: isolate; display: flex; align-items: center; justify-content: flex-start;">${innerHtml}</div>`;
+}
+
+export function parseVerticalPaddingPx(paddingStr?: string): number {
+  const m = /^\s*(\d+(?:\.\d+)?)px/i.exec(String(paddingStr || ''));
+  return m ? parseFloat(m[1]) : 7;
+}
+
+export function computeGeneralPageMaxWeight(opts: {
+  isA5: boolean;
+  customCellPadding?: string;
+  tableRowSpacing?: string;
+  testNameFontSize: number;
+  resultValueFontSize: number;
+  refRangeFontSize?: number;
+  topMarginMm?: number;
+  bottomMarginMm?: number;
+  hasAmendedBanner?: boolean;
+  hasModernFooterOwner?: boolean;
+  hasModernFooterContact?: boolean;
+  headerPaddingY?: number;
+  supervisorsInHeaderCount?: number;
+  logoWidthMm?: number;
+}): number {
+  const {
+    isA5,
+    customCellPadding,
+    tableRowSpacing,
+    testNameFontSize,
+    resultValueFontSize,
+    refRangeFontSize = 11,
+    topMarginMm = 15,
+    bottomMarginMm = 15,
+    hasAmendedBanner = false,
+    hasModernFooterOwner = false,
+    hasModernFooterContact = false,
+    headerPaddingY,
+    supervisorsInHeaderCount = 0,
+    logoWidthMm,
+  } = opts;
+
+  const vPadPx = parseVerticalPaddingPx(customCellPadding);
+  const spacingUpper = String(tableRowSpacing || '').toUpperCase();
+
+  let maxWeightPerPage = isA5 ? 10 : 16.5;
+  if (vPadPx <= 4.5 || (!customCellPadding && spacingUpper === 'COMPACT')) {
+    maxWeightPerPage = isA5 ? 12 : 21;
+  } else if (vPadPx <= 5.5) {
+    maxWeightPerPage = isA5 ? 11 : 18;
+  } else if (vPadPx >= 10.5 || (!customCellPadding && spacingUpper === 'RELAXED')) {
+    maxWeightPerPage = isA5 ? 7.5 : 12.5;
+  } else if (vPadPx >= 8.5) {
+    maxWeightPerPage = isA5 ? 8.5 : 13.5;
+  }
+
+  if (testNameFontSize >= 14 || resultValueFontSize >= 14) {
+    maxWeightPerPage -= 2;
+  } else if (testNameFontSize >= 13.5 || resultValueFontSize >= 13.5 || refRangeFontSize >= 12) {
+    maxWeightPerPage -= 1.5;
+  }
+
+  if (hasAmendedBanner) {
+    maxWeightPerPage -= isA5 ? 1 : 1.5;
+  }
+
+  // Reserve vertical space for modern bottom owner/signature/stamp + contact footer blocks so they never spill off page
+  if (hasModernFooterOwner && hasModernFooterContact) {
+    maxWeightPerPage -= isA5 ? 1.5 : 1.75;
+  } else if (hasModernFooterOwner || hasModernFooterContact) {
+    maxWeightPerPage -= isA5 ? 0.75 : 0.85;
+  }
+
+  // Reserve space for unusually tall headers (large padding, 3+ stacked supervisors, or oversized logos)
+  if (typeof headerPaddingY === 'number' && Number.isFinite(headerPaddingY) && headerPaddingY > 18) {
+    maxWeightPerPage -= isA5 ? 0.5 : 0.75;
+  }
+  if (supervisorsInHeaderCount >= 3) {
+    maxWeightPerPage -= 0.75;
+  }
+  if (typeof logoWidthMm === 'number' && Number.isFinite(logoWidthMm) && logoWidthMm >= 34) {
+    maxWeightPerPage -= 0.5;
+  }
+
+  const totalVerticalMarginMm = Number(topMarginMm ?? 15) + Number(bottomMarginMm ?? 15);
+  const extraVerticalMarginMm = Math.max(0, totalVerticalMarginMm - 30);
+  if (extraVerticalMarginMm > 0) {
+    const marginPenaltyRows = Math.floor(extraVerticalMarginMm / (isA5 ? 7 : 9));
+    maxWeightPerPage = Math.max(isA5 ? 4 : 6, maxWeightPerPage - marginPenaltyRows);
+  }
+
+  return Math.max(isA5 ? 4 : 6, Math.round(maxWeightPerPage * 100) / 100);
+}
+
+export function computeGeneralTestRowWeight(
+  subT: any,
+  opts: { printRangeScope?: string; testName?: string; resultValue?: string } = {}
+): number {
+  const printScope = String(opts.printRangeScope || 'ALL').toUpperCase();
+  const rRanges: any[] = Array.isArray(subT?.test?.referenceRanges) ? subT.test.referenceRanges : [];
+
+  let rangeLines = 1;
+  if (printScope !== 'APPLICABLE_ONLY') {
+    if (rRanges.length > 1) {
+      rangeLines = rRanges.reduce((acc, r) => {
+        const lbl = String(r?.label || '').trim();
+        const txt = String(r?.text || '').trim();
+        const approxLen = lbl.length + (txt ? txt.length + 2 : 12);
+        return acc + (approxLen > 38 ? 2 : 1);
+      }, 0);
+    } else if (rRanges.length === 0) {
+      const rawRef = String(subT?.test?.refRangeText ?? subT?.refRangeText ?? '').trim();
+      if (rawRef) {
+        const segs = rawRef.split(/\r?\n|\||;/).map((s) => s.trim()).filter(Boolean);
+        rangeLines = Math.max(1, segs.length);
+      }
+    }
+  }
+
+  const nameStr = String(opts.testName ?? subT?.__subtestName ?? subT?.test?.name ?? subT?.name ?? '').trim();
+  const nameLines = nameStr.length > 36 ? 2 : 1;
+
+  const resStr = String(opts.resultValue ?? subT?.resultValue ?? '').trim();
+  const resLines = resStr.includes('\n')
+    ? resStr.split('\n').length
+    : resStr.length > 12 && resStr.includes(' ')
+      ? 2
+      : 1;
+
+  const effectiveLines = Math.max(rangeLines, nameLines, resLines);
+  if (effectiveLines <= 1) return 1.0;
+  return Math.round((1.0 + (effectiveLines - 1) * 0.35) * 100) / 100;
 }
 
 export interface PrintBodyParams {
@@ -1074,7 +1206,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             }
             if (col.id === 'result') {
               const formattedDisplayVal = displayValue.includes("\n") ? displayValue.replace(/\n/g, "<br/>") : displayValue;
-              return `<td style="padding: ${customCellPadding}; font-size: ${resultValueFontSize}px; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${formattedDisplayVal}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${resultValueFontSize}px; overflow-wrap: break-word; word-break: normal; min-width: ${isA5 ? '58px' : '76px'}; vertical-align: top; ${alignStyle}">${formattedDisplayVal}</td>`;
             }
             if (col.id === 'previous') {
               return `<td style="padding: ${customCellPadding}; ${alignStyle}">${priorHtml}</td>`;
@@ -1093,22 +1225,53 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         </tr>`;
     };
 
-    let maxWeightPerPage = isA5 ? 10 : 17;
-    const paddingStr = customCellPadding || '';
-    if (paddingStr.includes('4px') || paddingStr.includes('3px')) {
-      maxWeightPerPage = isA5 ? 12 : 22;
-    } else if (paddingStr.includes('11px') || paddingStr.includes('9px') || paddingStr.includes('10px')) {
-      maxWeightPerPage = isA5 ? 8 : 13;
-    }
-    if (testNameFontSize >= 14 || resultValueFontSize >= 14) {
-      maxWeightPerPage -= 2;
-    }
-    const totalVerticalMarginMm = Number(settings?.topMarginMm ?? 15) + Number(settings?.bottomMarginMm ?? 15);
-    const extraVerticalMarginMm = Math.max(0, totalVerticalMarginMm - 30);
-    if (extraVerticalMarginMm > 0) {
-      const marginPenaltyRows = Math.floor(extraVerticalMarginMm / (isA5 ? 7 : 9));
-      maxWeightPerPage = Math.max(isA5 ? 4 : 6, maxWeightPerPage - marginPenaltyRows);
-    }
+    const hasAmendedBanner = Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
+    const resolvedTemplateId = String(params.template || headerParams?.template || settings?.reportTemplate || 'CLASSIC');
+    const modernFooterActive = hasModernBottomFooterEnabled(settings, resolvedTemplateId);
+    const isArchTpl = isArchitecturalTemplate(settings?.headerStyle) || isArchitecturalTemplate(resolvedTemplateId);
+    const effContactPlace = String(settings?.contactPlacement || (isArchTpl ? 'footer' : 'header')).toLowerCase();
+    const effOwnerPlace = String(settings?.ownerPlacement || 'header').toLowerCase();
+    const hasModernFooterOwner =
+      modernFooterActive &&
+      headerParams.showDoctorInfo !== false &&
+      (effOwnerPlace === 'footer' || effOwnerPlace === 'both') &&
+      Boolean(
+        (Array.isArray(headerParams.supervisors) && headerParams.supervisors.length > 0) ||
+          headerParams.safeDocName ||
+          headerParams.safeDocTitle
+      );
+    const hasModernFooterContact =
+      modernFooterActive &&
+      headerParams.showContactInfo !== false &&
+      (effContactPlace === 'footer' || effContactPlace === 'both') &&
+      Boolean(
+        headerParams.safeAddress ||
+          headerParams.safePhone ||
+          settings?.whatsappNumber ||
+          settings?.workingHours
+      );
+    const supervisorsInHeaderCount =
+      headerParams.showDoctorInfo !== false && effOwnerPlace !== 'footer' && effOwnerPlace !== 'none'
+        ? Array.isArray(headerParams.supervisors)
+          ? headerParams.supervisors.length
+          : 0
+        : 0;
+    const maxWeightPerPage = computeGeneralPageMaxWeight({
+      isA5,
+      customCellPadding,
+      tableRowSpacing: settings?.tableRowSpacing,
+      testNameFontSize,
+      resultValueFontSize,
+      refRangeFontSize,
+      topMarginMm: settings?.topMarginMm,
+      bottomMarginMm: settings?.bottomMarginMm,
+      hasAmendedBanner,
+      hasModernFooterOwner,
+      hasModernFooterContact,
+      headerPaddingY: Number.isFinite(Number(settings?.headerPaddingY)) ? Number(settings.headerPaddingY) : undefined,
+      supervisorsInHeaderCount,
+      logoWidthMm: Number.isFinite(Number(settings?.logoWidthMm)) ? Number(settings.logoWidthMm) : undefined,
+    });
 
     interface RenderItem {
       type: 'header' | 'row';
@@ -1141,8 +1304,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     const pushTestToRenderItems = (t: any, categoryName?: string) => {
       const expanded = expandAntibodySubtestItems(t);
       expanded.forEach((subT) => {
-        const rRanges = subT.test?.referenceRanges || [];
-        const w = rRanges.length > 2 ? 1.5 : 1.0;
+        const w = computeGeneralTestRowWeight(subT, {
+          printRangeScope: (settings as any)?.printRangeScope || 'ALL',
+          testName: subT.__subtestName || getReportEnglishTestName(subT.test || subT),
+          resultValue: subT.resultValue,
+        });
         renderItems.push({
           type: 'row',
           weight: w,
@@ -1330,8 +1496,19 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         activeCategoryName = item.categoryName;
       }
 
-      // Check if this item would overflow the current page
-      if (currentWeight + item.weight > maxWeightPerPage && currentPageRows.length > 0) {
+      // Check if this item (or a header + its first following row) would overflow the current page
+      const nextItem = i + 1 < renderItems.length ? renderItems[i + 1] : undefined;
+      const nextNextItem = i + 2 < renderItems.length ? renderItems[i + 2] : undefined;
+      const orphanLookaheadWeight =
+        item.type === 'header' && nextItem
+          ? nextItem.weight + (nextItem.type === 'header' && nextNextItem ? nextNextItem.weight : 0)
+          : 0;
+      const wouldOverflow =
+        currentPageRows.length > 0 &&
+        (currentWeight + item.weight > maxWeightPerPage ||
+          (orphanLookaheadWeight > 0 && currentWeight + item.weight + orphanLookaheadWeight > maxWeightPerPage));
+
+      if (wouldOverflow) {
         generalPages.push(currentPageRows.join(''));
         currentPageRows = [];
         currentWeight = 0;
@@ -1717,10 +1894,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           return true;
         });
 
-      const gueRowPad = isA5 ? '2.5px 8px' : '4.5px 10px';
-      const gueFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : specialFormFontSize;
-      const gueHeadPad = isA5 ? '4px 8px' : '6px 10px';
-      const gueSecPad = isA5 ? '3.5px 8px' : '5px 10px';
+      const hasGueAmendedBanner = Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
+      const totalGueRows = printablePhysical.length + chemicalParts.length + printableMicro.length;
+      const isTightGue = !isA5 && (hasGueAmendedBanner || totalGueRows >= 18 || Boolean(noteText));
+      const gueRowPad = isA5 ? '2.5px 8px' : isTightGue ? '3px 10px' : '4.5px 10px';
+      const gueFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : isTightGue ? Math.min(specialFormFontSize, 12) : specialFormFontSize;
+      const gueHeadPad = isA5 ? '4px 8px' : isTightGue ? '4.5px 10px' : '6px 10px';
+      const gueSecPad = isA5 ? '3.5px 8px' : isTightGue ? '3.5px 10px' : '5px 10px';
       const accentColor = primaryCol || '#0284c7';
 
       renderedPages.push(`

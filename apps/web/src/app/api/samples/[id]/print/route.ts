@@ -1072,7 +1072,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       qrSvgHtml: qrSvg,
       primaryCol,
       borderColor,
-      safeFooter: fText || 'This report has been electronically verified and clinically validated.',
+      safeFooter: fText,
       safeLabName: lName,
       safeAddress: escapeHtml(settings.address),
       safePhone: escapeHtml(settings.phone),
@@ -1546,7 +1546,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         padding: ${effectiveTopMm}mm ${effectiveRightMm}mm ${effectiveBottomMm}mm ${effectiveLeftMm}mm !important; 
         width: ${isA5 ? '148mm' : '210mm'} !important; 
         max-width: 100% !important; 
-        min-height: ${isA5 ? '208mm' : '296mm'} !important;
+        min-height: ${isA5 ? '207mm' : '295mm'} !important;
         max-height: none !important;
         height: auto !important;
         margin: 0 !important; 
@@ -1577,6 +1577,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       .report-footer-pinned {
         margin-top: auto !important;
         flex-shrink: 0 !important;
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
       }
       .page-break { page-break-before: always !important; break-before: page !important; }
       .print-btn-bar { display: none !important; }
@@ -1660,7 +1662,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const skipMarkPrinted = reqSearchParams.get('skipMarkPrinted') === '1';
   if (!isPreviewEmbed && !isInternalAuthorizedRequest(request) && !skipMarkPrinted) {
     const printSection = reqSearchParams.get('section') || 'all';
-    const printPaperSize = reqSearchParams.get('paperSize') || 'A4';
+    const printPaperSize = paperSize;
     const printHidePrevious =
       reqSearchParams.get('hidePrevious') === 'true' ||
       reqSearchParams.get('hidePrevious') === '1';

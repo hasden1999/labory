@@ -405,8 +405,8 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     labNameAlignment = 'RIGHT',
     labNameStyle = 'DEFAULT',
     showLabSubtitle = true,
-    showContactInfo = true,
-    showDoctorInfo = true,
+    showContactInfo: rawShowContactInfo = true,
+    showDoctorInfo: rawShowDoctorInfo = true,
     qrEnabled = true,
     qrPosition = 'HEADER',
     template: initialTemplate = 'CLASSIC',
@@ -505,8 +505,8 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
       labNameAlignment,
       labNameStyle,
       showLabSubtitle,
-      showContactInfo,
-      showDoctorInfo,
+      showContactInfo: rawShowContactInfo,
+      showDoctorInfo: rawShowDoctorInfo,
       qrEnabled,
       qrPosition,
       showBarcode: barcodeEnabled,
@@ -519,6 +519,23 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
       paperSize: isA5 ? 'A5' : 'A4',
     });
   }
+
+  // For legacy/modern 27 templates: honor explicit footer-only / hidden placement choices without altering
+  // existing labs whose contactPlacement/ownerPlacement are unset, and avoid dangling empty separators.
+  const explicitContactPlacement =
+    typeof settings?.contactPlacement === 'string' ? settings.contactPlacement.trim().toLowerCase() : '';
+  const explicitOwnerPlacement =
+    typeof settings?.ownerPlacement === 'string' ? settings.ownerPlacement.trim().toLowerCase() : '';
+  const hasAnyContactText = Boolean(String(safeAddress || '').trim() || String(safePhone || '').trim());
+  const showContactInfo =
+    rawShowContactInfo &&
+    hasAnyContactText &&
+    explicitContactPlacement !== 'footer' &&
+    explicitContactPlacement !== 'none';
+  const showDoctorInfo =
+    rawShowDoctorInfo &&
+    explicitOwnerPlacement !== 'footer' &&
+    explicitOwnerPlacement !== 'none';
 
   const hasHeaderContent =
     (showLabName && safeLabName) ||

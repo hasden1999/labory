@@ -580,6 +580,102 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   return `${layoutHtml}${diagHtml}`;
 }
 
+export function buildIllustrativeCbcHistograms(parsed: ParsedCbc): CbcHistogramData | null {
+  const parsePos = (raw: string | undefined): number | null => {
+    if (!raw || raw === '-') return null;
+    const n = parseClinicalNumericValue(raw).value;
+    return n !== null && Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+  const N = 48;
+
+  const hasWbcData = Boolean(
+    parsePos(parsed.wbc) !== null ||
+      parsePos(parsed.graPct) !== null ||
+      parsePos(parsed.lymPct) !== null ||
+      parsePos(parsed.midPct) !== null ||
+      parsePos(parsed.neutrophils) !== null ||
+      parsePos(parsed.lymphocytes) !== null
+  );
+  const hasRbcData = Boolean(
+    parsePos(parsed.rbc) !== null ||
+      parsePos(parsed.hgb) !== null ||
+      parsePos(parsed.hct) !== null ||
+      parsePos(parsed.mcv) !== null
+  );
+  const hasPltData = Boolean(
+    parsePos(parsed.plt) !== null || parsePos(parsed.mpv) !== null
+  );
+
+  const out: CbcHistogramData = {};
+
+  if (hasWbcData) {
+    const lym = parsePos(parsed.lymPct) ?? parsePos(parsed.lymphocytes) ?? 30;
+    const mid = parsePos(parsed.midPct) ?? parsePos(parsed.monocytes) ?? 8;
+    const gra = parsePos(parsed.graPct) ?? parsePos(parsed.neutrophils) ?? 62;
+    const sum = Math.max(1, lym + mid + gra);
+    const wLym = lym / sum;
+    const wMid = mid / sum;
+    const wGra = gra / sum;
+
+    const raw: number[] = [];
+    for (let i = 0; i < N; i++) {
+      if (i === 0 || i === N - 1) {
+        raw.push(0);
+        continue;
+      }
+      const fl = 30 + (i / (N - 1)) * 420;
+      const gLym = wLym * 1.45 * Math.exp(-0.5 * Math.pow((fl - 68) / 16, 2));
+      const gMid = wMid * 1.2 * Math.exp(-0.5 * Math.pow((fl - 128) / 22, 2));
+      const gGra = wGra * 1.05 * Math.exp(-0.5 * Math.pow((fl - 235) / 48, 2));
+      raw.push(gLym + gMid + gGra);
+    }
+    const maxW = Math.max(...raw, 0.0001);
+    out.wbc = raw.map((v) => Math.round((v / maxW) * 1000) / 10);
+  }
+
+  if (hasRbcData) {
+    const mcv = clamp(parsePos(parsed.mcv) ?? 88, 52, 135);
+    const rdw = clamp(parsePos(parsed.rdw) ?? 13.2, 10, 28);
+    const sigma = Math.max(8, (rdw / 13.0) * 14.5);
+
+    const raw: number[] = [];
+    for (let i = 0; i < N; i++) {
+      if (i === 0 || i === N - 1) {
+        raw.push(0);
+        continue;
+      }
+      const fl = 25 + (i / (N - 1)) * 225;
+      const val = Math.exp(-0.5 * Math.pow((fl - mcv) / sigma, 2));
+      raw.push(val);
+    }
+    const maxR = Math.max(...raw, 0.0001);
+    out.rbc = raw.map((v) => Math.round((v / maxR) * 1000) / 10);
+  }
+
+  if (hasPltData) {
+    const mpv = clamp(parsePos(parsed.mpv) ?? 9.2, 5.5, 16);
+    const pdw = clamp(parsePos(parsed.pdw) ?? 13, 8, 25);
+    const sigma = clamp(0.42 + (pdw - 13) * 0.015, 0.34, 0.62);
+    const mu = Math.log(Math.max(4, mpv * 0.88)) + sigma * sigma;
+
+    const raw: number[] = [];
+    for (let i = 0; i < N; i++) {
+      if (i === 0 || i === N - 1) {
+        raw.push(0);
+        continue;
+      }
+      const fl = 2 + (i / (N - 1)) * 28;
+      const val = Math.exp(-0.5 * Math.pow((Math.log(fl) - mu) / sigma, 2)) / fl;
+      raw.push(val);
+    }
+    const maxP = Math.max(...raw, 0.0001);
+    out.plt = raw.map((v) => Math.round((v / maxP) * 1000) / 10);
+  }
+
+  return sanitizeHistograms(out);
+}
+
 function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   const {
     layout,
@@ -608,13 +704,17 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
   const specialFormFontSize = isA5 ? Math.max(8.5, rawSpecialFormFontSize - 2.5) : rawSpecialFormFontSize;
   const customCellPadding = isA5 ? '2px 5px' : rawCustomCellPadding;
-  const attachedHistograms = sanitizeHistograms(
+  const realAttachedHistograms = sanitizeHistograms(
     ctxHistograms ??
       (cbc as any)?.histograms ??
       (sample as any)?.cbcHistograms ??
       (sample as any)?.histograms ??
       null
   );
+  // AUD-38 preserved by default: illustrative histograms ONLY render when lab owner explicitly enables settings.showManualCbcHistograms
+  const attachedHistograms =
+    realAttachedHistograms ??
+    (settings?.showManualCbcHistograms === true ? buildIllustrativeCbcHistograms(parsed) : null);
   const compactAttachedHistogramStrip = attachedHistograms
     ? renderCbcHistogramsSvg(attachedHistograms, { compact: true, isA5 })
     : '';

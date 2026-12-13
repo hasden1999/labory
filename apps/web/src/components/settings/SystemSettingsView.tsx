@@ -44,6 +44,11 @@ const DeletedArchivePanel = dynamicImport(
   { ssr: false }
 );
 
+const AnnualArchivePanel = dynamicImport(
+  () => import('./AnnualArchivePanel'),
+  { ssr: false }
+);
+
 export type SystemTabId = 'NETWORK' | 'BACKUP' | 'STAFF_LICENSE';
 
 export interface SystemSettingsViewProps {
@@ -994,6 +999,9 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                 )}
               </div>
             </div>
+
+            {/* OWNER-Only Smart Tiered Annual Archiving (archive_YYYY.db) */}
+            <AnnualArchivePanel />
 
             {/* OWNER-Only Deleted Archive / Soft-Disabled Recycle Bin & Atomic Restore (AUD-62) */}
             <DeletedArchivePanel />

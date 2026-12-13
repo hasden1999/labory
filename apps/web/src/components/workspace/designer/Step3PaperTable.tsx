@@ -159,6 +159,7 @@ export default function Step3PaperTable({
             { label: '📄 ورق مروّس (35/25)', t: 35, b: 25, r: 12, l: 12 },
             { label: '🖥️ متوازن قياسي (15/15)', t: 15, b: 15, r: 12, l: 12 },
             { label: '🏛️ مطبعي أنيق (10/12)', t: 10, b: 12, r: 10, l: 10 },
+            { label: '🖨️ آمن للطابعات (10/10/8/8)', t: 10, b: 10, r: 8, l: 8 },
             { label: '📐 ضيق جداً (8/8)', t: 8, b: 8, r: 8, l: 8 },
           ].map((p) => (
             <button
@@ -175,6 +176,56 @@ export default function Step3PaperTable({
             </button>
           ))}
         </div>
+
+        {(state.topMarginMm < 8 || state.bottomMarginMm < 8 || state.leftMarginMm < 6 || state.rightMarginMm < 6) && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              flexWrap: 'wrap',
+              padding: '9px 11px',
+              borderRadius: '9px',
+              background: 'rgba(245, 158, 11, 0.1)',
+              border: '1px solid rgba(245, 158, 11, 0.42)',
+              fontSize: '11px',
+              color: 'var(--text-main)',
+            }}
+          >
+            <span style={{ lineHeight: 1.55, flex: '1 1 220px' }}>
+              <strong style={{ color: '#b45309' }}>تنبيه هامش الطابعة الورقية:</strong> الهوامش الأقل من{' '}
+              <code>8mm</code> أعلى/أسفل أو <code>6mm</code> يميناً/يساراً قد تقع في المنطقة غير القابلة للطباعة لبعض
+              الطابعات وتُخفي العنوان أو التذييل رغم ظهورهما في المعاينة.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                update({
+                  topMarginMm: Math.max(10, state.topMarginMm),
+                  bottomMarginMm: Math.max(10, state.bottomMarginMm),
+                  leftMarginMm: Math.max(8, state.leftMarginMm),
+                  rightMarginMm: Math.max(8, state.rightMarginMm),
+                });
+                onNotify('success', 'تم ضبط الهوامش للحد الآمن للطابعات دون تغيير بقية التصميم ✓');
+              }}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '7px',
+                border: '1px solid rgba(217, 119, 6, 0.55)',
+                background: 'rgba(245, 158, 11, 0.2)',
+                color: '#92400e',
+                fontSize: '11px',
+                fontWeight: 800,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              ضبط هوامش آمنة تلقائياً
+            </button>
+          </div>
+        )}
 
         <DesignerDisclosure
           title="معايرة الهوامش الأربعة وحشوة الترويسة بالمليمتر"

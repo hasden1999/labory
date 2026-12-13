@@ -28,7 +28,6 @@ import {
 } from './designerState';
 import {
   DesignerCard,
-  DesignerDisclosure,
   DesignerRange,
   SegmentedOption,
   ToggleRow,
@@ -540,9 +539,26 @@ export default function Step4SecurityReports({
         badge="5 أجهزة معتمدة"
         accent="#e11d48"
         icon={<Microscope size={17} />}
-        keywords="صورة الدم CBC Swelab سوي لاب Mindray ميندراي Sysmex سيسمكس Classic 5-Part جهاز الدم منحنيات"
+        keywords="صورة الدم CBC Swelab سوي لاب Mindray ميندراي Sysmex سيسمكس Classic 5-Part جهاز الدم منحنيات دايكرام histogram"
         searchQuery={searchQuery}
       >
+        <ToggleRow
+          label="إظهار دايكرام (منحنيات) صورة الدم عند الإدخال اليدوي"
+          description="عند التفعيل تُرسم منحنيات توضيحية (WBC / RBC / PLT) متكيّفة مع نتائج المريض في حال عدم وجود منحنيات قادمة من جهاز التحليل. وعند الإيقاف تظهر المنحنيات الحقيقية من الجهاز فقط."
+          checked={state.showManualCbcHistograms}
+          accentColor="#e11d48"
+          onChange={(checked) => {
+            update({ showManualCbcHistograms: checked });
+            onNotify(
+              checked ? 'success' : 'info',
+              checked
+                ? 'تم تفعيل دايكرام (منحنيات) صورة الدم للإدخال اليدوي ✓'
+                : 'تم إيقاف المنحنيات التوضيحية (ستظهر منحنيات جهاز التحليل الحقيقية فقط)',
+              'منحنيات صورة الدم'
+            );
+          }}
+        />
+
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -652,66 +668,59 @@ export default function Step4SecurityReports({
         title="مفاتيح إظهار وإخفاء عناصر التقرير (8 عناصر)"
         subtitle="تحكم مركزي سريع في إظهار أو إخفاء أي عنصر رئيسي من عناصر الفورمة"
         icon={<Layers size={17} />}
-        keywords="مفاتيح إظهار إخفاء اسم المختبر الوصف الفرعي بيانات التواصل الطبيب المشرف صندوق المريض إطار الورقة تذييل التوقيع 8 switches"
+        keywords="مفاتيح إظهار إخفاء اسم المختبر الوصف الفرعي بيانات التواصل الطبيب المشرف صندوق المريض إطار الورقة تذييل التوقيع 8 switches showLabName showLabSubtitle showContactInfo showDoctorInfo showPatientBox showReportBorder showFooter showFooterSignature"
         searchQuery={searchQuery}
       >
-        <DesignerDisclosure
-          title="فتح جميع مفاتيح العناصر الثمانية (8 Switches)"
-          hint="الاسم، الوصف، التواصل، الطبيب، المريض، الإطار، التذييل، التوقيع"
-          keywords="showLabName showLabSubtitle showContactInfo showDoctorInfo showPatientBox showReportBorder showFooter showFooterSignature"
-          searchQuery={searchQuery}
-        >
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '8px' }}>
-            <ToggleRow
-              label="اسم المختبر الرسمي"
-              description="الاسم الرئيسي في الترويسة"
-              checked={state.showLabName}
-              onChange={(v) => update({ showLabName: v })}
-            />
-            <ToggleRow
-              label="الوصف الفرعي للمختبر"
-              description="العبارة التعريفية أسفل الاسم"
-              checked={state.showLabSubtitle}
-              onChange={(v) => update({ showLabSubtitle: v })}
-            />
-            <ToggleRow
-              label="بيانات التواصل والعنوان"
-              description="العنوان الجغرافي والهاتف"
-              checked={state.showContactInfo}
-              onChange={(v) => update({ showContactInfo: v })}
-            />
-            <ToggleRow
-              label="بيانات الطبيب / المشرف"
-              description="اسم الطبيب واختصاصه وترخيصه"
-              checked={state.showDoctorInfo}
-              onChange={(v) => update({ showDoctorInfo: v })}
-            />
-            <ToggleRow
-              label="صندوق معلومات المريض"
-              description="الاسم، العمر، الجنس، رقم العينة"
-              checked={state.showPatientBox}
-              onChange={(v) => update({ showPatientBox: v })}
-            />
-            <ToggleRow
-              label="إطار ورقة التقرير الخارجية"
-              description="برواز أنيق يحيط بالورقة"
-              checked={state.showReportBorder}
-              onChange={(v) => update({ showReportBorder: v })}
-            />
-            <ToggleRow
-              label="تذييل التقرير الرسمي"
-              description="عبارة الاعتماد القانوني"
-              checked={state.showFooter}
-              onChange={(v) => update({ showFooter: v })}
-            />
-            <ToggleRow
-              label="توقيع وتفويض المختبر"
-              description="ختم وتفويض الطبيب السريري"
-              checked={state.showFooterSignature}
-              onChange={(v) => update({ showFooterSignature: v })}
-            />
-          </div>
-        </DesignerDisclosure>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '8px' }}>
+          <ToggleRow
+            label="اسم المختبر الرسمي"
+            description="الاسم الرئيسي في الترويسة"
+            checked={state.showLabName}
+            onChange={(v) => update({ showLabName: v })}
+          />
+          <ToggleRow
+            label="الوصف الفرعي للمختبر"
+            description="العبارة التعريفية أسفل الاسم"
+            checked={state.showLabSubtitle}
+            onChange={(v) => update({ showLabSubtitle: v })}
+          />
+          <ToggleRow
+            label="بيانات التواصل والعنوان"
+            description="العنوان الجغرافي والهاتف"
+            checked={state.showContactInfo}
+            onChange={(v) => update({ showContactInfo: v })}
+          />
+          <ToggleRow
+            label="بيانات الطبيب / المشرف"
+            description="اسم الطبيب واختصاصه وترخيصه"
+            checked={state.showDoctorInfo}
+            onChange={(v) => update({ showDoctorInfo: v })}
+          />
+          <ToggleRow
+            label="صندوق معلومات المريض"
+            description="الاسم، العمر، الجنس، رقم العينة"
+            checked={state.showPatientBox}
+            onChange={(v) => update({ showPatientBox: v })}
+          />
+          <ToggleRow
+            label="إطار ورقة التقرير الخارجية"
+            description="برواز أنيق يحيط بالورقة"
+            checked={state.showReportBorder}
+            onChange={(v) => update({ showReportBorder: v })}
+          />
+          <ToggleRow
+            label="تذييل التقرير الرسمي"
+            description="عبارة الاعتماد القانوني"
+            checked={state.showFooter}
+            onChange={(v) => update({ showFooter: v })}
+          />
+          <ToggleRow
+            label="توقيع وتفويض المختبر"
+            description="ختم وتفويض الطبيب السريري"
+            checked={state.showFooterSignature}
+            onChange={(v) => update({ showFooterSignature: v })}
+          />
+        </div>
       </DesignerCard>
 
       {/* 6. Currency & Catalog Pricing Engine */}
@@ -721,15 +730,10 @@ export default function Step4SecurityReports({
         badge={`العملة: ${state.currency || 'د.ع'}`}
         accent="#059669"
         icon={<DollarSign size={17} />}
-        keywords="العملة الدينار العراقي الدولار الريال تسعير الكتالوج تحويل الأسعار currency IQD USD"
+        keywords="العملة الدينار العراقي الدولار الريال تسعير الكتالوج تحويل الأسعار currency IQD USD عملة دينار دولار ريال جنيه درهم معامل التحويل استعادة أسعار الكتالوج"
         searchQuery={searchQuery}
       >
-        <DesignerDisclosure
-          title="إعدادات العملة ومحرك تحويل أسعار الفحوصات"
-          hint={`العملة الحالية: ${state.currency || 'د.ع'}`}
-          keywords="عملة دينار دولار ريال جنيه درهم معامل التحويل استعادة أسعار الكتالوج"
-          searchQuery={searchQuery}
-        >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(125px, 1fr))', gap: '6px' }}>
             {SUPPORTED_CURRENCIES.map((curr) => {
               const isSelected = selectedCurrencyCode === curr.code;
@@ -904,7 +908,7 @@ export default function Step4SecurityReports({
               ✓ {conversionSuccessMsg}
             </div>
           )}
-        </DesignerDisclosure>
+        </div>
       </DesignerCard>
     </div>
   );

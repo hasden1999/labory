@@ -58,6 +58,10 @@ const AddSampleTestsModal = nextDynamic(
   () => import('../../features/add-sample-tests').then((m) => m.AddSampleTestsModal),
   { ssr: false }
 );
+const PatientArchivedVisitsSection = nextDynamic(
+  () => import('../../components/patients/PatientArchivedVisitsSection'),
+  { ssr: false }
+);
 import {
   isGueTest,
   isGseTest,
@@ -4157,6 +4161,15 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                   </div>
                 );
               })}
+
+              <PatientArchivedVisitsSection
+                patientId={activePatientId}
+                paperSize={labProfile?.paperSize || 'A4'}
+                onPreviewPrint={(url) => {
+                  setPreviewUrl(url);
+                  setShowPatientHistoryModal(false);
+                }}
+              />
             </div>
           </div>
         </div>

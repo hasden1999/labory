@@ -113,6 +113,7 @@ export interface LabProfile {
   printRangeScope?: 'ALL' | 'APPLICABLE_ONLY';
   showPreviousResults?: boolean;
   enableCbcDiagnosticReport?: boolean;
+  showManualCbcHistograms?: boolean;
   enableSfaDiagnosticReport?: boolean;
   sfaReportTemplate?: 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
   paperSize?: 'A4' | 'A5';
@@ -287,6 +288,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   printRangeScope: 'APPLICABLE_ONLY',
   showPreviousResults: true,
   enableCbcDiagnosticReport: false,
+  showManualCbcHistograms: false,
   enableSfaDiagnosticReport: false,
   sfaReportTemplate: 'ADVANCED_3PAGE',
   paperSize: 'A4',
@@ -377,6 +379,9 @@ function saveProfileToLocalStorageSafe(profile: LabProfile) {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem('lab_profile_settings', JSON.stringify(stripLargeImagesForLocalStorage(profile)));
+    if (profile.paperSize === 'A5' || profile.paperSize === 'A4') {
+      localStorage.setItem('labryo_default_paper_size', profile.paperSize);
+    }
   } catch (e) {
     console.warn('Failed to save lab profile to localStorage:', e);
   }

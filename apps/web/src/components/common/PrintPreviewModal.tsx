@@ -424,66 +424,77 @@ export default function PrintPreviewModal({
     return activeReportDateOverride || undefined;
   }, [canEditPrintDate, draftReportDate, originalSampleDate, activeReportDateOverride]);
 
-  const handleConfirmPrint = useCallback(async () => {
-    if (!previewUrl || isPrinting) return;
-    if (dateDebounceRef.current) {
-      clearTimeout(dateDebounceRef.current);
-      dateDebounceRef.current = null;
-    }
-    const pendingDate = resolvePendingReportDate();
-    const effectivePrintUrl = canEditPrintDate
-      ? setUrlQueryParam(previewUrl, { reportDate: pendingDate ?? null })
-      : previewUrl;
+  const dispatchPrint = useCallback(
+    async (silentMode: boolean) => {
+      if (!previewUrl || isPrinting) return;
+      if (dateDebounceRef.current) {
+        clearTimeout(dateDebounceRef.current);
+        dateDebounceRef.current = null;
+      }
+      const pendingDate = resolvePendingReportDate();
+      const effectivePrintUrl = canEditPrintDate
+        ? setUrlQueryParam(previewUrl, { reportDate: pendingDate ?? null })
+        : previewUrl;
 
-    setIsPrinting(true);
-    try {
-      const res = await printUrlDirectly(effectivePrintUrl, {
-        silent: true,
-        paperSize: isBarcodePreview ? undefined : currentPaperSize,
-        deviceName: selectedPrinter,
-        isBarcode: isBarcodePreview,
-      });
+      setIsPrinting(true);
+      try {
+        const res = await printUrlDirectly(effectivePrintUrl, {
+          silent: silentMode,
+          paperSize: isBarcodePreview ? undefined : currentPaperSize,
+          deviceName: selectedPrinter,
+          isBarcode: isBarcodePreview,
+        });
 
-      if (res.mode === 'electron-silent') {
-        if (res.success) {
-          const sizeLabel = isBarcodePreview ? '50×25mm' : currentPaperSize;
-          toast.success(`تم إرسال أمر الطباعة بنجاح (${sizeLabel})`, 'جاري الطباعة');
+        if (res.mode === 'electron-silent') {
+          if (res.success) {
+            const sizeLabel = isBarcodePreview ? '50×25mm' : currentPaperSize;
+            toast.success(`تم إرسال أمر الطباعة بنجاح (${sizeLabel})`, 'جاري الطباعة');
+            onAfterPrint?.({
+              mode: res.mode,
+              isReceipt: isReceiptPreview,
+              isBarcode: isBarcodePreview,
+              isBlank: isBlankPreview,
+            });
+          } else if (silentMode || (res.error && !res.error.toLowerCase().includes('cancel'))) {
+            toast.error(
+              res.error || 'تعذر إرسال المستند إلى الطابعة. تأكد من توصيل الطابعة وتشغيلها.',
+              'فشلت الطباعة'
+            );
+          }
+        } else if (res.success) {
           onAfterPrint?.({
             mode: res.mode,
             isReceipt: isReceiptPreview,
             isBarcode: isBarcodePreview,
             isBlank: isBlankPreview,
           });
-        } else {
-          toast.error(
-            res.error || 'تعذر إرسال المستند إلى الطابعة. تأكد من توصيل الطابعة وتشغيلها.',
-            'فشلت الطباعة'
-          );
         }
-      } else if (res.success) {
-        onAfterPrint?.({
-          mode: res.mode,
-          isReceipt: isReceiptPreview,
-          isBarcode: isBarcodePreview,
-          isBlank: isBlankPreview,
-        });
+      } finally {
+        setIsPrinting(false);
       }
-    } finally {
-      setIsPrinting(false);
-    }
-  }, [
-    previewUrl,
-    isPrinting,
-    resolvePendingReportDate,
-    canEditPrintDate,
-    isBarcodePreview,
-    isReceiptPreview,
-    isBlankPreview,
-    currentPaperSize,
-    selectedPrinter,
-    toast,
-    onAfterPrint,
-  ]);
+    },
+    [
+      previewUrl,
+      isPrinting,
+      resolvePendingReportDate,
+      canEditPrintDate,
+      isBarcodePreview,
+      isReceiptPreview,
+      isBlankPreview,
+      currentPaperSize,
+      selectedPrinter,
+      toast,
+      onAfterPrint,
+    ]
+  );
+
+  const handleConfirmPrint = useCallback(() => {
+    void dispatchPrint(true);
+  }, [dispatchPrint]);
+
+  const handleInteractivePrint = useCallback(() => {
+    void dispatchPrint(false);
+  }, [dispatchPrint]);
 
   const buildBlankPdfFileName = useCallback(() => {
     const safeLab = String(labProfile?.labName || 'Labryo')
@@ -959,6 +970,31 @@ export default function PrintPreviewModal({
                   <span>مشاركة PDF</span>
                 </button>
               </>
+            )}
+            {printers.length > 0 && !isBarcodePreview && (
+              <button
+                type="button"
+                disabled={isPrinting}
+                onClick={handleInteractivePrint}
+                title="فتح نافذة إعدادات طابعة ويندوز لاختيار درج الورق أو قياس الورقة يدوياً (مفيد عند طباعة A5 أو طابعات تتطلب تأكيد القياس)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  backgroundColor: 'rgba(255,255,255,0.1)',
+                  color: '#e2e8f0',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  cursor: isPrinting ? 'wait' : 'pointer',
+                  fontWeight: 700,
+                  fontSize: '11.5px',
+                  opacity: isPrinting ? 0.75 : 1,
+                }}
+              >
+                <Printer size={13} />
+                <span>بحوار الطابعة</span>
+              </button>
             )}
             <button
               type="button"

@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
-import { getMachineHWID, verifyLicenseKey, createLicenseTamperSeal } from '../../../../lib/licensing';
-import { recordLicenseRowSql, updateLicenseStoreSql } from '../../../../lib/repos';
+import {
+  getLegacyHwid,
+  getMachineHWID,
+  verifyLicenseKey,
+  createLicenseTamperSeal,
+  isLicenseSupersedingRevocation,
+} from '../../../../lib/licensing';
+import { evaluateEffectiveRevocation } from '../../../../lib/licenseRevocation';
+import { getLicenseStoreSql, recordLicenseRowSql, updateLicenseStoreSql } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 
 export const dynamic = 'force-dynamic';
@@ -15,10 +22,33 @@ export async function POST(request: Request) {
     }
 
     const currentHwid = getMachineHWID();
+    const legacyHwid = getLegacyHwid();
     const verification = verifyLicenseKey(licenseKey, currentHwid);
 
     if (!verification.valid || !verification.payload) {
       return NextResponse.json({ message: verification.message }, { status: 400 });
+    }
+
+    // Prevent bypassing an active remote/local revocation with an older license key,
+    // while allowing instant offline unban via any freshly issued LIC2- key (issuedAt > revokedAt).
+    const existingLicense = await getLicenseStoreSql();
+    const currentRevocation = evaluateEffectiveRevocation({
+      hardwareId: currentHwid,
+      legacyHardwareId: legacyHwid,
+      license: existingLicense,
+      verifiedLicenseIssuedAt: null,
+    });
+    if (
+      currentRevocation.isRevoked &&
+      !isLicenseSupersedingRevocation(verification.payload.issuedAt, currentRevocation.revokedAt)
+    ) {
+      return NextResponse.json(
+        {
+          message:
+            'هذه النسخة موقوفة حالياً من قِبل الإدارة. لإعادة التفعيل يلزم إدخال مفتاح تفعيل جديد صادر بعد تاريخ الإيقاف.',
+        },
+        { status: 403 }
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -45,6 +75,14 @@ export async function POST(request: Request) {
         tamperSeal: seal,
         isTampered: false,
         isClockTampered: false,
+        ...(currentRevocation.isRevoked
+          ? {
+              isRevoked: false,
+              revokedAt: '',
+              revokedReason: '',
+              revocationSeal: '',
+            }
+          : {}),
       })
     );
 

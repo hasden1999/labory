@@ -66,17 +66,32 @@ function buildSampleFixture(mode: PreviewSimulationMode) {
   };
 
   if (mode === 'cbc') {
+    const sampleCbcValue = [
+      '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
+      'ERYTHROID: RBC: 4.92 10^6/uL | HGB: 14.6 g/dL | HCT: 43.8 % | MCV: 89.0 fL | MCH: 29.7 pg | MCHC: 33.3 g/dL | RDW: 13.1 % | RDW-SD: 41.5 fL',
+      'PLATELETS: PLT: 268 10^3/uL | MPV: 9.1 fL | PDW: 12.8 % | PCT: 0.24 % | P-LCR: 24.5 % | P-LCC: 66 10^9/L',
+      'LEUKOCYTES: Total WBC: 7.4 10^3/uL',
+      'DIFFERENTIAL_3PART: GRA%: 60.8 % | GRA#: 4.50 10^3/uL | LYM%: 32.4 % | LYM#: 2.40 10^3/uL | MID%: 6.8 % | MID#: 0.50 10^3/uL',
+      'DIFFERENTIAL: Neut: 58.2% | Lymph: 32.4% | Mono: 6.8% | Eos: 2.1% | Baso: 0.5% (Sum: 100%)',
+      'DIFFERENTIAL_ABS: Neut#: 4.31 | Lymph#: 2.40 | Mono#: 0.50 | Eos#: 0.16 | Baso#: 0.04',
+    ].join('\n');
     return {
       ...baseSample,
       tests: [
-        { id: 'pt-wbc', testId: 't-wbc', resultValue: '7.4', isAbnormal: false, test: { id: 't-wbc', code: 'WBC', name: 'White Blood Cells (WBC)', unit: '10^3/uL', refRangeText: '4.0 - 11.0', refRangeLow: 4, refRangeHigh: 11, category: 'Hematology' } },
-        { id: 'pt-rbc', testId: 't-rbc', resultValue: '4.92', isAbnormal: false, test: { id: 't-rbc', code: 'RBC', name: 'Red Blood Cells (RBC)', unit: '10^6/uL', refRangeText: '4.5 - 5.9', refRangeLow: 4.5, refRangeHigh: 5.9, category: 'Hematology' } },
-        { id: 'pt-hgb', testId: 't-hgb', resultValue: '14.6', isAbnormal: false, test: { id: 't-hgb', code: 'HGB', name: 'Hemoglobin (HGB)', unit: 'g/dL', refRangeText: '13.0 - 17.5', refRangeLow: 13, refRangeHigh: 17.5, category: 'Hematology' } },
-        { id: 'pt-hct', testId: 't-hct', resultValue: '43.8', isAbnormal: false, test: { id: 't-hct', code: 'HCT', name: 'Hematocrit (HCT)', unit: '%', refRangeText: '40.0 - 52.0', refRangeLow: 40, refRangeHigh: 52, category: 'Hematology' } },
-        { id: 'pt-plt', testId: 't-plt', resultValue: '268', isAbnormal: false, test: { id: 't-plt', code: 'PLT', name: 'Platelets Count (PLT)', unit: '10^3/uL', refRangeText: '150 - 450', refRangeLow: 150, refRangeHigh: 450, category: 'Hematology' } },
-        { id: 'pt-neu', testId: 't-neu', resultValue: '58.2', isAbnormal: false, test: { id: 't-neu', code: 'NEU%', name: 'Neutrophils %', unit: '%', refRangeText: '40.0 - 70.0', refRangeLow: 40, refRangeHigh: 70, category: 'Hematology' } },
-        { id: 'pt-lym', testId: 't-lym', resultValue: '32.4', isAbnormal: false, test: { id: 't-lym', code: 'LYM%', name: 'Lymphocytes %', unit: '%', refRangeText: '20.0 - 45.0', refRangeLow: 20, refRangeHigh: 45, category: 'Hematology' } },
-        { id: 'pt-mon', testId: 't-mon', resultValue: '6.8', isAbnormal: false, test: { id: 't-mon', code: 'MON%', name: 'Monocytes %', unit: '%', refRangeText: '2.0 - 10.0', refRangeLow: 2, refRangeHigh: 10, category: 'Hematology' } },
+        {
+          id: 'pt-cbc',
+          testId: 't-cbc',
+          resultValue: sampleCbcValue,
+          isAbnormal: false,
+          status: 'VERIFIED',
+          test: {
+            id: 't-cbc',
+            code: 'CBC',
+            name: 'Complete Blood Count (CBC)',
+            unit: '',
+            category: 'Hematology & Coagulation',
+          },
+        },
       ],
     };
   }
@@ -266,10 +281,10 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   });
   const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
 
-  const safeLabName = escapeHtml(settings.labName || 'مختبر الشفاء التخصصي للتحليلات المرضية');
-  const safeLabSubtitle = escapeHtml(settings.labSubtitle || 'فحوصات مرضية وتطبيقية دقيقة');
-  const safeAddress = escapeHtml(settings.address || 'بغداد - شارع الكندي');
-  const safePhone = escapeHtml(settings.phone || '07700000000');
+  const safeLabName = escapeHtml(settings.labName ?? '');
+  const safeLabSubtitle = escapeHtml(settings.labSubtitle ?? '');
+  const safeAddress = escapeHtml(settings.address ?? '');
+  const safePhone = escapeHtml(settings.phone ?? '');
   const resolvedSupervisors = resolveLabSupervisors(settings);
   const safeSupervisors = resolvedSupervisors.map((s) => ({
     name: escapeHtml(s.name),
@@ -279,7 +294,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const safeDocTitle = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].title) : escapeHtml(settings.doctorTitle ?? '');
   const safeDocName = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].name) : escapeHtml(settings.doctorName ?? '');
   const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
-  const safeFooter = escapeHtml(settings.reportFooter || 'This report has been electronically verified and clinically validated.');
+  const safeFooter = escapeHtml(settings.reportFooter ?? '');
 
   const renderWatermark = () => renderReportWatermarkLayer({ ...settings, reportTemplate: template, headerStyle: activeHeaderStyle || settings.headerStyle }, paperSize);
 
@@ -575,12 +590,14 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const saved = (await getSettingsSql()) || {};
+    const cbcLayoutOverride = searchParams.get('cbcLayout')?.trim();
+    const mergedGet = cbcLayoutOverride ? { ...saved, cbcLayoutTemplate: cbcLayoutOverride } : saved;
     const modeRaw = String(searchParams.get('simulationMode') || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
       modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc'
         ? (modeRaw as PreviewSimulationMode)
         : 'normal';
-    const result = buildPreviewHtmlDocument(saved, simulationMode);
+    const result = buildPreviewHtmlDocument(mergedGet, simulationMode);
     return new Response(result.html, {
       status: 200,
       headers: {

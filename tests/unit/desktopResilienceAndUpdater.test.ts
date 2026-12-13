@@ -835,7 +835,26 @@ function testInstallersAndBuilderConfigs() {
       src.includes('8085') && src.includes('3880'),
       `${label} must clean up FALLBACK_PORTS in customInit/customUnInstall`
     );
+    assert.ok(
+      src.includes('Add-MpPreference') &&
+        src.includes('-ExclusionPath') &&
+        src.includes('-ExclusionProcess') &&
+        src.includes('@lab-manager'),
+      `${label} must register Windows Defender ExclusionPath ($INSTDIR & @lab-manager) and ExclusionProcess for fast cold startup`
+    );
+    assert.ok(
+      src.includes('Remove-MpPreference'),
+      `${label} must clean up Windows Defender $INSTDIR/process exclusions on uninstall`
+    );
   }
+
+  const lanClientNsh = readDesktopFile('installer-lan-client.nsh');
+  assert.ok(
+    lanClientNsh.includes('Add-MpPreference') &&
+      lanClientNsh.includes('LabryoClient.exe') &&
+      lanClientNsh.includes('Remove-MpPreference'),
+    'installer-lan-client.nsh must register and clean up Windows Defender exclusions for LabryoClient.exe'
+  );
 
   // Legacy installer must kill :8080 listener inside customInit (BEFORE file copy), NOT in customInstall
   const initBlockMatch = legacyNsh.match(/!macro customInit([\s\S]*?)!macroend/);

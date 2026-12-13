@@ -16,6 +16,7 @@ import {
   RefreshCw,
   AlertTriangle,
   Wrench,
+  Calculator,
 } from 'lucide-react';
 import { toEnglishDigits, formatTestDisplayName } from '../../lib/formatters';
 import {
@@ -25,6 +26,7 @@ import {
   normalizeSectionToEnglish,
   isGenericReferenceRangeLabel,
   normalizeStandardRangeLabelToEnglish,
+  hasAnyFormulaSupport,
 } from '@lab-manager/domain';
 import { catalogCache } from '../../lib/catalogCache';
 import { parseMultiSegmentRefRangeText } from '../../lib/refRangeTextParser';
@@ -55,6 +57,25 @@ const SpecializedRangeCustomizerModal = dynamicImport(
   () => import('../workstations/SpecializedRangeCustomizerModal'),
   { ssr: false }
 );
+
+const CalculatedTestsPanel = dynamicImport(() => import('./CalculatedTestsPanel'), {
+  ssr: false,
+  loading: () => (
+    <div
+      style={{
+        flex: 1,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '40px',
+        color: 'var(--text-muted)',
+        fontWeight: 700,
+      }}
+    >
+      جاري تحميل قسم الفحوصات الحاسبية والمعادلات...
+    </div>
+  ),
+});
 
 interface SpecializedRangeGuidance {
   kind: 'CBC' | 'CUSTOMIZABLE';
@@ -145,6 +166,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
   const [returnToPath, setReturnToPath] = useState<string | null>(null);
   const autoOpenedRangesRef = useRef<string | null>(null);
   const [showToolsPanel, setShowToolsPanel] = useState(false);
+  const [showCalculatedView, setShowCalculatedView] = useState(false);
   const [runningCatalogTool, setRunningCatalogTool] = useState<'normalize' | 'ranges' | null>(null);
   const [specializedCustomizerKey, setSpecializedCustomizerKey] = useState<SpecializedFormRangeKey | null>(null);
 
@@ -427,6 +449,11 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
     });
     return ['ALL', ...Array.from(set)];
   }, [tests]);
+
+  const calculatedTestsCount = useMemo(
+    () => tests.filter((t) => hasAnyFormulaSupport(t)).length,
+    [tests]
+  );
 
   const availableCategoryOptions = useMemo(() => {
     const set = new Set<string>(DETAILED_ENGLISH_SECTIONS);
@@ -1095,7 +1122,55 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <button
             type="button"
-            onClick={() => setShowToolsPanel((prev) => !prev)}
+            onClick={() => {
+              setShowCalculatedView((prev) => {
+                const next = !prev;
+                if (next) setShowToolsPanel(false);
+                return next;
+              });
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '7px 13px',
+              borderRadius: '8px',
+              border: showCalculatedView ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
+              backgroundColor: showCalculatedView ? 'rgba(15, 118, 110, 0.12)' : 'var(--bg-card)',
+              color: showCalculatedView ? '#0f766e' : 'var(--text-main)',
+              fontSize: '12.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <Calculator size={14} />
+            <span>الفحوصات الحاسبية</span>
+            {calculatedTestsCount > 0 && (
+              <span
+                dir="ltr"
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  backgroundColor: showCalculatedView ? '#0f766e' : 'rgba(15, 118, 110, 0.12)',
+                  color: showCalculatedView ? '#ffffff' : '#0f766e',
+                  fontSize: '11px',
+                  fontWeight: 900,
+                }}
+              >
+                {calculatedTestsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowToolsPanel((prev) => {
+                const next = !prev;
+                if (next) setShowCalculatedView(false);
+                return next;
+              });
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1207,7 +1282,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
         </div>
       )}
 
-      {/* Main Catalog Workspace Card */}
+      {/* Main Catalog Workspace Card (or Full Calculated Tests View) */}
       <div
         style={{
           flex: 1,
@@ -1218,6 +1293,23 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
           minHeight: 0,
         }}
       >
+        {showCalculatedView ? (
+          <CalculatedTestsPanel
+            tests={tests}
+            currency={currency}
+            embedded={embedded}
+            onClose={() => setShowCalculatedView(false)}
+            onOpenRanges={handleOpenRangesModal}
+            onLocateInCatalog={(test) => {
+              const query = String(test?.code || test?.name || '').trim();
+              setShowCalculatedView(false);
+              setCatalogCategory('ALL');
+              setCatalogSearch(query);
+              setDebouncedCatalogSearch(query);
+              setCatalogPage(1);
+            }}
+          />
+        ) : (
         <div
           style={{
             flex: 1,
@@ -1758,6 +1850,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Add Test Modal */}

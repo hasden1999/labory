@@ -568,6 +568,63 @@ async function runTests() {
     assert.equal(statusAfter.archives[0].year, 2021);
     pass('SampleHistogram 365d pruning, incremental_vacuum, quick_check=ok, and zero FK violations verified');
 
+    // (h) UI wiring contracts for AnnualArchivePanel & PatientArchivedVisitsSection
+    const annualPanelSrc = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/components/settings/AnnualArchivePanel.tsx'),
+      'utf8'
+    );
+    assert.ok(annualPanelSrc.includes('/archive/status'), 'AnnualArchivePanel must query /archive/status');
+    assert.ok(annualPanelSrc.includes('/archive/run'), 'AnnualArchivePanel must invoke /archive/run');
+    assert.ok(annualPanelSrc.includes('ConfirmModal'), 'AnnualArchivePanel must require confirmation via ConfirmModal');
+    assert.ok(
+      annualPanelSrc.includes('code === 401 || code === 403'),
+      'AnnualArchivePanel must hide gracefully for non-OWNER sessions'
+    );
+
+    const sysSettingsSrc = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/components/settings/SystemSettingsView.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      sysSettingsSrc.includes("import('./AnnualArchivePanel')") && sysSettingsSrc.includes('<AnnualArchivePanel />'),
+      'SystemSettingsView must lazy-load and render AnnualArchivePanel inside BACKUP tab'
+    );
+
+    const archivedVisitsSrc = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/components/patients/PatientArchivedVisitsSection.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      archivedVisitsSrc.includes('/archived-samples'),
+      'PatientArchivedVisitsSection must load /patients/:id/archived-samples'
+    );
+    const patientsPageSrc = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/patients/page.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      patientsPageSrc.includes("import('../../components/patients/PatientArchivedVisitsSection')") &&
+        patientsPageSrc.includes('<PatientArchivedVisitsSection'),
+      'patients/page.tsx must lazy-load and render PatientArchivedVisitsSection inside Patient History modal'
+    );
+
+    const { buildArchivedVisitPrintUrl } = await import(
+      '../../apps/web/src/components/patients/PatientArchivedVisitsSection'
+    );
+    const builtUrl = buildArchivedVisitPrintUrl(
+      {
+        sampleId: 'smp-2021-1',
+        archiveYear: 2021,
+        printUrl: '/api/samples/smp-2021-1/print?archiveYear=2021',
+      },
+      'A5'
+    );
+    assert.ok(
+      builtUrl.startsWith('/api/samples/smp-2021-1/print?archiveYear=2021&force=true&paperSize=A5&_t='),
+      `Unexpected archived visit print URL: ${builtUrl}`
+    );
+    pass('UI contracts verified: AnnualArchivePanel in SystemSettingsView + PatientArchivedVisitsSection in /patients');
+
     console.log(`\n✅ Batch 5B Smart Tiered Annual Archiving & Schema v152 Suite: ${passed}/${passed} checks PASSED!`);
   } finally {
     await shutdownDbCleanly();

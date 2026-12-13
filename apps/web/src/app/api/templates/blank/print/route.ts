@@ -137,20 +137,20 @@ export async function GET(request: NextRequest) {
       ? String(candidateEffectiveTemplate).toUpperCase()
       : 'CLASSIC';
 
-    const safeLabName = escapeHtml(settings.labName || 'مختبر الرضا للتحليلات الطبية التخصصية');
-    const safeLabSubtitle = escapeHtml(settings.labSubtitle || 'فحوصات مرضية وسريرية متطورة - جودة تشخيصية معتمدة');
-    const safeAddress = escapeHtml(settings.address || 'شارع الأطباء - مقابل المجمع الطبي');
-    const safePhone = escapeHtml(settings.phone || '07701234567');
+    const safeLabName = escapeHtml(settings.labName ?? '');
+    const safeLabSubtitle = escapeHtml(settings.labSubtitle ?? '');
+    const safeAddress = escapeHtml(settings.address ?? '');
+    const safePhone = escapeHtml(settings.phone ?? '');
     const resolvedSupervisors = resolveLabSupervisors(settings);
     const safeSupervisors = resolvedSupervisors.map((s) => ({
       name: escapeHtml(s.name),
       title: escapeHtml(s.title),
     }));
     const hasConfiguredSupervisors = resolvedSupervisors.length > 0;
-    const safeDocName = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].name) : escapeHtml(settings.doctorName || '');
-    const safeDocTitle = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].title) : escapeHtml(settings.doctorTitle || '');
+    const safeDocName = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].name) : escapeHtml(settings.doctorName ?? '');
+    const safeDocTitle = hasConfiguredSupervisors ? escapeHtml(resolvedSupervisors[0].title) : escapeHtml(settings.doctorTitle ?? '');
     const safeLicense = sanitizeReportLicense(settings.labLicense || settings.doctorLicense);
-    const safeFooter = escapeHtml(settings.reportFooter || 'This report has been electronically verified and clinically validated.');
+    const safeFooter = escapeHtml(settings.reportFooter ?? '');
 
     const safeLetterheadUrl = sanitizeSafeImageUrl(settings.customLetterheadUrl);
     const hasLetterheadBg = Boolean(
@@ -604,7 +604,7 @@ export async function GET(request: NextRequest) {
           settings: { ...settings, headerStyle: activeHeaderStyle || settings.headerStyle },
           template: effectiveTemplate,
           paperSize,
-          isPreprinted: isPreprinted || hasLetterheadBg,
+          isPreprinted,
           showFooter,
           showFooterSignature,
           showLabName,
@@ -787,11 +787,15 @@ export async function GET(request: NextRequest) {
         box-shadow: none !important;
         width: ${isA5 ? '148mm' : '210mm'} !important;
         max-width: 100% !important;
-        min-height: ${isA5 ? '208mm' : '296mm'} !important;
+        min-height: ${isA5 ? '207mm' : '295mm'} !important;
         height: auto !important;
         overflow: visible !important;
         padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important;
         ${showReportBorder && !hasLetterheadBg ? `border: 1.5px solid ${borderColor} !important; border-radius: 6px !important;` : 'border: none !important; border-radius: 0 !important;'}
+      }
+      .report-footer-pinned {
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
       }
     }
     ${isEmbedded ? `

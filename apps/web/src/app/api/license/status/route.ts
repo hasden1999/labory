@@ -1,5 +1,19 @@
 import { NextResponse } from 'next/server';
-import { getMachineHWID, verifyLicenseKey, createLicenseTamperSeal, verifyLicenseTamperSeal } from '../../../../lib/licensing';
+import {
+  getLegacyHwid,
+  getMachineHWID,
+  verifyLicenseKey,
+  createLicenseTamperSeal,
+  verifyLicenseTamperSeal,
+  type SignedRevocationManifest,
+} from '../../../../lib/licensing';
+import {
+  applyVerifiedManifestToStore,
+  DEFAULT_REVOCATION_MESSAGE,
+  evaluateEffectiveRevocation,
+  fetchVerifiedRevocationManifest,
+  triggerRevocationSyncInBackground,
+} from '../../../../lib/licenseRevocation';
 import {
   findActiveSqlLicenses,
   getFirstInstallationTimestampSql,
@@ -20,10 +34,21 @@ function shouldPersistClockCheck(nowMs: number, lastClockCheckIso?: string | nul
   return nowMs - lastMs >= CLOCK_CHECK_PERSIST_INTERVAL_MS || nowMs < lastMs;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const hwid = getMachineHWID();
+    const legacyHwid = getLegacyHwid();
     const license = await getLicenseStoreSql();
+    let forceRevocationRefresh = false;
+    try {
+      const reqUrl = (request as Request | undefined)?.url;
+      if (reqUrl) {
+        const parsedUrl = new URL(reqUrl);
+        forceRevocationRefresh = parsedUrl.searchParams.get('refreshRevocation') === '1';
+      }
+    } catch {
+      forceRevocationRefresh = false;
+    }
 
     const DEVELOPER_PHONE = '07764271130';
     const DEVELOPER_WHATSAPP = '9647764271130';
@@ -150,10 +175,79 @@ export async function GET() {
     }
 
     // -------------------------------------------------------------------------
+    // 1.75. Remote & Persisted Hardware-ID Revocation Check (Ed25519-Signed, Fail-Open)
+    //       - 0ms latency impact on normal requests (non-blocking background refresh)
+    //       - Never affects activated labs unless explicitly listed with valid Ed25519 signature
+    // -------------------------------------------------------------------------
+    const activeKeyVerification =
+      activeLicense && activeLicense.isActivated && activeLicense.licenseKey
+        ? verifyLicenseKey(activeLicense.licenseKey, hwid)
+        : null;
+    const verifiedLicenseIssuedAt =
+      activeKeyVerification?.valid && activeKeyVerification.payload?.issuedAt
+        ? activeKeyVerification.payload.issuedAt
+        : null;
+
+    let refreshedManifest: SignedRevocationManifest | null = null;
+    if (forceRevocationRefresh) {
+      refreshedManifest = await fetchVerifiedRevocationManifest({ force: true });
+      if (refreshedManifest) {
+        try {
+          await applyVerifiedManifestToStore({
+            manifest: refreshedManifest,
+            hardwareId: hwid,
+            legacyHardwareId: legacyHwid,
+            currentLicense: activeLicense,
+            verifiedLicenseIssuedAt,
+            persistUpdate: updateLicenseStoreSql,
+          });
+          activeLicense = await getLicenseStoreSql();
+        } catch {
+          // Fail-open on transient SQLite errors
+        }
+      }
+    } else {
+      triggerRevocationSyncInBackground({
+        hardwareId: hwid,
+        legacyHardwareId: legacyHwid,
+        currentLicense: activeLicense,
+        verifiedLicenseIssuedAt,
+        persistUpdate: updateLicenseStoreSql,
+      });
+    }
+
+    const revocationState = evaluateEffectiveRevocation({
+      hardwareId: hwid,
+      legacyHardwareId: legacyHwid,
+      license: activeLicense,
+      verifiedLicenseIssuedAt,
+      verifiedManifest: refreshedManifest,
+    });
+
+    if (revocationState.isRevoked) {
+      return NextResponse.json({
+        status: 'REVOKED',
+        hardwareId: hwid,
+        isLicensed: false,
+        isTrial: false,
+        isExpired: true,
+        isRevoked: true,
+        revokedAt: revocationState.revokedAt,
+        revokedReason: revocationState.revokedReason || DEFAULT_REVOCATION_MESSAGE,
+        isClockTampered: false,
+        daysLeft: 0,
+        hoursLeft: 0,
+        developerPhone: DEVELOPER_PHONE,
+        developerWhatsApp: DEVELOPER_WHATSAPP,
+        message: revocationState.revokedReason || DEFAULT_REVOCATION_MESSAGE,
+      });
+    }
+
+    // -------------------------------------------------------------------------
     // 2. Case 1: Activated with Paid / Assigned License Key
     // -------------------------------------------------------------------------
     if (activeLicense && activeLicense.isActivated && activeLicense.licenseKey) {
-      const verification = verifyLicenseKey(activeLicense.licenseKey, hwid);
+      const verification = activeKeyVerification || verifyLicenseKey(activeLicense.licenseKey, hwid);
 
       if (verification.valid && verification.payload) {
         const expiryDate = new Date(verification.payload.expiryDate);

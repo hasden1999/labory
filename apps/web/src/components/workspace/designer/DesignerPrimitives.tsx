@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
 import type { DesignerSnapshot } from './designerState';
 
 export type UpdateDesignFn = (
@@ -116,25 +115,17 @@ export function DesignerCard({
 export function DesignerDisclosure({
   title,
   hint,
-  keywords,
-  searchQuery,
-  defaultOpen = false,
   children,
 }: {
   title: string;
   hint?: string;
-  keywords: string;
-  searchQuery: string;
+  keywords?: string;
+  searchQuery?: string;
   defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
-  const isSearchActive = searchQuery.trim().length > 0;
-  const matched = matchesSearch(searchQuery, `${title} ${hint || ''} ${keywords}`);
-  const shouldForceOpen = isSearchActive && matched;
-
   return (
-    <details
-      open={shouldForceOpen ? true : defaultOpen || undefined}
+    <div
       className="designer-disclosure"
       style={{
         background: 'var(--bg-input-deep)',
@@ -143,16 +134,13 @@ export function DesignerDisclosure({
         overflow: 'hidden',
       }}
     >
-      <summary
+      <div
         style={{
-          listStyle: 'none',
           padding: '10px 13px',
-          cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '10px',
-          userSelect: 'none',
           fontSize: '12px',
           fontWeight: 800,
           color: 'var(--text-main)',
@@ -166,8 +154,7 @@ export function DesignerDisclosure({
             </span>
           )}
         </div>
-        <ChevronDown size={15} className="designer-disclosure-chevron" color="var(--text-muted)" />
-      </summary>
+      </div>
       <div
         style={{
           padding: '12px 13px 14px 13px',
@@ -179,7 +166,7 @@ export function DesignerDisclosure({
       >
         {children}
       </div>
-    </details>
+    </div>
   );
 }
 

@@ -43,6 +43,7 @@ import {
 import { 
   validateDifferentialSum, 
   calculateCbcIndices, 
+  calculateHctFromRbcMcv,
   calculateMentzerIndex,
   evaluatePanicFlag
 } from '../../lib/clinicalIntelligence';
@@ -453,6 +454,84 @@ export function parseCbc(raw: string): CbcAnalysisData {
   return parsed;
 }
 
+export type CbcErythroidField = 'rbc' | 'hgb' | 'hct' | 'mcv' | 'mch' | 'mchc';
+export type CbcAutoFilledFlags = Partial<Record<'hct' | 'mcv' | 'mch' | 'mchc', boolean>>;
+
+export function applyCbcErythroidChange(
+  prevData: CbcAnalysisData,
+  field: CbcErythroidField,
+  rawVal: string,
+  prevAutoFilled: CbcAutoFilledFlags = {}
+): { nextData: CbcAnalysisData; nextAutoFilled: CbcAutoFilledFlags } {
+  const cleanVal = toEnglishDigits(rawVal);
+  const nextData: CbcAnalysisData = { ...prevData, [field]: cleanVal };
+  const nextAutoFilled: CbcAutoFilledFlags = { ...prevAutoFilled };
+
+  if (field === 'hct' || field === 'mcv' || field === 'mch' || field === 'mchc') {
+    nextAutoFilled[field] = false;
+  }
+
+  const parseN = (v?: string | null) => parseFloat(toEnglishDigits(v || ''));
+  const rbcNum = parseN(nextData.rbc);
+  const hgbNum = parseN(nextData.hgb);
+  const mcvNum = parseN(nextData.mcv);
+  let hctNum = parseN(nextData.hct);
+
+  // 1. Auto-compute HCT (%) = (RBC * MCV) / 10 when editing RBC or MCV and HCT is empty or auto-filled
+  if (field === 'rbc' || field === 'mcv') {
+    const canAutoFillHct = !String(nextData.hct || '').trim() || nextAutoFilled.hct === true;
+    if (canAutoFillHct) {
+      const computedHct = calculateHctFromRbcMcv(rbcNum, mcvNum);
+      if (computedHct !== undefined) {
+        nextData.hct = computedHct.toFixed(1);
+        nextAutoFilled.hct = true;
+        hctNum = computedHct;
+      } else if (nextAutoFilled.hct) {
+        nextData.hct = '';
+        nextAutoFilled.hct = false;
+        hctNum = NaN;
+      }
+    }
+  }
+
+  // 2. Auto-compute MCV, MCH, MCHC safely without overwriting manual/device values
+  if (rbcNum > 0 && hctNum > 0) {
+    if (
+      field !== 'mcv' &&
+      !nextAutoFilled.hct &&
+      (!String(nextData.mcv || '').trim() || nextAutoFilled.mcv === true)
+    ) {
+      nextData.mcv = ((hctNum * 10) / rbcNum).toFixed(1);
+      nextAutoFilled.mcv = true;
+    }
+  } else if (nextAutoFilled.mcv) {
+    nextData.mcv = '';
+    nextAutoFilled.mcv = false;
+  }
+
+  if (rbcNum > 0 && hgbNum > 0) {
+    if (field !== 'mch' && (!String(nextData.mch || '').trim() || nextAutoFilled.mch === true)) {
+      nextData.mch = ((hgbNum * 10) / rbcNum).toFixed(1);
+      nextAutoFilled.mch = true;
+    }
+  } else if (nextAutoFilled.mch) {
+    nextData.mch = '';
+    nextAutoFilled.mch = false;
+  }
+
+  if (hgbNum > 0 && hctNum > 0) {
+    if (field !== 'mchc' && (!String(nextData.mchc || '').trim() || nextAutoFilled.mchc === true)) {
+      nextData.mchc = ((hgbNum * 100) / hctNum).toFixed(1);
+      nextAutoFilled.mchc = true;
+    }
+  } else if (nextAutoFilled.mchc) {
+    nextData.mchc = '';
+    nextAutoFilled.mchc = false;
+  }
+
+  return { nextData, nextAutoFilled };
+}
+
 interface CbcModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -482,6 +561,7 @@ export default function CbcModal({
   // Tab State: 'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'
   const [activeTab, setActiveTab] = useState<'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'>('ERYTHROID');
   const [data, setData] = useState<CbcAnalysisData>(EMPTY_CBC_DATA);
+  const [autoFilledIndices, setAutoFilledIndices] = useState<CbcAutoFilledFlags>({});
   const [saving, setSaving] = useState(false);
   const [showQuickPaste, setShowQuickPaste] = useState(false);
   const [quickPasteText, setQuickPasteText] = useState('');
@@ -535,9 +615,11 @@ export default function CbcModal({
         hasExplicitSampleDevice = true;
       }
       setData(parseCbc(initialValue));
+      setAutoFilledIndices({});
     } else {
       // Clean empty form for new sample!
       setData({ ...EMPTY_CBC_DATA });
+      setAutoFilledIndices({});
     }
     setSelectedDevice(devToUse);
     const localMode = getSavedCbcRangeMode();
@@ -975,20 +1057,11 @@ export default function CbcModal({
     return false;
   };
 
-  // Safe Keystroke for Erythroid Indices (Auto-fill only if indices are empty)
-  const handleErythroidChange = (field: 'rbc' | 'hgb' | 'hct', val: string) => {
-    const cleanVal = toEnglishDigits(val);
-    const nextData = { ...data, [field]: cleanVal };
-    const rbcNum = parseNum(field === 'rbc' ? cleanVal : data.rbc);
-    const hgbNum = parseNum(field === 'hgb' ? cleanVal : data.hgb);
-    const hctNum = parseNum(field === 'hct' ? cleanVal : data.hct);
-
-    if (rbcNum > 0 && hctNum > 0 && hgbNum > 0) {
-      if (!nextData.mcv) nextData.mcv = ((hctNum * 10) / rbcNum).toFixed(1);
-      if (!nextData.mch) nextData.mch = ((hgbNum * 10) / rbcNum).toFixed(1);
-      if (!nextData.mchc) nextData.mchc = ((hgbNum * 100) / hctNum).toFixed(1);
-    }
+  // Safe Keystroke for Erythroid Indices (Auto-fill HCT from RBC+MCV and MCV/MCH/MCHC without overwriting manual values)
+  const handleErythroidChange = (field: CbcErythroidField, val: string) => {
+    const { nextData, nextAutoFilled } = applyCbcErythroidChange(data, field, val, autoFilledIndices);
     setData(nextData);
+    setAutoFilledIndices(nextAutoFilled);
   };
 
   const setField = (field: keyof CbcAnalysisData, value: string) => {
@@ -1091,6 +1164,7 @@ export default function CbcModal({
     isParamOutOfRange('wbc', data.wbc);
 
   const applyPreset = (presetName: 'NORMAL' | 'ANEMIA' | 'INFECTION' | 'PANCYTOPENIA' | 'SWELAB_SAMPLE') => {
+    setAutoFilledIndices({});
     if (presetName === 'SWELAB_SAMPLE') {
       setData({
         rbc: '4.22',
@@ -1298,6 +1372,7 @@ export default function CbcModal({
     if (baso) next.basophils = baso;
 
     setData(next);
+    setAutoFilledIndices({});
     setShowQuickPaste(false);
     setQuickPasteText('');
     toast.success('تم استخراج وتوزيع نتائج جهاز الدم بنجاح!', 'استيراد سريع');
@@ -1307,6 +1382,8 @@ export default function CbcModal({
     const rbcN = parseNum(data.rbc);
     const hgbN = parseNum(data.hgb);
     const hctN = parseNum(data.hct);
+    const mcvN = parseNum(data.mcv);
+
     if (rbcN > 0 && hctN > 0 && hgbN > 0) {
       const indices = calculateCbcIndices(rbcN, hgbN, hctN);
       if (indices.mcv !== undefined && indices.mch !== undefined && indices.mchc !== undefined) {
@@ -1316,15 +1393,43 @@ export default function CbcModal({
           mch: indices.mch!.toFixed(1),
           mchc: indices.mchc!.toFixed(1),
         }));
+        setAutoFilledIndices((prev) => ({ ...prev, mcv: true, mch: true, mchc: true }));
         toast.success(`تم حساب المؤشرات: MCV=${indices.mcv.toFixed(1)}, MCH=${indices.mch.toFixed(1)}, MCHC=${indices.mchc.toFixed(1)}`);
       }
-    } else {
-      toast.warning('يرجى إدخال قيم صالحة لـ RBC و HGB و HCT أولاً');
+      return;
     }
+
+    if (!(hctN > 0) && rbcN > 0 && mcvN > 0) {
+      const computedHct = calculateHctFromRbcMcv(rbcN, mcvN);
+      if (computedHct !== undefined) {
+        const extraIndices = hgbN > 0 ? calculateCbcIndices(rbcN, hgbN, computedHct) : {};
+        setData((prev) => ({
+          ...prev,
+          hct: computedHct.toFixed(1),
+          ...(extraIndices.mch !== undefined ? { mch: extraIndices.mch.toFixed(1) } : {}),
+          ...(extraIndices.mchc !== undefined ? { mchc: extraIndices.mchc.toFixed(1) } : {}),
+        }));
+        setAutoFilledIndices((prev) => ({
+          ...prev,
+          hct: true,
+          ...(extraIndices.mch !== undefined ? { mch: true } : {}),
+          ...(extraIndices.mchc !== undefined ? { mchc: true } : {}),
+        }));
+        const extraSummary =
+          extraIndices.mch !== undefined && extraIndices.mchc !== undefined
+            ? `, MCH=${extraIndices.mch.toFixed(1)}, MCHC=${extraIndices.mchc.toFixed(1)}`
+            : '';
+        toast.success(`تم حساب HCT=${computedHct.toFixed(1)}%${extraSummary}`);
+        return;
+      }
+    }
+
+    toast.warning('يرجى إدخال قيم صالحة لـ (RBC و HGB و HCT) أو (RBC و MCV لحساب HCT تلقائياً)');
   };
 
   const handleClearForm = () => {
     setData({ ...EMPTY_CBC_DATA });
+    setAutoFilledIndices({});
     toast.info('تم تفريغ حقول الفورمة بالكامل وجاهزة لإدخال فحص جديد', 'تفريغ الحقول');
   };
 
@@ -1832,6 +1937,7 @@ export default function CbcModal({
               <button
                 type="button"
                 onClick={handleAutoComputeIndices}
+                title="حساب MCV/MCH/MCHC من RBC+HGB+HCT أو حساب HCT تلقائياً من RBC×MCV÷10"
                 style={{
                   fontSize: '11px',
                   padding: '5px 8px',
@@ -1847,7 +1953,7 @@ export default function CbcModal({
                 }}
               >
                 <Calculator size={12} />
-                <span>Auto MCV</span>
+                <span>Auto HCT/MCV</span>
               </button>
 
               <button
@@ -2848,8 +2954,24 @@ export default function CbcModal({
 
                     {isFieldActive('hct') && (
                       <div>
-                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '4px' }}>
-                          {getFieldMeta('hct')?.label || 'HCT / PCV'} ({getFieldMeta('hct')?.unit || '%'}):
+                        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                          <span>{getFieldMeta('hct')?.label || 'HCT / PCV'} ({getFieldMeta('hct')?.unit || '%'}):</span>
+                          {autoFilledIndices.hct && (
+                            <span
+                              title="محسوب تلقائياً من (RBC × MCV) ÷ 10 — يمكنك التعديل اليدوي في أي وقت"
+                              style={{
+                                fontSize: '9.5px',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                background: '#e0f2fe',
+                                color: '#0369a1',
+                                border: '1px solid #bae6fd',
+                              }}
+                            >
+                              Auto
+                            </span>
+                          )}
                         </label>
                         <input
                           type="text"
@@ -2902,7 +3024,7 @@ export default function CbcModal({
                         <input
                           type="text"
                           value={data.mcv}
-                          onChange={(e) => setField('mcv', e.target.value)}
+                          onChange={(e) => handleErythroidChange('mcv', e.target.value)}
                           style={{
                             width: '100%',
                             padding: '7px 8px',
@@ -2928,7 +3050,7 @@ export default function CbcModal({
                         <input
                           type="text"
                           value={data.mch}
-                          onChange={(e) => setField('mch', e.target.value)}
+                          onChange={(e) => handleErythroidChange('mch', e.target.value)}
                           style={{
                             width: '100%',
                             padding: '7px 8px',
@@ -2954,7 +3076,7 @@ export default function CbcModal({
                         <input
                           type="text"
                           value={data.mchc}
-                          onChange={(e) => setField('mchc', e.target.value)}
+                          onChange={(e) => handleErythroidChange('mchc', e.target.value)}
                           style={{
                             width: '100%',
                             padding: '7px 8px',

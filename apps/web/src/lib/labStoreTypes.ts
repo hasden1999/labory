@@ -55,6 +55,7 @@ export interface LabSettings {
   showPanicFlags?: boolean;
   showClinicalComments?: boolean;
   enableCbcDiagnosticReport?: boolean;
+  showManualCbcHistograms?: boolean;
   enableSfaDiagnosticReport?: boolean;
   sfaReportTemplate?: 'CLASSIC_2PAGE' | 'ADVANCED_3PAGE';
   showReferenceRanges?: boolean;
@@ -217,6 +218,11 @@ export interface LicenseStore {
   isTampered?: boolean;
   isClockTampered?: boolean;
   trialFinished?: boolean;
+  isRevoked?: boolean;
+  revokedAt?: string;
+  revokedReason?: string;
+  revocationSeal?: string;
+  lastRevocationCheck?: string;
 }
 
 export interface TestItem {

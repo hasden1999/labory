@@ -552,6 +552,33 @@ async function run() {
     await closeSharedBrowser().catch(() => {});
   }
 
+  // =========================================================================
+  // 7. Always-Visible Form Designer Options (No Collapsible <details>/<summary>)
+  // =========================================================================
+  console.log('▶ 7. Verifying all PaperDesignerV2 options are always visible without collapsible disclosures...');
+  const designerFiles = [
+    'apps/web/src/components/workspace/PaperDesignerV2.tsx',
+    'apps/web/src/components/workspace/designer/DesignerPrimitives.tsx',
+    'apps/web/src/components/workspace/designer/Step1TemplateColors.tsx',
+    'apps/web/src/components/workspace/designer/Step2LabIdentityLogo.tsx',
+    'apps/web/src/components/workspace/designer/Step3PaperTable.tsx',
+    'apps/web/src/components/workspace/designer/Step4SecurityReports.tsx',
+  ];
+  for (const relPath of designerFiles) {
+    const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+    assert.ok(!/<details\b/i.test(src), `${relPath} must not bury options inside collapsible <details>`);
+    assert.ok(!/<summary\b/i.test(src), `${relPath} must not require clicking <summary> to reveal options`);
+  }
+  const step4Src = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/workspace/designer/Step4SecurityReports.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !step4Src.includes('فتح جميع مفاتيح العناصر الثمانية'),
+    'Step4SecurityReports must display all 8 visibility switches directly without a click-to-open wrapper'
+  );
+  console.log('  ✔ All form designer options render permanently expanded across all 4 steps.');
+
   console.log('\n🎉 ALL Report Designer Fixes Verification Tests PASSED!');
 }
 

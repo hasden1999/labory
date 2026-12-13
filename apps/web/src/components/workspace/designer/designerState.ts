@@ -227,6 +227,7 @@ export interface DesignerSnapshot {
 
   // Clinical & Analyzer Reports
   cbcLayoutTemplate: string;
+  showManualCbcHistograms: boolean;
   showPreviousResults: boolean;
   enableCbcDiagnosticReport: boolean;
   enableSfaDiagnosticReport: boolean;
@@ -373,6 +374,7 @@ export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot 
     barcodePosition: ((labProfile as any).barcodePosition as DesignerSnapshot['barcodePosition']) || 'HEADER',
 
     cbcLayoutTemplate: (labProfile as any).cbcLayoutTemplate || 'CLASSIC_5PART',
+    showManualCbcHistograms: labProfile.showManualCbcHistograms === true,
     showPreviousResults: labProfile.showPreviousResults !== false,
     enableCbcDiagnosticReport: labProfile.enableCbcDiagnosticReport === true,
     enableSfaDiagnosticReport: labProfile.enableSfaDiagnosticReport === true,
@@ -548,6 +550,7 @@ export function hydrateSnapshotFromServerProfile(
     barcodePosition: ((labProfile as any).barcodePosition as DesignerSnapshot['barcodePosition']) || prev.barcodePosition,
 
     cbcLayoutTemplate: resolvedCbcTpl,
+    showManualCbcHistograms: labProfile.showManualCbcHistograms === true,
     showPreviousResults: labProfile.showPreviousResults !== false,
     enableCbcDiagnosticReport: labProfile.enableCbcDiagnosticReport === true,
     enableSfaDiagnosticReport: labProfile.enableSfaDiagnosticReport === true,
@@ -656,6 +659,7 @@ export function snapshotToSettingsPayload(s: DesignerSnapshot): Record<string, a
     headerStyle: s.headerStyle,
     tableStyle: s.tableStyle,
     cbcLayoutTemplate: s.cbcLayoutTemplate,
+    showManualCbcHistograms: s.showManualCbcHistograms,
     customLetterheadUrl: s.customLetterheadUrl,
     useLetterheadBackground: s.useLetterheadBackground,
     letterheadMode: s.letterheadMode,

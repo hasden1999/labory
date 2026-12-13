@@ -78,6 +78,36 @@ function notifySampleMarkedPrinted(
 }
 
 /**
+ * Always resolves a concrete paper size ('A4' | 'A5') for non-barcode print jobs so Electron
+ * never omits `pageSize` and falls back to Windows default US Letter (which is 17.6mm shorter
+ * than A4 and clips/drops report footers).
+ */
+export function resolveSafeReportPaperSize(
+  urlObj: Pick<URL, 'pathname' | 'searchParams'>,
+  explicitPaperSize?: 'A4' | 'A5'
+): 'A4' | 'A5' {
+  if (explicitPaperSize === 'A5' || explicitPaperSize === 'A4') {
+    return explicitPaperSize;
+  }
+  const paramSize = urlObj.searchParams.get('paperSize')?.toUpperCase().trim();
+  if (paramSize === 'A5' || paramSize === 'A4') {
+    return paramSize;
+  }
+  if (urlObj.pathname.includes('/receipt')) {
+    return 'A5';
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = window.localStorage.getItem('labryo_default_paper_size')?.toUpperCase().trim();
+      if (stored === 'A5' || stored === 'A4') {
+        return stored;
+      }
+    } catch {}
+  }
+  return 'A4';
+}
+
+/**
  * Direct printing utility.
  * - Inside Electron desktop: sends a silent print job directly to the selected
  *   (or Windows default) printer with the exact requested paper size (A4/A5),
@@ -107,13 +137,8 @@ export async function printUrlDirectly(
 
     let resolvedPaperSize: 'A4' | 'A5' | undefined;
     if (!isBarcode) {
-      const paramSize = urlObj.searchParams.get('paperSize')?.toUpperCase();
-      if (options.paperSize === 'A5' || options.paperSize === 'A4') {
-        resolvedPaperSize = options.paperSize;
-        urlObj.searchParams.set('paperSize', options.paperSize);
-      } else if (paramSize === 'A5' || paramSize === 'A4') {
-        resolvedPaperSize = paramSize;
-      }
+      resolvedPaperSize = resolveSafeReportPaperSize(urlObj, options.paperSize);
+      urlObj.searchParams.set('paperSize', resolvedPaperSize);
     }
 
     if (isBarcode && options.pageSizeMm) {

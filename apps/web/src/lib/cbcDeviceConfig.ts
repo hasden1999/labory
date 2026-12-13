@@ -1067,14 +1067,23 @@ export function getLastSelectedCbcDevice(): CbcDeviceId {
 /**
  * Saves the last selected CBC device ID to SQLite Settings.extendedJson.cbcConfig and LocalStorage cache.
  */
+const DEVICE_TO_CBC_LAYOUT_MAP: Partial<Record<CbcDeviceId, string>> = {
+  SWELAB_3PART: 'SWELAB_3PART',
+  MINDRAY_3PART: 'MINDRAY_3PART',
+  MINDRAY_5PART: 'MINDRAY_5PART',
+  SYSMEX_3PART: 'SYSMEX_3PART',
+};
+
 export async function saveLastSelectedCbcDevice(
   deviceId: CbcDeviceId
 ): Promise<Record<string, any> | null> {
   if (typeof window === 'undefined') return null;
+  const syncedLayout = DEVICE_TO_CBC_LAYOUT_MAP[deviceId];
   const res = await patchCbcSettingsOnServer({
     cbcConfig: {
       lastDevice: deviceId,
     },
+    ...(syncedLayout ? { cbcLayoutTemplate: syncedLayout } : {}),
   });
   try {
     localStorage.setItem(STORAGE_KEYS.LAST_DEVICE, deviceId);

@@ -50,6 +50,9 @@
 
   ; تأكيد عدم المساس بمجلد بيانات المستخدم (%APPDATA%\@lab-manager\desktop\data)
   DetailPrint "Customer database and data directories preserved untouched."
+
+  ; إضافة استثناءات Windows Defender بأمان على الأنظمة التي تدعم Add-MpPreference (Win 8/10/11) مع تخطي صامت على Win 7
+  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -Command "if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) { $$exe = Join-Path \"$INSTDIR\" \"LabryoLIMS.exe\"; $$appDataRoot = Join-Path $$env:APPDATA \"@lab-manager\"; try { Add-MpPreference -ExclusionPath \"$INSTDIR\" -ErrorAction SilentlyContinue } catch {}; try { if ($$appDataRoot) { Add-MpPreference -ExclusionPath $$appDataRoot -ErrorAction SilentlyContinue } } catch {}; try { if (Test-Path $$exe) { Add-MpPreference -ExclusionProcess $$exe -ErrorAction SilentlyContinue } } catch {} }"'
 !macroend
 
 !macro customUnInstall
@@ -59,4 +62,5 @@
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS Legacy - نظام لابريو للأنظمة القديمة.exe"'
   nsExec::Exec 'taskkill /F /IM "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية.exe"'
   nsExec::Exec 'cmd.exe /C "for %p in (8080 8085 8088 8090 8180 3080 3880) do for /f \"tokens=5\" %a in (\'netstat -aon ^| findstr :%p ^| findstr LISTENING\') do taskkill /f /pid %a"'
+  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -Command "if (Get-Command Remove-MpPreference -ErrorAction SilentlyContinue) { $$exe = Join-Path \"$INSTDIR\" \"LabryoLIMS.exe\"; try { Remove-MpPreference -ExclusionPath \"$INSTDIR\" -ErrorAction SilentlyContinue } catch {}; try { Remove-MpPreference -ExclusionProcess $$exe -ErrorAction SilentlyContinue } catch {} }"'
 !macroend

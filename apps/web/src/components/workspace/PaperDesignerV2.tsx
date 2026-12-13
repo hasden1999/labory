@@ -273,19 +273,64 @@ export default function PaperDesignerV2() {
   // Serialized payload memo for auto-save and 1:1 live preview
   const settingsPayload = useMemo(() => snapshotToSettingsPayload(state), [state]);
   const settingsPayloadJson = useMemo(() => JSON.stringify(settingsPayload), [settingsPayload]);
+  const pendingAutoSaveRef = useRef<{ payload: Record<string, any>; json: string } | null>(null);
+  const lastSavedPayloadJsonRef = useRef<string>('');
+
+  // Flush any unsaved debounced designer edits immediately on page leave / unmount so
+  // switching straight to printing never reads stale settings from SQLite.
+  const flushPendingAutoSave = useCallback(() => {
+    const pending = pendingAutoSaveRef.current;
+    if (!pending || pending.json === lastSavedPayloadJsonRef.current) return;
+    pendingAutoSaveRef.current = null;
+    lastSavedPayloadJsonRef.current = pending.json;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const deviceToken = window.localStorage.getItem('labryo_device_token');
+        if (deviceToken) headers['x-device-token'] = deviceToken;
+      } catch {}
+      void fetch('/api/settings', {
+        method: 'POST',
+        headers,
+        body: pending.json,
+        keepalive: true,
+        credentials: 'same-origin',
+      }).catch(() => {});
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onLeave = () => flushPendingAutoSave();
+    window.addEventListener('pagehide', onLeave);
+    window.addEventListener('beforeunload', onLeave);
+    return () => {
+      window.removeEventListener('pagehide', onLeave);
+      window.removeEventListener('beforeunload', onLeave);
+      flushPendingAutoSave();
+    };
+  }, [flushPendingAutoSave]);
 
   // Debounced Auto-Save to SQLite (keeps server settings & preview 100% synced)
   useEffect(() => {
     if (!isServerSynced || hydratedVersion === 0) return;
     if (suppressAutoSaveRef.current) {
       suppressAutoSaveRef.current = false;
+      lastSavedPayloadJsonRef.current = settingsPayloadJson;
+      pendingAutoSaveRef.current = null;
       return;
     }
+
+    pendingAutoSaveRef.current = { payload: settingsPayload, json: settingsPayloadJson };
 
     const timer = setTimeout(async () => {
       setAutoSaveStatus('saving');
       try {
         const saved = await apiRequest('/settings', 'POST', settingsPayload);
+        lastSavedPayloadJsonRef.current = settingsPayloadJson;
+        if (pendingAutoSaveRef.current?.json === settingsPayloadJson) {
+          pendingAutoSaveRef.current = null;
+        }
         if (saved && typeof saved === 'object') {
           applyServerSettingsSnapshot(saved);
         }
@@ -687,7 +732,10 @@ export default function PaperDesignerV2() {
     setSaving(true);
     try {
       const payload = snapshotToSettingsPayload(stateRef.current);
+      const payloadJson = JSON.stringify(payload);
       const saved = await apiRequest('/settings', 'POST', payload);
+      lastSavedPayloadJsonRef.current = payloadJson;
+      pendingAutoSaveRef.current = null;
       if (saved && typeof saved === 'object') {
         applyServerSettingsSnapshot(saved);
       }
@@ -725,17 +773,41 @@ export default function PaperDesignerV2() {
         applyServerSettingsSnapshot(saved);
       }
     } catch {}
+    const wantsCbcSection = /section=cbc/i.test(extraParams);
     try {
-      const res = await fetch('/api/samples?limit=1');
+      const res = await fetch(wantsCbcSection ? '/api/samples?limit=25' : '/api/samples?limit=1');
       if (res.ok) {
         const data = await res.json();
-        const firstSample = Array.isArray(data) ? data[0] : Array.isArray(data?.samples) ? data.samples[0] : null;
-        if (firstSample?.id) {
-          setPreviewModalUrl(`/api/samples/${encodeURIComponent(String(firstSample.id))}/print?${baseQuery}`);
+        const sampleList: any[] = Array.isArray(data) ? data : Array.isArray(data?.samples) ? data.samples : [];
+        const targetSample = wantsCbcSection
+          ? sampleList.find(
+              (s) =>
+                Array.isArray(s?.tests) &&
+                s.tests.some((t: any) => {
+                  const code = String(t?.test?.code || t?.code || '').toUpperCase();
+                  const name = String(t?.test?.name || t?.name || '').toLowerCase();
+                  const val = String(t?.resultValue || '');
+                  return (
+                    (code === 'CBC' || code === 'FBC' || name.includes('complete blood count') || val.includes('ERYTHROID:')) &&
+                    val.trim().length > 0
+                  );
+                })
+            )
+          : sampleList[0];
+        if (targetSample?.id) {
+          setPreviewModalUrl(`/api/samples/${encodeURIComponent(String(targetSample.id))}/print?${baseQuery}`);
           return;
         }
       }
     } catch {}
+    if (wantsCbcSection) {
+      const explicitLayoutMatch = extraParams.match(/cbcLayout=([^&]+)/i);
+      const fallbackLayout = explicitLayoutMatch ? decodeURIComponent(explicitLayoutMatch[1]) : cur.cbcLayoutTemplate;
+      setPreviewModalUrl(
+        `/api/templates/preview?simulationMode=cbc&cbcLayout=${encodeURIComponent(fallbackLayout)}&_t=${Date.now()}`
+      );
+      return;
+    }
     setPreviewModalUrl(
       `/api/templates/blank/print?mode=sample&template=${encodeURIComponent(resolvedTpl)}&headerStyle=${encodeURIComponent(cur.headerStyle)}&paperSize=${cur.paperSize}&_t=${Date.now()}`
     );
@@ -913,16 +985,6 @@ export default function PaperDesignerV2() {
             grid-template-columns: 1fr;
             overflow-y: auto;
           }
-        }
-        .designer-disclosure[open] .designer-disclosure-chevron {
-          transform: rotate(180deg);
-        }
-        .designer-disclosure-chevron {
-          transition: transform 0.16s ease;
-          flex-shrink: 0;
-        }
-        .designer-disclosure > summary::-webkit-details-marker {
-          display: none;
         }
         .designer-toggle-pill input:focus-visible + .designer-toggle-track {
           outline: 2px solid var(--accent-cyan);

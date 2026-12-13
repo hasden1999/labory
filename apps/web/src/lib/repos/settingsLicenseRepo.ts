@@ -97,6 +97,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   showPanicFlags: true,
   showClinicalComments: true,
   enableCbcDiagnosticReport: false,
+  showManualCbcHistograms: false,
   enableSfaDiagnosticReport: false,
   sfaReportTemplate: 'ADVANCED_3PAGE',
   showReferenceRanges: true,
@@ -374,6 +375,7 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.customAntibiotics = normalizeCustomAntibiotics(base.customAntibiotics);
   base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
   base.enableCbcDiagnosticReport = base.enableCbcDiagnosticReport === true;
+  base.showManualCbcHistograms = base.showManualCbcHistograms === true;
   base.enableSfaDiagnosticReport = base.enableSfaDiagnosticReport === true;
   base.sfaReportTemplate =
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
