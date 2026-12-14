@@ -156,6 +156,7 @@ typedef void*              PSECURITY_DESCRIPTOR;
 #define WINHTTP_NO_HEADER_INDEX             ((DWORD*)0)
 #define INTERNET_SCHEME_HTTP                1
 #define INTERNET_SCHEME_HTTPS               2
+#define ERROR_WINHTTP_SECURE_CHANNEL_ERROR  12157u
 #define ERROR_WINHTTP_SECURE_FAILURE        12175u
 
 // GUI / Window styles & messages
@@ -208,6 +209,7 @@ typedef void*              PSECURITY_DESCRIPTOR;
 #define IDC_ARROW       ((LPCWSTR)32512)
 #define SM_CXSCREEN     0
 #define SM_CYSCREEN     1
+#define SW_HIDE         0
 #define SW_SHOW         5
 #define SW_SHOWNORMAL   1
 #define LOGPIXELSY      90
@@ -227,6 +229,7 @@ typedef void*              PSECURITY_DESCRIPTOR;
 #define DT_CENTER       0x00000001u
 #define DT_RIGHT        0x00000002u
 #define DT_VCENTER      0x00000004u
+#define DT_WORDBREAK    0x00000010u
 #define DT_SINGLELINE   0x00000020u
 #define DT_NOPREFIX     0x00000800u
 #define DT_END_ELLIPSIS 0x00008000u

@@ -2,7 +2,32 @@
 
 جميع التغييرات الموثقة هنا خضعت لاختبارات انحدار صارمة وتم فحصها لضمان استقرار النظام وبيانات المختبر الطبية بنسبة 100%.
 
-## [Unreleased]
+## [2.6.0] - 2026-12-14
+
+### ضغط أسطر وحواشي تقرير طباعة الفحص المهبلي المباشر (`H.V.Swab`) لتوفير المساحة على `A4` و`A5`
+- **`apps/web/src/app/api/samples/[id]/print/PrintBody.ts` & `apps/web/src/app/api/samples/[id]/print/route.ts`:**
+  - ضغط الكثافة العمودية لفورمة الطباعة (`HVS_SWAB`) بأقصى قدر ممكن مع الحفاظ على وضوح القراءة السريرية: تحويل البانر العلوي لسطر واحد مضغوط (`padding: 2px 7px` على `A5` و`3px 9px` على `A4`)، وخفض الحواشي العمودية للأسطر إلى `1px 5px !important` (`A5`) و`1.5px–1.8px 6px !important` (`A4`) وارتفاع السطر `1.05`/`1.12` لحمايتها من تجاوزات القوالب (`COMPACT_COLORFUL_A5` / `RELAXED`).
+  - تثبيت تخطيط الجدول (`table-layout: fixed`) وإعادة توزيع عرض الأعمدة (`31%` / `22%` / `47%`) مع `<th scope="col">` لمنع التفاف نصوص `IDEAL RANGES` الطويلة إلى سطرين، وتوضيح عمود النورملات (`IDEAL RANGES`) وصندوق `Clinical Remarks` بلون داكن عالي التباين (`#0f172a` وسماكة `600` وحجم أوضح بدل الرمادي الباهت)، وتقليص الفراغ السفلي لصندوق المريض فوق `.hvs-compact-sheet`؛ التحقق الحي عبر `Chromium`/`Puppeteer`: انخفاض ارتفاع التقرير الكلي إلى `347px` على `A4` و`264px` على `A5` بصفحة `PDF` واحدة وصفر التفاف أسطر.
+- **`tests/unit/specialFormsAndPrint.test.ts`:** توسيع اختبارات القسم `8` للتحقق من `.hvs-compact-sheet` و`table-layout: fixed` وحماية `!important` للحواشي وارتفاع السطر وعرض عمود `47%` على `A4` و`A5`.
+
+### نظام التحديث الخفيف الذري (`NSIS Patch Installer ~4–8 MB`) وإصلاح إيميلات فشل `CI` على `GitHub Actions`
+- **`tools/lib/runtime-fingerprint.js` & `tools/build-patch-installer.js` & `apps/desktop/installer-patch.nsi`:**
+  - إضافة حساب بصمة البيئة الأساسية الحتمية (`baseRuntimeHash` لملفات `Electron` الثابتة و`node.exe` و`standalone/node_modules` شاملةً `.prisma/client` دون التأثر بـ `rcedit`) وحفظها في `resources/engine/base-runtime.json`.
+  - بناء مثبّت ترقية خفيف رسمي بـ `NSIS LZMA` (`Labryo.LIMS.Patch.<ver>.exe` بحجم فعلي **`~4.08 MB`** بدل `131.74 MB` — توفير **`96.9%`**) يحدّث `app.asar` و`app.asar.unpacked` وطبقة الويب (`.next`, `public`, `prisma`, `server.js`) مع الاستبعاد الصارم لـ `node_modules` و`apps/web/data/` (`lab.db`/`lab_store.json`)، والاستبدال الذري المقاوم لانقطاع الكهرباء (`_patch_staging` → `_patch_prev` + `swapRollback`) وتحديث `DisplayVersion` بسجل ويندوز.
+- **`apps/desktop/services/updateService.js` & `apps/desktop/main.js`:**
+  - إضافة مقيّم الأهلية `resolveLightweightPatchPlan` وتنزيل `downloadFileWithSha256` مع التراجع التلقائي الصامت للمثبّت الكامل (`131 MB`) عند اختلاف البصمة أو عارض الشبكة أو تفعيل زر الطوارئ `rollout.patchEnabled: false`، وحماية `TOCTOU SHA-256` قبل إغلاق الخادم، مع قصر التحديث الخفيف على قناة `modern` فقط وإبقاء `win7x64`/`legacy` على المثبّت الكامل وتنظيف `_patch_prev` بعد الإقلاع السليم في `main.js`.
+- **`tools/build-standalone-installer.js` & `tools/deploy/publish_desktop_release.js`:**
+  - تضمين `base-runtime.json` وبناء `Labryo.LIMS.Patch.<ver>.exe` تلقائياً مع كل مثبّت كامل، ودعم `modern.patch` و`--disable-patch` في `latest.json` وخطة الرفع.
+- **إصلاح إيميلات فشل `CI Quality & Security Gates` (`.github/workflows/ci.yml`, `tools/run_test_suite.mjs`, `tests/unit/{lanConnectAndPwa,phase3SmartInstaller}.test.ts`):**
+  - عزل قاعدة SQLite مؤقتة لـ `cbcDiagramsAndLayoutSync.test.ts` في `needsTempSqliteDb`، تطبيع المسار القصير `8.3` (`RUNNER~1`) بـ `fs.realpathSync.native` في `lanConnectAndPwa.test.ts`، فحص أرشيف `Smart-Installer.zip` بالذاكرة عبر `.NET ZipFile` في `phase3SmartInstaller.test.ts`، وترقية `actions/checkout@v5` و`actions/setup-node@v5` لإزالة تحذير `Node 20`.
+- **الاختبارات والتحقق:** إضافة `tests/unit/lightweightPatchUpdater.test.ts` (`8/8 PASS`، شاملاً ترجمة `makensis /WX` بـ `0` تحذيرات وحجم `4.08 MB`)، واجتياز `typecheck` (`0`)، `lint:boundaries` (`443/0`)، `test:domain` (`4/4`)، `test:security` (`12/12`)، `test:upgrade` (`5/5`، `0` انحراف)، `test:unit` (**`77/77 PASS`**)، وبناء الإنتاج `npm run build` (`Next.js 15.5.29`, `40/40` + `Middleware 37.4 kB`).
+
+### ترقية المثبّت الذكي إلى `v2.1` (بديل التحميل عبر المتصفح لأجهزة Win7 القديمة + إصلاح قصّ النص والـ Bidi)
+- **`tools/smart-installer/LabryoSmartInstaller.cpp`, `win32_minimal.h`, `build-smart-installer.js`:**
+  - إضافة زر **«التحميل عبر المتصفح»** (`IDC_BTN_BROWSER`) يظهر تلقائياً عند فشل `WinHTTP` بخطأ `TLS 1.2` (`ERROR_WINHTTP_SECURE_FAILURE`/`12157`/`12030`/`12031`) أو خطأ الشبكة على أجهزة `Windows 7 SP1` التي لا تملك تحديث `KB3140245` (سواءً أثناء الفحص التلقائي عند الإقلاع أو عند محاولة التنزيل)، مع احترام مفتاح الإيقاف الإداري `rollout`/`blockedVersions` وعدم إظهاره عند الحجب.
+  - حقن روابط التحميل المباشرة الموثوقة لكل قناة (`modern`/`win7x64`/`legacy`) تلقائياً وقت البناء من `apps/desktop/dist/latest.json` مع تفضيل الرابط الحي عند توفره، وفتح الرابط عبر `ShellExecuteExW` في متصفح الجهاز الافتراضي.
+  - توسيع ارتفاع شاشة الحالة (`512px` إجمالي، و`44px` لسطر الحالة و`26px` للتفاصيل بدون `SS_ENDELLIPSIS`) لعرض رسائل الخطأ كاملة على سطرين دون قصّ (`...`)، وإصلاح تشوه Bidi في عنوان النسخة `(64-bit)` وتذييل الترويسة عبر علامات العزل `\x200E`/`\x200F`.
+- **`tests/unit/phase3SmartInstaller.test.ts`:** توسيع الاختبارات (`6/6 PASS`) للتحقق من `browserFallbackUrl` الموثوق لكل قناة (`modern`/`win7x64`/`legacy`) وفحص PE صفري الاعتماديات (`134 KB`، أرشيف واتساب `ZIP` `52.07 KB`).
 
 ## [2.5.9] - 2026-12-13
 

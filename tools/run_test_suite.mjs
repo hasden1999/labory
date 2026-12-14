@@ -51,6 +51,7 @@ const SUITES = {
       'batch1_clinicalSafety.test.ts',
       'clinicalCalculationsEngine.test.ts',
       'autoResetAndPrintDateOverride.test.ts',
+      'cbcDiagramsAndLayoutSync.test.ts',
     ]),
   },
   security: {

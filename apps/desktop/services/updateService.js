@@ -1,5 +1,5 @@
 const { autoUpdater } = require('electron-updater');
-const { app, ipcMain } = require('electron');
+const { app, ipcMain, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -8,7 +8,244 @@ const { execFile } = require('child_process');
 const { writeFileAtomicDurable, assertSufficientSpaceForBackup } = require('./desktopFsGuard');
 
 const ROLLOUT_MANIFEST_URL = 'https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json';
+const TRUSTED_RELEASE_URL_PREFIX = 'https://github.com/hasden1999/lab-releases/releases/';
 const MAX_UPDATER_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_PATCH_SIZE_BYTES = 40 * 1024 * 1024;
+
+function isValidSha256Hex(val) {
+  return typeof val === 'string' && /^[0-9a-f]{64}$/i.test(val.trim());
+}
+
+/**
+ * Pure policy evaluator deciding whether a client can safely use the lightweight
+ * NSIS Patch Installer (~4-8 MB) instead of the full Setup installer (~131 MB).
+ * Fails closed to `{ eligible: false }` (automatic full-installer fallback) on ANY mismatch.
+ */
+function resolveLightweightPatchPlan({
+  channel = 'stable',
+  currentVersion = '',
+  targetVersion = '',
+  isLegacy = false,
+  isWin7X64 = false,
+  isLanClient = false,
+  localBaseRuntimeHash = null,
+  manifest = null,
+} = {}) {
+  if (isLegacy || isWin7X64 || isLanClient) {
+    return { eligible: false, reason: 'profile_excluded' };
+  }
+  if (channel !== 'stable' && channel !== 'beta') {
+    return { eligible: false, reason: 'channel_excluded' };
+  }
+  if (!manifest || typeof manifest !== 'object') {
+    return { eligible: false, reason: 'manifest_unavailable' };
+  }
+
+  // Instant kill-switch in latest.json (`rollout.patchEnabled === false` or per-channel override)
+  const rollout = manifest.rollout;
+  if (rollout && typeof rollout === 'object') {
+    if (rollout.patchEnabled === false) {
+      return { eligible: false, reason: 'patch_globally_disabled' };
+    }
+    if (rollout[channel] && rollout[channel].patchEnabled === false) {
+      return { eligible: false, reason: 'patch_channel_disabled' };
+    }
+  }
+
+  const patch =
+    channel === 'beta' && manifest.betaPatch && typeof manifest.betaPatch === 'object'
+      ? manifest.betaPatch
+      : manifest.modern && manifest.modern.patch && typeof manifest.modern.patch === 'object'
+        ? manifest.modern.patch
+        : null;
+  if (!patch) {
+    return { eligible: false, reason: 'no_patch_published' };
+  }
+
+  const cleanTarget = String(targetVersion || '').trim().replace(/^v/i, '');
+  const cleanPatchVer = String(patch.version || '').trim().replace(/^v/i, '');
+  const cleanCurrent = String(currentVersion || '').trim().replace(/^v/i, '');
+
+  if (!cleanPatchVer || (cleanTarget && cleanPatchVer !== cleanTarget)) {
+    return { eligible: false, reason: 'patch_version_mismatch' };
+  }
+  if (cleanCurrent && compareSemver(cleanPatchVer, cleanCurrent) <= 0) {
+    return { eligible: false, reason: 'already_up_to_date' };
+  }
+  if (patch.minShellVersion && cleanCurrent && compareSemver(cleanCurrent, String(patch.minShellVersion)) < 0) {
+    return { eligible: false, reason: 'min_shell_version_unmet' };
+  }
+
+  if (!isValidSha256Hex(localBaseRuntimeHash) || !isValidSha256Hex(patch.requiredBaseRuntimeHash)) {
+    return { eligible: false, reason: 'missing_base_runtime_hash' };
+  }
+  if (localBaseRuntimeHash.trim().toLowerCase() !== patch.requiredBaseRuntimeHash.trim().toLowerCase()) {
+    return { eligible: false, reason: 'base_runtime_hash_mismatch' };
+  }
+
+  const patchUrl = String(patch.url || patch.downloadUrl || '').trim();
+  if (!patchUrl.startsWith(TRUSTED_RELEASE_URL_PREFIX) || !/\.exe$/i.test(patchUrl)) {
+    return { eligible: false, reason: 'untrusted_patch_url' };
+  }
+  if (!isValidSha256Hex(patch.sha256)) {
+    return { eligible: false, reason: 'invalid_patch_sha256' };
+  }
+  const sizeBytes = Number(patch.sizeBytes || 0);
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_PATCH_SIZE_BYTES) {
+    return { eligible: false, reason: 'invalid_patch_size' };
+  }
+
+  return {
+    eligible: true,
+    reason: 'matched',
+    patch: {
+      version: cleanPatchVer,
+      filename: String(patch.filename || `Labryo.LIMS.Patch.${cleanPatchVer}.exe`).trim(),
+      url: patchUrl,
+      sha256: patch.sha256.trim().toLowerCase(),
+      sizeBytes,
+      requiredBaseRuntimeHash: patch.requiredBaseRuntimeHash.trim().toLowerCase(),
+      minShellVersion: patch.minShellVersion ? String(patch.minShellVersion).trim() : null,
+    },
+  };
+}
+
+function hashFileSha256Sync(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  const buf = Buffer.allocUnsafe(256 * 1024);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function downloadFileWithSha256(url, destPath, expectedSha256, { onProgress, timeoutMs = 120000, maxRedirects = 5 } = {}) {
+  return new Promise((resolve, reject) => {
+    const partPath = `${destPath}.part`;
+    const cleanupPart = () => {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {}
+    };
+
+    const requestUrl = (currentUrl, redirectsLeft) => {
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch (err) {
+        cleanupPart();
+        return reject(new Error(`Invalid patch URL: ${err.message}`));
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        cleanupPart();
+        return reject(new Error(`Unsupported protocol for patch download: ${parsed.protocol}`));
+      }
+      // Allow http ONLY for loopback unit-test servers; production redirects MUST stay https:
+      if (parsed.protocol === 'http:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+        cleanupPart();
+        return reject(new Error('Refusing non-HTTPS patch download URL'));
+      }
+
+      const clientMod = parsed.protocol === 'https:' ? https : require('http');
+      const req = clientMod.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+          path: parsed.pathname + parsed.search,
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Labryo-LIMS-PatchUpdater',
+            Accept: 'application/octet-stream',
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
+            res.resume();
+            const nextUrl = new URL(res.headers.location, currentUrl).toString();
+            return requestUrl(nextUrl, redirectsLeft - 1);
+          }
+          if (res.statusCode !== 200) {
+            res.resume();
+            cleanupPart();
+            return reject(new Error(`Patch download returned HTTP ${res.statusCode}`));
+          }
+
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          const totalBytes = Number(res.headers['content-length'] || 0);
+          const hash = crypto.createHash('sha256');
+          const out = fs.createWriteStream(partPath);
+          let transferred = 0;
+          const startedAt = Date.now();
+          let lastEmit = 0;
+
+          res.on('data', (chunk) => {
+            transferred += chunk.length;
+            if (transferred > MAX_PATCH_SIZE_BYTES + 1024 * 1024) {
+              req.destroy(new Error('Patch download exceeded maximum allowed size'));
+              return;
+            }
+            hash.update(chunk);
+            const now = Date.now();
+            if (typeof onProgress === 'function' && (now - lastEmit >= 150 || (totalBytes > 0 && transferred >= totalBytes))) {
+              lastEmit = now;
+              const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+              const bytesPerSecond = Math.round(transferred / elapsedSec);
+              const percent = totalBytes > 0 ? Math.min(99.9, (transferred / totalBytes) * 100) : 0;
+              onProgress({ percent, bytesPerSecond, transferred, total: totalBytes || transferred });
+            }
+          });
+
+          out.on('error', (err) => {
+            cleanupPart();
+            reject(err);
+          });
+
+          res.on('error', (err) => {
+            out.destroy();
+            cleanupPart();
+            reject(err);
+          });
+
+          out.on('finish', () => {
+            const actualSha = hash.digest('hex').toLowerCase();
+            if (isValidSha256Hex(expectedSha256) && actualSha !== expectedSha256.trim().toLowerCase()) {
+              cleanupPart();
+              return reject(new Error(`Patch SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha})`));
+            }
+            try {
+              if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+              fs.renameSync(partPath, destPath);
+              resolve({ filePath: destPath, sha256: actualSha, sizeBytes: transferred });
+            } catch (err) {
+              cleanupPart();
+              reject(err);
+            }
+          });
+
+          res.pipe(out);
+        }
+      );
+
+      req.on('error', (err) => {
+        cleanupPart();
+        reject(err);
+      });
+      req.on('timeout', () => {
+        req.destroy(new Error('Patch download timed out'));
+      });
+      req.end();
+    };
+
+    requestUrl(url, maxRedirects);
+  });
+}
 
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolve) => {
@@ -201,6 +438,8 @@ class UpdateService {
       manualDownloadUrl: null,
       rolloutPaused: false,
       rolloutNotice: null,
+      updateMode: 'full', // 'full' | 'patch'
+      downloadSizeBytes: 0,
     };
 
     this.checkTimer = null;
@@ -214,6 +453,12 @@ class UpdateService {
     this.backendPidProvider = null;
     this.lanClientModeProvider = null;
     this.rolloutManifestFetcher = null;
+    this.localBaseRuntimeHashProvider = null;
+    this.patchDownloader = null;
+    this.patchLauncher = null;
+    this.activePatchPlan = null;
+    this.downloadedPatchPath = null;
+    this.downloadedPatchSha256 = null;
     this.updateHistory = null;
     this.isLoopLocked = false;
   }
@@ -283,6 +528,69 @@ class UpdateService {
 
   setRolloutManifestFetcher(fn) {
     this.rolloutManifestFetcher = fn;
+  }
+
+  setLocalBaseRuntimeHashProvider(fn) {
+    this.localBaseRuntimeHashProvider = fn;
+  }
+
+  setPatchDownloader(fn) {
+    this.patchDownloader = fn;
+  }
+
+  setPatchLauncher(fn) {
+    this.patchLauncher = fn;
+  }
+
+  readLocalBaseRuntimeHash() {
+    try {
+      if (typeof this.localBaseRuntimeHashProvider === 'function') {
+        const val = this.localBaseRuntimeHashProvider();
+        return isValidSha256Hex(val) ? val.trim().toLowerCase() : null;
+      }
+      const resourcesPath = process.resourcesPath || '';
+      if (!resourcesPath) return null;
+      const manifestPath = path.join(resourcesPath, 'engine', 'base-runtime.json');
+      if (!fs.existsSync(manifestPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      return isValidSha256Hex(parsed?.baseRuntimeHash) ? parsed.baseRuntimeHash.trim().toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  resolvePatchEligibility(targetVersion, manifest) {
+    return resolveLightweightPatchPlan({
+      channel: this.state.channel,
+      currentVersion: this.state.currentVersion,
+      targetVersion,
+      isLegacy: this.isLegacyProfile(),
+      isWin7X64: this.isWin7X64Profile(),
+      isLanClient: this.isLanClientMode(),
+      localBaseRuntimeHash: this.readLocalBaseRuntimeHash(),
+      manifest,
+    });
+  }
+
+  async launchDownloadedPatch(patchPath) {
+    if (typeof this.patchLauncher === 'function') {
+      return await Promise.resolve(this.patchLauncher(patchPath));
+    }
+    if (shell && typeof shell.openPath === 'function') {
+      const errMsg = await shell.openPath(patchPath);
+      if (!errMsg) return { ok: true, method: 'shell.openPath' };
+      this.log(`shell.openPath returned error for patch (${errMsg}); trying elevated Start-Process fallback...`, 'WARN');
+    }
+    const escaped = String(patchPath).replace(/'/g, "''");
+    const res = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Start-Process -FilePath '${escaped}' -Verb RunAs`],
+      { timeout: 10000 }
+    );
+    if (!res.ok) {
+      throw new Error(res.stderr || res.err?.message || 'Failed launching lightweight patch installer');
+    }
+    return { ok: true, method: 'powershell.Start-Process' };
   }
 
   isLanClientMode() {
@@ -595,6 +903,19 @@ class UpdateService {
       const notes = typeof info.releaseNotes === 'string' ? info.releaseNotes : (Array.isArray(info.releaseNotes) ? info.releaseNotes.map(n => n.note).join('\n') : '');
       const isCritical = /\[critical\]|\[mandatory\]|\[إلزامي\]/i.test(notes || info.releaseName || '');
 
+      const patchDecision = this.resolvePatchEligibility(info?.version, rolloutManifest);
+      if (patchDecision.eligible) {
+        this.activePatchPlan = patchDecision.patch;
+        this.log(
+          `Lightweight patch eligible for ${info.version} (${(patchDecision.patch.sizeBytes / (1024 * 1024)).toFixed(2)} MB vs full installer).`
+        );
+      } else {
+        this.activePatchPlan = null;
+        this.log(`Using full installer for ${info.version} (patch reason: ${patchDecision.reason}).`);
+      }
+      this.downloadedPatchPath = null;
+      this.downloadedPatchSha256 = null;
+
       this.updateState({
         status: 'available',
         latestVersion: info.version,
@@ -605,6 +926,10 @@ class UpdateService {
         loopDetected: false,
         rolloutPaused: false,
         rolloutNotice: null,
+        updateMode: patchDecision.eligible ? 'patch' : 'full',
+        downloadSizeBytes: patchDecision.eligible
+          ? patchDecision.patch.sizeBytes
+          : Number(info?.files?.[0]?.size || rolloutManifest?.modern?.sizeBytes || 0),
       });
     });
 
@@ -838,9 +1163,86 @@ class UpdateService {
         return { success: false, error: 'KILL_SWITCH_ACTIVE', message: killCheck.reason };
       }
 
-      this.log('Manual download triggered.');
+      // Re-evaluate lightweight patch eligibility right before download (honors instant kill-switch)
+      const patchDecision = this.resolvePatchEligibility(this.state.latestVersion, rolloutManifest);
+      if (patchDecision.eligible) {
+        const patch = patchDecision.patch;
+        this.activePatchPlan = patch;
+        const downloadsDir = path.join(app.getPath('userData'), 'data', 'downloads');
+        const safeFileName = path.basename(patch.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const destPath = path.join(downloadsDir, safeFileName);
+        this.log(
+          `Manual download triggered (lightweight patch mode: ${safeFileName}, ${(patch.sizeBytes / (1024 * 1024)).toFixed(2)} MB)...`
+        );
+        this.updateState({
+          status: 'downloading',
+          updateMode: 'patch',
+          downloadSizeBytes: patch.sizeBytes,
+          error: null,
+          progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: patch.sizeBytes },
+        });
+        try {
+          const downloader =
+            typeof this.patchDownloader === 'function' ? this.patchDownloader : downloadFileWithSha256;
+          const dlRes = await downloader(patch.url, destPath, patch.sha256, {
+            onProgress: (p) => {
+              if (this.isLoopLocked) return;
+              this.updateState({
+                status: 'downloading',
+                updateMode: 'patch',
+                progress: {
+                  percent: Math.round(p.percent * 10) / 10,
+                  bytesPerSecond: p.bytesPerSecond,
+                  transferred: p.transferred,
+                  total: p.total,
+                },
+              });
+            },
+          });
+          this.downloadedPatchPath = dlRes.filePath || destPath;
+          this.downloadedPatchSha256 = (dlRes.sha256 || patch.sha256).toLowerCase();
+          this.log(
+            `Lightweight patch ${patch.version} downloaded and SHA-256 verified (${dlRes.sizeBytes || patch.sizeBytes} bytes). Ready to install.`
+          );
+          this.updateState({
+            status: 'downloaded',
+            updateMode: 'patch',
+            latestVersion: patch.version,
+            downloadSizeBytes: dlRes.sizeBytes || patch.sizeBytes,
+            progress: {
+              percent: 100,
+              bytesPerSecond: 0,
+              transferred: dlRes.sizeBytes || patch.sizeBytes,
+              total: dlRes.sizeBytes || patch.sizeBytes,
+            },
+          });
+          return { success: true, mode: 'patch', filePath: this.downloadedPatchPath };
+        } catch (patchErr) {
+          this.log(
+            `Lightweight patch download/verification failed (${patchErr.message}); automatically falling back to full installer.`,
+            'WARN'
+          );
+          this.activePatchPlan = null;
+          this.downloadedPatchPath = null;
+          this.downloadedPatchSha256 = null;
+          this.updateState({
+            status: 'downloading',
+            updateMode: 'full',
+            error: null,
+            progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 },
+          });
+          // Seamless fallback to full electron-updater installer
+        }
+      } else {
+        this.activePatchPlan = null;
+        this.downloadedPatchPath = null;
+        this.downloadedPatchSha256 = null;
+        this.updateState({ updateMode: 'full' });
+      }
+
+      this.log('Manual download triggered (full installer mode).');
       await autoUpdater.downloadUpdate();
-      return { success: true };
+      return { success: true, mode: 'full' };
     } catch (err) {
       this.log(`Download failed: ${err.message}`, 'ERROR');
       return { success: false, error: err.message };
@@ -1180,6 +1582,38 @@ class UpdateService {
       return { success: false, error: 'KILL_SWITCH_ACTIVE', message: killCheck.reason };
     }
 
+    // 0b-patch. If installing a downloaded lightweight patch, re-verify SHA-256 on disk BEFORE stopping backend (TOCTOU guard)
+    const isPatchInstall =
+      this.state.updateMode === 'patch' &&
+      Boolean(this.downloadedPatchPath) &&
+      isValidSha256Hex(this.downloadedPatchSha256);
+    if (isPatchInstall) {
+      if (!fs.existsSync(this.downloadedPatchPath)) {
+        this.log('Aborting patch quitAndInstall: downloaded patch file disappeared before install.', 'ERROR');
+        this.downloadedPatchPath = null;
+        this.downloadedPatchSha256 = null;
+        this.updateState({
+          status: 'error',
+          updateMode: 'full',
+          error: 'تعذر العثور على ملف التحديث الخفيف المحمّل. يرجى إعادة التحميل.',
+        });
+        return { success: false, error: 'PATCH_FILE_MISSING' };
+      }
+      const onDiskSha = hashFileSha256Sync(this.downloadedPatchPath);
+      if (onDiskSha !== this.downloadedPatchSha256.toLowerCase()) {
+        this.log(`Aborting patch quitAndInstall: SHA-256 TOCTOU mismatch (${onDiskSha} !== ${this.downloadedPatchSha256})`, 'ERROR');
+        try { fs.unlinkSync(this.downloadedPatchPath); } catch {}
+        this.downloadedPatchPath = null;
+        this.downloadedPatchSha256 = null;
+        this.updateState({
+          status: 'error',
+          updateMode: 'full',
+          error: 'فشل التحقق من سلامة ملف التحديث الخفيف (SHA-256). تم إلغاء التثبيت لحماية النظام.',
+        });
+        return { success: false, error: 'PATCH_SHA256_MISMATCH' };
+      }
+    }
+
     // 0b. LAN Client Mode has no local lab.db or backend server -> skip DB backup & service stops cleanly
     if (this.isLanClientMode()) {
       this.log('LAN Client Mode active: skipping local DB quiescence & pre-update backup before installer launch.');
@@ -1312,8 +1746,17 @@ class UpdateService {
     }
 
     // 5. Allow 800ms for windows and process handles to completely close before launching installer
-    setTimeout(() => {
+    const patchPathToLaunch = isPatchInstall ? this.downloadedPatchPath : null;
+    setTimeout(async () => {
       try {
+        if (patchPathToLaunch) {
+          this.log(`Launching verified lightweight patch installer: ${patchPathToLaunch}`);
+          await this.launchDownloadedPatch(patchPathToLaunch);
+          if (app && typeof app.quit === 'function') {
+            app.quit();
+          }
+          return;
+        }
         // isSilent = false (Display official NSIS setup wizard with Windows UAC Administrator Elevation)
         // isForceRunAfter = true (Re-launch application immediately after install)
         autoUpdater.quitAndInstall(false, true);
@@ -1322,7 +1765,7 @@ class UpdateService {
       }
     }, 800);
 
-    return { success: true };
+    return { success: true, mode: patchPathToLaunch ? 'patch' : 'full' };
   }
 
   setupIpcHandlers() {
@@ -1357,4 +1800,6 @@ module.exports = updateService;
 module.exports.UpdateService = UpdateService;
 module.exports.compareSemver = compareSemver;
 module.exports.evaluateRolloutKillSwitch = evaluateRolloutKillSwitch;
+module.exports.resolveLightweightPatchPlan = resolveLightweightPatchPlan;
+module.exports.downloadFileWithSha256 = downloadFileWithSha256;
 module.exports.default = updateService;

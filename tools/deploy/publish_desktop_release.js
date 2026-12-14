@@ -16,6 +16,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { execSync, execFileSync } = require('node:child_process');
 const { assertReleaseGitAndVersionGuard } = require('../build-standalone-installer');
+const { RUNTIME_MANIFEST_FILENAME, readBaseRuntimeManifest } = require('../lib/runtime-fingerprint');
 
 const rootDir = path.resolve(__dirname, '../..');
 const desktopDir = path.join(rootDir, 'apps', 'desktop');
@@ -133,6 +134,7 @@ function parsePublishArgs(argv = process.argv.slice(2)) {
       pausedChannels,
       blockedVersions,
       message: rolloutMessage,
+      disablePatch: argv.includes('--disable-patch'),
     },
     legacyOverrides: {
       version: getArgValue(argv, '--legacy-version') || undefined,
@@ -504,6 +506,7 @@ function buildDualChannelManifest({
   env = process.env,
   smartInstaller = null,
   thinClient = null,
+  modernPatch = null,
 } = {}) {
   const modern = resolveModernChannel({ mode, freshModern, existingManifest });
   const win7x64 = resolveWin7X64Channel({ mode, freshWin7X64, existingManifest });
@@ -519,7 +522,37 @@ function buildDualChannelManifest({
     throw new Error('بيانات قناة الأجهزة القديمة (legacy) غير صالحة أو مفقودة.');
   }
 
-  const primary = modern || win7x64 || legacy;
+  const normalizedModern = modern ? { ...modern } : null;
+  if (
+    normalizedModern &&
+    modernPatch &&
+    typeof modernPatch === 'object' &&
+    isValidSha256(modernPatch.sha256) &&
+    isValidSha256(modernPatch.requiredBaseRuntimeHash) &&
+    typeof modernPatch.url === 'string' &&
+    modernPatch.url.startsWith('https://') &&
+    Number(modernPatch.sizeBytes) > 0 &&
+    String(modernPatch.version || '').trim().replace(/^v/i, '') === normalizedModern.version
+  ) {
+    normalizedModern.patch = {
+      version: normalizedModern.version,
+      filename: String(modernPatch.filename || `Labryo.LIMS.Patch.${normalizedModern.version}.exe`).trim(),
+      url: modernPatch.url.trim(),
+      sha256: modernPatch.sha256.trim().toLowerCase(),
+      sizeBytes: Number(modernPatch.sizeBytes),
+      requiredBaseRuntimeHash: modernPatch.requiredBaseRuntimeHash.trim().toLowerCase(),
+      minShellVersion: String(modernPatch.minShellVersion || '2.6.0').trim(),
+    };
+  }
+
+  const rolloutPolicy = resolveRolloutPolicy({ existingManifest, rolloutOverrides });
+  if (rolloutOverrides && rolloutOverrides.disablePatch === true) {
+    rolloutPolicy.patchEnabled = false;
+  } else if (existingManifest && existingManifest.rollout && existingManifest.rollout.patchEnabled === false) {
+    rolloutPolicy.patchEnabled = false;
+  }
+
+  const primary = normalizedModern || win7x64 || legacy;
   const manifest = {
     schemaVersion: 2,
     version: primary.version,
@@ -536,10 +569,10 @@ function buildDualChannelManifest({
       releaseNotes ||
       (existingManifest && existingManifest.releaseNotes) ||
       `تحديث Labryo LIMS ${primary.tag}: تحسينات السرعة والاستقرار والأمان.`,
-    modern: modern || null,
+    modern: normalizedModern || null,
     ...(win7x64 ? { win7x64 } : {}),
     legacy,
-    rollout: resolveRolloutPolicy({ existingManifest, rolloutOverrides }),
+    rollout: rolloutPolicy,
   };
 
   if (smartInstaller && smartInstaller.filename && isValidSha256(smartInstaller.sha256)) {
@@ -603,6 +636,7 @@ function collectUploadPlan({
   channel = 'stable',
   manifestPath,
   modernArtifacts = null,
+  modernPatchArtifacts = null,
   win7x64Artifacts = null,
   legacyArtifacts = null,
   smartInstallerArtifacts = null,
@@ -624,6 +658,20 @@ function collectUploadPlan({
         localFile: modernArtifacts.sha256Path,
         remoteName: `${modernArtifacts.remoteName}.sha256`,
       });
+    }
+    if (
+      modernPatchArtifacts &&
+      modernPatchArtifacts.exePath &&
+      fs.existsSync(modernPatchArtifacts.exePath) &&
+      modernPatchArtifacts.remoteName
+    ) {
+      items.push({ localFile: modernPatchArtifacts.exePath, remoteName: modernPatchArtifacts.remoteName });
+      if (modernPatchArtifacts.sha256Path && fs.existsSync(modernPatchArtifacts.sha256Path)) {
+        items.push({
+          localFile: modernPatchArtifacts.sha256Path,
+          remoteName: `${modernPatchArtifacts.remoteName}.sha256`,
+        });
+      }
     }
     if (modernArtifacts.latestYmlPath) {
       items.push({ localFile: modernArtifacts.latestYmlPath, remoteName: 'latest.yml' });
@@ -816,6 +864,48 @@ function inspectModernBuild(version) {
       sha512Hash,
       sizeBytes: fileStats.size,
       releaseDate,
+    },
+  };
+}
+
+function inspectModernPatchBuild(version, tag = `v${version}`) {
+  const remoteName = `Labryo.LIMS.Patch.${version}.exe`;
+  const exePath = path.join(distDir, remoteName);
+  if (!fs.existsSync(exePath)) {
+    return null;
+  }
+
+  const productVersion = readPeProductVersion(exePath);
+  if (productVersion !== version) {
+    throw new Error(`تعارض في الإصدار الداخلي لمثبّت الترقية الخفيف: الملف يحمل ${productVersion} والمطلوب ${version}`);
+  }
+
+  const runtimeManifest =
+    readBaseRuntimeManifest(path.join(distDir, 'win-unpacked', 'resources', 'engine', RUNTIME_MANIFEST_FILENAME)) ||
+    readBaseRuntimeManifest(path.join(desktopDir, 'engine', RUNTIME_MANIFEST_FILENAME));
+  if (!runtimeManifest || !isValidSha256(runtimeManifest.baseRuntimeHash)) {
+    throw new Error(`تعذر العثور على base-runtime.json صالح لمثبّت الترقية الخفيف (${remoteName}).`);
+  }
+
+  const stats = fs.statSync(exePath);
+  const sha256 = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
+  const sha256Path = `${exePath}.sha256`;
+  fs.writeFileSync(sha256Path, `${sha256} *${remoteName}\n`, 'utf8');
+
+  return {
+    meta: {
+      version,
+      filename: remoteName,
+      url: `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${remoteName}`,
+      sha256,
+      sizeBytes: stats.size,
+      requiredBaseRuntimeHash: runtimeManifest.baseRuntimeHash,
+      minShellVersion: '2.6.0',
+    },
+    artifacts: {
+      exePath,
+      remoteName,
+      sha256Path,
     },
   };
 }
@@ -1196,6 +1286,7 @@ async function runCli() {
   }
 
   let modernResult = null;
+  let modernPatchResult = null;
   let win7x64Result = null;
   let legacyResult = null;
 
@@ -1204,6 +1295,14 @@ async function runCli() {
     console.log(`✅ تم التحقق بنجاح من ملف التثبيت الحديث (modern x64): ${modernResult.channel.localFilename}`);
     console.log(`   الإصدار: ${modernResult.channel.version} | الحجم: ${(modernResult.channel.sizeBytes / (1024 * 1024)).toFixed(2)} MB`);
     console.log(`   SHA-256: ${modernResult.channel.sha256}`);
+
+    modernPatchResult = inspectModernPatchBuild(VERSION, TAG);
+    if (modernPatchResult) {
+      console.log(
+        `⚡ تم التحقق من مثبّت الترقية الخفيف (Lightweight Patch): ${modernPatchResult.meta.filename} (${(modernPatchResult.meta.sizeBytes / (1024 * 1024)).toFixed(2)} MB)`
+      );
+      console.log(`   Base Runtime Hash: ${modernPatchResult.meta.requiredBaseRuntimeHash}`);
+    }
   }
 
   if (!parsedArgs.legacyOnly && !parsedArgs.isBetaChannel && (parsedArgs.win7x64Only || parsedArgs.includeWin7x64 || !parsedArgs.modernOnly)) {
@@ -1290,6 +1389,7 @@ async function runCli() {
     env: process.env,
     smartInstaller: smartInstallerResult ? smartInstallerResult.meta : null,
     thinClient: thinClientResult ? thinClientResult.meta : null,
+    modernPatch: modernPatchResult ? modernPatchResult.meta : null,
   });
 
   if (!parsedArgs.isBetaChannel) {
@@ -1528,6 +1628,7 @@ releaseDate: '${modernResult.artifacts.releaseDate}'
     channel: parsedArgs.channel,
     manifestPath: parsedArgs.isBetaChannel ? null : manifestPath,
     modernArtifacts: modernArtifactsForUpload,
+    modernPatchArtifacts: modernPatchResult ? modernPatchResult.artifacts : null,
     win7x64Artifacts: win7x64Result ? win7x64Result.artifacts : null,
     legacyArtifacts: legacyResult ? legacyResult.artifacts : null,
     smartInstallerArtifacts: parsedArgs.isBetaChannel ? null : (smartInstallerResult ? smartInstallerResult.artifacts : null),
@@ -1606,6 +1707,7 @@ module.exports = {
   resolveWin7X64Channel,
   resolveRolloutPolicy,
   inspectWin7X64Build,
+  inspectModernPatchBuild,
   inspectThinClientBuilds,
   detectDesktopShellChangedSinceTag,
   buildDualChannelManifest,

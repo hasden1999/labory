@@ -316,7 +316,8 @@ async function run() {
       const execFileAsync = promisify(execFile);
       const { buildClientInstallerExe } = await import('../../apps/web/src/app/api/network/shortcut/clientLauncherBuilder.ts');
 
-      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-client-exe-test-'));
+      const rawSandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-client-exe-test-'));
+      const sandbox = fs.realpathSync.native ? fs.realpathSync.native(rawSandbox) : rawSandbox;
       const fakeClientDir = path.join(sandbox, 'client');
       const fakeDesktopDir = path.join(sandbox, 'desktop');
       const fakeProgramsDir = path.join(sandbox, 'programs');

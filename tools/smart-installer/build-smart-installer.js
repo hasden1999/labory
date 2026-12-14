@@ -339,13 +339,13 @@ function makeVersionBlock(keyStr, valueBuf, type, childrenBufs) {
 }
 
 function buildVsVersionInfoBuf() {
-  // VS_FIXEDFILEINFO (52 bytes) — v2.0.0.0
+  // VS_FIXEDFILEINFO (52 bytes) — v2.1.0.0
   const ffi = Buffer.alloc(52);
   ffi.writeUInt32LE(0xfeef04bd, 0);  // dwSignature
   ffi.writeUInt32LE(0x00010000, 4);  // dwStrucVersion
-  ffi.writeUInt32LE(0x00020000, 8);  // dwFileVersionMS (2.0)
+  ffi.writeUInt32LE(0x00020001, 8);  // dwFileVersionMS (2.1)
   ffi.writeUInt32LE(0x00000000, 12); // dwFileVersionLS (0.0)
-  ffi.writeUInt32LE(0x00020000, 16); // dwProductVersionMS (2.0)
+  ffi.writeUInt32LE(0x00020001, 16); // dwProductVersionMS (2.1)
   ffi.writeUInt32LE(0x00000000, 20); // dwProductVersionLS (0.0)
   ffi.writeUInt32LE(0x0000003f, 24); // dwFileFlagsMask
   ffi.writeUInt32LE(0x00000000, 28); // dwFileFlags
@@ -356,12 +356,12 @@ function buildVsVersionInfoBuf() {
   const strings = [
     ['CompanyName', 'Labryo Clinical LIMS'],
     ['FileDescription', 'Labryo LIMS Smart Installer (Native Win32 x86 — Windows 7-11)'],
-    ['FileVersion', '2.0.0.0'],
+    ['FileVersion', '2.1.0.0'],
     ['InternalName', 'Labryo-LIMS-Smart-Installer.exe'],
     ['LegalCopyright', 'Copyright (c) Labryo Clinical LIMS'],
     ['OriginalFilename', 'Labryo-LIMS-Smart-Installer.exe'],
     ['ProductName', 'Labryo LIMS Smart Installer'],
-    ['ProductVersion', '2.0.0.0'],
+    ['ProductVersion', '2.1.0.0'],
   ];
 
   const stringEntries = strings.map(([k, v]) =>
@@ -535,6 +535,57 @@ function auditPeZeroDependencies(exePath) {
   };
 }
 
+const DEFAULT_FALLBACK_BROWSER_URLS = {
+  modern: 'https://github.com/hasden1999/lab-releases/releases/latest',
+  win7x64: 'https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Win7x64.Setup.2.5.4.exe',
+  legacy: 'https://github.com/hasden1999/lab-releases/releases/download/v2.4.6/Labryo.LIMS.Universal.Setup.2.4.6.exe',
+};
+
+function sanitizeTrustedGithubReleaseUrl(candidate, fallback) {
+  if (typeof candidate !== 'string') return fallback;
+  const trimmed = candidate.trim();
+  if (
+    trimmed.startsWith('https://github.com/hasden1999/lab-releases/releases/') &&
+    !/["\\\r\n\t\s]/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+function generateFallbackUrlsHeader(workDir, manifestPath = path.join(DEFAULT_OUT_DIR, 'latest.json')) {
+  const urls = { ...DEFAULT_FALLBACK_BROWSER_URLS };
+  if (manifestPath && fs.existsSync(manifestPath)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      urls.modern = sanitizeTrustedGithubReleaseUrl(
+        (m.modern && (m.modern.url || m.modern.downloadUrl)) || m.downloadUrl,
+        urls.modern
+      );
+      urls.win7x64 = sanitizeTrustedGithubReleaseUrl(
+        m.win7x64 && (m.win7x64.url || m.win7x64.downloadUrl),
+        urls.win7x64
+      );
+      urls.legacy = sanitizeTrustedGithubReleaseUrl(
+        m.legacy && (m.legacy.url || m.legacy.downloadUrl),
+        urls.legacy
+      );
+    } catch {
+      // Keep hardcoded safe defaults if latest.json cannot be parsed
+    }
+  }
+  const headerOut = path.join(workDir, 'fallback_urls.h');
+  const content = [
+    '#pragma once',
+    `#define LABRYO_FALLBACK_URL_MODERN  L"${urls.modern}"`,
+    `#define LABRYO_FALLBACK_URL_WIN7X64 L"${urls.win7x64}"`,
+    `#define LABRYO_FALLBACK_URL_LEGACY  L"${urls.legacy}"`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(headerOut, content, 'utf8');
+  return urls;
+}
+
 function buildSmartInstaller(options = {}) {
   const outExe = options.outExe ? path.resolve(options.outExe) : DEFAULT_OUT_EXE;
   const outDir = path.dirname(outExe);
@@ -572,6 +623,9 @@ function buildSmartInstaller(options = {}) {
       stdio: 'pipe',
     });
 
+    // 2b. Generate trusted compile-time fallback download URLs for browser fallback on legacy Win7
+    generateFallbackUrlsHeader(workDir, options.manifestPath);
+
     // 3. Compile native Win32 x86 C++ source (zero CRT, zero exceptions, zero RTTI, zero .NET)
     const mainObj = path.join(workDir, 'LabryoSmartInstaller.obj');
     const compileStdout = execFileSync(
@@ -588,6 +642,8 @@ function buildSmartInstaller(options = {}) {
         '/utf-8',
         '/DUNICODE',
         '/D_UNICODE',
+        '/DLABRYO_USE_GENERATED_FALLBACK_URLS',
+        `/I${workDir}`,
         `/I${SMART_DIR}`,
         '/c',
         `/Fo:${mainObj}`,

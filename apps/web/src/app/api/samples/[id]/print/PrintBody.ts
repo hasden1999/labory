@@ -3512,8 +3512,27 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         `);
       } else if (formType === 'HVS_SWAB') {
         const hvsFieldFlags = extractClinicalFieldFlags(data);
-        const hvsFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : specialFormFontSize;
-        const rowPad = isA5 ? '3.5px 8px' : '5px 10px';
+        const hvsNotes = pick('notes', 'comment', 'impression');
+        const hasHvsAmendedBanner =
+          Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
+        const isExtraTightHvs = isA5 || hasHvsAmendedBanner || Boolean(hvsNotes);
+
+        // Ultra-compact vertical density for H.V.Swab so all 15 rows + 3 section headers + remarks
+        // maximize free paper space on both A4 and A5 without wrapping or overflowing.
+        const hvsFontSize = isA5
+          ? Math.min(Math.max(8, specialFormFontSize - 2.5), 8.8)
+          : Math.min(Math.max(9.5, specialFormFontSize - 2), isExtraTightHvs ? 10.5 : 11);
+        const hvsIdealFontSize = isA5
+          ? Math.max(7.8, Number((hvsFontSize - 0.7).toFixed(1)))
+          : Math.max(9.5, Number((hvsFontSize - 0.5).toFixed(1)));
+        const hvsSecFontSize = isA5
+          ? Math.max(7.8, Number((hvsFontSize - 0.5).toFixed(1)))
+          : Math.max(8.5, Number((hvsFontSize - 1).toFixed(1)));
+        const hvsLineHeight = isA5 ? '1.05' : '1.12';
+        const headPad = isA5 ? '1.5px 5px' : '2px 6px';
+        const secPad = isA5 ? '1px 5px' : '1.5px 6px';
+        const rowPad = isA5 ? '1px 5px' : isExtraTightHvs ? '1.5px 6px' : '1.8px 6px';
+
         const formatHvsValHtml = (fieldKey: string, val: string) => {
           const ev = evaluateHvsSwabParameter(fieldKey, val, hvsFieldFlags);
           const col = ev.isAbnormal ? ev.color : '#0f172a';
@@ -3543,16 +3562,15 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           { key: 'gramClueCells', label: 'Clue Cells', val: pick('gramClueCells') || '-', ideal: hvsIdealRanges.gramClueCells || HVS_IDEAL_RANGES.gramClueCells },
           { key: 'gramCandida', label: 'Candida spp.', val: pick('gramCandida') || '-', ideal: hvsIdealRanges.gramCandida || HVS_IDEAL_RANGES.gramCandida },
         ];
-        const hvsNotes = pick('notes', 'comment', 'impression');
 
         const renderHvsSectionRows = (rows: Array<{ key: string; label: string; val: string; ideal: string }>) =>
           rows
             .map(
               (r, i) => `
               <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'}; page-break-inside: avoid;">
-                <td style="padding: ${rowPad}; font-weight: 700; color: #1e293b; width: 34%;">${escapeHtml(r.label)}</td>
-                <td style="padding: ${rowPad}; text-align: center; width: 26%;">${formatHvsValHtml(r.key, r.val)}</td>
-                <td style="padding: ${rowPad}; color: #475569; font-size: ${Math.max(8.5, hvsFontSize - 1)}px; width: 40%;">${escapeHtml(r.ideal)}</td>
+                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsFontSize}px !important; font-weight: 700; color: #1e293b; width: 31%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
+                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsFontSize}px !important; text-align: center; width: 22%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
+                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; color: #0f172a; font-weight: 600; font-size: ${hvsIdealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: 47%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
               </tr>
             `
             )
@@ -3565,41 +3583,38 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               ${renderPrintHeader(headerParams)}
               ${renderPatientMetaBox(patientBoxParams)}
 
-              <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${isA5 ? '5px' : '8px'};">
-                <div style="background: ${primaryCol}; color: #ffffff; padding: ${isA5 ? '7px 12px' : '9px 16px'}; border-radius: 8px; margin-bottom: ${isA5 ? '8px' : '12px'}; display: flex; justify-content: space-between; align-items: center;">
-                  <div>
-                    <div style="font-size: ${hvsFontSize + 2}px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase;">HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION</div>
-                    <div style="font-size: ${Math.max(9, hvsFontSize - 1.5)}px; opacity: 0.92;">Macroscopic, Wet Mount (H.P.F) &amp; Gram Stain Examination</div>
-                  </div>
-                  <span style="background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 6px; font-size: ${Math.max(9, hvsFontSize - 1.5)}px; font-weight: 800;">H.V.SWAB</span>
+              <div class="hvs-compact-sheet" dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${isA5 ? '1px' : '2px'};">
+                <div style="background: ${primaryCol}; color: #ffffff; padding: ${isA5 ? '2px 7px' : '3px 9px'}; border-radius: 5px; margin-bottom: ${isA5 ? '2.5px' : '4px'}; display: flex; justify-content: space-between; align-items: center; gap: 6px; line-height: 1.12;">
+                  <span style="font-size: ${isA5 ? 9.5 : hvsFontSize + 1}px; font-weight: 900; letter-spacing: 0.3px; text-transform: uppercase; white-space: nowrap;">HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION</span>
+                  <span style="font-size: ${isA5 ? 7.5 : Math.max(8.5, hvsFontSize - 2)}px; font-weight: 700; opacity: 1; white-space: nowrap;">${isA5 ? 'Wet Mount (H.P.F) &amp; Gram Stain' : 'Macroscopic • Wet Mount (H.P.F) • Gram Stain'}</span>
                 </div>
 
-                <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};">
-                  <table style="width: 100%; border-collapse: collapse; font-size: ${hvsFontSize}px;">
+                <div style="border: 1px solid #cbd5e1; border-radius: 5px; overflow: hidden; margin-bottom: 0;">
+                  <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${hvsFontSize}px;">
                     <thead>
                       <tr style="background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; color: #0f172a;">
-                        <th style="padding: ${rowPad}; text-align: left; font-weight: 900; width: 34%;">PARAMETER</th>
-                        <th style="padding: ${rowPad}; text-align: center; font-weight: 900; width: 26%;">RESULT</th>
-                        <th style="padding: ${rowPad}; text-align: left; font-weight: 900; width: 40%;">IDEAL RANGES</th>
-                      </tr>
-                      <tr style="background: ${primaryCol}14; border-bottom: 1px solid #cbd5e1;">
-                        <th colspan="3" style="padding: ${rowPad}; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${Math.max(9, hvsFontSize - 0.5)}px; letter-spacing: 0.3px;">
-                          1. MACROSCOPIC EXAMINATION (Appearance of Sample)
-                        </th>
+                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: left; font-weight: 900; width: 31%;">PARAMETER</th>
+                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: center; font-weight: 900; width: 22%;">RESULT</th>
+                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: left; font-weight: 900; width: 47%;">IDEAL RANGES</th>
                       </tr>
                     </thead>
                     <tbody>
+                      <tr style="background: ${primaryCol}14; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
+                          1. MACROSCOPIC EXAMINATION (Appearance of Sample)
+                        </td>
+                      </tr>
                       ${renderHvsSectionRows(macroRows)}
-                      <tr style="background: ${primaryCol}14; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <th colspan="3" style="padding: ${rowPad}; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${Math.max(9, hvsFontSize - 0.5)}px; letter-spacing: 0.3px;">
+                      <tr style="background: ${primaryCol}14; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
                           2. MICROSCOPIC EXAMINATION (Wet Mount) — H.P.F
-                        </th>
+                        </td>
                       </tr>
                       ${renderHvsSectionRows(microRows)}
-                      <tr style="background: ${primaryCol}14; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <th colspan="3" style="padding: ${rowPad}; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${Math.max(9, hvsFontSize - 0.5)}px; letter-spacing: 0.3px;">
+                      <tr style="background: ${primaryCol}14; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
                           3. GRAM STAIN EXAMINATION
-                        </th>
+                        </td>
                       </tr>
                       ${renderHvsSectionRows(gramRows)}
                     </tbody>
@@ -3607,8 +3622,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </div>
 
                 ${hvsNotes ? `
-                  <div style="margin-top: ${isA5 ? '6px' : '10px'}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${primaryCol}; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; font-size: ${hvsFontSize}px; color: #1e293b;">
-                    <strong style="color: #0f172a;">Clinical Remarks:</strong> <span>${escapeHtml(hvsNotes)}</span>
+                  <div style="margin-top: ${isA5 ? '3px' : '5px'}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid ${primaryCol}; border-radius: 5px; padding: ${isA5 ? '3px 7px' : '4px 8px'}; font-size: ${hvsFontSize}px; font-weight: 600; line-height: ${hvsLineHeight}; color: #0f172a;">
+                    <strong style="color: #0f172a; font-weight: 800;">Clinical Remarks:</strong> <span>${escapeHtml(hvsNotes)}</span>
                   </div>
                 ` : ''}
               </div>

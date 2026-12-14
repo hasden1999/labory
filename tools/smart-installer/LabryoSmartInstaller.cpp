@@ -6,6 +6,20 @@
 
 #include "win32_minimal.h"
 
+#ifdef LABRYO_USE_GENERATED_FALLBACK_URLS
+#include "fallback_urls.h"
+#endif
+
+#ifndef LABRYO_FALLBACK_URL_MODERN
+#define LABRYO_FALLBACK_URL_MODERN  L"https://github.com/hasden1999/lab-releases/releases/latest"
+#endif
+#ifndef LABRYO_FALLBACK_URL_WIN7X64
+#define LABRYO_FALLBACK_URL_WIN7X64 L"https://github.com/hasden1999/lab-releases/releases/download/v2.5.4/Labryo.LIMS.Win7x64.Setup.2.5.4.exe"
+#endif
+#ifndef LABRYO_FALLBACK_URL_LEGACY
+#define LABRYO_FALLBACK_URL_LEGACY  L"https://github.com/hasden1999/lab-releases/releases/download/v2.4.6/Labryo.LIMS.Universal.Setup.2.4.6.exe"
+#endif
+
 // ============================================================================
 // Section 1: Minimal CRT-Free Runtime, Memory, Strings, Vectors, Math
 // ============================================================================
@@ -504,7 +518,10 @@ static WStr random_hex8() {
 // ============================================================================
 
 static LPCWSTR CONST_DEFAULT_MANIFEST_URL = L"https://github.com/hasden1999/lab-releases/releases/latest/download/latest.json";
-static LPCWSTR CONST_USER_AGENT           = L"Labryo-LIMS-Smart-Installer/2.0";
+static LPCWSTR CONST_FALLBACK_URL_MODERN  = LABRYO_FALLBACK_URL_MODERN;
+static LPCWSTR CONST_FALLBACK_URL_WIN7X64 = LABRYO_FALLBACK_URL_WIN7X64;
+static LPCWSTR CONST_FALLBACK_URL_LEGACY  = LABRYO_FALLBACK_URL_LEGACY;
+static LPCWSTR CONST_USER_AGENT           = L"Labryo-LIMS-Smart-Installer/2.1";
 static LPCWSTR CONST_CH_MODERN            = L"modern";
 static LPCWSTR CONST_CH_WIN7X64           = L"win7x64";
 static LPCWSTR CONST_CH_LEGACY            = L"legacy";
@@ -1301,6 +1318,7 @@ struct SystemProfile {
 
     WStr     onlineVersion;
     WStr     onlineFilename;
+    WStr     onlineDownloadUrl;
     WStr     onlineSha256;
     bool     onlinePreferredOverOffline;
     bool     onlineRolloutBlocked;
@@ -2160,6 +2178,7 @@ struct DownloadOutcome {
     bool     usedCache;
     bool     aclHardened;
     bool     toctouLockVerified;
+    bool     tlsError;
     WStr     errorCode;
     WStr     errorMessage;
     WStr     channel;
@@ -2173,7 +2192,7 @@ struct DownloadOutcome {
     HANDLE   verifiedLock;
     DownloadOutcome()
         : ok(false), verified(false), usedCache(false), aclHardened(false),
-          toctouLockVerified(false), sizeBytes(0), verifiedLock(INVALID_HANDLE_VALUE) {}
+          toctouLockVerified(false), tlsError(false), sizeBytes(0), verifiedLock(INVALID_HANDLE_VALUE) {}
     void dispose_lock() {
         if (verifiedLock != INVALID_HANDLE_VALUE) { CloseHandle(verifiedLock); verifiedLock = INVALID_HANDLE_VALUE; }
     }
@@ -2262,9 +2281,27 @@ static bool probe_tls12_support() {
     return tls12;
 }
 
+static bool is_tls_winhttp_error(DWORD err, bool isHttps) {
+    if (!isHttps) return false;
+    return err == ERROR_WINHTTP_SECURE_FAILURE ||
+           err == ERROR_WINHTTP_SECURE_CHANNEL_ERROR ||
+           err == 12030u ||
+           err == 12031u;
+}
+
+static WStr resolve_browser_fallback_url(const SystemProfile& profile) {
+    if (!profile.onlineDownloadUrl.empty()) {
+        ParsedUrl pu = parse_and_validate_url(profile.onlineDownloadUrl);
+        if (pu.valid && pu.isHttps) return profile.onlineDownloadUrl;
+    }
+    if (wicmp(profile.channel.c_str(), CONST_CH_WIN7X64) == 0) return WStr(CONST_FALLBACK_URL_WIN7X64);
+    if (wicmp(profile.channel.c_str(), CONST_CH_LEGACY) == 0)  return WStr(CONST_FALLBACK_URL_LEGACY);
+    return WStr(CONST_FALLBACK_URL_MODERN);
+}
+
 static WStr format_winhttp_error_ar(DWORD err, bool isHttps) {
-    if (err == ERROR_WINHTTP_SECURE_FAILURE || (isHttps && (err == 12030u || err == 12031u))) {
-        return L"تعذر إنشاء اتصال آمن (TLS 1.2) مع GitHub. على أجهزة Windows 7 القديمة يرجى استخدام التثبيت الأوفلاين عبر فلاشة USB أو تثبيت تحديث ويندوز KB3140245.";
+    if (is_tls_winhttp_error(err, isHttps)) {
+        return L"تعذر إنشاء اتصال آمن (TLS 1.2) مع GitHub على هذا الجهاز. اضغط «التحميل عبر المتصفح» لتنزيل النسخة المناسبة مباشرة، أو استخدم فلاشة USB.";
     }
     return WStr(L"تعذر الاتصال بخادم التحديثات (تحقق من اتصال الإنترنت — رمز الخطأ ") + u64_to_wstr(err) + L").";
 }
@@ -2426,11 +2463,15 @@ static RolloutDecision evaluate_rollout_policy(const JsonVal* rolloutRoot, const
     return dec;
 }
 
-static ChannelReleaseInfo fetch_channel_from_manifest(const WStr& manifestUrl, const WStr& channel, int timeoutMs, WStr* outErr) {
+static ChannelReleaseInfo fetch_channel_from_manifest(const WStr& manifestUrl, const WStr& channel, int timeoutMs, WStr* outErr, DWORD* outWinErr = NULL) {
     ChannelReleaseInfo info;
     WStr jsonText;
     DWORD winErr = 0;
-    if (!winhttp_get_text(manifestUrl, timeoutMs, &jsonText, outErr, &winErr)) return info;
+    if (!winhttp_get_text(manifestUrl, timeoutMs, &jsonText, outErr, &winErr)) {
+        if (outWinErr) *outWinErr = winErr;
+        return info;
+    }
+    if (outWinErr) *outWinErr = 0;
 
     JsonVal* root = json_parse(jsonText);
     if (!root || root->type != J_OBJ) {
@@ -2518,6 +2559,7 @@ static bool apply_online_manifest_comparison(SystemProfile& profile, const Chann
     if (!online.valid) return false;
     profile.onlineVersion = online.version;
     profile.onlineFilename = online.filename;
+    profile.onlineDownloadUrl = online.url;
     profile.onlineSha256 = online.sha256;
     profile.onlinePreferredOverOffline = false;
     profile.onlineRolloutBlocked = online.rolloutBlocked;
@@ -2563,9 +2605,11 @@ static DownloadOutcome download_and_verify(
 
     if (onStatus) onStatus(L"جاري الاتصال بـ GitHub Releases لجلب معلومات أحدث نسخة...", cbCtx);
     WStr manifestErr;
-    ChannelReleaseInfo rel = fetch_channel_from_manifest(manifestUrl, channel, 20000, &manifestErr);
+    DWORD manifestWinErr = 0;
+    ChannelReleaseInfo rel = fetch_channel_from_manifest(manifestUrl, channel, 20000, &manifestErr, &manifestWinErr);
     if (!rel.valid) {
         out.errorCode = L"NETWORK_ERROR";
+        out.tlsError = is_tls_winhttp_error(manifestWinErr, parse_and_validate_url(manifestUrl).isHttps);
         out.errorMessage = manifestErr.empty() ? L"تعذر جلب بيان الإصدار." : manifestErr;
         return out;
     }
@@ -2638,8 +2682,10 @@ static DownloadOutcome download_and_verify(
     bool tls12 = false;
     HINTERNET hSess = open_winhttp_session(&tls12);
     if (!hSess) {
+        DWORD e = GetLastError();
         out.errorCode = L"NETWORK_ERROR";
-        out.errorMessage = format_winhttp_error_ar(GetLastError(), pu.isHttps);
+        out.tlsError = is_tls_winhttp_error(e, pu.isHttps);
+        out.errorMessage = format_winhttp_error_ar(e, pu.isHttps);
         return out;
     }
     WinHttpSetTimeouts(hSess, 30000, 30000, 30000, 30000);
@@ -2649,6 +2695,7 @@ static DownloadOutcome download_and_verify(
         DWORD e = GetLastError();
         WinHttpCloseHandle(hSess);
         out.errorCode = L"NETWORK_ERROR";
+        out.tlsError = is_tls_winhttp_error(e, pu.isHttps);
         out.errorMessage = format_winhttp_error_ar(e, pu.isHttps);
         return out;
     }
@@ -2659,6 +2706,7 @@ static DownloadOutcome download_and_verify(
         DWORD e = GetLastError();
         WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
         out.errorCode = L"NETWORK_ERROR";
+        out.tlsError = is_tls_winhttp_error(e, pu.isHttps);
         out.errorMessage = format_winhttp_error_ar(e, pu.isHttps);
         return out;
     }
@@ -2669,6 +2717,7 @@ static DownloadOutcome download_and_verify(
         DWORD e = GetLastError();
         WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
         out.errorCode = L"NETWORK_ERROR";
+        out.tlsError = is_tls_winhttp_error(e, pu.isHttps);
         out.errorMessage = format_winhttp_error_ar(e, pu.isHttps);
         return out;
     }
@@ -2753,6 +2802,7 @@ static DownloadOutcome download_and_verify(
             out.errorMessage = L"تم إلغاء التحميل بواسطة المستخدم.";
         } else {
             out.errorCode = L"NETWORK_ERROR";
+            out.tlsError = is_tls_winhttp_error(netErr, pu.isHttps);
             out.errorMessage = netErr ? format_winhttp_error_ar(netErr, pu.isHttps) : L"انقطع التحميل قبل اكتماله.";
         }
         return out;
@@ -2802,13 +2852,14 @@ static DownloadOutcome download_and_verify(
 // Section 9: Native Win32 Arabic RTL GUI (Zero .NET, High-DPI Aware)
 // ============================================================================
 
-#define IDC_BTN_START  1001
-#define IDC_BTN_RETRY  1002
-#define IDC_BTN_CANCEL 1003
-#define IDC_PROGRESS   1004
-#define IDC_LBL_MODE   1005
-#define IDC_LBL_STATUS 1006
-#define IDC_LBL_DETAIL 1007
+#define IDC_BTN_START   1001
+#define IDC_BTN_RETRY   1002
+#define IDC_BTN_CANCEL  1003
+#define IDC_PROGRESS    1004
+#define IDC_LBL_MODE    1005
+#define IDC_LBL_STATUS  1006
+#define IDC_LBL_DETAIL  1007
+#define IDC_BTN_BROWSER 1008
 
 #define WM_APP_UI_UPDATE    (WM_APP + 1)
 #define WM_APP_ONLINE_DONE  (WM_APP + 2)
@@ -2838,6 +2889,7 @@ struct GuiState {
     HWND          hDetail;
     HWND          hProgress;
     HWND          hBtnStart;
+    HWND          hBtnBrowser;
     HWND          hBtnRetry;
     HWND          hBtnCancel;
     HFONT         fTitle;
@@ -2861,15 +2913,16 @@ struct GuiState {
     HANDLE        hVerifiedLock;
     volatile LONG isBusy;
     volatile LONG cancelReq;
+    volatile LONG startupTlsFailed;
 
     GuiState()
         : hwnd(NULL), hModeVal(NULL), hStatus(NULL), hDetail(NULL), hProgress(NULL),
-          hBtnStart(NULL), hBtnRetry(NULL), hBtnCancel(NULL),
+          hBtnStart(NULL), hBtnBrowser(NULL), hBtnRetry(NULL), hBtnCancel(NULL),
           fTitle(NULL), fSub(NULL), fCardHead(NULL), fBold(NULL), fReg(NULL), fSmall(NULL),
           brBg(NULL), brHeader(NULL), brWhite(NULL), brDecBg(NULL),
           hIconLarge(NULL), hIconSmall(NULL),
           statusColor(RGB(15, 23, 42)), decBgColor(RGB(236, 250, 245)), dpi(96),
-          hOnlineDone(NULL), hVerifiedLock(INVALID_HANDLE_VALUE), isBusy(0), cancelReq(0) {}
+          hOnlineDone(NULL), hVerifiedLock(INVALID_HANDLE_VALUE), isBusy(0), cancelReq(0), startupTlsFailed(0) {}
 
     int sc(int px) const { return (px * dpi + 48) / 96; }
 
@@ -2964,7 +3017,8 @@ static void gui_dl_prog_cb(uint64_t dl, uint64_t total, int pct, uint64_t bps, v
 static DWORD __stdcall online_check_thread(LPVOID lp) {
     GuiState* g = (GuiState*)lp;
     WStr err;
-    ChannelReleaseInfo online = fetch_channel_from_manifest(g->manifestUrl, g->profile.channel, 6000, &err);
+    DWORD winErr = 0;
+    ChannelReleaseInfo online = fetch_channel_from_manifest(g->manifestUrl, g->profile.channel, 6000, &err, &winErr);
     HWND hTarget = g->hwnd;
     if (!hTarget) {
         if (g->hOnlineDone) SetEvent(g->hOnlineDone);
@@ -2973,7 +3027,10 @@ static DWORD __stdcall online_check_thread(LPVOID lp) {
     bool switched = false;
     bool reachable = online.valid;
     if (reachable) {
+        g->startupTlsFailed = 0;
         switched = apply_online_manifest_comparison(g->profile, online);
+    } else if (is_tls_winhttp_error(winErr, parse_and_validate_url(g->manifestUrl).isHttps)) {
+        g->startupTlsFailed = 1;
     }
     if (g->hOnlineDone) SetEvent(g->hOnlineDone);
     if (g->hwnd) {
@@ -3150,11 +3207,16 @@ static DWORD __stdcall install_worker_thread(LPVOID lp) {
         gui_dl_prog_cb, gui_status_cb, gui_cancel_check, g);
     if (!dl.ok || !dl.verified) {
         dl.dispose_lock();
-        LPCWSTR hint = (wicmp(dl.errorCode.c_str(), L"ROLLOUT_PAUSED") == 0 || wicmp(dl.errorCode.c_str(), L"VERSION_BLOCKED") == 0)
+        bool isRolloutBlocked = (wicmp(dl.errorCode.c_str(), L"ROLLOUT_PAUSED") == 0 ||
+                                 wicmp(dl.errorCode.c_str(), L"VERSION_BLOCKED") == 0);
+        bool offerBrowser = (!isRolloutBlocked && wicmp(dl.errorCode.c_str(), L"NETWORK_ERROR") == 0);
+        LPCWSTR hint = isRolloutBlocked
             ? L"الإيقاف صادر من إدارة النظام عبر latest.json. حاول لاحقاً عند إتاحة الإصدار."
-            : L"يمكنك الضغط على «إعادة المحاولة» أو استخدام نسخة USB بدون إنترنت.";
+            : (dl.tlsError
+                ? L"اضغط «التحميل عبر المتصفح» لتنزيل النسخة المناسبة بمتصفح الجهاز، أو استخدم فلاشة USB / تحديث KB3140245."
+                : L"يمكنك الضغط على «التحميل عبر المتصفح» أو «إعادة المحاولة» أو استخدام نسخة USB بدون إنترنت.");
         gui_post_update(g, dl.errorMessage.empty() ? L"فشل تحميل ملف التثبيت." : dl.errorMessage.c_str(), hint, 0, RGB(185, 28, 28));
-        PostMessageW(g->hwnd, WM_APP_FINISH, 0, 0);
+        PostMessageW(g->hwnd, WM_APP_FINISH, 0, offerBrowser ? 1L : 0L);
         return 0;
     }
 
@@ -3182,6 +3244,11 @@ static void draw_owner_button(const DRAWITEMSTRUCT* dis, GuiState* g) {
 
     if (dis->CtlID == IDC_BTN_START) {
         bg = disabled ? RGB(148, 163, 184) : (pressed ? RGB(10, 96, 82) : RGB(13, 122, 104));
+        fg = RGB(255, 255, 255);
+        bd = bg;
+        font = g->fBold;
+    } else if (dis->CtlID == IDC_BTN_BROWSER) {
+        bg = disabled ? RGB(148, 163, 184) : (pressed ? RGB(30, 64, 175) : RGB(29, 78, 216));
         fg = RGB(255, 255, 255);
         bd = bg;
         font = g->fBold;
@@ -3220,7 +3287,7 @@ static void paint_main_window(HWND hwnd, GuiState* g) {
     HDC hdc = BeginPaint(hwnd, &ps);
 
     // 1. Background
-    RECT client = { 0, 0, g->sc(580), g->sc(478) };
+    RECT client = { 0, 0, g->sc(580), g->sc(512) };
     FillRect(hdc, &client, g->brBg);
 
     // 2. Top Teal Banner (RTL mirrored: x=0 is RIGHT edge!)
@@ -3233,12 +3300,12 @@ static void paint_main_window(HWND hwnd, GuiState* g) {
     HGDIOBJ oldF = SelectObject(hdc, g->fTitle);
     SetTextColor(hdc, RGB(255, 255, 255));
     RECT rTitle = { g->sc(78), g->sc(14), g->sc(564), g->sc(44) };
-    DrawTextW(hdc, L"المثبّت الذكي لنظام Labryo LIMS", -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING);
+    DrawTextW(hdc, L"المثبّت الذكي لنظام \x200ELabryo LIMS\x200E", -1, &rTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING);
 
     SelectObject(hdc, g->fSub);
     SetTextColor(hdc, RGB(210, 236, 242));
     RECT rSub = { g->sc(78), g->sc(48), g->sc(564), g->sc(72) };
-    DrawTextW(hdc, L"الكشف التلقائي لأفضل نسخة متوافقة مع جهازك (ويندوز 7 إلى 11)", -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING);
+    DrawTextW(hdc, L"الكشف التلقائي لأفضل نسخة متوافقة مع جهازك (ويندوز 7 إلى 11)\x200F", -1, &rSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING);
 
     // 3. System Diagnostics Card
     HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(203, 213, 225));
@@ -3283,9 +3350,9 @@ static void paint_main_window(HWND hwnd, GuiState* g) {
     DrawTextW(hdc, L"قرار التثبيت الذكي", -1, &rDecH, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING);
 
     WStr editionDetail;
-    if (wicmp(g->profile.channel.c_str(), CONST_CH_MODERN) == 0) editionDetail = g->profile.editionLabel + L" (Modern x64)";
-    else if (wicmp(g->profile.channel.c_str(), CONST_CH_WIN7X64) == 0) editionDetail = g->profile.editionLabel + L" (Win7/8 x64)";
-    else editionDetail = g->profile.editionLabel + L" (Universal LTS 32-bit)";
+    if (wicmp(g->profile.channel.c_str(), CONST_CH_MODERN) == 0) editionDetail = g->profile.editionLabel + L" — \x200EModern x64\x200E";
+    else if (wicmp(g->profile.channel.c_str(), CONST_CH_WIN7X64) == 0) editionDetail = L"النسخة الحديثة لويندوز 7 و 8 — \x200EWin7/8 64-bit\x200E";
+    else editionDetail = g->profile.editionLabel + L" — \x200EUniversal LTS 32-bit\x200E";
 
     SelectObject(hdc, g->fBold);
     SetTextColor(hdc, RGB(71, 85, 105));
@@ -3357,11 +3424,45 @@ static LRESULT __stdcall main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 g->isBusy = 1;
                 g->cancelReq = 0;
                 EnableWindow(g->hBtnStart, FALSE);
+                EnableWindow(g->hBtnBrowser, FALSE);
                 EnableWindow(g->hBtnRetry, FALSE);
                 SetWindowTextW(g->hBtnCancel, L"إلغاء التحميل");
                 SendMessageW(g->hProgress, PBM_SETPOS, 0, 0);
                 HANDLE ht = CreateThread(NULL, 0, install_worker_thread, g, 0, NULL);
                 if (ht) CloseHandle(ht);
+                return 0;
+            }
+            if (id == IDC_BTN_BROWSER && HIWORD(wp) == BN_CLICKED) {
+                if (g->isBusy) return 0;
+                if (g->profile.onlineRolloutBlocked) return 0;
+                WStr url = resolve_browser_fallback_url(g->profile);
+                ParsedUrl pu = parse_and_validate_url(url);
+                if (!pu.valid || !pu.isHttps) {
+                    MessageBoxW(hwnd, L"رابط التحميل الاحتياطي غير صالح.", L"تعذر فتح الرابط", MB_OK | MB_ICONERROR | MB_RIGHT | MB_RTLREADING);
+                    return 0;
+                }
+                WStr fn = path_get_filename(pu.pathAndQuery);
+                SHELLEXECUTEINFOW sei;
+                memset(&sei, 0, sizeof(sei));
+                sei.cbSize = sizeof(sei);
+                sei.fMask = SEE_MASK_NOASYNC;
+                sei.hwnd = hwnd;
+                sei.lpVerb = L"open";
+                sei.lpFile = url.c_str();
+                sei.nShow = SW_SHOWNORMAL;
+                if (ShellExecuteExW(&sei)) {
+                    g->statusColor = RGB(22, 101, 52);
+                    SetWindowTextW(g->hStatus, L"تم فتح رابط التحميل في المتصفح بنجاح — بعد اكتمال التنزيل شغّل الملف المحمّل لتثبيت Labryo LIMS.");
+                    WStr det = fn.empty()
+                        ? WStr(L"أكمل التنزيل من نافذة المتصفح ثم افتح ملف التثبيت.")
+                        : (WStr(L"الملف المطلوب تشغيله بعد التحميل: \x200E") + fn + L"\x200E");
+                    SetWindowTextW(g->hDetail, det.c_str());
+                    InvalidateRect(g->hStatus, NULL, TRUE);
+                    InvalidateRect(g->hDetail, NULL, TRUE);
+                } else {
+                    WStr msg = WStr(L"تعذر فتح المتصفح تلقائياً. يرجى نسخ الرابط التالي وفتحه في متصفح Chrome أو Edge:\n\n") + url;
+                    MessageBoxW(hwnd, msg.c_str(), L"رابط التحميل المباشر — Labryo LIMS", MB_OK | MB_ICONWARNING | MB_RIGHT | MB_RTLREADING);
+                }
                 return 0;
             }
             if (id == IDC_BTN_CANCEL && HIWORD(wp) == BN_CLICKED) {
@@ -3388,6 +3489,7 @@ static LRESULT __stdcall main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 }
                 if (m->hasDetail) {
                     SetWindowTextW(g->hDetail, m->detail.c_str());
+                    InvalidateRect(g->hDetail, NULL, TRUE);
                 }
                 if (m->progress >= 0) {
                     int cl = m->progress > 100 ? 100 : m->progress;
@@ -3428,6 +3530,14 @@ static LRESULT __stdcall main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     g->statusColor = RGB(15, 23, 42);
                     WStr s = WStr(L"جاهز لتحميل أحدث إصدار (v") + g->profile.onlineVersion + L") والتحقق من سلامته عبر SHA-256.";
                     SetWindowTextW(g->hStatus, s.c_str());
+                } else if (g->startupTlsFailed) {
+                    g->statusColor = RGB(180, 83, 9);
+                    SetWindowTextW(g->hStatus, L"هذا الجهاز (Windows 7) لا يدعم TLS 1.2 للتحميل المباشر — اضغط «التحميل عبر المتصفح» لتنزيل النسخة المناسبة فوراً.");
+                    SetWindowTextW(g->hDetail, L"أو استخدم فلاشة USB أوفلاين / ثبّت تحديث ويندوز KB3140245 ثم أعد المحاولة.");
+                    ShowWindow(g->hBtnBrowser, SW_SHOW);
+                    EnableWindow(g->hBtnBrowser, TRUE);
+                    InvalidateRect(g->hBtnBrowser, NULL, TRUE);
+                    InvalidateRect(g->hDetail, NULL, TRUE);
                 } else {
                     g->statusColor = RGB(15, 23, 42);
                     SetWindowTextW(g->hStatus, L"جاهز لتحميل النسخة المناسبة والتحقق من سلامتها عبر بصمة SHA-256.");
@@ -3440,17 +3550,27 @@ static LRESULT __stdcall main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_APP_FINISH: {
             if (!g) return 0;
             bool ok = (wp != 0);
+            bool offerBrowser = (lp != 0);
             g->isBusy = 0;
             SetWindowTextW(g->hBtnCancel, L"إغلاق");
             if (ok) {
                 EnableWindow(g->hBtnStart, FALSE);
+                EnableWindow(g->hBtnBrowser, FALSE);
                 EnableWindow(g->hBtnRetry, FALSE);
                 SetWindowTextW(g->hDetail, L"تم تشغيل معالج التثبيت بنجاح. يمكنك إغلاق هذه النافذة.");
+                InvalidateRect(g->hDetail, NULL, TRUE);
             } else {
                 EnableWindow(g->hBtnStart, TRUE);
                 EnableWindow(g->hBtnRetry, TRUE);
+                if (offerBrowser && !g->profile.onlineRolloutBlocked) {
+                    ShowWindow(g->hBtnBrowser, SW_SHOW);
+                    EnableWindow(g->hBtnBrowser, TRUE);
+                } else if (IsWindowVisible(g->hBtnBrowser)) {
+                    EnableWindow(g->hBtnBrowser, !g->profile.onlineRolloutBlocked);
+                }
             }
             InvalidateRect(g->hBtnStart, NULL, TRUE);
+            InvalidateRect(g->hBtnBrowser, NULL, TRUE);
             InvalidateRect(g->hBtnRetry, NULL, TRUE);
             InvalidateRect(g->hBtnCancel, NULL, TRUE);
             return 0;
@@ -3535,7 +3655,7 @@ static int run_gui(const SystemProfile& detected, const WStr& manifestUrl) {
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     DWORD exStyle = WS_EX_LAYOUTRTL | WS_EX_APPWINDOW;
-    RECT rc = { 0, 0, g->sc(580), g->sc(478) };
+    RECT rc = { 0, 0, g->sc(580), g->sc(512) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
@@ -3567,23 +3687,23 @@ static int run_gui(const SystemProfile& detected, const WStr& manifestUrl) {
         : L"جاري التحقق من أحدث إصدار رسمي على GitHub Releases...";
     g->hStatus = CreateWindowExW(
         WS_EX_RTLREADING, L"STATIC", initStatus,
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
-        g->sc(22), g->sc(352), g->sc(536), g->sc(22),
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+        g->sc(22), g->sc(350), g->sc(536), g->sc(44),
         hwnd, (HMENU)IDC_LBL_STATUS, hInst, NULL);
     SendMessageW(g->hStatus, WM_SETFONT, (WPARAM)g->fBold, TRUE);
 
     g->hProgress = CreateWindowExW(
         0, L"msctls_progress32", L"",
         WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-        g->sc(20), g->sc(378), g->sc(540), g->sc(22),
+        g->sc(20), g->sc(400), g->sc(540), g->sc(22),
         hwnd, (HMENU)IDC_PROGRESS, hInst, NULL);
     SendMessageW(g->hProgress, PBM_SETRANGE32, 0, 100);
     SendMessageW(g->hProgress, PBM_SETPOS, 0, 0);
 
     g->hDetail = CreateWindowExW(
         WS_EX_RTLREADING, L"STATIC", L"اضغط على «بدء التثبيت الآن» للمتابعة.",
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
-        g->sc(22), g->sc(404), g->sc(536), g->sc(20),
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+        g->sc(22), g->sc(428), g->sc(536), g->sc(26),
         hwnd, (HMENU)IDC_LBL_DETAIL, hInst, NULL);
     SendMessageW(g->hDetail, WM_SETFONT, (WPARAM)g->fSmall, TRUE);
 
@@ -3591,18 +3711,23 @@ static int run_gui(const SystemProfile& detected, const WStr& manifestUrl) {
     g->hBtnStart = CreateWindowExW(
         0, L"BUTTON", L"بدء التثبيت الآن",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        g->sc(20), g->sc(430), g->sc(160), g->sc(34),
+        g->sc(20), g->sc(462), g->sc(142), g->sc(34),
         hwnd, (HMENU)IDC_BTN_START, hInst, NULL);
+    g->hBtnBrowser = CreateWindowExW(
+        0, L"BUTTON", L"التحميل عبر المتصفح",
+        WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+        g->sc(170), g->sc(462), g->sc(156), g->sc(34),
+        hwnd, (HMENU)IDC_BTN_BROWSER, hInst, NULL);
     g->hBtnRetry = CreateWindowExW(
         0, L"BUTTON", L"إعادة المحاولة",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        g->sc(190), g->sc(430), g->sc(125), g->sc(34),
+        g->sc(334), g->sc(462), g->sc(116), g->sc(34),
         hwnd, (HMENU)IDC_BTN_RETRY, hInst, NULL);
     EnableWindow(g->hBtnRetry, FALSE);
     g->hBtnCancel = CreateWindowExW(
         0, L"BUTTON", L"إلغاء",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        g->sc(450), g->sc(430), g->sc(110), g->sc(34),
+        g->sc(458), g->sc(462), g->sc(102), g->sc(34),
         hwnd, (HMENU)IDC_BTN_CANCEL, hInst, NULL);
 
     ShowWindow(hwnd, SW_SHOW);
@@ -3729,6 +3854,7 @@ static JsonVal* profile_to_json(const SystemProfile& p, const WStr& manifestUrl,
     d->set(L"offlineBlockedByRollout", JsonVal::make_bool(p.offlineBlockedByRollout));
     d->set(L"offlineRolloutReason", JsonVal::make_str_or_null(p.offlineRolloutReason, !p.offlineRolloutReason.empty()));
     d->set(L"manifestUrl", JsonVal::make_str(manifestUrl));
+    d->set(L"browserFallbackUrl", JsonVal::make_str(resolve_browser_fallback_url(p)));
     d->set(L"tls12Enabled", JsonVal::make_bool(tls12Enabled));
     return d;
 }
@@ -3916,6 +4042,7 @@ static int app_main() {
         r->set(L"expectedSha256", JsonVal::make_str_or_null(o.expectedSha256, !o.expectedSha256.empty()));
         r->set(L"actualSha256", JsonVal::make_str_or_null(o.actualSha256, !o.actualSha256.empty()));
         r->set(L"sizeBytes", JsonVal::make_int((int64_t)o.sizeBytes));
+        r->set(L"tlsError", JsonVal::make_bool(o.tlsError));
         r->set(L"tls12Enabled", JsonVal::make_bool(tls12Enabled));
         write_utf8_stdout(json_stringify(r) + L"\n");
         delete r;

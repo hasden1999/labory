@@ -975,9 +975,33 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.ok(!hvsHtml.includes('<script>alert(1)</script>'), 'XSS script tags in HVS notes must be escaped');
   assert.ok(hvsHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Escaped text must be preserved safely');
 
-  // Section filter ?section=hvs works on A5 too
+  // 8d. Ultra-compact print density (rows, padding, line-height, fixed layout & !important protection)
+  assert.ok(hvsHtml.includes('class="hvs-compact-sheet"'), 'HVS_SWAB must wrap sheet in .hvs-compact-sheet');
+  assert.ok(hvsHtml.includes('table-layout: fixed;'), 'HVS_SWAB table must use table-layout: fixed');
+  assert.ok(hvsHtml.includes('padding: 1.5px 6px !important;'), 'A4 HVS_SWAB with remarks must use extra-tight 1.5px vertical row padding with !important');
+  assert.ok(hvsHtml.includes('line-height: 1.12 !important;'), 'A4 HVS_SWAB must use compact 1.12 line-height');
+  assert.ok(hvsHtml.includes('width: 47%;'), 'HVS_SWAB Ideal Ranges column must be widened to 47% to prevent line wrapping');
+  assert.ok(
+    hvsHtml.includes('color: #0f172a; font-weight: 600;'),
+    'HVS_SWAB Ideal Ranges column must use crisp high-contrast dark text (#0f172a, weight 600) rather than faded gray'
+  );
+
+  // Section filter ?section=hvs works on A5 too with ultra-compact A5 row density
   const hvsPagesA5 = renderPrintBodyPages({ ...createBasePrintParams([hvsTestEntry], 'A5'), sectionParam: 'hvs' });
   assert.strictEqual(hvsPagesA5.length, 1, 'HVS_SWAB must render cleanly on A5 with section=hvs');
+  const hvsHtmlA5 = hvsPagesA5[0];
+  assert.ok(hvsHtmlA5.includes('padding: 1px 5px !important;'), 'A5 HVS_SWAB must use ultra-compact 1px vertical row padding with !important');
+  assert.ok(hvsHtmlA5.includes('line-height: 1.05 !important;'), 'A5 HVS_SWAB must use ultra-compact 1.05 line-height');
+
+  // Print route stylesheet must include .hvs-compact-sheet overrides
+  const printRouteSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/app/api/samples/[id]/print/route.ts'),
+    'utf8'
+  );
+  assert.ok(
+    printRouteSrc.includes('.hvs-compact-sheet'),
+    'Print route CSS must include .hvs-compact-sheet compact spacing rules'
+  );
 
   // Blank payload never fabricates normal findings (AUD-39)
   const hvsBlankHtml = renderPrintBodyPages(
@@ -994,6 +1018,7 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
     )
   )[0];
   assert.ok(!hvsBlankHtml.includes('(-ve) GC not seen'), 'Blank HVS_SWAB must never fabricate normal findings');
+  assert.ok(hvsBlankHtml.includes('padding: 1.8px 6px !important;'), 'A4 HVS_SWAB without remarks must still use compact 1.8px vertical row padding');
 
   console.log('✅ 8. H.V.Swab (Direct Examination) Classification, Evaluation & Print Rendering passed.');
 }

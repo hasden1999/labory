@@ -1522,6 +1522,16 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     .report-card.paper-a5 .cbc-a5-sheet table th {
       padding: 2px 5px !important;
     }
+    .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box {
+      margin-bottom: ${isA5 ? '4px' : '6px'} !important;
+    }
+    .report-card .hvs-compact-sheet table {
+      table-layout: fixed !important;
+    }
+    .report-card .hvs-compact-sheet table td,
+    .report-card .hvs-compact-sheet table th {
+      line-height: ${isA5 ? '1.05' : '1.12'} !important;
+    }
     @media print {
       @page {
         size: ${paperSize} portrait;

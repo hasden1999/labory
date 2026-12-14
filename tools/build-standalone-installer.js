@@ -8,6 +8,11 @@ const http = require('http');
 const { execSync, spawn, execFileSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { copyWhatsAppRuntime, verifyWhatsAppRuntimeClosure } = require('./lib/whatsapp-runtime-bundler');
+const {
+  computeBaseRuntimeFingerprint,
+  writeBaseRuntimeManifest,
+} = require('./lib/runtime-fingerprint');
+const { buildPatchInstaller } = require('./build-patch-installer');
 
 function logStep(step, message) {
   console.log(`\n======================================================`);
@@ -1364,6 +1369,21 @@ async function run() {
     throw new Error('فشل التحقق: node.exe غير موجود في ' + targetNode);
   }
 
+  // Compute & write deterministic base-runtime.json BEFORE Smoke Gate & electron-builder
+  // so every full Setup.exe ships with the exact baseRuntimeHash required by lightweight Patch updates.
+  const baseRuntimeFp = computeBaseRuntimeFingerprint({
+    rootDir,
+    desktopDir,
+    engineDir,
+    channel: 'modern',
+    arch: 'x64',
+  });
+  const baseRuntimePath = writeBaseRuntimeManifest(engineDir, baseRuntimeFp);
+  console.log(
+    `🧬 تم توليد بصمة البيئة الأساسية (base-runtime.json): ${baseRuntimeFp.baseRuntimeHash.slice(0, 16)}... ` +
+      `(Electron ${baseRuntimeFp.electronVersion}, ${baseRuntimeFp.components.nodeModulesFileCount} ملفات في node_modules) -> ${baseRuntimePath}`
+  );
+
   // Execute Smoke Test Gate (port 8198, ELECTRON_RUN_AS_NODE=1 on Electron 30, 48h TRIAL + isConfigured=false + core routes)
   await runSmokeTestGate({
     engineDir,
@@ -1515,6 +1535,21 @@ async function run() {
   console.log(`  📄 ملف التحقق الرقمي: ${sha256Path}`);
   console.log(`  📦 الحجم الإجمالي: ${sizeMb} MB`);
   console.log(`\n  هذا الملف هو الوحيد الذي ترسله للعميل، وهو مستقل 100% ولا يحتاج أي برنامج مساند!`);
+
+  // Build companion lightweight NSIS Patch Installer (~4-8 MB) for existing compatible labs
+  if (!process.argv.includes('--skip-patch')) {
+    console.log('\n⚡ جاري توليد مثبّت الترقية الخفيف المصاحب (Lightweight NSIS Patch ~4-8 MB)...');
+    const patchRes = buildPatchInstaller({
+      rootDir,
+      desktopDir,
+      unpackedDir: path.join(distDir, 'win-unpacked'),
+      outDir: distDir,
+      version: targetVersion,
+    });
+    console.log(`  ✅ مثبّت الترقية الخفيف جاهز: ${patchRes.remoteName} (${patchRes.sizeMb} MB)`);
+    console.log(`  🔐 Patch SHA-256: ${patchRes.sha256}`);
+    console.log(`  🧬 Required Base Runtime Hash: ${patchRes.requiredBaseRuntimeHash}`);
+  }
 
   // Measure final footprint
   try {

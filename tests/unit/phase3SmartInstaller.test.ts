@@ -142,24 +142,43 @@ function testCompiledBinaryArtifact(): void {
     `Smart Installer must import ONLY Win7-universal OS DLLs (got: ${peAudit.importedDlls.join(', ')})`
   );
 
-  // Verify WhatsApp-safe ZIP package (`Labryo-LIMS-Smart-Installer.zip`) opens natively on Windows
+  // Verify WhatsApp-safe ZIP package (`Labryo-LIMS-Smart-Installer.zip`) opens natively via Windows .NET ZipFile
+  // (inspected in-memory so GitHub Runner 8.3 temp paths & Defender real-time scans on %TEMP% cannot interfere).
   const smartZip = SMART_EXE.replace(/\.exe$/i, '.zip');
   assert.ok(fs.existsSync(smartZip), `Smart Installer ZIP archive missing: ${smartZip}`);
   const zipHead = fs.readFileSync(smartZip).subarray(0, 4);
   assert.equal(zipHead.toString('hex'), '504b0304', 'ZIP archive must start with valid PKZIP signature');
-  const unzipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-smart-zip-'));
-  try {
-    execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${smartZip}' -DestinationPath '${unzipDir}' -Force`],
-      { cwd: ROOT, stdio: 'pipe', windowsHide: true }
-    );
-    const extractedExe = path.join(unzipDir, path.basename(SMART_EXE));
-    assert.ok(fs.existsSync(extractedExe), 'ZIP archive must contain Labryo-LIMS-Smart-Installer.exe at root');
-    assert.equal(sha256Hex(fs.readFileSync(extractedExe)), actualSha, 'Extracted ZIP exe SHA-256 must match source byte-for-byte');
-  } finally {
-    fs.rmSync(unzipDir, { recursive: true, force: true });
-  }
+  const expectedEntryName = path.basename(SMART_EXE);
+  const zipInspectScript = [
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem;',
+    `$z = [System.IO.Compression.ZipFile]::OpenRead($env:LABRYO_SMART_ZIP);`,
+    'try {',
+    '  $e = $z.GetEntry($env:LABRYO_SMART_ENTRY);',
+    '  if ($null -eq $e) { Write-Output "MISSING"; exit 0 }',
+    '  $s = $e.Open();',
+    '  try {',
+    '    $sha = [System.Security.Cryptography.SHA256]::Create();',
+    '    $hash = ($sha.ComputeHash($s) | ForEach-Object { $_.ToString("x2") }) -join "";',
+    '    Write-Output "OK:$($e.FullName):$hash";',
+    '  } finally { $s.Dispose() }',
+    '} finally { $z.Dispose() }',
+  ].join(' ');
+  const zipOut = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', zipInspectScript],
+    {
+      cwd: ROOT,
+      env: { ...process.env, LABRYO_SMART_ZIP: smartZip, LABRYO_SMART_ENTRY: expectedEntryName },
+      encoding: 'utf8',
+      windowsHide: true,
+    }
+  ).trim();
+  assert.ok(
+    zipOut.startsWith(`OK:${expectedEntryName}:`),
+    `ZIP archive must contain ${expectedEntryName} at root (got: ${zipOut})`
+  );
+  const extractedSha = zipOut.slice(`OK:${expectedEntryName}:`.length).trim().toLowerCase();
+  assert.equal(extractedSha, actualSha, 'Extracted ZIP exe SHA-256 must match source byte-for-byte');
 
   console.log(
     `   ✓ Verified zero-dependency native PE binary: ${sizeKb.toFixed(2)} KB (${stats.size} bytes), ` +
@@ -241,6 +260,16 @@ function testOsMatrixAndOfflineUsbDetection(): void {
       assert.ok(res.json.osName.includes(c.expectOs), `${c.label} osName expected "${c.expectOs}", got "${res.json.osName}"`);
       assert.equal(res.json.mode, 'online');
       assert.equal(res.json.offlineFile, null);
+      assert.equal(typeof res.json.browserFallbackUrl, 'string', `${c.label} must expose browserFallbackUrl`);
+      assert.ok(
+        res.json.browserFallbackUrl.startsWith('https://github.com/hasden1999/lab-releases/releases/'),
+        `${c.label} browserFallbackUrl must be a trusted HTTPS GitHub Releases URL (got ${res.json.browserFallbackUrl})`
+      );
+      if (c.expectChannel === 'win7x64') {
+        assert.ok(res.json.browserFallbackUrl.includes('Win7x64'), `${c.label} fallback URL must target Win7x64 installer`);
+      } else if (c.expectChannel === 'legacy') {
+        assert.ok(res.json.browserFallbackUrl.includes('Universal'), `${c.label} fallback URL must target Universal legacy installer`);
+      }
     }
 
     // 4b. Offline USB directory with modern, Win7x64, and Universal legacy setups + smart installer itself

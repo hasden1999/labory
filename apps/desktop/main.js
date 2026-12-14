@@ -1398,6 +1398,22 @@ function initializeUpdateService(targetWindow = mainWindow) {
     });
   }
   updateService.init(targetWindow && !targetWindow.isDestroyed() ? targetWindow : null);
+  // Best-effort post-boot cleanup of lightweight patch backup markers after healthy startup (0ms boot impact).
+  if (app.isPackaged && process.resourcesPath) {
+    const cleanupTimer = setTimeout(() => {
+      try {
+        const pendingMarker = path.join(process.resourcesPath, '_patch_pending.json');
+        const prevDir = path.join(process.resourcesPath, '_patch_prev');
+        if (fs.existsSync(pendingMarker)) {
+          try { fs.unlinkSync(pendingMarker); } catch {}
+        }
+        if (fs.existsSync(prevDir)) {
+          try { fs.rmSync(prevDir, { recursive: true, force: true }); } catch {}
+        }
+      } catch {}
+    }, 8000);
+    if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+  }
   return updateService;
 }
 
