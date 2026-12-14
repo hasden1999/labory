@@ -481,6 +481,7 @@ export async function POST(request: Request) {
             sampleId: sample.id,
             idempotencyKey: body.idempotencyKey,
             allowResend: allowManualResend,
+            waitForSocketMs: 10000,
             payload: {
               kind: 'WHATSAPP_RESULT',
               phone: cleanPhone,
@@ -538,6 +539,7 @@ export async function POST(request: Request) {
                 jobId: outcome.jobId,
                 status: outcome.status,
                 nextRetryAt: outcome.nextRetryAt,
+                lastError: outcome.lastError || undefined,
                 deduplicated: outcome.deduplicated,
                 sampleId: sample.id,
                 sampleNumber: sample.sampleNumber,

@@ -1523,14 +1523,23 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       padding: 2px 5px !important;
     }
     .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box {
-      margin-bottom: ${isA5 ? '4px' : '6px'} !important;
+      margin-bottom: ${isA5 ? '5px' : '8px'} !important;
+    }
+    .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box td:nth-child(odd) {
+      font-size: ${isA5 ? '9.5px' : '11.5px'} !important;
+      font-weight: 700 !important;
+      color: #1e293b !important;
+    }
+    .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box td:nth-child(even) {
+      font-size: ${isA5 ? '10.5px' : '13px'} !important;
+      font-weight: 800 !important;
+    }
+    .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box strong {
+      font-size: ${isA5 ? '10.5px' : '13px'} !important;
+      font-weight: 800 !important;
     }
     .report-card .hvs-compact-sheet table {
       table-layout: fixed !important;
-    }
-    .report-card .hvs-compact-sheet table td,
-    .report-card .hvs-compact-sheet table th {
-      line-height: ${isA5 ? '1.05' : '1.12'} !important;
     }
     @media print {
       @page {

@@ -12,7 +12,7 @@ import { formatTestDisplayName } from '../../../lib/formatters';
  */
 export function deriveTubeBadges(
   tests: UnifiedCartItem[],
-  options: TubeClassificationOptions = { splitHormonesTube: true }
+  options: TubeClassificationOptions = {}
 ): UnifiedTubeBadge[] {
   if (!tests || !Array.isArray(tests) || tests.length === 0) {
     return [];
@@ -26,6 +26,7 @@ export function deriveTubeBadges(
       category: t.category,
       sampleType: t.sampleType,
       tubeType: t.tubeType,
+      categoryUserEdited: Boolean(t.categoryUserEdited),
     })),
     options
   );

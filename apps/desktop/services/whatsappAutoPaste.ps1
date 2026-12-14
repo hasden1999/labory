@@ -520,7 +520,7 @@ public class WaMasterAutomator {
         //    Cold wake-ups from system tray (foundTick >= 4) get extra hydration time.
         bool wasIconic = IsIconic(root);
         ForceForegroundWindow(root);
-        int settleMs = (foundTick >= 4 || wasIconic) ? 3800 : 2500;
+        int settleMs = (foundTick >= 4 || wasIconic) ? 4200 : 3500;
         Thread.Sleep(settleMs);
 
         if (IsIconic(root)) {
@@ -554,7 +554,7 @@ public class WaMasterAutomator {
 
         if (totalImgs > 0 && primaryBitmap != null && primaryPngBytes != null) {
           // Paste first image and visually verify that WhatsApp's Media Preview Overlay opened
-          for (int firstTry = 0; firstTry < 2 && !previewVerified; firstTry++) {
+          for (int firstTry = 0; firstTry < 3 && !previewVerified; firstTry++) {
             PutSingleImageOnClipboard(primaryBitmap, primaryPngBytes);
             Thread.Sleep(180);
             ForceForegroundWindow(root);
@@ -575,8 +575,8 @@ public class WaMasterAutomator {
             int diffCount = CountVisualGridChanges(beforeGrid, afterGrid);
             if (diffCount >= 18) {
               previewVerified = true;
-            } else if (firstTry == 0) {
-              Thread.Sleep(900);
+            } else if (firstTry < 2) {
+              Thread.Sleep(1100);
             }
           }
 

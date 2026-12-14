@@ -375,8 +375,15 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           )
         : '';
 
-      const testCodesText = tube.tests.map((t) => t.code).filter(Boolean).join(', ');
-      const safeTestCodes = escapeHtml(testCodesText || 'Routine');
+      const rawTestCodes = tube.tests.map((t) => String(t.code || '').trim()).filter(Boolean);
+      const maxSummaryCodes = isLargeLabel ? 10 : isCompactLabel ? 5 : 7;
+      const testCodesFullText = rawTestCodes.join(', ') || 'Routine';
+      const testCodesDisplayText =
+        rawTestCodes.length > maxSummaryCodes
+          ? `${rawTestCodes.slice(0, maxSummaryCodes).join(', ')} +${rawTestCodes.length - maxSummaryCodes}`
+          : testCodesFullText;
+      const safeTestCodesTitle = escapeHtml(testCodesFullText);
+      const safeTestCodesDisplay = escapeHtml(testCodesDisplayText);
       const safeTubeTag = escapeHtml(tube.shortTagAr || tube.tubeLabel);
       const safeDeptName = escapeHtml(tube.departmentName);
       const safeCodeValue = escapeHtml(codeValue);
@@ -431,7 +438,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           </div>
 
           <div class="footer-row">
-            ${showTestCodes ? `<div class="tests-summary" title="${safeTestCodes}">${safeTestCodes}</div>` : '<div class="tests-summary"></div>'}
+            ${showTestCodes ? `<div class="tests-summary" title="${safeTestCodesTitle}">${safeTestCodesDisplay}</div>` : '<div class="tests-summary"></div>'}
             ${showTime ? `<div class="timestamp">${dateStr} ${timeStr}</div>` : ''}
           </div>
         </div>

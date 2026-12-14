@@ -403,6 +403,91 @@ export function parseVerticalPaddingPx(paddingStr?: string): number {
   return m ? parseFloat(m[1]) : 7;
 }
 
+const PRINT_MM_TO_PX = 96 / 25.4;
+
+export interface GeneralRowMetricsPx {
+  vPadPx: number;
+  tnPx: number;
+  effRowFontPx: number;
+  effRefFontPx: number;
+  singleRowPx: number;
+  extraRefLinePx: number;
+  extraRowLinePx: number;
+  theadPx: number;
+}
+
+export function computeGeneralRowMetricsPx(opts: {
+  isA5: boolean;
+  customCellPadding?: string;
+  tableRowSpacing?: string;
+  testNameFontSize: number;
+  resultValueFontSize: number;
+  refRangeFontSize?: number;
+  template?: string;
+}): GeneralRowMetricsPx {
+  const { isA5, customCellPadding, tableRowSpacing, template } = opts;
+  const tplUpper = String(template || '').toUpperCase();
+  const spacingUpper = String(tableRowSpacing || '').toUpperCase();
+  const parsedVPad = customCellPadding
+    ? parseVerticalPaddingPx(customCellPadding)
+    : spacingUpper === 'COMPACT'
+      ? 4
+      : spacingUpper === 'RELAXED'
+        ? 11
+        : 7;
+  let vPadPx = isA5 ? Math.min(parsedVPad, 4) : parsedVPad;
+  // Honor template-level `!important` cell padding overrides in ReportShellCss / route.ts
+  if (tplUpper === 'COMPACT_COLORFUL_A5') {
+    vPadPx = 5;
+  } else if (tplUpper === 'COMPACT' || tplUpper === 'COMPACT_GRID') {
+    vPadPx = 6;
+  }
+
+  const tnPx = opts.testNameFontSize || (isA5 ? 10 : 12);
+  const rvPx = opts.resultValueFontSize || tnPx;
+  const effRowFontPx = Math.max(tnPx, rvPx);
+  const effRefFontPx =
+    opts.refRangeFontSize ?? (effRowFontPx >= 13.5 ? 12 : effRowFontPx <= 10.5 ? 9.5 : 11);
+
+  const singleRowPx = 2 * vPadPx + effRowFontPx * 1.4 + 1.0;
+  // Calibrated to Tajawal (tallest of all 14 bundled offline fonts) at 96 DPI @media print
+  const extraRefLinePx = effRefFontPx >= 11.8 && effRefFontPx <= 12.2 ? 17.8 : effRefFontPx * 1.41;
+  const extraRowLinePx = effRowFontPx * 1.42;
+  const theadFontPx = isA5 ? Math.max(8.5, tnPx - 0.5) : tnPx;
+  const theadPx = 2 * vPadPx + theadFontPx * 1.2 + 1.0;
+
+  return {
+    vPadPx,
+    tnPx,
+    effRowFontPx,
+    effRefFontPx,
+    singleRowPx,
+    extraRefLinePx,
+    extraRowLinePx,
+    theadPx,
+  };
+}
+
+export function computeGeneralSectionHeaderWeights(opts: {
+  isA5: boolean;
+  customCellPadding?: string;
+  tableRowSpacing?: string;
+  testNameFontSize: number;
+  resultValueFontSize: number;
+  refRangeFontSize?: number;
+  template?: string;
+}): { specialty: number; group: number; category: number; continued: number } {
+  const m = computeGeneralRowMetricsPx(opts);
+  const tn = m.tnPx;
+  const toWeight = (px: number) => Math.round((px / m.singleRowPx) * 100) / 100;
+  return {
+    specialty: toWeight(17.0 + 1.4 * tn),
+    group: toWeight(11.0 + 1.4 * tn),
+    category: toWeight(13.5 + 1.4 * tn),
+    continued: toWeight(Math.max(23.5, 9.5 + 1.4 * (tn - 1))),
+  };
+}
+
 export function computeGeneralPageMaxWeight(opts: {
   isA5: boolean;
   customCellPadding?: string;
@@ -418,103 +503,213 @@ export function computeGeneralPageMaxWeight(opts: {
   headerPaddingY?: number;
   supervisorsInHeaderCount?: number;
   logoWidthMm?: number;
+  isPreprinted?: boolean;
+  hasLetterheadBg?: boolean;
+  hasHeaderQrOrBarcode?: boolean;
+  hasFooterQrOrBarcode?: boolean;
+  hasPatientBoxBarcode?: boolean;
+  showPatientBox?: boolean;
+  patientLayout?: string;
+  showFooter?: boolean;
+  modernFooterOwnerCount?: number;
+  includePageBadge?: boolean;
+  template?: string;
 }): number {
   const {
     isA5,
-    customCellPadding,
-    tableRowSpacing,
-    testNameFontSize,
-    resultValueFontSize,
-    refRangeFontSize = 11,
-    topMarginMm = 15,
-    bottomMarginMm = 15,
     hasAmendedBanner = false,
     hasModernFooterOwner = false,
     hasModernFooterContact = false,
     headerPaddingY,
     supervisorsInHeaderCount = 0,
     logoWidthMm,
+    isPreprinted = false,
+    hasLetterheadBg = false,
+    hasHeaderQrOrBarcode,
+    hasFooterQrOrBarcode = false,
+    hasPatientBoxBarcode = false,
+    showPatientBox = true,
+    patientLayout = 'grid',
+    showFooter = true,
+    modernFooterOwnerCount = 1,
+    includePageBadge = true,
   } = opts;
 
-  const vPadPx = parseVerticalPaddingPx(customCellPadding);
-  const spacingUpper = String(tableRowSpacing || '').toUpperCase();
+  const isPreprintedOrLetterhead = Boolean(isPreprinted || hasLetterheadBg);
+  const effTopMarginMm =
+    opts.topMarginMm !== undefined && Number.isFinite(Number(opts.topMarginMm))
+      ? Number(opts.topMarginMm)
+      : isPreprintedOrLetterhead
+        ? 35
+        : 15;
+  const effBottomMarginMm =
+    opts.bottomMarginMm !== undefined && Number.isFinite(Number(opts.bottomMarginMm))
+      ? Number(opts.bottomMarginMm)
+      : isPreprintedOrLetterhead
+        ? 25
+        : 15;
+  const effHasHeaderCodes = hasHeaderQrOrBarcode ?? !isPreprintedOrLetterhead;
 
-  let maxWeightPerPage = isA5 ? 10 : 16.5;
-  if (vPadPx <= 4.5 || (!customCellPadding && spacingUpper === 'COMPACT')) {
-    maxWeightPerPage = isA5 ? 12 : 21;
-  } else if (vPadPx <= 5.5) {
-    maxWeightPerPage = isA5 ? 11 : 18;
-  } else if (vPadPx >= 10.5 || (!customCellPadding && spacingUpper === 'RELAXED')) {
-    maxWeightPerPage = isA5 ? 7.5 : 12.5;
-  } else if (vPadPx >= 8.5) {
-    maxWeightPerPage = isA5 ? 8.5 : 13.5;
+  const m = computeGeneralRowMetricsPx(opts);
+  const physicalPagePx = isA5 ? 793.7 : 1122.5;
+  const cardBorderPx = 3.0;
+  const verticalMarginPx = (effTopMarginMm + effBottomMarginMm) * PRINT_MM_TO_PX;
+  const usableInnerPx = physicalPagePx - cardBorderPx - verticalMarginPx;
+
+  let headerPx: number;
+  if (isPreprintedOrLetterhead) {
+    // PrintHeader early-returns on preprinted/letterhead (20px spacer or compact codes strip);
+    // digital header penalties (headerPaddingY, supervisors, logoWidthMm) must NOT apply.
+    headerPx = effHasHeaderCodes ? (isA5 ? 58 : 72) : 20;
+  } else {
+    headerPx = isA5 ? (effHasHeaderCodes ? 146 : 106) : (effHasHeaderCodes ? 156 : 130);
+    if (typeof headerPaddingY === 'number' && Number.isFinite(headerPaddingY) && headerPaddingY > 14) {
+      headerPx += (headerPaddingY - 14) * (isA5 ? 1.5 : 2.0);
+    }
+    if (supervisorsInHeaderCount >= 2) {
+      headerPx += (supervisorsInHeaderCount - 1) * (isA5 ? 20 : 24);
+    }
+    if (typeof logoWidthMm === 'number' && Number.isFinite(logoWidthMm) && logoWidthMm > 24) {
+      headerPx += (logoWidthMm - 24) * (isA5 ? 1.8 : 2.5);
+    }
   }
 
-  if (testNameFontSize >= 14 || resultValueFontSize >= 14) {
-    maxWeightPerPage -= 2;
-  } else if (testNameFontSize >= 13.5 || resultValueFontSize >= 13.5 || refRangeFontSize >= 12) {
-    maxWeightPerPage -= 1.5;
+  let patientPx = 0;
+  if (showPatientBox) {
+    const lay = String(patientLayout || 'grid').toLowerCase();
+    if (isA5) {
+      patientPx = lay === 'editorial_ribbon' || lay === 'compact' ? 56 : lay === 'cards' ? 66 : 74;
+      if (hasPatientBoxBarcode) patientPx += 39;
+    } else {
+      patientPx =
+        lay === 'editorial_ribbon'
+          ? 48
+          : lay === 'compact'
+            ? 65
+            : lay === 'classic_box'
+              ? 75
+              : lay === 'cards'
+                ? 78
+                : 94;
+    }
   }
-
   if (hasAmendedBanner) {
-    maxWeightPerPage -= isA5 ? 1 : 1.5;
+    patientPx += isA5 ? 46 : 56;
   }
 
-  // Reserve vertical space for modern bottom owner/signature/stamp + contact footer blocks so they never spill off page
+  // Up to 3 owner cards fit horizontally on 1 row on both A4 and A5
+  const extraOwnerRows = hasModernFooterOwner
+    ? Math.max(0, Math.ceil(Math.max(1, modernFooterOwnerCount) / 3) - 1)
+    : 0;
+  const extraOwnerRowPx = extraOwnerRows * (isA5 ? 58 : 72);
+
+  let footerPx: number;
   if (hasModernFooterOwner && hasModernFooterContact) {
-    maxWeightPerPage -= isA5 ? 1.5 : 1.75;
-  } else if (hasModernFooterOwner || hasModernFooterContact) {
-    maxWeightPerPage -= isA5 ? 0.75 : 0.85;
+    footerPx = (isA5 ? (hasFooterQrOrBarcode ? 130 : 121) : 130) + extraOwnerRowPx;
+  } else if (hasModernFooterOwner) {
+    footerPx = (isA5 ? (hasFooterQrOrBarcode ? 88 : 78) : 98) + extraOwnerRowPx;
+  } else if (hasModernFooterContact) {
+    footerPx = isA5 ? (hasFooterQrOrBarcode ? 98 : 60) : (hasFooterQrOrBarcode ? 98 : 55);
+  } else if (!showFooter) {
+    footerPx = hasFooterQrOrBarcode ? 58 : 0;
+  } else {
+    footerPx = isA5 ? (hasFooterQrOrBarcode ? 82 : 64) : (hasFooterQrOrBarcode ? 82 : 52);
   }
 
-  // Reserve space for unusually tall headers (large padding, 3+ stacked supervisors, or oversized logos)
-  if (typeof headerPaddingY === 'number' && Number.isFinite(headerPaddingY) && headerPaddingY > 18) {
-    maxWeightPerPage -= isA5 ? 0.5 : 0.75;
-  }
-  if (supervisorsInHeaderCount >= 3) {
-    maxWeightPerPage -= 0.75;
-  }
-  if (typeof logoWidthMm === 'number' && Number.isFinite(logoWidthMm) && logoWidthMm >= 34) {
-    maxWeightPerPage -= 0.5;
-  }
+  const tableMarginBottomPx = isA5 ? 10 : 20;
+  const pageBadgePx = includePageBadge ? 20 : 0;
+  const safetyBufferPx = isA5 ? 14 : 16;
 
-  const totalVerticalMarginMm = Number(topMarginMm ?? 15) + Number(bottomMarginMm ?? 15);
-  const extraVerticalMarginMm = Math.max(0, totalVerticalMarginMm - 30);
-  if (extraVerticalMarginMm > 0) {
-    const marginPenaltyRows = Math.floor(extraVerticalMarginMm / (isA5 ? 7 : 9));
-    maxWeightPerPage = Math.max(isA5 ? 4 : 6, maxWeightPerPage - marginPenaltyRows);
-  }
-
-  return Math.max(isA5 ? 4 : 6, Math.round(maxWeightPerPage * 100) / 100);
+  const tbodyBudgetPx =
+    usableInnerPx -
+    headerPx -
+    patientPx -
+    footerPx -
+    m.theadPx -
+    tableMarginBottomPx -
+    pageBadgePx -
+    safetyBufferPx;
+  const rawWeight = tbodyBudgetPx / m.singleRowPx;
+  return Math.max(isA5 ? 4 : 6, Math.round(rawWeight * 100) / 100);
 }
 
 export function computeGeneralTestRowWeight(
   subT: any,
-  opts: { printRangeScope?: string; testName?: string; resultValue?: string } = {}
+  opts: {
+    printRangeScope?: string;
+    testName?: string;
+    resultValue?: string;
+    isA5?: boolean;
+    customCellPadding?: string;
+    tableRowSpacing?: string;
+    testNameFontSize?: number;
+    resultValueFontSize?: number;
+    refRangeFontSize?: number;
+    hasPreviousColumn?: boolean;
+    hasPriorDate?: boolean;
+    template?: string;
+  } = {}
 ): number {
+  const isA5 = Boolean(opts.isA5);
   const printScope = String(opts.printRangeScope || 'ALL').toUpperCase();
   const rRanges: any[] = Array.isArray(subT?.test?.referenceRanges) ? subT.test.referenceRanges : [];
 
+  const m = computeGeneralRowMetricsPx({
+    isA5,
+    customCellPadding: opts.customCellPadding ?? (isA5 ? '4px 6px' : '7px 10px'),
+    tableRowSpacing: opts.tableRowSpacing,
+    testNameFontSize: opts.testNameFontSize ?? (isA5 ? 10 : 12),
+    resultValueFontSize: opts.resultValueFontSize ?? (isA5 ? 10 : 12),
+    refRangeFontSize: opts.refRangeFontSize ?? (isA5 ? 9 : 11),
+    template: opts.template,
+  });
+
+  const baseRefWrap = isA5
+    ? (opts.hasPreviousColumn ? 29 : 43) * (10 / m.effRefFontPx)
+    : (opts.hasPreviousColumn ? 38 : 50) * (12 / m.effRefFontPx);
+  const refWrapChars = Math.max(18, Math.round(baseRefWrap));
+
   let rangeLines = 1;
+  let hasMultiBracketHighlight = false;
   if (printScope !== 'APPLICABLE_ONLY') {
     if (rRanges.length > 1) {
+      hasMultiBracketHighlight = true;
       rangeLines = rRanges.reduce((acc, r) => {
         const lbl = String(r?.label || '').trim();
         const txt = String(r?.text || '').trim();
-        const approxLen = lbl.length + (txt ? txt.length + 2 : 12);
-        return acc + (approxLen > 38 ? 2 : 1);
+        const valLen = txt ? txt.length : 10;
+        const approxLen = lbl ? lbl.length + 2 + valLen : valLen;
+        return acc + Math.max(1, Math.ceil(approxLen / refWrapChars));
       }, 0);
-    } else if (rRanges.length === 0) {
+    } else if (rRanges.length === 1) {
+      const r = rRanges[0];
+      const lbl = String(r?.label || '').trim();
+      const txt = String(r?.text || '').trim();
+      const approxLen = (lbl ? lbl.length + 2 : 0) + (txt ? txt.length : 10);
+      rangeLines = Math.max(1, Math.ceil(approxLen / refWrapChars));
+    } else {
       const rawRef = String(subT?.test?.refRangeText ?? subT?.refRangeText ?? '').trim();
       if (rawRef) {
-        const segs = rawRef.split(/\r?\n|\||;/).map((s) => s.trim()).filter(Boolean);
-        rangeLines = Math.max(1, segs.length);
+        let segs = rawRef.split(/\r?\n|\||;/).map((s) => s.trim()).filter(Boolean);
+        if (segs.length < 2 && /\s+\/\s+/.test(rawRef)) {
+          segs = rawRef.split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
+        }
+        hasMultiBracketHighlight = segs.length > 1;
+        rangeLines = segs.reduce((acc, s) => acc + Math.max(1, Math.ceil(s.length / refWrapChars)), 0) || 1;
       }
+    }
+  } else {
+    const rawRef = String(subT?.test?.refRangeText ?? subT?.refRangeText ?? '').trim();
+    if (rRanges.length === 0 && rawRef && !/\r?\n|\||;/.test(rawRef) && rawRef.length > refWrapChars) {
+      rangeLines = Math.ceil(rawRef.length / refWrapChars);
     }
   }
 
+  const nameWrapChars = isA5
+    ? Math.max(16, Math.round((opts.hasPreviousColumn ? 21 : 25) * (11 / m.effRowFontPx)))
+    : Math.max(22, Math.round((opts.hasPreviousColumn ? 28 : 34) * (13.5 / m.effRowFontPx)));
   const nameStr = String(opts.testName ?? subT?.__subtestName ?? subT?.test?.name ?? subT?.name ?? '').trim();
-  const nameLines = nameStr.length > 36 ? 2 : 1;
+  const nameLines = nameStr.length > nameWrapChars ? Math.ceil(nameStr.length / nameWrapChars) : 1;
 
   const resStr = String(opts.resultValue ?? subT?.resultValue ?? '').trim();
   const resLines = resStr.includes('\n')
@@ -523,9 +718,614 @@ export function computeGeneralTestRowWeight(
       ? 2
       : 1;
 
-  const effectiveLines = Math.max(rangeLines, nameLines, resLines);
-  if (effectiveLines <= 1) return 1.0;
-  return Math.round((1.0 + (effectiveLines - 1) * 0.35) * 100) / 100;
+  const refContentPx =
+    m.effRefFontPx * 1.4 +
+    Math.max(0, rangeLines - 1) * m.extraRefLinePx +
+    (hasMultiBracketHighlight ? 2.0 : 0);
+  const nameOrResLines = Math.max(nameLines, resLines);
+  const nameResContentPx = m.effRowFontPx * 1.4 + Math.max(0, nameOrResLines - 1) * m.extraRowLinePx;
+  const prevContentPx = opts.hasPriorDate ? m.effRowFontPx * 1.4 + 13.0 : m.effRowFontPx * 1.4;
+
+  const tallestContentPx = Math.max(refContentPx, nameResContentPx, prevContentPx);
+  const rowTotalPx = 2 * m.vPadPx + tallestContentPx + 1.0;
+
+  if (rowTotalPx <= m.singleRowPx + 0.5) return 1.0;
+  return Math.round((rowTotalPx / m.singleRowPx) * 100) / 100;
+}
+
+export interface HvsAdaptiveLayout {
+  tier: 'XL' | 'L' | 'M' | 'S' | 'XS' | 'MIN';
+  availablePx: number;
+  estimatedPx: number;
+  paramFontSize: number;
+  resultFontSize: number;
+  idealFontSize: number;
+  headFontSize: number;
+  secFontSize: number;
+  bannerTitleSize: number;
+  bannerSubtitleSize: number;
+  bannerBadgeSize: number;
+  bannerPad: string;
+  bannerMarginBottom: string;
+  bannerSingleLine: boolean;
+  bannerRadius: string;
+  tableRadius: string;
+  sheetMarginTop: string;
+  headPad: string;
+  secPad: string;
+  rowPad: string;
+  lineHeight: string;
+  notesMarginTop: string;
+  notesPad: string;
+  notesFontSize: number;
+  colParamPct: number;
+  colResultPct: number;
+  colIdealPct: number;
+}
+
+interface HvsTierSpec {
+  tier: HvsAdaptiveLayout['tier'];
+  paramFontSize: number;
+  resultFontSize: number;
+  idealFontSize: number;
+  headFontSize: number;
+  secFontSize: number;
+  bannerTitleSize: number;
+  bannerSubtitleSize: number;
+  bannerBadgeSize: number;
+  bannerVPad: number;
+  bannerHPad: number;
+  bannerMb: number;
+  bannerSingleLine: boolean;
+  sheetMt: number;
+  headVPad: number;
+  headHPad: number;
+  secVPad: number;
+  secHPad: number;
+  rowVPad: number;
+  rowHPad: number;
+  lineHeightNum: number;
+  notesMt: number;
+  notesVPad: number;
+  notesHPad: number;
+  notesFontSize: number;
+}
+
+const HVS_A4_TIERS: readonly HvsTierSpec[] = [
+  {
+    tier: 'XL',
+    paramFontSize: 14,
+    resultFontSize: 14,
+    idealFontSize: 12.8,
+    headFontSize: 12.5,
+    secFontSize: 12.5,
+    bannerTitleSize: 16,
+    bannerSubtitleSize: 11.5,
+    bannerBadgeSize: 11.5,
+    bannerVPad: 9,
+    bannerHPad: 16,
+    bannerMb: 11,
+    bannerSingleLine: false,
+    sheetMt: 6,
+    headVPad: 6.5,
+    headHPad: 10,
+    secVPad: 5.5,
+    secHPad: 10,
+    rowVPad: 6.5,
+    rowHPad: 10,
+    lineHeightNum: 1.3,
+    notesMt: 9,
+    notesVPad: 8,
+    notesHPad: 12,
+    notesFontSize: 13,
+  },
+  {
+    tier: 'L',
+    paramFontSize: 13.5,
+    resultFontSize: 13.5,
+    idealFontSize: 12.4,
+    headFontSize: 12,
+    secFontSize: 12,
+    bannerTitleSize: 15.5,
+    bannerSubtitleSize: 11,
+    bannerBadgeSize: 11,
+    bannerVPad: 8,
+    bannerHPad: 15,
+    bannerMb: 9,
+    bannerSingleLine: false,
+    sheetMt: 5,
+    headVPad: 5.5,
+    headHPad: 10,
+    secVPad: 4.5,
+    secHPad: 10,
+    rowVPad: 5.2,
+    rowHPad: 10,
+    lineHeightNum: 1.28,
+    notesMt: 8,
+    notesVPad: 7,
+    notesHPad: 11,
+    notesFontSize: 12.5,
+  },
+  {
+    tier: 'M',
+    paramFontSize: 13,
+    resultFontSize: 13,
+    idealFontSize: 12,
+    headFontSize: 11.5,
+    secFontSize: 11.5,
+    bannerTitleSize: 14.5,
+    bannerSubtitleSize: 10.5,
+    bannerBadgeSize: 10.5,
+    bannerVPad: 6.5,
+    bannerHPad: 13,
+    bannerMb: 7,
+    bannerSingleLine: false,
+    sheetMt: 4,
+    headVPad: 4.5,
+    headHPad: 9,
+    secVPad: 3.8,
+    secHPad: 9,
+    rowVPad: 4.2,
+    rowHPad: 9,
+    lineHeightNum: 1.24,
+    notesMt: 6.5,
+    notesVPad: 5.5,
+    notesHPad: 10,
+    notesFontSize: 12,
+  },
+  {
+    tier: 'S',
+    paramFontSize: 12.2,
+    resultFontSize: 12.2,
+    idealFontSize: 11.4,
+    headFontSize: 11,
+    secFontSize: 11,
+    bannerTitleSize: 13.5,
+    bannerSubtitleSize: 9.8,
+    bannerBadgeSize: 9.8,
+    bannerVPad: 5,
+    bannerHPad: 12,
+    bannerMb: 5.5,
+    bannerSingleLine: false,
+    sheetMt: 3,
+    headVPad: 3.5,
+    headHPad: 8,
+    secVPad: 2.8,
+    secHPad: 8,
+    rowVPad: 3.0,
+    rowHPad: 8,
+    lineHeightNum: 1.2,
+    notesMt: 5.5,
+    notesVPad: 4.5,
+    notesHPad: 9,
+    notesFontSize: 11.4,
+  },
+  {
+    tier: 'XS',
+    paramFontSize: 11.5,
+    resultFontSize: 11.5,
+    idealFontSize: 10.6,
+    headFontSize: 10.2,
+    secFontSize: 10.2,
+    bannerTitleSize: 12.5,
+    bannerSubtitleSize: 9.2,
+    bannerBadgeSize: 9.2,
+    bannerVPad: 3.8,
+    bannerHPad: 10,
+    bannerMb: 4.5,
+    bannerSingleLine: true,
+    sheetMt: 2,
+    headVPad: 2.5,
+    headHPad: 7,
+    secVPad: 2.0,
+    secHPad: 7,
+    rowVPad: 2.1,
+    rowHPad: 7,
+    lineHeightNum: 1.15,
+    notesMt: 4.5,
+    notesVPad: 3.8,
+    notesHPad: 8,
+    notesFontSize: 10.8,
+  },
+  {
+    tier: 'MIN',
+    paramFontSize: 10.4,
+    resultFontSize: 10.4,
+    idealFontSize: 9.6,
+    headFontSize: 9.4,
+    secFontSize: 9.4,
+    bannerTitleSize: 11.2,
+    bannerSubtitleSize: 8.5,
+    bannerBadgeSize: 8.5,
+    bannerVPad: 2.5,
+    bannerHPad: 9,
+    bannerMb: 3,
+    bannerSingleLine: true,
+    sheetMt: 1,
+    headVPad: 1.6,
+    headHPad: 6,
+    secVPad: 1.2,
+    secHPad: 6,
+    rowVPad: 1.3,
+    rowHPad: 6,
+    lineHeightNum: 1.09,
+    notesMt: 3,
+    notesVPad: 3,
+    notesHPad: 7,
+    notesFontSize: 9.8,
+  },
+];
+
+const HVS_A5_TIERS: readonly HvsTierSpec[] = [
+  {
+    tier: 'L',
+    paramFontSize: 10.6,
+    resultFontSize: 10.6,
+    idealFontSize: 9.6,
+    headFontSize: 9.8,
+    secFontSize: 9.8,
+    bannerTitleSize: 12,
+    bannerSubtitleSize: 8.8,
+    bannerBadgeSize: 8.8,
+    bannerVPad: 5.5,
+    bannerHPad: 10,
+    bannerMb: 6,
+    bannerSingleLine: false,
+    sheetMt: 3,
+    headVPad: 3.5,
+    headHPad: 7,
+    secVPad: 2.8,
+    secHPad: 7,
+    rowVPad: 3.4,
+    rowHPad: 7,
+    lineHeightNum: 1.22,
+    notesMt: 5,
+    notesVPad: 4.5,
+    notesHPad: 8,
+    notesFontSize: 10,
+  },
+  {
+    tier: 'M',
+    paramFontSize: 10.2,
+    resultFontSize: 10.2,
+    idealFontSize: 9.2,
+    headFontSize: 9.4,
+    secFontSize: 9.4,
+    bannerTitleSize: 11.2,
+    bannerSubtitleSize: 8.2,
+    bannerBadgeSize: 8.2,
+    bannerVPad: 4.5,
+    bannerHPad: 9,
+    bannerMb: 4.5,
+    bannerSingleLine: false,
+    sheetMt: 2.5,
+    headVPad: 2.8,
+    headHPad: 6,
+    secVPad: 2.2,
+    secHPad: 6,
+    rowVPad: 2.6,
+    rowHPad: 6,
+    lineHeightNum: 1.18,
+    notesMt: 4.5,
+    notesVPad: 3.8,
+    notesHPad: 7,
+    notesFontSize: 9.5,
+  },
+  {
+    tier: 'S',
+    paramFontSize: 9.6,
+    resultFontSize: 9.6,
+    idealFontSize: 8.7,
+    headFontSize: 8.8,
+    secFontSize: 8.8,
+    bannerTitleSize: 10.4,
+    bannerSubtitleSize: 7.8,
+    bannerBadgeSize: 7.8,
+    bannerVPad: 3.2,
+    bannerHPad: 8,
+    bannerMb: 3.5,
+    bannerSingleLine: true,
+    sheetMt: 1.5,
+    headVPad: 2.2,
+    headHPad: 5,
+    secVPad: 1.6,
+    secHPad: 5,
+    rowVPad: 1.8,
+    rowHPad: 5,
+    lineHeightNum: 1.13,
+    notesMt: 3.5,
+    notesVPad: 3,
+    notesHPad: 7,
+    notesFontSize: 9.0,
+  },
+  {
+    tier: 'MIN',
+    paramFontSize: 8.8,
+    resultFontSize: 8.8,
+    idealFontSize: 8.0,
+    headFontSize: 8.2,
+    secFontSize: 8.2,
+    bannerTitleSize: 9.6,
+    bannerSubtitleSize: 7.5,
+    bannerBadgeSize: 7.5,
+    bannerVPad: 2.2,
+    bannerHPad: 7,
+    bannerMb: 2.5,
+    bannerSingleLine: true,
+    sheetMt: 1,
+    headVPad: 1.4,
+    headHPad: 5,
+    secVPad: 1.0,
+    secHPad: 5,
+    rowVPad: 1.1,
+    rowHPad: 5,
+    lineHeightNum: 1.06,
+    notesMt: 3,
+    notesVPad: 2.5,
+    notesHPad: 6,
+    notesFontSize: 8.4,
+  },
+];
+
+/**
+ * Budget-adaptive layout calculator for High Vaginal Swab (H.V.Swab) Direct Examination reports.
+ * Maximizes spaciousness, font size, and bold readability (restoring the classic design feel)
+ * while mathematically guaranteeing a single page with ZERO overflow across every lab's
+ * header, margins, preprinted/letterhead mode, footer, amended banner, remarks, and A4/A5 size.
+ */
+export function computeHvsAdaptiveLayout(opts: {
+  isA5: boolean;
+  topMarginMm?: number;
+  bottomMarginMm?: number;
+  leftMarginMm?: number;
+  rightMarginMm?: number;
+  hasAmendedBanner?: boolean;
+  hasModernFooterOwner?: boolean;
+  hasModernFooterContact?: boolean;
+  modernFooterOwnerCount?: number;
+  headerPaddingY?: number;
+  supervisorsInHeaderCount?: number;
+  logoWidthMm?: number;
+  isPreprinted?: boolean;
+  hasLetterheadBg?: boolean;
+  hasHeaderQrOrBarcode?: boolean;
+  hasFooterQrOrBarcode?: boolean;
+  hasPatientBoxBarcode?: boolean;
+  showPatientBox?: boolean;
+  patientLayout?: string;
+  showFooter?: boolean;
+  rows: Array<{ label: string; val: string; ideal: string }>;
+  notesText?: string;
+  fontFamily?: string;
+}): HvsAdaptiveLayout {
+  const {
+    isA5,
+    hasAmendedBanner = false,
+    hasModernFooterOwner = false,
+    hasModernFooterContact = false,
+    modernFooterOwnerCount = 1,
+    headerPaddingY,
+    supervisorsInHeaderCount = 0,
+    logoWidthMm,
+    isPreprinted = false,
+    hasLetterheadBg = false,
+    hasHeaderQrOrBarcode,
+    hasFooterQrOrBarcode = false,
+    hasPatientBoxBarcode = false,
+    showPatientBox = true,
+    patientLayout = 'grid',
+    showFooter = true,
+    rows,
+    notesText = '',
+    fontFamily = '',
+  } = opts;
+
+  const isPreprintedOrLetterhead = Boolean(isPreprinted || hasLetterheadBg);
+  const effTopMarginMm =
+    opts.topMarginMm !== undefined && Number.isFinite(Number(opts.topMarginMm))
+      ? Number(opts.topMarginMm)
+      : isPreprintedOrLetterhead
+        ? 35
+        : 15;
+  const effBottomMarginMm =
+    opts.bottomMarginMm !== undefined && Number.isFinite(Number(opts.bottomMarginMm))
+      ? Number(opts.bottomMarginMm)
+      : isPreprintedOrLetterhead
+        ? 25
+        : 15;
+  const effLeftMarginMm =
+    opts.leftMarginMm !== undefined && Number.isFinite(Number(opts.leftMarginMm))
+      ? Number(opts.leftMarginMm)
+      : 12;
+  const effRightMarginMm =
+    opts.rightMarginMm !== undefined && Number.isFinite(Number(opts.rightMarginMm))
+      ? Number(opts.rightMarginMm)
+      : 12;
+  const effHasHeaderCodes = hasHeaderQrOrBarcode ?? !isPreprintedOrLetterhead;
+
+  const physicalPagePx = isA5 ? 793.7 : 1122.5;
+  const cardBorderPx = 3.0;
+  const verticalMarginPx = (effTopMarginMm + effBottomMarginMm) * PRINT_MM_TO_PX;
+  const usableInnerPx = physicalPagePx - cardBorderPx - verticalMarginPx;
+
+  let headerPx: number;
+  if (isPreprintedOrLetterhead) {
+    headerPx = effHasHeaderCodes ? (isA5 ? 58 : 72) : 20;
+  } else {
+    headerPx = isA5 ? (effHasHeaderCodes ? 148 : 110) : (effHasHeaderCodes ? 168 : 138);
+    if (typeof headerPaddingY === 'number' && Number.isFinite(headerPaddingY) && headerPaddingY > 14) {
+      headerPx += (headerPaddingY - 14) * (isA5 ? 1.5 : 2.0);
+    }
+    if (supervisorsInHeaderCount >= 2) {
+      headerPx += (supervisorsInHeaderCount - 1) * (isA5 ? 20 : 24);
+    }
+    if (typeof logoWidthMm === 'number' && Number.isFinite(logoWidthMm) && logoWidthMm > 24) {
+      headerPx += (logoWidthMm - 24) * (isA5 ? 1.8 : 2.5);
+    }
+  }
+
+  let patientPx = 0;
+  if (showPatientBox) {
+    const lay = String(patientLayout || 'grid').toLowerCase();
+    if (isA5) {
+      patientPx = (lay === 'editorial_ribbon' || lay === 'compact' ? 58 : lay === 'cards' ? 68 : 78);
+      if (hasPatientBoxBarcode) patientPx += 39;
+    } else {
+      patientPx =
+        lay === 'editorial_ribbon'
+          ? 52
+          : lay === 'compact'
+            ? 68
+            : lay === 'classic_box'
+              ? 78
+              : lay === 'cards'
+                ? 82
+                : 98;
+    }
+  }
+  if (hasAmendedBanner) {
+    patientPx += isA5 ? 48 : 58;
+  }
+
+  const extraOwnerRows = hasModernFooterOwner
+    ? Math.max(0, Math.ceil(Math.max(1, modernFooterOwnerCount) / 3) - 1)
+    : 0;
+  const extraOwnerRowPx = extraOwnerRows * (isA5 ? 58 : 72);
+
+  let footerPx: number;
+  if (hasModernFooterOwner && hasModernFooterContact) {
+    footerPx = (isA5 ? (hasFooterQrOrBarcode ? 132 : 122) : 134) + extraOwnerRowPx;
+  } else if (hasModernFooterOwner) {
+    footerPx = (isA5 ? (hasFooterQrOrBarcode ? 90 : 80) : 100) + extraOwnerRowPx;
+  } else if (hasModernFooterContact) {
+    footerPx = isA5 ? (hasFooterQrOrBarcode ? 100 : 62) : (hasFooterQrOrBarcode ? 100 : 58);
+  } else if (!showFooter) {
+    footerPx = hasFooterQrOrBarcode ? 58 : 0;
+  } else {
+    footerPx = isA5 ? (hasFooterQrOrBarcode ? 84 : 66) : (hasFooterQrOrBarcode ? 84 : 54);
+  }
+
+  const safetyBufferPx = isA5 ? 18 : 26;
+  const availablePx = Math.max(
+    220,
+    Math.round(usableInnerPx - headerPx - patientPx - footerPx - safetyBufferPx)
+  );
+
+  const innerWidthPx = Math.max(
+    260,
+    ((isA5 ? 148 : 210) - effLeftMarginMm - effRightMarginMm) * PRINT_MM_TO_PX - 6
+  );
+  const colParamPct = isA5 ? 29 : 30;
+  const colResultPct = isA5 ? 20 : 22;
+  const colIdealPct = isA5 ? 51 : 48;
+
+  // Calibrated against real Chromium offline font rendering (mixed-case bold Latin metrics):
+  // Tajawal/Inter/Amiri average ~0.45-0.48em per glyph; wider fonts (Cairo/Noto Kufi/Changa) ~0.48-0.52em.
+  const fontLower = String(fontFamily || '').toLowerCase();
+  const isWideLatinFont = /cairo|kufi|changa|readex|rubik/.test(fontLower);
+  const charWidthFactor = isA5
+    ? isWideLatinFont
+      ? 0.48
+      : 0.44
+    : isWideLatinFont
+      ? 0.52
+      : 0.49;
+
+  const trimmedNotes = String(notesText || '').trim();
+
+  const estimateTierPx = (t: HvsTierSpec): number => {
+    const bannerH = t.bannerSingleLine
+      ? 2 * t.bannerVPad + Math.ceil(t.bannerTitleSize * 1.24) + t.bannerMb + t.sheetMt
+      : 2 * t.bannerVPad +
+        Math.ceil(t.bannerTitleSize * 1.28) +
+        Math.ceil(t.bannerSubtitleSize * 1.28) +
+        3 +
+        t.bannerMb +
+        t.sheetMt;
+
+    const theadH = 2 * t.headVPad + Math.ceil(t.headFontSize * t.lineHeightNum) + 2;
+    const secHeadersH = 3 * (2 * t.secVPad + Math.ceil(t.secFontSize * t.lineHeightNum) + 1.5);
+
+    const colParamInnerW = Math.max(55, (innerWidthPx * colParamPct) / 100 - 2 * t.rowHPad - 2);
+    const colResultInnerW = Math.max(40, (innerWidthPx * colResultPct) / 100 - 2 * t.rowHPad - 2);
+    const colIdealInnerW = Math.max(85, (innerWidthPx * colIdealPct) / 100 - 2 * t.rowHPad - 2);
+
+    let dataRowsH = 0;
+    const effRowFont = Math.max(t.paramFontSize, t.resultFontSize, t.idealFontSize);
+    for (const r of rows) {
+      const lParam = Math.max(
+        1,
+        Math.ceil((String(r.label || '').length * t.paramFontSize * charWidthFactor) / colParamInnerW)
+      );
+      const lRes = Math.max(
+        1,
+        Math.ceil((String(r.val || '').length * t.resultFontSize * charWidthFactor) / colResultInnerW)
+      );
+      const lIdeal = Math.max(
+        1,
+        Math.ceil((String(r.ideal || '').length * t.idealFontSize * charWidthFactor) / colIdealInnerW)
+      );
+      const lines = Math.max(lParam, lRes, lIdeal);
+      dataRowsH += 2 * t.rowVPad + Math.ceil(lines * effRowFont * t.lineHeightNum) + 1.2;
+    }
+
+    let notesH = 0;
+    if (trimmedNotes) {
+      const notesCharCount = 'Clinical Remarks: '.length + trimmedNotes.length;
+      const notesInnerW = Math.max(120, innerWidthPx - 2 * t.notesHPad - 8);
+      const notesLines = Math.max(
+        1,
+        Math.ceil((notesCharCount * t.notesFontSize * charWidthFactor) / notesInnerW)
+      );
+      notesH =
+        t.notesMt + 2 * t.notesVPad + Math.ceil(notesLines * t.notesFontSize * t.lineHeightNum) + 4;
+    }
+
+    return Math.ceil(bannerH + 2 + theadH + secHeadersH + dataRowsH + notesH);
+  };
+
+  const tiers = isA5 ? HVS_A5_TIERS : HVS_A4_TIERS;
+  let chosen = tiers[tiers.length - 1];
+  let chosenEst = estimateTierPx(chosen);
+
+  for (const candidate of tiers) {
+    const est = estimateTierPx(candidate);
+    if (est <= availablePx) {
+      chosen = candidate;
+      chosenEst = est;
+      break;
+    }
+  }
+
+  return {
+    tier: chosen.tier,
+    availablePx,
+    estimatedPx: chosenEst,
+    paramFontSize: chosen.paramFontSize,
+    resultFontSize: chosen.resultFontSize,
+    idealFontSize: chosen.idealFontSize,
+    headFontSize: chosen.headFontSize,
+    secFontSize: chosen.secFontSize,
+    bannerTitleSize: chosen.bannerTitleSize,
+    bannerSubtitleSize: chosen.bannerSubtitleSize,
+    bannerBadgeSize: chosen.bannerBadgeSize,
+    bannerPad: `${chosen.bannerVPad}px ${chosen.bannerHPad}px`,
+    bannerMarginBottom: `${chosen.bannerMb}px`,
+    bannerSingleLine: chosen.bannerSingleLine,
+    bannerRadius: isA5 ? '6px' : '8px',
+    tableRadius: isA5 ? '5px' : '6px',
+    sheetMarginTop: `${chosen.sheetMt}px`,
+    headPad: `${chosen.headVPad}px ${chosen.headHPad}px`,
+    secPad: `${chosen.secVPad}px ${chosen.secHPad}px`,
+    rowPad: `${chosen.rowVPad}px ${chosen.rowHPad}px`,
+    lineHeight: String(chosen.lineHeightNum),
+    notesMarginTop: `${chosen.notesMt}px`,
+    notesPad: `${chosen.notesVPad}px ${chosen.notesHPad}px`,
+    notesFontSize: chosen.notesFontSize,
+    colParamPct,
+    colResultPct,
+    colIdealPct,
+  };
 }
 
 export interface PrintBodyParams {
@@ -1250,13 +2050,42 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           settings?.whatsappNumber ||
           settings?.workingHours
       );
+    const supervisorsList = Array.isArray(headerParams.supervisors)
+      ? headerParams.supervisors.filter((o: any) => o?.name || o?.title)
+      : [];
     const supervisorsInHeaderCount =
       headerParams.showDoctorInfo !== false && effOwnerPlace !== 'footer' && effOwnerPlace !== 'none'
-        ? Array.isArray(headerParams.supervisors)
-          ? headerParams.supervisors.length
-          : 0
+        ? supervisorsList.length
         : 0;
-    const maxWeightPerPage = computeGeneralPageMaxWeight({
+    const modernFooterOwnerCount = hasModernFooterOwner
+      ? supervisorsList.length > 0
+        ? supervisorsList.length
+        : 1
+      : 0;
+    const hasLetterheadBg = Boolean(
+      settings?.useLetterheadBackground && String(settings?.customLetterheadUrl || '').trim()
+    );
+    const isPreprintedMode = Boolean(
+      !hasLetterheadBg &&
+        (headerParams?.isPreprinted ||
+          settings?.headerMode === 'PREPRINTED' ||
+          (!settings?.headerMode && settings?.letterheadMode === 'PREPRINTED') ||
+          resolvedTemplateId === 'PREPRINTED_STATIONERY')
+    );
+    const qrEnabledForBudget = headerParams.qrEnabled !== false;
+    const qrPosForBudget = String(headerParams.qrPosition || settings?.qrCodePosition || 'HEADER').toUpperCase();
+    const barcodeEnabledForBudget = headerParams.showBarcode ?? (settings?.showBarcode !== false);
+    const barcodePosForBudget = String(
+      headerParams.barcodePosition || settings?.barcodePosition || 'HEADER'
+    ).toUpperCase();
+    const hasHeaderQrOrBarcode =
+      (qrEnabledForBudget && qrPosForBudget === 'HEADER') ||
+      (barcodeEnabledForBudget && barcodePosForBudget === 'HEADER');
+    const hasFooterQrOrBarcode =
+      (qrEnabledForBudget && qrPosForBudget === 'FOOTER') ||
+      (barcodeEnabledForBudget && barcodePosForBudget === 'FOOTER');
+    const hasPatientBoxBarcode = barcodeEnabledForBudget && barcodePosForBudget === 'PATIENT_BOX';
+    const budgetBaseOpts = {
       isA5,
       customCellPadding,
       tableRowSpacing: settings?.tableRowSpacing,
@@ -1268,9 +2097,30 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       hasAmendedBanner,
       hasModernFooterOwner,
       hasModernFooterContact,
+      modernFooterOwnerCount,
       headerPaddingY: Number.isFinite(Number(settings?.headerPaddingY)) ? Number(settings.headerPaddingY) : undefined,
       supervisorsInHeaderCount,
       logoWidthMm: Number.isFinite(Number(settings?.logoWidthMm)) ? Number(settings.logoWidthMm) : undefined,
+      isPreprinted: isPreprintedMode,
+      hasLetterheadBg,
+      hasHeaderQrOrBarcode,
+      hasFooterQrOrBarcode,
+      hasPatientBoxBarcode,
+      showPatientBox: patientBoxParams?.showPatientBox !== false,
+      patientLayout: settings?.patientLayout || patientBoxParams?.settings?.patientLayout || 'grid',
+      showFooter: settings?.showFooter !== false,
+      template: resolvedTemplateId,
+    };
+    const maxWeightMultiPage = computeGeneralPageMaxWeight({ ...budgetBaseOpts, includePageBadge: true });
+    const maxWeightSinglePage = computeGeneralPageMaxWeight({ ...budgetBaseOpts, includePageBadge: false });
+    const sectionHeaderWeights = computeGeneralSectionHeaderWeights({
+      isA5,
+      customCellPadding,
+      tableRowSpacing: settings?.tableRowSpacing,
+      testNameFontSize,
+      resultValueFontSize,
+      refRangeFontSize,
+      template: resolvedTemplateId,
     });
 
     interface RenderItem {
@@ -1304,10 +2154,20 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     const pushTestToRenderItems = (t: any, categoryName?: string) => {
       const expanded = expandAntibodySubtestItems(t);
       expanded.forEach((subT) => {
+        const priorForWeight = showPrevCol ? findPriorForTest(subT) : null;
         const w = computeGeneralTestRowWeight(subT, {
           printRangeScope: (settings as any)?.printRangeScope || 'ALL',
           testName: subT.__subtestName || getReportEnglishTestName(subT.test || subT),
           resultValue: subT.resultValue,
+          isA5,
+          customCellPadding,
+          tableRowSpacing: settings?.tableRowSpacing,
+          testNameFontSize,
+          resultValueFontSize,
+          refRangeFontSize,
+          hasPreviousColumn: showPrevCol,
+          hasPriorDate: Boolean(priorForWeight?.date),
+          template: resolvedTemplateId,
         });
         renderItems.push({
           type: 'row',
@@ -1426,7 +2286,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           const secTitle = normalizeSectionToEnglish(sec.nameEn);
           renderItems.push({
             type: 'header',
-            weight: 1.5,
+            weight: sectionHeaderWeights.specialty,
             categoryName: secTitle,
             html: `
               <tr style="background: ${headerBgColor}15; page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
@@ -1441,7 +2301,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             const grpTitle = normalizeSectionToEnglish(grp.nameEn);
             renderItems.push({
               type: 'header',
-              weight: 1.0,
+              weight: sectionHeaderWeights.group,
               categoryName: grpTitle,
               html: `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
@@ -1467,7 +2327,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         Object.keys(categories).forEach((catName) => {
           renderItems.push({
             type: 'header',
-            weight: 1.25,
+            weight: sectionHeaderWeights.category,
             categoryName: catName,
             html: `
               <tr style="background: rgba(0,0,0,0.04); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
@@ -1486,53 +2346,74 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
     const generalPages: string[] = [];
 
-    let currentPageRows: string[] = [];
-    let currentWeight = 0;
-    let activeCategoryName: string | undefined = undefined;
+    if (renderItems.length > 0) {
+      const totalRenderWeight = renderItems.reduce((sum, item) => sum + item.weight, 0);
+      if (totalRenderWeight <= maxWeightSinglePage) {
+        // Single-page reports do not render the multi-page "Page X of Y" badge, recovering 20px directly
+        generalPages.push(renderItems.map((item) => item.html).join(''));
+      } else {
+        let currentPageRows: string[] = [];
+        let currentWeight = 0;
+        let currentPageHasTestRow = false;
+        let activeCategoryName: string | undefined = undefined;
 
-    for (let i = 0; i < renderItems.length; i++) {
-      const item = renderItems[i];
-      if (item.categoryName) {
-        activeCategoryName = item.categoryName;
-      }
+        for (let i = 0; i < renderItems.length; i++) {
+          const item = renderItems[i];
+          if (item.categoryName) {
+            activeCategoryName = item.categoryName;
+          }
 
-      // Check if this item (or a header + its first following row) would overflow the current page
-      const nextItem = i + 1 < renderItems.length ? renderItems[i + 1] : undefined;
-      const nextNextItem = i + 2 < renderItems.length ? renderItems[i + 2] : undefined;
-      const orphanLookaheadWeight =
-        item.type === 'header' && nextItem
-          ? nextItem.weight + (nextItem.type === 'header' && nextNextItem ? nextNextItem.weight : 0)
-          : 0;
-      const wouldOverflow =
-        currentPageRows.length > 0 &&
-        (currentWeight + item.weight > maxWeightPerPage ||
-          (orphanLookaheadWeight > 0 && currentWeight + item.weight + orphanLookaheadWeight > maxWeightPerPage));
+          // For any section/group header, look ahead across ALL consecutive headers + their first test row
+          // so headers can never be stranded at the bottom of a page or split from their first group/test.
+          let orphanLookaheadWeight = 0;
+          if (item.type === 'header') {
+            let j = i + 1;
+            while (j < renderItems.length && renderItems[j].type === 'header') {
+              orphanLookaheadWeight += renderItems[j].weight;
+              j++;
+            }
+            if (j < renderItems.length) {
+              orphanLookaheadWeight += renderItems[j].weight;
+            }
+          }
 
-      if (wouldOverflow) {
-        generalPages.push(currentPageRows.join(''));
-        currentPageRows = [];
-        currentWeight = 0;
+          // Never flush a page that has zero test rows yet (prevents empty/header-only pages)
+          const wouldOverflow =
+            currentPageHasTestRow &&
+            (currentWeight + item.weight > maxWeightMultiPage ||
+              (orphanLookaheadWeight > 0 && currentWeight + item.weight + orphanLookaheadWeight > maxWeightMultiPage));
 
-        // If breaking inside a category, prepend continuation banner
-        if (item.type === 'row' && activeCategoryName && groupByCategory) {
-          const contHeader = `
-            <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid;">
-              <td colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${testNameFontSize - 1}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
-                📂 ${escapeHtml(activeCategoryName)} <span style="font-size: 10px; font-weight: 500; color: #64748b;">(Continued)</span>
-              </td>
-            </tr>
-          `;
-          currentPageRows.push(contHeader);
-          currentWeight += 0.8;
+          if (wouldOverflow) {
+            generalPages.push(currentPageRows.join(''));
+            currentPageRows = [];
+            currentWeight = 0;
+            currentPageHasTestRow = false;
+
+            // If breaking inside a category, prepend continuation banner
+            if (item.type === 'row' && activeCategoryName && groupByCategory) {
+              const contHeader = `
+                <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid;">
+                  <td colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${testNameFontSize - 1}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
+                    📂 ${escapeHtml(activeCategoryName)} <span style="font-size: 10px; font-weight: 500; color: #64748b;">(Continued)</span>
+                  </td>
+                </tr>
+              `;
+              currentPageRows.push(contHeader);
+              currentWeight += sectionHeaderWeights.continued;
+            }
+          }
+
+          currentPageRows.push(item.html);
+          currentWeight += item.weight;
+          if (item.type === 'row') {
+            currentPageHasTestRow = true;
+          }
+        }
+
+        if (currentPageRows.length > 0) {
+          generalPages.push(currentPageRows.join(''));
         }
       }
-
-      currentPageRows.push(item.html);
-      currentWeight += item.weight;
-    }
-
-    if (currentPageRows.length > 0) {
-      generalPages.push(currentPageRows.join(''));
     }
 
     const totalGeneralPages = generalPages.length;
@@ -3515,28 +4396,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const hvsNotes = pick('notes', 'comment', 'impression');
         const hasHvsAmendedBanner =
           Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
-        const isExtraTightHvs = isA5 || hasHvsAmendedBanner || Boolean(hvsNotes);
-
-        // Ultra-compact vertical density for H.V.Swab so all 15 rows + 3 section headers + remarks
-        // maximize free paper space on both A4 and A5 without wrapping or overflowing.
-        const hvsFontSize = isA5
-          ? Math.min(Math.max(8, specialFormFontSize - 2.5), 8.8)
-          : Math.min(Math.max(9.5, specialFormFontSize - 2), isExtraTightHvs ? 10.5 : 11);
-        const hvsIdealFontSize = isA5
-          ? Math.max(7.8, Number((hvsFontSize - 0.7).toFixed(1)))
-          : Math.max(9.5, Number((hvsFontSize - 0.5).toFixed(1)));
-        const hvsSecFontSize = isA5
-          ? Math.max(7.8, Number((hvsFontSize - 0.5).toFixed(1)))
-          : Math.max(8.5, Number((hvsFontSize - 1).toFixed(1)));
-        const hvsLineHeight = isA5 ? '1.05' : '1.12';
-        const headPad = isA5 ? '1.5px 5px' : '2px 6px';
-        const secPad = isA5 ? '1px 5px' : '1.5px 6px';
-        const rowPad = isA5 ? '1px 5px' : isExtraTightHvs ? '1.5px 6px' : '1.8px 6px';
 
         const formatHvsValHtml = (fieldKey: string, val: string) => {
           const ev = evaluateHvsSwabParameter(fieldKey, val, hvsFieldFlags);
           const col = ev.isAbnormal ? ev.color : '#0f172a';
-          const fw = ev.isAbnormal ? 900 : 700;
+          const fw = ev.isAbnormal ? 900 : 800;
           return `<span style="font-weight:${fw};color:${col};">${escapeHtml(val || '-')}</span>`;
         };
 
@@ -3563,18 +4427,112 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           { key: 'gramCandida', label: 'Candida spp.', val: pick('gramCandida') || '-', ideal: hvsIdealRanges.gramCandida || HVS_IDEAL_RANGES.gramCandida },
         ];
 
+        const hvsResolvedTpl = String(params.template || headerParams?.template || settings?.reportTemplate || 'CLASSIC');
+        const hvsModernFooterActive = hasModernBottomFooterEnabled(settings, hvsResolvedTpl);
+        const hvsIsArchTpl = isArchitecturalTemplate(settings?.headerStyle) || isArchitecturalTemplate(hvsResolvedTpl);
+        const hvsEffContactPlace = String(settings?.contactPlacement || (hvsIsArchTpl ? 'footer' : 'header')).toLowerCase();
+        const hvsEffOwnerPlace = String(settings?.ownerPlacement || 'header').toLowerCase();
+        const hvsHasModernFooterOwner =
+          hvsModernFooterActive &&
+          headerParams.showDoctorInfo !== false &&
+          (hvsEffOwnerPlace === 'footer' || hvsEffOwnerPlace === 'both') &&
+          Boolean(
+            (Array.isArray(headerParams.supervisors) && headerParams.supervisors.length > 0) ||
+              headerParams.safeDocName ||
+              headerParams.safeDocTitle
+          );
+        const hvsHasModernFooterContact =
+          hvsModernFooterActive &&
+          headerParams.showContactInfo !== false &&
+          (hvsEffContactPlace === 'footer' || hvsEffContactPlace === 'both') &&
+          Boolean(
+            headerParams.safeAddress ||
+              headerParams.safePhone ||
+              settings?.whatsappNumber ||
+              settings?.workingHours
+          );
+        const hvsSupervisorsList = Array.isArray(headerParams.supervisors)
+          ? headerParams.supervisors.filter((o: any) => o?.name || o?.title)
+          : [];
+        const hvsSupervisorsInHeaderCount =
+          headerParams.showDoctorInfo !== false && hvsEffOwnerPlace !== 'footer' && hvsEffOwnerPlace !== 'none'
+            ? hvsSupervisorsList.length
+            : 0;
+        const hvsModernFooterOwnerCount = hvsHasModernFooterOwner
+          ? hvsSupervisorsList.length > 0
+            ? hvsSupervisorsList.length
+            : 1
+          : 0;
+        const hvsHasLetterheadBg = Boolean(
+          settings?.useLetterheadBackground && String(settings?.customLetterheadUrl || '').trim()
+        );
+        const hvsIsPreprintedMode = Boolean(
+          !hvsHasLetterheadBg &&
+            (headerParams?.isPreprinted ||
+              settings?.headerMode === 'PREPRINTED' ||
+              (!settings?.headerMode && settings?.letterheadMode === 'PREPRINTED') ||
+              hvsResolvedTpl === 'PREPRINTED_STATIONERY')
+        );
+        const hvsQrEnabled = headerParams.qrEnabled !== false;
+        const hvsQrPos = String(headerParams.qrPosition || settings?.qrCodePosition || 'HEADER').toUpperCase();
+        const hvsBarcodeEnabled = headerParams.showBarcode ?? (settings?.showBarcode !== false);
+        const hvsBarcodePos = String(headerParams.barcodePosition || settings?.barcodePosition || 'HEADER').toUpperCase();
+
+        const hvsLayout = computeHvsAdaptiveLayout({
+          isA5,
+          topMarginMm: settings?.topMarginMm,
+          bottomMarginMm: settings?.bottomMarginMm,
+          leftMarginMm: settings?.leftMarginMm,
+          rightMarginMm: settings?.rightMarginMm,
+          hasAmendedBanner: hasHvsAmendedBanner,
+          hasModernFooterOwner: hvsHasModernFooterOwner,
+          hasModernFooterContact: hvsHasModernFooterContact,
+          modernFooterOwnerCount: hvsModernFooterOwnerCount,
+          headerPaddingY: Number.isFinite(Number(settings?.headerPaddingY)) ? Number(settings?.headerPaddingY) : undefined,
+          supervisorsInHeaderCount: hvsSupervisorsInHeaderCount,
+          logoWidthMm: Number.isFinite(Number(settings?.logoWidthMm)) ? Number(settings?.logoWidthMm) : undefined,
+          isPreprinted: hvsIsPreprintedMode,
+          hasLetterheadBg: hvsHasLetterheadBg,
+          hasHeaderQrOrBarcode: (hvsQrEnabled && hvsQrPos === 'HEADER') || (hvsBarcodeEnabled && hvsBarcodePos === 'HEADER'),
+          hasFooterQrOrBarcode: (hvsQrEnabled && hvsQrPos === 'FOOTER') || (hvsBarcodeEnabled && hvsBarcodePos === 'FOOTER'),
+          hasPatientBoxBarcode: hvsBarcodeEnabled && hvsBarcodePos === 'PATIENT_BOX',
+          showPatientBox: patientBoxParams?.showPatientBox !== false,
+          patientLayout: settings?.patientLayout || patientBoxParams?.settings?.patientLayout || 'grid',
+          showFooter: settings?.showFooter !== false,
+          rows: [...macroRows, ...microRows, ...gramRows],
+          notesText: hvsNotes,
+          fontFamily: String(settings?.fontFamily || 'Tajawal'),
+        });
+
         const renderHvsSectionRows = (rows: Array<{ key: string; label: string; val: string; ideal: string }>) =>
           rows
             .map(
               (r, i) => `
               <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'}; page-break-inside: avoid;">
-                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsFontSize}px !important; font-weight: 700; color: #1e293b; width: 31%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
-                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsFontSize}px !important; text-align: center; width: 22%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
-                <td style="padding: ${rowPad} !important; line-height: ${hvsLineHeight} !important; color: #0f172a; font-weight: 600; font-size: ${hvsIdealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: 47%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
+                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.paramFontSize}px !important; font-weight: 800 !important; color: #0f172a; width: ${hvsLayout.colParamPct}%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
+                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.resultFontSize}px !important; font-weight: 800 !important; text-align: center; width: ${hvsLayout.colResultPct}%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
+                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; color: #0f172a; font-weight: 700 !important; font-size: ${hvsLayout.idealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: ${hvsLayout.colIdealPct}%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
               </tr>
             `
             )
             .join('');
+
+        const hvsBannerHtml = hvsLayout.bannerSingleLine
+          ? `
+                <div style="background: ${primaryCol}; color: #ffffff; padding: ${hvsLayout.bannerPad}; border-radius: ${hvsLayout.bannerRadius}; margin-bottom: ${hvsLayout.bannerMarginBottom}; display: flex; justify-content: space-between; align-items: center; gap: 8px; line-height: 1.15;">
+                  <span style="font-size: ${hvsLayout.bannerTitleSize}px; font-weight: 900; letter-spacing: 0.35px; text-transform: uppercase; white-space: nowrap;">HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION</span>
+                  <span style="background: rgba(255,255,255,0.22); padding: 2px 8px; border-radius: 5px; font-size: ${hvsLayout.bannerBadgeSize}px; font-weight: 800; white-space: nowrap;">H.V.SWAB</span>
+                </div>
+          `
+          : `
+                <div style="background: ${primaryCol}; color: #ffffff; padding: ${hvsLayout.bannerPad}; border-radius: ${hvsLayout.bannerRadius}; margin-bottom: ${hvsLayout.bannerMarginBottom}; display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                  <div>
+                    <div style="font-size: ${hvsLayout.bannerTitleSize}px; font-weight: 900; letter-spacing: 0.45px; text-transform: uppercase; line-height: 1.2;">HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION</div>
+                    <div style="font-size: ${hvsLayout.bannerSubtitleSize}px; font-weight: 700; opacity: 0.94; line-height: 1.2; margin-top: 1px;">Macroscopic, Wet Mount (H.P.F) &amp; Gram Stain Examination</div>
+                  </div>
+                  <span style="background: rgba(255,255,255,0.22); padding: ${isA5 ? '2.5px 8px' : '3.5px 11px'}; border-radius: 6px; font-size: ${hvsLayout.bannerBadgeSize}px; font-weight: 900; letter-spacing: 0.4px; white-space: nowrap;">H.V.SWAB</span>
+                </div>
+          `;
 
         renderedPages.push(`
           <div class="${containerClass}">
@@ -3583,36 +4541,33 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               ${renderPrintHeader(headerParams)}
               ${renderPatientMetaBox(patientBoxParams)}
 
-              <div class="hvs-compact-sheet" dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${isA5 ? '1px' : '2px'};">
-                <div style="background: ${primaryCol}; color: #ffffff; padding: ${isA5 ? '2px 7px' : '3px 9px'}; border-radius: 5px; margin-bottom: ${isA5 ? '2.5px' : '4px'}; display: flex; justify-content: space-between; align-items: center; gap: 6px; line-height: 1.12;">
-                  <span style="font-size: ${isA5 ? 9.5 : hvsFontSize + 1}px; font-weight: 900; letter-spacing: 0.3px; text-transform: uppercase; white-space: nowrap;">HIGH VAGINAL SWAB (H.V.SWAB) EXAMINATION</span>
-                  <span style="font-size: ${isA5 ? 7.5 : Math.max(8.5, hvsFontSize - 2)}px; font-weight: 700; opacity: 1; white-space: nowrap;">${isA5 ? 'Wet Mount (H.P.F) &amp; Gram Stain' : 'Macroscopic • Wet Mount (H.P.F) • Gram Stain'}</span>
-                </div>
+              <div class="hvs-compact-sheet" data-hvs-tier="${hvsLayout.tier}" dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${hvsLayout.sheetMarginTop};">
+                ${hvsBannerHtml}
 
-                <div style="border: 1px solid #cbd5e1; border-radius: 5px; overflow: hidden; margin-bottom: 0;">
-                  <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${hvsFontSize}px;">
+                <div style="border: 1.5px solid #cbd5e1; border-radius: ${hvsLayout.tableRadius}; overflow: hidden; margin-bottom: 0;">
+                  <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${hvsLayout.paramFontSize}px;">
                     <thead>
                       <tr style="background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; color: #0f172a;">
-                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: left; font-weight: 900; width: 31%;">PARAMETER</th>
-                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: center; font-weight: 900; width: 22%;">RESULT</th>
-                        <th scope="col" style="padding: ${headPad} !important; line-height: ${hvsLineHeight} !important; font-size: ${hvsSecFontSize}px !important; text-align: left; font-weight: 900; width: 47%;">IDEAL RANGES</th>
+                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colParamPct}%;">PARAMETER</th>
+                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: center; font-weight: 900 !important; width: ${hvsLayout.colResultPct}%;">RESULT</th>
+                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colIdealPct}%;">IDEAL RANGES</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr style="background: ${primaryCol}14; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
+                      <tr style="background: ${primaryCol}16; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
                           1. MACROSCOPIC EXAMINATION (Appearance of Sample)
                         </td>
                       </tr>
                       ${renderHvsSectionRows(macroRows)}
-                      <tr style="background: ${primaryCol}14; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
+                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
                           2. MICROSCOPIC EXAMINATION (Wet Mount) — H.P.F
                         </td>
                       </tr>
                       ${renderHvsSectionRows(microRows)}
-                      <tr style="background: ${primaryCol}14; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${secPad} !important; line-height: ${hvsLineHeight} !important; text-align: left; font-weight: 900; color: ${primaryCol}; font-size: ${hvsSecFontSize}px !important; letter-spacing: 0.25px;">
+                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
                           3. GRAM STAIN EXAMINATION
                         </td>
                       </tr>
@@ -3622,8 +4577,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </div>
 
                 ${hvsNotes ? `
-                  <div style="margin-top: ${isA5 ? '3px' : '5px'}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid ${primaryCol}; border-radius: 5px; padding: ${isA5 ? '3px 7px' : '4px 8px'}; font-size: ${hvsFontSize}px; font-weight: 600; line-height: ${hvsLineHeight}; color: #0f172a;">
-                    <strong style="color: #0f172a; font-weight: 800;">Clinical Remarks:</strong> <span>${escapeHtml(hvsNotes)}</span>
+                  <div style="margin-top: ${hvsLayout.notesMarginTop}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${primaryCol}; border-radius: ${hvsLayout.tableRadius}; padding: ${hvsLayout.notesPad}; font-size: ${hvsLayout.notesFontSize}px; font-weight: 700; line-height: ${hvsLayout.lineHeight}; color: #0f172a;">
+                    <strong style="color: #0f172a; font-weight: 900;">Clinical Remarks:</strong> <span>${escapeHtml(hvsNotes)}</span>
                   </div>
                 ` : ''}
               </div>

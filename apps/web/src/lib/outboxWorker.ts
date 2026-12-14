@@ -143,6 +143,7 @@ export const OUTBOX_MEDIA_SUBDIR = 'outbox_media';
 // AUD-91: Bounded PHI retention for unreferenced media (48h) and failed/dead-letter media (7 days)
 export const OUTBOX_MEDIA_ORPHAN_MAX_AGE_DAYS = 2;
 export const OUTBOX_FAILED_MEDIA_TTL_DAYS = 7;
+export const OUTBOX_CONNECTION_RETRY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ORPHAN_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -673,17 +674,69 @@ export function computeOutboxIdempotencyKey(params: {
   return hash.digest('hex');
 }
 
-function isPermanentDispatchError(err: any): boolean {
+export function isPermanentDispatchError(err: any): boolean {
+  if (err?.permanent === true) return true;
   const msg = String(err?.message || '');
   if (!msg) return false;
   return (
-    err?.permanent === true ||
     msg.includes('رقم هاتف المريض غير صالح') ||
+    msg.includes('غير مسجل في واتساب') ||
     msg.includes('بيانات ملف النتيجة غير صالحة') ||
     msg.includes('نوع الوسائط غير مدعوم') ||
     msg.includes('يتجاوز الحد المسموح') ||
     msg.includes('مسار ملف وسائط الصادر غير صالح') ||
     msg.includes('ملف وسائط التقرير غير موجود على القرص')
+  );
+}
+
+const TRANSIENT_CONNECTION_STATUS_CODES = new Set([408, 428, 500, 502, 503, 504]);
+
+export function isTransientConnectionError(err: any): boolean {
+  if (!err) return false;
+  if (isPermanentDispatchError(err)) return false;
+
+  const numericCandidates = [
+    err?.output?.statusCode,
+    err?.statusCode,
+    err?.status,
+    err?.data,
+    err?.data?.statusCode,
+  ];
+  for (const candidate of numericCandidates) {
+    const num = Number(candidate);
+    if (Number.isInteger(num) && TRANSIENT_CONNECTION_STATUS_CODES.has(num)) {
+      return true;
+    }
+  }
+
+  const rawText =
+    typeof err === 'string'
+      ? err
+      : `${String(err?.message || '')} ${String(err?.code || '')}`;
+  const lower = rawText.toLowerCase();
+  if (!lower.trim()) return false;
+
+  return (
+    lower.includes('جلسة واتساب ويب غير متصلة') ||
+    lower.includes('connection closed') ||
+    lower.includes('connection was lost') ||
+    lower.includes('connection terminated') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('eai_again') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enetunreach') ||
+    lower.includes('ehostunreach') ||
+    lower.includes('socket') ||
+    lower.includes('stream errored') ||
+    lower.includes('media upload failed') ||
+    lower.includes('temporary socket') ||
+    lower.includes('websocket') ||
+    lower.includes('disconnected') ||
+    lower.includes('not connected')
   );
 }
 
@@ -998,14 +1051,58 @@ async function dispatchSingleOutboxRecord(
 
   const dispatcher: OutboxMediaDispatcher =
     st.customDispatcher || ((p) => whatsappWebEngine.sendMedia(p));
-  const waitMs =
-    typeof options?.waitForSocketMs === 'number'
-      ? options.waitForSocketMs
-      : st.customDispatcher
-      ? 0
-      : whatsappWebEngine.getStatus().connected
-      ? 2000
-      : 0;
+
+  const createdAtMs =
+    job.createdAt instanceof Date
+      ? job.createdAt.getTime()
+      : new Date(job.createdAt).getTime();
+  const jobAgeMs = Number.isFinite(createdAtMs) ? Math.max(0, Date.now() - createdAtMs) : 0;
+
+  let waitMs: number;
+  if (typeof options?.waitForSocketMs === 'number') {
+    waitMs = options.waitForSocketMs;
+  } else if (st.customDispatcher) {
+    waitMs = 0;
+  } else if (options?.isFastPath) {
+    const waSt = whatsappWebEngine.getStatus();
+    waitMs = waSt.connected || (waSt.hasSavedSession && !waSt.conflictBlocked) ? 10000 : 0;
+  } else {
+    waitMs = whatsappWebEngine.isTransportReady() ? 3000 : 0;
+  }
+
+  // Connection-aware deferral for background polls so queued jobs never burn
+  // fatal attempts and die as DEAD_LETTER while WhatsApp Web is offline/reconnecting.
+  if (!options?.isFastPath && !st.customDispatcher && !whatsappWebEngine.isTransportReady()) {
+    const waSt = whatsappWebEngine.getStatus();
+    if (waSt.hasSavedSession && !waSt.conflictBlocked) {
+      void whatsappWebEngine.wakeIfNeeded('outbox-poll').catch(() => {});
+    }
+    if (jobAgeMs < OUTBOX_CONNECTION_RETRY_MAX_AGE_MS) {
+      const nextRetryAt = new Date(Date.now() + 15000);
+      const lastError = waSt.conflictBlocked
+        ? 'تعارض في جلسة واتساب ويب (440) — بانتظار حل التعارض أو المشاركة المباشرة.'
+        : 'في انتظار استعادة اتصال واتساب ويب تلقائياً...';
+      await withSqliteRetry(
+        () =>
+          client.outboxJob.update({
+            where: { id: job.id },
+            data: {
+              status: 'PENDING',
+              nextRetryAt,
+              lastError,
+              updatedAt: new Date(),
+            },
+          }),
+        'outbox-defer-offline'
+      );
+      return {
+        status: 'PENDING',
+        delivered: false,
+        nextRetryAt,
+        lastError,
+      };
+    }
+  }
 
   let sentCount = Math.max(0, Number(parsedPayload.sentCount || 0));
   let lastMessageId: string | undefined;
@@ -1064,18 +1161,26 @@ async function dispatchSingleOutboxRecord(
       deletePayloadMediaFilesSafe(parsedPayload);
     } catch {}
 
-    if (
-      !options?.isFastPath &&
-      parsedPayload.kind === 'WHATSAPP_RESULT' &&
-      parsedPayload.markDeliveredOnSuccess !== false &&
-      parsedPayload.sampleId
-    ) {
-      try {
-        await updateSampleSql(parsedPayload.sampleId, { status: 'DELIVERED' });
-        broadcastEvent('SAMPLE', 'UPDATE', parsedPayload.sampleId, { status: 'DELIVERED' });
-      } catch (sampleErr: any) {
-        console.warn('[OutboxWorker] Failed to mark sample DELIVERED after background send:', sampleErr?.message);
+    if (!options?.isFastPath) {
+      if (
+        parsedPayload.kind === 'WHATSAPP_RESULT' &&
+        parsedPayload.markDeliveredOnSuccess !== false &&
+        parsedPayload.sampleId
+      ) {
+        try {
+          await updateSampleSql(parsedPayload.sampleId, { status: 'DELIVERED' });
+          broadcastEvent('SAMPLE', 'UPDATE', parsedPayload.sampleId, { status: 'DELIVERED' });
+        } catch (sampleErr: any) {
+          console.warn('[OutboxWorker] Failed to mark sample DELIVERED after background send:', sampleErr?.message);
+        }
       }
+      try {
+        broadcastEvent('SYSTEM', 'UPDATE', 'whatsapp_outbox', {
+          jobId: job.id,
+          status: 'SENT',
+          sampleNumber: parsedPayload.sampleNumber ?? null,
+        });
+      } catch {}
     }
 
     return {
@@ -1087,15 +1192,54 @@ async function dispatchSingleOutboxRecord(
     };
   } catch (err: any) {
     const errMsg = String(err?.message || err || 'Unknown outbox dispatch error');
-    const nextAttempts = job.attempts + 1;
     const permanent = isPermanentDispatchError(err);
-    const exhausted = nextAttempts >= st.config.maxAttempts;
-    const shouldDeadLetter = permanent || exhausted;
+    const transientConn = !st.customDispatcher && !permanent && isTransientConnectionError(err);
 
     const updatedPayloadJson =
       sentCount !== (parsedPayload.sentCount || 0)
         ? JSON.stringify({ ...parsedPayload, sentCount })
         : job.payloadJson;
+
+    const currentJobAgeMs = Number.isFinite(createdAtMs)
+      ? Math.max(0, Date.now() - createdAtMs)
+      : 0;
+
+    if (transientConn && currentJobAgeMs < OUTBOX_CONNECTION_RETRY_MAX_AGE_MS) {
+      const jitterFactor = 0.85 + Math.random() * 0.3;
+      const transientDelayMs = options?.isFastPath
+        ? 5000
+        : Math.min(120_000, Math.round(15_000 * jitterFactor));
+      const nextRetryAt = new Date(Date.now() + transientDelayMs);
+
+      await withSqliteRetry(
+        () =>
+          client.outboxJob.update({
+            where: { id: job.id },
+            data: {
+              status: 'PENDING',
+              attempts: job.attempts,
+              nextRetryAt,
+              lastError: errMsg,
+              payloadJson: updatedPayloadJson,
+              updatedAt: new Date(),
+            },
+          }),
+        'outbox-reschedule-transient'
+      );
+
+      void whatsappWebEngine.wakeIfNeeded('outbox-transient-error').catch(() => {});
+
+      return {
+        status: 'PENDING',
+        delivered: false,
+        nextRetryAt,
+        lastError: errMsg,
+      };
+    }
+
+    const nextAttempts = job.attempts + 1;
+    const exhausted = nextAttempts >= st.config.maxAttempts;
+    const shouldDeadLetter = permanent || exhausted;
 
     if (shouldDeadLetter) {
       await withSqliteRetry(
@@ -1112,6 +1256,14 @@ async function dispatchSingleOutboxRecord(
           }),
         'outbox-mark-dead-letter'
       );
+      try {
+        broadcastEvent('SYSTEM', 'UPDATE', 'whatsapp_outbox', {
+          jobId: job.id,
+          status: 'DEAD_LETTER',
+          sampleNumber: parsedPayload.sampleNumber ?? null,
+          permanent,
+        });
+      } catch {}
       return {
         status: 'DEAD_LETTER',
         delivered: false,

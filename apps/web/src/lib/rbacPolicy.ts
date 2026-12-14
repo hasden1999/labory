@@ -823,6 +823,11 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
     methods: { GET: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL) },
   },
   {
+    id: '/api/whatsapp/wake',
+    pattern: /^\/api\/whatsapp\/wake$/,
+    methods: { POST: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL) },
+  },
+  {
     id: '/api/whatsapp/connect',
     pattern: /^\/api\/whatsapp\/connect$/,
     methods: { POST: protect(ROLE_GROUPS.OWNER_ONLY, { sensitiveAdmin: true }) },

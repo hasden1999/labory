@@ -38,7 +38,13 @@ import {
   evaluateHvsSwabParameter,
   HVS_IDEAL_RANGES,
 } from '../../apps/web/src/lib/hvsEvaluation';
-import { renderPrintBodyPages, PrintBodyParams, isCultureTest, isGeneralTest } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
+import {
+  renderPrintBodyPages,
+  computeHvsAdaptiveLayout,
+  PrintBodyParams,
+  isCultureTest,
+  isGeneralTest,
+} from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
 import { evaluateGueParameter, formatGueMicroscopicHpf } from '../../apps/web/src/lib/gueEvaluation';
 import { QUANTITY_OPTIONS } from '../../apps/web/src/components/UrineFormModal';
 
@@ -975,35 +981,133 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
   assert.ok(!hvsHtml.includes('<script>alert(1)</script>'), 'XSS script tags in HVS notes must be escaped');
   assert.ok(hvsHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Escaped text must be preserved safely');
 
-  // 8d. Ultra-compact print density (rows, padding, line-height, fixed layout & !important protection)
+  // 8d. Budget-adaptive spacious & bold print layout (classic aesthetic + guaranteed 1-page zero-overflow)
   assert.ok(hvsHtml.includes('class="hvs-compact-sheet"'), 'HVS_SWAB must wrap sheet in .hvs-compact-sheet');
   assert.ok(hvsHtml.includes('table-layout: fixed;'), 'HVS_SWAB table must use table-layout: fixed');
-  assert.ok(hvsHtml.includes('padding: 1.5px 6px !important;'), 'A4 HVS_SWAB with remarks must use extra-tight 1.5px vertical row padding with !important');
-  assert.ok(hvsHtml.includes('line-height: 1.12 !important;'), 'A4 HVS_SWAB must use compact 1.12 line-height');
-  assert.ok(hvsHtml.includes('width: 47%;'), 'HVS_SWAB Ideal Ranges column must be widened to 47% to prevent line wrapping');
+  assert.ok(hvsHtml.includes('>H.V.SWAB</span>'), 'A4 HVS_SWAB must restore the classic H.V.SWAB banner badge');
   assert.ok(
-    hvsHtml.includes('color: #0f172a; font-weight: 600;'),
-    'HVS_SWAB Ideal Ranges column must use crisp high-contrast dark text (#0f172a, weight 600) rather than faded gray'
+    hvsHtml.includes('Macroscopic, Wet Mount (H.P.F) &amp; Gram Stain Examination'),
+    'A4 HVS_SWAB standard layout must display the classic 2-line banner subtitle'
+  );
+  assert.ok(hvsHtml.includes('width: 48%;'), 'A4 HVS_SWAB Ideal Ranges column must be 48% to prevent line wrapping');
+  assert.ok(
+    hvsHtml.includes('font-weight: 800 !important; color: #0f172a; width: 30%;'),
+    'HVS_SWAB Parameter (test name) column must use bold (800) high-contrast dark ink (#0f172a)'
+  );
+  assert.ok(
+    hvsHtml.includes('color: #0f172a; font-weight: 700 !important;'),
+    'HVS_SWAB Ideal Ranges column must use crisp high-contrast dark bold text (#0f172a, weight 700 !important)'
+  );
+  assert.ok(
+    hvsHtml.includes('font-weight:800;color:#0f172a;">(-ve) GC not seen</span>'),
+    'HVS_SWAB normal Result values must be crisp bold (800)'
+  );
+  assert.ok(
+    !hvsHtml.includes('padding: 1.5px 6px !important;'),
+    'Standard A4 HVS_SWAB must no longer be over-compressed to 1.5px padding'
+  );
+  assert.ok(
+    hvsHtml.includes('padding: 4.2px 9px !important;') || hvsHtml.includes('padding: 5.2px 10px !important;'),
+    'Standard A4 HVS_SWAB with remarks must use spacious comfortable row padding (>= 4.2px) with !important protection'
   );
 
-  // Section filter ?section=hvs works on A5 too with ultra-compact A5 row density
-  const hvsPagesA5 = renderPrintBodyPages({ ...createBasePrintParams([hvsTestEntry], 'A5'), sectionParam: 'hvs' });
-  assert.strictEqual(hvsPagesA5.length, 1, 'HVS_SWAB must render cleanly on A5 with section=hvs');
-  const hvsHtmlA5 = hvsPagesA5[0];
-  assert.ok(hvsHtmlA5.includes('padding: 1px 5px !important;'), 'A5 HVS_SWAB must use ultra-compact 1px vertical row padding with !important');
-  assert.ok(hvsHtmlA5.includes('line-height: 1.05 !important;'), 'A5 HVS_SWAB must use ultra-compact 1.05 line-height');
+  // Verify computeHvsAdaptiveLayout scales monotonically from spacious standard A4 down to tight/extreme labs without overflow
+  const sampleHvsRows = Object.entries(HVS_IDEAL_RANGES).map(([k, ideal]) => ({
+    label: k === 'trichomonas' ? 'Trichomonas vaginalis (T.V)' : k === 'gramNegative' ? 'Gram-Negative Cocci/Bacilli' : k,
+    val: k === 'gramNegative' ? '(-ve) GC not seen' : k === 'bacterialFlora' ? 'Normal Lactobacilli' : 'Moderate',
+    ideal,
+  }));
+  const layoutStdA4 = computeHvsAdaptiveLayout({ isA5: false, rows: sampleHvsRows });
+  const layoutRemarksA4 = computeHvsAdaptiveLayout({
+    isA5: false,
+    rows: sampleHvsRows,
+    notesText: 'Moderate pus cells and budding yeast cells observed; correlate clinically.',
+  });
+  const layoutPreprintedHeavyA4 = computeHvsAdaptiveLayout({
+    isA5: false,
+    isPreprinted: true,
+    topMarginMm: 50,
+    bottomMarginMm: 35,
+    rows: sampleHvsRows,
+    notesText: 'Moderate pus cells and budding yeast cells observed.',
+  });
+  const layoutWorstA4 = computeHvsAdaptiveLayout({
+    isA5: false,
+    hasAmendedBanner: true,
+    hasModernFooterOwner: true,
+    hasModernFooterContact: true,
+    modernFooterOwnerCount: 4,
+    supervisorsInHeaderCount: 4,
+    headerPaddingY: 24,
+    logoWidthMm: 34,
+    hasFooterQrOrBarcode: true,
+    rows: sampleHvsRows,
+    notesText: 'Moderate pus cells and budding yeast cells observed; repeat after antifungal therapy.',
+  });
+  assert.ok(
+    layoutStdA4.paramFontSize >= 13.5 && layoutStdA4.idealFontSize >= 12.4,
+    `Standard A4 HVS_SWAB must use large bold fonts (got param=${layoutStdA4.paramFontSize}, ideal=${layoutStdA4.idealFontSize})`
+  );
+  assert.ok(
+    layoutStdA4.estimatedPx <= layoutStdA4.availablePx &&
+      layoutRemarksA4.estimatedPx <= layoutRemarksA4.availablePx &&
+      layoutPreprintedHeavyA4.estimatedPx <= layoutPreprintedHeavyA4.availablePx,
+    'Adaptive H.V.Swab layout must guarantee estimatedPx <= availablePx across standard, remarks, and preprinted A4 labs'
+  );
+  assert.ok(
+    layoutWorstA4.tier === 'MIN' &&
+      layoutWorstA4.paramFontSize < layoutStdA4.paramFontSize &&
+      layoutWorstA4.estimatedPx <= 360,
+    `Worst-case extreme A4 lab must drop to protective MIN tier (got tier=${layoutWorstA4.tier}, est=${layoutWorstA4.estimatedPx})`
+  );
+  assert.ok(
+    layoutStdA4.availablePx > layoutPreprintedHeavyA4.availablePx &&
+      layoutPreprintedHeavyA4.availablePx > layoutWorstA4.availablePx,
+    'Adaptive budget must strictly tighten as headers/margins/footers grow'
+  );
 
-  // Print route stylesheet must include .hvs-compact-sheet overrides
+  // Section filter ?section=hvs works on A5 too with comfortable bold A5 density (never over-crushed to 1px on standard A5)
+  const hvsPagesA5 = renderPrintBodyPages({ ...createBasePrintParams([hvsTestEntry], 'A5'), sectionParam: 'hvs' });
+  assert.strictEqual(hvsPagesA5.length, 1, 'HVS_SWAB must render cleanly on 1 page on A5 with section=hvs');
+  const hvsHtmlA5 = hvsPagesA5[0];
+  assert.ok(hvsHtmlA5.includes('width: 51%;'), 'A5 HVS_SWAB Ideal Ranges column must widen to 51% to prevent wrapping');
+  assert.ok(
+    hvsHtmlA5.includes('font-weight: 700 !important;') && hvsHtmlA5.includes('font-weight: 800 !important;'),
+    'A5 HVS_SWAB must keep bold parameter, result, and ideal-range fonts'
+  );
+  const layoutStdA5 = computeHvsAdaptiveLayout({ isA5: true, rows: sampleHvsRows });
+  const layoutHeavyA5 = computeHvsAdaptiveLayout({
+    isA5: true,
+    hasAmendedBanner: true,
+    hasModernFooterOwner: true,
+    hasModernFooterContact: true,
+    hasFooterQrOrBarcode: true,
+    rows: sampleHvsRows,
+    notesText: 'Moderate pus cells and yeast seen; clinical correlation advised.',
+  });
+  assert.ok(
+    layoutStdA5.estimatedPx <= layoutStdA5.availablePx &&
+      layoutHeavyA5.tier === 'MIN' &&
+      layoutHeavyA5.paramFontSize < layoutStdA5.paramFontSize &&
+      layoutHeavyA5.estimatedPx <= 305,
+    'Adaptive A5 H.V.Swab layout must guarantee single-page fit on standard A5 and step down to MIN tier on worst-case A5'
+  );
+
+  // Print route stylesheet must include .hvs-compact-sheet & bold patient-meta-box (Sample ID) rules without conflicting line-height overrides
   const printRouteSrc = fs.readFileSync(
     path.join(process.cwd(), 'apps/web/src/app/api/samples/[id]/print/route.ts'),
     'utf8'
   );
   assert.ok(
     printRouteSrc.includes('.hvs-compact-sheet'),
-    'Print route CSS must include .hvs-compact-sheet compact spacing rules'
+    'Print route CSS must include .hvs-compact-sheet rules'
+  );
+  assert.ok(
+    printRouteSrc.includes(':has(.hvs-compact-sheet) .patient-meta-box td:nth-child(even)'),
+    'Print route CSS must style H.V.Swab patient box values (Sample ID, Patient Name) clearly & bold'
   );
 
-  // Blank payload never fabricates normal findings (AUD-39)
+  // Blank payload never fabricates normal findings (AUD-39) and uses spacious A4 tier when no remarks exist
   const hvsBlankHtml = renderPrintBodyPages(
     createBasePrintParams(
       [
@@ -1018,7 +1122,10 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
     )
   )[0];
   assert.ok(!hvsBlankHtml.includes('(-ve) GC not seen'), 'Blank HVS_SWAB must never fabricate normal findings');
-  assert.ok(hvsBlankHtml.includes('padding: 1.8px 6px !important;'), 'A4 HVS_SWAB without remarks must still use compact 1.8px vertical row padding');
+  assert.ok(
+    hvsBlankHtml.includes('padding: 5.2px 10px !important;') || hvsBlankHtml.includes('padding: 6.5px 10px !important;'),
+    'Standard A4 HVS_SWAB without remarks must use spacious L/XL row padding (>= 5.2px)'
+  );
 
   console.log('✅ 8. H.V.Swab (Direct Examination) Classification, Evaluation & Print Rendering passed.');
 }

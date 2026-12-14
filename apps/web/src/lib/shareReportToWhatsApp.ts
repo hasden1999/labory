@@ -12,6 +12,7 @@ import { toEnglishDigits } from './formatters';
 export interface ShareReportResult {
   ok: boolean;
   mode: 'whatsapp_web' | 'desktop' | 'web';
+  deliveryState?: 'delivered' | 'queued' | 'opened_manual' | 'failed';
   /** Arabic, user-facing message (success or failure explanation) */
   message: string;
 }
@@ -309,24 +310,44 @@ export async function autoSendReportViaWhatsAppWeb({
   paperSize,
   hidePrevious,
   forceSend = false,
-}: ShareReportParams & { forceSend?: boolean }): Promise<ShareReportResult> {
+  skipStatusPrecheck = false,
+}: ShareReportParams & { forceSend?: boolean; skipStatusPrecheck?: boolean }): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
-    return { ok: false, mode: 'whatsapp_web', message: 'رقم هاتف المريض غير متوفر للإرسال التلقائي عبر واتساب.' };
+    return {
+      ok: false,
+      mode: 'whatsapp_web',
+      deliveryState: 'failed',
+      message: 'رقم هاتف المريض غير متوفر للإرسال التلقائي عبر واتساب.',
+    };
   }
 
   try {
-    const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
-    if (!statusRes.ok) {
-      return { ok: false, mode: 'whatsapp_web', message: 'تعذر التحقق من حالة اتصال واتساب ويب.' };
-    }
-    const statusData = await statusRes.json();
-    if (!statusData?.connected) {
-      return {
-        ok: false,
-        mode: 'whatsapp_web',
-        message: 'تم حفظ النتيجة، ولكن واتساب ويب غير متصل حالياً. يرجى ربط الباركود من الإعدادات لتفعيل الإرسال التلقائي.',
-      };
+    if (!skipStatusPrecheck) {
+      const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
+      if (!statusRes.ok) {
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message: 'تعذر التحقق من حالة اتصال واتساب ويب.',
+        };
+      }
+      const statusData = await statusRes.json();
+      const canUseWhatsAppWeb = Boolean(
+        statusData?.connected ||
+          (statusData?.hasSavedSession &&
+            statusData?.status === 'RECONNECTING' &&
+            !statusData?.conflictBlocked)
+      );
+      if (!canUseWhatsAppWeb) {
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message: 'تم حفظ النتيجة، ولكن واتساب ويب غير متصل حالياً. يرجى ربط الباركود من الإعدادات لتفعيل الإرسال التلقائي.',
+        };
+      }
     }
 
     // If format is 'image' and no custom test/paper filters are applied, use native Electron capture if available;
@@ -375,23 +396,36 @@ export async function autoSendReportViaWhatsAppWeb({
     }
 
     const sendData = await sendRes.json().catch(() => ({}));
-    if (sendRes.ok && (sendData?.delivered || sendData?.queued)) {
+    if (sendRes.ok && sendData?.delivered) {
       return {
         ok: true,
         mode: 'whatsapp_web',
+        deliveryState: 'delivered',
         message: sendData.message || 'تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض بنجاح ✓',
+      };
+    }
+    if (sendRes.ok && sendData?.queued) {
+      return {
+        ok: true,
+        mode: 'whatsapp_web',
+        deliveryState: 'queued',
+        message:
+          sendData.message ||
+          'الواتساب يعيد الاتصال حالياً — تم حفظ التقرير في صندوق الصادر وسيُرسل تلقائياً فور عودة الاتصال.',
       };
     }
 
     return {
       ok: false,
       mode: 'whatsapp_web',
+      deliveryState: 'failed',
       message: sendData?.message || 'تعذر الإرسال التلقائي عبر واتساب ويب.',
     };
   } catch (err: any) {
     return {
       ok: false,
       mode: 'whatsapp_web',
+      deliveryState: 'failed',
       message: err?.message || 'حدث خطأ أثناء الإرسال التلقائي عبر واتساب ويب.',
     };
   }
@@ -466,16 +500,27 @@ export async function shareReportToWhatsApp({
 }: ShareReportParams): Promise<ShareReportResult> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
-    return { ok: false, mode: 'desktop', message: 'رقم الهاتف غير متوفر أو غير صالح.' };
+    return {
+      ok: false,
+      mode: 'desktop',
+      deliveryState: 'failed',
+      message: 'رقم الهاتف غير متوفر أو غير صالح.',
+    };
   }
 
-  // Priority 0: If WhatsApp Web is linked & connected (and not explicitly bypassed), dispatch directly via saved session!
+  // Priority 0: If WhatsApp Web is linked & connected or reconnecting with a saved session (and not explicitly bypassed), dispatch directly via saved session!
   if (!bypassWhatsAppWeb) {
     try {
       const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
       if (statusRes.ok) {
         const statusData = await statusRes.json();
-        if (statusData?.connected) {
+        const canUseWhatsAppWeb = Boolean(
+          statusData?.connected ||
+            (statusData?.hasSavedSession &&
+              statusData?.status === 'RECONNECTING' &&
+              !statusData?.conflictBlocked)
+        );
+        if (canUseWhatsAppWeb) {
           const directRes = await autoSendReportViaWhatsAppWeb({
             sampleId,
             phone: cleanPhone,
@@ -486,6 +531,7 @@ export async function shareReportToWhatsApp({
             paperSize,
             hidePrevious,
             forceSend: true,
+            skipStatusPrecheck: true,
           });
           if (directRes.ok) {
             return directRes;
@@ -527,7 +573,12 @@ export async function shareReportToWhatsApp({
   if (bridge?.shareToWhatsApp) {
     const imagesBase64 = await generateReportDataUrls(sampleId, section, extra);
     if (!imagesBase64 || imagesBase64.length === 0) {
-      return { ok: false, mode: 'desktop', message: 'تعذر تجهيز صور التقرير، لم يتم فتح واتساب. أعد المحاولة.' };
+      return {
+        ok: false,
+        mode: 'desktop',
+        deliveryState: 'failed',
+        message: 'تعذر تجهيز صور التقرير، لم يتم فتح واتساب. أعد المحاولة.',
+      };
     }
 
     try {
@@ -544,6 +595,7 @@ export async function shareReportToWhatsApp({
         return {
           ok: true,
           mode: 'desktop',
+          deliveryState: 'delivered',
           message:
             imagesBase64.length > 1
               ? `تم إرسال ${imagesBase64.length} صور للتقرير مع الكليشة عبر واتساب لسطح المكتب بنجاح ✓`
@@ -551,21 +603,29 @@ export async function shareReportToWhatsApp({
         };
       }
       if (res?.opened) {
-        if (markDelivered) {
-          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
-        }
         return {
           ok: true,
           mode: 'desktop',
+          deliveryState: 'opened_manual',
           message:
             res?.error ||
             'تم فتح المحادثة في واتساب ونسخ صور التقرير في الحافظة — اضغط Ctrl+V للإرفاق والإرسال.',
         };
       }
-      return { ok: false, mode: 'desktop', message: res?.error || 'تعذر فتح تطبيق واتساب لسطح المكتب.' };
+      return {
+        ok: false,
+        mode: 'desktop',
+        deliveryState: 'failed',
+        message: res?.error || 'تعذر فتح تطبيق واتساب لسطح المكتب.',
+      };
     } catch (err: any) {
       console.warn('[WhatsAppShare] bridge error:', err);
-      return { ok: false, mode: 'desktop', message: 'تعذر الاتصال بخدمة سطح المكتب لفتح واتساب.' };
+      return {
+        ok: false,
+        mode: 'desktop',
+        deliveryState: 'failed',
+        message: 'تعذر الاتصال بخدمة سطح المكتب لفتح واتساب.',
+      };
     }
   }
 

@@ -174,9 +174,13 @@ export interface LabSettings {
   barcodeFormat?: 'SHORT_DASH' | 'NUMERIC_COMPACT' | 'PREFIXED' | 'SAMPLE_ONLY';
   barcodeSymbology?: 'CODE128' | 'CODE128_WITH_QR';
   autoPrintBarcodeOnSave?: boolean;
+  tubeGroupingMode?: 'UNIFIED_BY_TUBE' | 'SPLIT_BY_SECTION';
   splitHormonesTube?: boolean;
   separateEsrTube?: boolean;
+  mergeSerumCompatibleIntoGel?: boolean;
+  splitByCustomDepartment?: boolean;
   barcodeMaxTestsPerTube?: number;
+  tubeSectionRules?: Record<string, string>;
   barcodeCopiesPerTube?: number;
   barcodeOffsetXMm?: number;
   barcodeOffsetYMm?: number;

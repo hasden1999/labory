@@ -1,5 +1,9 @@
 import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
+import {
+  normalizeBarcodeMaxTestsPerTube,
+  sanitizeTubeSectionRules,
+} from '@lab-manager/domain';
 import { APP_RUNTIME_VERSION } from '../appVersion';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
 import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
@@ -161,9 +165,13 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   barcodeFormat: 'SHORT_DASH',
   barcodeSymbology: 'CODE128',
   autoPrintBarcodeOnSave: false,
-  splitHormonesTube: true,
+  tubeGroupingMode: 'UNIFIED_BY_TUBE',
+  splitHormonesTube: false,
   separateEsrTube: false,
-  barcodeMaxTestsPerTube: 10,
+  mergeSerumCompatibleIntoGel: true,
+  splitByCustomDepartment: false,
+  barcodeMaxTestsPerTube: 0,
+  tubeSectionRules: {},
   barcodeCopiesPerTube: 1,
   barcodeOffsetXMm: 0,
   barcodeOffsetYMm: 0,
@@ -382,6 +390,72 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
   base.specializedFormRanges = sanitizeSpecializedFormRanges(base.specializedFormRanges);
   base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
+
+  // Backward-compatible read-time resolution for unified tube barcode default (Option A — zero DB mutation on upgrade):
+  // - New labs and existing labs that NEVER customized Barcode Settings adopt the Unified Default (one Gel Tube for all serum tests).
+  // - Existing labs that explicitly customized Barcode Settings previously while keeping splitHormonesTube=true preserve their split choice.
+  // - Once `tubeGroupingMode` is explicitly saved by the new Barcode Settings UI, it is always honored verbatim.
+  const hasExplicitGroupingMode =
+    hasExtended &&
+    extended &&
+    (extended.tubeGroupingMode === 'UNIFIED_BY_TUBE' || extended.tubeGroupingMode === 'SPLIT_BY_SECTION');
+
+  if (!hasExplicitGroupingMode && hasExtended && extended && typeof extended === 'object') {
+    if (extended.splitHormonesTube === true) {
+      const hasExplicitLegacyBarcodeCustomization =
+        Boolean(String(extended.barcodePrinterName || '').trim()) ||
+        (typeof extended.barcodeLabelSize === 'string' && extended.barcodeLabelSize !== '50x25') ||
+        (typeof extended.barcodeFormat === 'string' && extended.barcodeFormat !== 'SHORT_DASH') ||
+        extended.barcodeSymbology === 'CODE128_WITH_QR' ||
+        extended.autoPrintBarcodeOnSave === true ||
+        extended.separateEsrTube === true ||
+        (extended.barcodeMaxTestsPerTube !== undefined && Number(extended.barcodeMaxTestsPerTube) !== 10) ||
+        Number(extended.barcodeCopiesPerTube ?? 1) !== 1 ||
+        Number(extended.barcodeOffsetXMm ?? 0) !== 0 ||
+        Number(extended.barcodeOffsetYMm ?? 0) !== 0 ||
+        Number(extended.barcodePrintScale ?? 100) !== 100 ||
+        extended.barcodeExtraLabelEnabled === true ||
+        extended.barcodeShowLabName === false ||
+        extended.barcodeShowAgeSex === false ||
+        extended.barcodeShowTime === false ||
+        extended.barcodeShowTestCodes === false ||
+        extended.barcodeShowTubeColor === false;
+
+      if (hasExplicitLegacyBarcodeCustomization) {
+        base.tubeGroupingMode = 'SPLIT_BY_SECTION';
+        base.splitHormonesTube = true;
+        base.mergeSerumCompatibleIntoGel = extended.mergeSerumCompatibleIntoGel === true;
+        base.splitByCustomDepartment = extended.splitByCustomDepartment === true;
+        base.barcodeMaxTestsPerTube = normalizeBarcodeMaxTestsPerTube(extended.barcodeMaxTestsPerTube, 10);
+      } else {
+        base.tubeGroupingMode = 'UNIFIED_BY_TUBE';
+        base.splitHormonesTube = false;
+        base.mergeSerumCompatibleIntoGel = true;
+        base.splitByCustomDepartment = false;
+        base.barcodeMaxTestsPerTube = 0;
+      }
+    } else if (extended.splitHormonesTube === false) {
+      base.tubeGroupingMode = 'UNIFIED_BY_TUBE';
+      base.splitHormonesTube = false;
+      base.mergeSerumCompatibleIntoGel = extended.mergeSerumCompatibleIntoGel !== false;
+      base.splitByCustomDepartment = extended.splitByCustomDepartment === true;
+      base.barcodeMaxTestsPerTube = normalizeBarcodeMaxTestsPerTube(
+        extended.barcodeMaxTestsPerTube === 10 ? 0 : extended.barcodeMaxTestsPerTube,
+        0
+      );
+    }
+  } else {
+    base.tubeGroupingMode =
+      base.tubeGroupingMode === 'SPLIT_BY_SECTION' ? 'SPLIT_BY_SECTION' : 'UNIFIED_BY_TUBE';
+    base.splitHormonesTube = base.splitHormonesTube === true;
+    base.mergeSerumCompatibleIntoGel = base.mergeSerumCompatibleIntoGel !== false;
+    base.splitByCustomDepartment = base.splitByCustomDepartment === true;
+    base.barcodeMaxTestsPerTube = normalizeBarcodeMaxTestsPerTube(
+      base.barcodeMaxTestsPerTube,
+      base.tubeGroupingMode === 'SPLIT_BY_SECTION' ? 10 : 0
+    );
+  }
+  base.tubeSectionRules = sanitizeTubeSectionRules(base.tubeSectionRules);
   return base as LabSettings;
 }
 
@@ -748,6 +822,17 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         merged.cbcConfig = isPlainRecord(merged.cbcConfig) ? merged.cbcConfig : undefined;
         merged.specializedFormRanges = sanitizeSpecializedFormRanges(merged.specializedFormRanges);
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
+        if (Object.prototype.hasOwnProperty.call(sanitizedPatch, 'tubeSectionRules')) {
+          merged.tubeSectionRules = sanitizeTubeSectionRules(sanitizedPatch.tubeSectionRules);
+        } else if (merged.tubeSectionRules !== undefined) {
+          merged.tubeSectionRules = sanitizeTubeSectionRules(merged.tubeSectionRules);
+        }
+        if (Object.prototype.hasOwnProperty.call(sanitizedPatch, 'barcodeMaxTestsPerTube')) {
+          merged.barcodeMaxTestsPerTube = normalizeBarcodeMaxTestsPerTube(
+            sanitizedPatch.barcodeMaxTestsPerTube,
+            0
+          );
+        }
         const extendedJson = JSON.stringify(merged);
 
         await tx.settings.upsert({

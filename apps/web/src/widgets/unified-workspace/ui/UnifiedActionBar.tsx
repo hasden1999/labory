@@ -81,6 +81,7 @@ export default function UnifiedActionBar({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isAutoSaving, setIsAutoSaving] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [sameDayVisitCandidate, setSameDayVisitCandidate] = useState<{
@@ -114,6 +115,7 @@ export default function UnifiedActionBar({
   const resetWorkspaceAfterPrintRef = useRef<boolean>(false);
   const printingSampleNumberRef = useRef<string | number | null>(null);
   const autoSentSampleKeyRef = useRef<string | null>(null);
+  const isSendingWhatsAppRef = useRef(false);
 
   const { patient, selectedTests, results, invoice, doctors } = workspace;
 
@@ -550,7 +552,9 @@ export default function UnifiedActionBar({
         format: waFormat,
         paperSize: labProfile?.paperSize || 'A4',
       }).then((waRes) => {
-        if (waRes.ok) {
+        if (waRes.ok && waRes.deliveryState === 'queued') {
+          toast.warning(waRes.message, 'واتساب التلقائي');
+        } else if (waRes.ok) {
           toast.success(waRes.message, 'واتساب التلقائي');
         } else {
           toast.warning(waRes.message, 'واتساب التلقائي');
@@ -1457,6 +1461,7 @@ export default function UnifiedActionBar({
 
   // Send WhatsApp (F8) - Supports image or PDF format
   const handleWhatsApp = useCallback(async (overrideFormat?: 'image' | 'pdf') => {
+    if (isSendingWhatsAppRef.current) return;
     const activeFormat = overrideFormat || waFormat;
     if (!hasPhone) {
       toast.warning('رقم هاتف المريض مطلوب للإرسال عبر واتساب');
@@ -1467,28 +1472,42 @@ export default function UnifiedActionBar({
       return;
     }
 
-    let target = savedSample;
-    if (!target?.id) {
-      if (!canSave) {
-        toast.warning('يرجى إكمال بيانات المريض أولاً قبل الإرسال.');
-        return;
-      }
-      target = await executeCreateNewSample({ skipAutoWhatsApp: true });
-    } else {
-      target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
-    }
-    if (!target?.id) return;
-
+    isSendingWhatsAppRef.current = true;
+    setIsSendingWhatsApp(true);
     try {
-      const completedTestIds = selectedTests
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (inFlightSaveRef.current) {
+        try {
+          await inFlightSaveRef.current;
+        } catch {}
+      }
+
+      let target = latestRef.current.savedSample;
+      if (!target?.id) {
+        if (!canSave) {
+          toast.warning('يرجى إكمال بيانات المريض أولاً قبل الإرسال.');
+          return;
+        }
+        target = await executeCreateNewSample({ skipAutoWhatsApp: true });
+      } else {
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+      }
+      if (!target?.id) return;
+
+      const snap = latestRef.current;
+      const completedTestIds = snap.selectedTests
         .filter((t) => {
-          const val = results[t.id]?.value;
+          const val = snap.results[t.id]?.value;
           return val !== undefined && val !== null && String(val).trim() !== '';
         })
         .map((t) => t.id);
 
       const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
-      const caption = `مرحباً ${patient.name}، يسر ${currentLabName} إرفاق نتائج فحصكم رقم (#${target.sampleNumber || target.id}). نتمنى لكم دوام الصحة والعافية.`;
+      const caption = `مرحباً ${snap.patient.name}، يسر ${currentLabName} إرفاق نتائج فحصكم رقم (#${target.sampleNumber || target.id}). نتمنى لكم دوام الصحة والعافية.`;
+      const phone = snap.normalizedPhone || normalizedPhone;
 
       toast.info(
         activeFormat === 'pdf'
@@ -1497,31 +1516,35 @@ export default function UnifiedActionBar({
       );
       const shareResult = await shareReportToWhatsApp({
         sampleId: target.id,
-        phone: normalizedPhone,
+        phone,
         caption,
         format: activeFormat,
         paperSize: labProfile?.paperSize || 'A4',
         testIds: completedTestIds.length > 0 ? completedTestIds : undefined,
       });
-      if (shareResult.ok) {
+      if (
+        shareResult.ok &&
+        (shareResult.deliveryState === 'queued' || shareResult.deliveryState === 'opened_manual')
+      ) {
+        toast.warning(shareResult.message, 'واتساب');
+      } else if (shareResult.ok) {
         toast.success(shareResult.message);
       } else {
         toast.error(shareResult.message, 'واتساب');
       }
     } catch (err: any) {
       toast.error('فشل في إرسال التقرير عبر واتساب');
+    } finally {
+      isSendingWhatsAppRef.current = false;
+      setIsSendingWhatsApp(false);
     }
   }, [
     waFormat,
     hasPhone,
     completedCount,
-    savedSample,
     canSave,
     executeCreateNewSample,
     syncIntoExistingSample,
-    selectedTests,
-    results,
-    patient.name,
     labProfile,
     normalizedPhone,
     toast,
@@ -1678,8 +1701,16 @@ export default function UnifiedActionBar({
             paperSize: labProfile?.paperSize || 'A4',
             testIds: completedIds,
           }).then((shareResult) => {
-            if (shareResult.ok) toast.success(shareResult.message);
-            else toast.error(shareResult.message, 'واتساب');
+            if (
+              shareResult.ok &&
+              (shareResult.deliveryState === 'queued' || shareResult.deliveryState === 'opened_manual')
+            ) {
+              toast.warning(shareResult.message, 'واتساب');
+            } else if (shareResult.ok) {
+              toast.success(shareResult.message);
+            } else {
+              toast.error(shareResult.message, 'واتساب');
+            }
           });
         }
       }, 60);
@@ -1964,7 +1995,7 @@ export default function UnifiedActionBar({
           <button
             type="button"
             onClick={() => handleWhatsApp()}
-            disabled={!(hasPhone && completedCount > 0 && !isProcessing)}
+            disabled={!(hasPhone && completedCount > 0 && !isProcessing && !isSendingWhatsApp)}
             title={
               !hasPhone
                 ? 'أدخل رقم هاتف المريض للإرسال عبر واتساب'
@@ -1983,7 +2014,7 @@ export default function UnifiedActionBar({
               borderRadius: '7px',
               fontSize: '12px',
               fontWeight: 600,
-              cursor: hasPhone && completedCount > 0 && !isProcessing ? 'pointer' : 'not-allowed',
+              cursor: hasPhone && completedCount > 0 && !isProcessing && !isSendingWhatsApp ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
               gap: '4px',
@@ -1992,7 +2023,11 @@ export default function UnifiedActionBar({
               transition: 'all 0.15s ease',
             }}
           >
-            <Send size={13} color="#16a34a" />
+            {isSendingWhatsApp ? (
+              <Loader2 size={13} className="animate-spin" color="#16a34a" />
+            ) : (
+              <Send size={13} color="#16a34a" />
+            )}
             <span>واتساب</span>
             <span
               className="action-kbd-hint"

@@ -2,9 +2,11 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const os = require('os');
 
 const DEFAULT_TIMEOUT_MS = 25000;
 const DEFAULT_IDLE_DESTROY_MS = 5 * 60 * 1000; // Reclaim hidden Chromium renderer RAM after 5m idle
+const HIGH_MEM_IDLE_DESTROY_MS = 30 * 60 * 1000; // Keep renderer warm longer on >= 6 GB RAM hosts
 const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB for reports with embedded logos/letterheads
 const SAFE_LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost)$/i;
 
@@ -226,10 +228,13 @@ class ElectronPdfRenderer {
         : crypto.randomBytes(32).toString('hex');
     this.defaultTimeoutMs = Number(options.defaultTimeoutMs) > 0 ? Number(options.defaultTimeoutMs) : DEFAULT_TIMEOUT_MS;
     this.maxBodyBytes = Number(options.maxBodyBytes) > 0 ? Number(options.maxBodyBytes) : DEFAULT_MAX_BODY_BYTES;
+    const totalMem = typeof os.totalmem === 'function' ? os.totalmem() : 0;
     this.idleDestroyMs =
       options.idleDestroyMs !== undefined
         ? Math.max(0, Number(options.idleDestroyMs) || 0)
-        : DEFAULT_IDLE_DESTROY_MS;
+        : totalMem >= 6 * 1024 * 1024 * 1024
+          ? HIGH_MEM_IDLE_DESTROY_MS
+          : DEFAULT_IDLE_DESTROY_MS;
     this.logger = options.logger || console;
 
     this.server = null;

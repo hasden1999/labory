@@ -6423,6 +6423,7 @@ function triggerGracefulQuit() {
 }
 
 let lastPowerRecoveryAt = 0;
+let whatsappWakeTimer = null;
 async function handlePowerOrUnlockRecovery(triggerName) {
   if (isQuitting || isShuttingDown) return;
   const now = Date.now();
@@ -6463,6 +6464,51 @@ async function handlePowerOrUnlockRecovery(triggerName) {
           startDeviceBridgeBestEffort();
         }
         startMainProcessRecoveryLoop();
+      }
+      if (ready && !isQuitting && !isShuttingDown) {
+        if (whatsappWakeTimer) {
+          clearTimeout(whatsappWakeTimer);
+          whatsappWakeTimer = null;
+        }
+        whatsappWakeTimer = setTimeout(() => {
+          whatsappWakeTimer = null;
+          if (isQuitting || isShuttingDown || isLanClientMode || !WEB_PORT) return;
+          try {
+            const payload = JSON.stringify({ reason: triggerName });
+            const bridgeSecret = String(process.env.LABRYO_DEVICE_SECRET || '').trim();
+            const req = http.request(
+              {
+                hostname: '127.0.0.1',
+                port: WEB_PORT,
+                path: '/api/whatsapp/wake',
+                method: 'POST',
+                timeout: 6000,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Content-Length': Buffer.byteLength(payload),
+                  ...(bridgeSecret ? { 'x-labryo-bridge-secret': bridgeSecret } : {}),
+                  Connection: 'close',
+                },
+              },
+              (res) => {
+                try {
+                  res.resume();
+                } catch {}
+              }
+            );
+            req.on('timeout', () => {
+              try {
+                req.destroy();
+              } catch {}
+            });
+            req.on('error', () => {});
+            req.write(payload);
+            req.end();
+          } catch {}
+        }, 2500);
+        if (whatsappWakeTimer && typeof whatsappWakeTimer.unref === 'function') {
+          whatsappWakeTimer.unref();
+        }
       }
     }
   } catch (err) {

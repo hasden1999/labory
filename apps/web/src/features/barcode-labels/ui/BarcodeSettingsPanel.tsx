@@ -14,10 +14,20 @@ import {
 } from 'lucide-react';
 import {
   BARCODE_LABEL_PRESETS,
+  STANDARD_TUBE_SECTIONS,
+  TUBE_DEFINITIONS,
+  TUBE_TYPE_OPTIONS,
   formatTubeBarcode,
+  normalizeBarcodeMaxTestsPerTube,
+  partitionSampleTestsToTubes,
   resolveBarcodeLabelDimensions,
+  resolveTubeClassificationOptionsFromSettings,
+  sanitizeTubeSectionRules,
   type BarcodeFormatMode,
   type BarcodeLabelSizePreset,
+  type ClassifiableTestInput,
+  type TubeCode,
+  type TubeGroupingMode,
 } from '@lab-manager/domain';
 import {
   getDesktopPrinters,
@@ -26,6 +36,29 @@ import {
   type ElectronPrinterInfo,
 } from '../../../lib/printHelper';
 import { printBarcodeTestLabel } from '../api/barcodeApi';
+
+const LIVE_TUBE_SIMULATOR_TESTS: ClassifiableTestInput[] = [
+  { testId: 'sim-glu', code: 'GLU-F', name: 'Fasting Blood Glucose', category: 'Clinical Chemistry & Diabetes', sampleType: 'Serum / Fluoride Plasma' },
+  { testId: 'sim-urea', code: 'UREA', name: 'Blood Urea', category: 'Clinical Chemistry & Diabetes', sampleType: 'Serum', categoryUserEdited: true },
+  { testId: 'sim-creat', code: 'CREAT', name: 'Serum Creatinine', category: 'Renal Function & Electrolytes', sampleType: 'Serum', categoryUserEdited: true },
+  { testId: 'sim-tsh', code: 'TSH', name: 'TSH', category: 'Thyroid & Hormones', sampleType: 'Serum' },
+  { testId: 'sim-vitd', code: 'VITD', name: 'Vitamin D', category: 'Vitamins & Minerals', sampleType: 'Serum' },
+  { testId: 'sim-crp', code: 'CRP', name: 'CRP', category: 'Immunology & Serology', sampleType: 'Serum' },
+  { testId: 'sim-cbc', code: 'CBC', name: 'CBC', category: 'Hematology & Coagulation', sampleType: 'EDTA Whole Blood' },
+  { testId: 'sim-a1c', code: 'HBA1C', name: 'HbA1c', category: 'Clinical Chemistry & Diabetes', sampleType: 'EDTA Whole Blood' },
+  { testId: 'sim-pt', code: 'PT-INR', name: 'PT / INR', category: 'Hematology & Coagulation', sampleType: 'Citrate Plasma' },
+  { testId: 'sim-gue', code: 'GUE', name: 'G.U.E', category: 'General Microscopy', sampleType: 'Urine' },
+];
+
+const MAX_TESTS_PER_TUBE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'بدون تقسيم — أنبوب واحد لكل نوع (موصى به)' },
+  { value: 8, label: 'تقسيم بعد 8 فحوصات' },
+  { value: 10, label: 'تقسيم بعد 10 فحوصات' },
+  { value: 12, label: 'تقسيم بعد 12 فحصاً' },
+  { value: 15, label: 'تقسيم بعد 15 فحصاً' },
+  { value: 20, label: 'تقسيم بعد 20 فحصاً' },
+  { value: 25, label: 'تقسيم بعد 25 فحصاً' },
+];
 
 export interface BarcodeSettingsPanelProps {
   labProfile: any;
@@ -67,18 +100,37 @@ export default function BarcodeSettingsPanel({
   const [barcodeSymbology, setBarcodeSymbology] = useState<'CODE128' | 'CODE128_WITH_QR'>(
     labProfile?.barcodeSymbology === 'CODE128_WITH_QR' ? 'CODE128_WITH_QR' : 'CODE128'
   );
+  const initialTubeOpts = useMemo(
+    () => resolveTubeClassificationOptionsFromSettings(labProfile),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   const [autoPrintOnSave, setAutoPrintOnSave] = useState<boolean>(
     Boolean(labProfile?.autoPrintBarcodeOnSave)
   );
+  const [tubeGroupingMode, setTubeGroupingMode] = useState<TubeGroupingMode>(
+    initialTubeOpts.tubeGroupingMode || 'UNIFIED_BY_TUBE'
+  );
   const [splitHormonesTube, setSplitHormonesTube] = useState<boolean>(
-    labProfile?.splitHormonesTube !== false
+    Boolean(initialTubeOpts.splitHormonesTube)
   );
   const [separateEsrTube, setSeparateEsrTube] = useState<boolean>(
-    Boolean(labProfile?.separateEsrTube)
+    Boolean(initialTubeOpts.separateEsrTube)
+  );
+  const [mergeSerumCompatibleIntoGel, setMergeSerumCompatibleIntoGel] = useState<boolean>(
+    initialTubeOpts.mergeSerumCompatibleIntoGel !== false
+  );
+  const [splitByCustomDepartment, setSplitByCustomDepartment] = useState<boolean>(
+    Boolean(initialTubeOpts.splitByCustomDepartment)
   );
   const [maxTestsPerTube, setMaxTestsPerTube] = useState<number>(
-    Number(labProfile?.barcodeMaxTestsPerTube || 10)
+    normalizeBarcodeMaxTestsPerTube(initialTubeOpts.maxTestsPerTube, 0)
   );
+  const [tubeSectionRules, setTubeSectionRules] = useState<Record<string, TubeCode>>(
+    () => sanitizeTubeSectionRules(labProfile?.tubeSectionRules)
+  );
+  const [showSectionMap, setShowSectionMap] = useState<boolean>(true);
   const [copiesPerTube, setCopiesPerTube] = useState<number>(
     Number(labProfile?.barcodeCopiesPerTube || 1)
   );
@@ -184,10 +236,15 @@ export default function BarcodeSettingsPanel({
     setHeightDraft(String(nextDims.heightMm));
     setBarcodeFormat((labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode);
     setBarcodeSymbology(labProfile?.barcodeSymbology === 'CODE128_WITH_QR' ? 'CODE128_WITH_QR' : 'CODE128');
+    const nextTubeOpts = resolveTubeClassificationOptionsFromSettings(labProfile);
     setAutoPrintOnSave(Boolean(labProfile?.autoPrintBarcodeOnSave));
-    setSplitHormonesTube(labProfile?.splitHormonesTube !== false);
-    setSeparateEsrTube(Boolean(labProfile?.separateEsrTube));
-    setMaxTestsPerTube(Number(labProfile?.barcodeMaxTestsPerTube || 10));
+    setTubeGroupingMode(nextTubeOpts.tubeGroupingMode || 'UNIFIED_BY_TUBE');
+    setSplitHormonesTube(Boolean(nextTubeOpts.splitHormonesTube));
+    setSeparateEsrTube(Boolean(nextTubeOpts.separateEsrTube));
+    setMergeSerumCompatibleIntoGel(nextTubeOpts.mergeSerumCompatibleIntoGel !== false);
+    setSplitByCustomDepartment(Boolean(nextTubeOpts.splitByCustomDepartment));
+    setMaxTestsPerTube(normalizeBarcodeMaxTestsPerTube(nextTubeOpts.maxTestsPerTube, 0));
+    setTubeSectionRules(sanitizeTubeSectionRules(labProfile?.tubeSectionRules));
     setCopiesPerTube(Number(labProfile?.barcodeCopiesPerTube || 1));
     setOffsetXMm(nextOffsetX);
     setOffsetXDraft(String(nextOffsetX));
@@ -232,6 +289,55 @@ export default function BarcodeSettingsPanel({
     () => formatTubeBarcode(1042, 1, barcodeFormat),
     [barcodeFormat]
   );
+
+  const simulatedTubes = useMemo(
+    () =>
+      partitionSampleTestsToTubes(LIVE_TUBE_SIMULATOR_TESTS, {
+        tubeGroupingMode,
+        splitHormonesTube,
+        separateEsrTube,
+        mergeSerumCompatibleIntoGel,
+        splitByCustomDepartment,
+        maxTestsPerTube,
+        tubeSectionRules,
+      }),
+    [
+      tubeGroupingMode,
+      splitHormonesTube,
+      separateEsrTube,
+      mergeSerumCompatibleIntoGel,
+      splitByCustomDepartment,
+      maxTestsPerTube,
+      tubeSectionRules,
+    ]
+  );
+
+  const applyUnifiedModePreset = () => {
+    setTubeGroupingMode('UNIFIED_BY_TUBE');
+    setSplitHormonesTube(false);
+    setMergeSerumCompatibleIntoGel(true);
+    setSplitByCustomDepartment(false);
+    setMaxTestsPerTube(0);
+    setTubeSectionRules({});
+  };
+
+  const applySplitModePreset = () => {
+    setTubeGroupingMode('SPLIT_BY_SECTION');
+    setSplitHormonesTube(true);
+    setMaxTestsPerTube((prev) => (prev > 0 ? prev : 10));
+  };
+
+  const handleSectionTubeChange = (sectionKey: string, nextTube: TubeCode, defaultTube: TubeCode) => {
+    setTubeSectionRules((prev) => {
+      const next = { ...prev };
+      if (nextTube === defaultTube) {
+        delete next[sectionKey];
+      } else {
+        next[sectionKey] = nextTube;
+      }
+      return next;
+    });
+  };
 
   const resolveCommittedCalibration = () => {
     const resolvedWidth =
@@ -289,9 +395,13 @@ export default function BarcodeSettingsPanel({
         barcodeFormat,
         barcodeSymbology,
         autoPrintBarcodeOnSave: autoPrintOnSave,
+        tubeGroupingMode,
         splitHormonesTube,
         separateEsrTube,
-        barcodeMaxTestsPerTube: Math.max(4, Math.min(25, Math.trunc(maxTestsPerTube || 10))),
+        mergeSerumCompatibleIntoGel,
+        splitByCustomDepartment,
+        barcodeMaxTestsPerTube: normalizeBarcodeMaxTestsPerTube(maxTestsPerTube, 0),
+        tubeSectionRules: sanitizeTubeSectionRules(tubeSectionRules),
         barcodeCopiesPerTube: Math.max(1, Math.min(5, Math.trunc(copiesPerTube || 1))),
         barcodeOffsetXMm: committed.offsetXMm,
         barcodeOffsetYMm: committed.offsetYMm,
@@ -428,7 +538,515 @@ export default function BarcodeSettingsPanel({
     >
       {/* Right Column: Core Configuration */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        {/* 1. Dedicated Thermal Printer Routing */}
+        {/* 1. Tube Barcode Generation & Unified Section Rules */}
+        <div style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <TestTube2 size={18} color="#7c3aed" />
+              <div>
+                <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  توليد باركود الأنابيب (التيوبات) وتوحيد الأقسام
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  حدّد كيف يدمج النظام التحاليل في كل أنبوب (مثلاً: كل فحوصات السيروم في Gel Tube واحد وCBC في EDTA واحد)
+                </div>
+              </div>
+            </div>
+            {Object.keys(tubeSectionRules).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTubeSectionRules({})}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-main)',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                استعادة التوزيع الافتراضي
+              </button>
+            )}
+          </div>
+
+          {/* Preset Mode Cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <button
+              type="button"
+              onClick={applyUnifiedModePreset}
+              style={{
+                textAlign: 'right',
+                padding: '11px 13px',
+                borderRadius: '10px',
+                border: `1.5px solid ${tubeGroupingMode === 'UNIFIED_BY_TUBE' && !splitHormonesTube ? '#0f766e' : 'var(--border-color)'}`,
+                backgroundColor:
+                  tubeGroupingMode === 'UNIFIED_BY_TUBE' && !splitHormonesTube
+                    ? 'rgba(15, 118, 110, 0.1)'
+                    : 'var(--bg-input)',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <span style={{ fontSize: '12.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  الوضع الموحّد — Gel Tube واحد للكل
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    backgroundColor: '#0f766e',
+                    color: '#fff',
+                  }}
+                >
+                  موصى به
+                </span>
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                الكيمياء + السكر + الهرمونات + المناعة والأمصال + الفيتامينات في <strong>جل تيوب أصفر واحد</strong>، وCBC/HbA1c في <strong>EDTA واحد</strong>، بدون تكرار للأنابيب.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={applySplitModePreset}
+              style={{
+                textAlign: 'right',
+                padding: '11px 13px',
+                borderRadius: '10px',
+                border: `1.5px solid ${tubeGroupingMode === 'SPLIT_BY_SECTION' || splitHormonesTube ? '#0891b2' : 'var(--border-color)'}`,
+                backgroundColor:
+                  tubeGroupingMode === 'SPLIT_BY_SECTION' || splitHormonesTube
+                    ? 'rgba(8, 145, 178, 0.1)'
+                    : 'var(--bg-input)',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <span style={{ fontSize: '12.5px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  الوضع المفصّل — فصل الهرمونات والأقسام
+                </span>
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                يولّد أنبوب سيروم مستقل للهرمونات والمناعة عن الكيمياء (مناسب للمختبرات الكبيرة ذات الأجهزة المنفصلة).
+              </div>
+            </button>
+          </div>
+
+          {/* Fine-grained Tube Rules */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: mergeSerumCompatibleIntoGel ? 'rgba(217, 119, 6, 0.09)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={mergeSerumCompatibleIntoGel}
+                onChange={(e) => setMergeSerumCompatibleIntoGel(e.target.checked)}
+              />
+              <div>
+                <div>دمج السكر (FBS/RBS/OGTT) في الـ Gel Tube الأصفر</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  يُسحب السكر مع الكيمياء على نفس الجل تيوب بدل أنبوب الفلورايد الرمادي
+                </div>
+              </div>
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: splitHormonesTube ? 'rgba(8, 145, 178, 0.08)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={splitHormonesTube}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSplitHormonesTube(checked);
+                  setTubeGroupingMode(checked ? 'SPLIT_BY_SECTION' : 'UNIFIED_BY_TUBE');
+                }}
+              />
+              <div>
+                <div>فصل أنبوب سيروم الهرمونات والمناعة</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  عند الإلغاء تندمج الكيمياء والهرمونات والأمصال في جل تيوب واحد
+                </div>
+              </div>
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: separateEsrTube ? 'rgba(51, 65, 85, 0.08)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={separateEsrTube}
+                onChange={(e) => setSeparateEsrTube(e.target.checked)}
+              />
+              <div>
+                <div>فصل ESR في أنبوب أسود مستقل</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  عند الإلغاء يُدمج ESR مع أنبوب EDTA البنفسجي
+                </div>
+              </div>
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: autoPrintOnSave ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={autoPrintOnSave}
+                onChange={(e) => setAutoPrintOnSave(e.target.checked)}
+              />
+              <div>
+                <div>طباعة الباركود تلقائياً عند حفظ مريض جديد</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  يرسل الملصقات صامتاً فور الحفظ (F9) إلى طابعة الباركود
+                </div>
+              </div>
+            </label>
+
+            <div
+              style={{
+                padding: '8px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '5px',
+              }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                الحد الأقصى للفحوصات في الأنبوب الواحد
+              </div>
+              <select
+                value={maxTestsPerTube}
+                onChange={(e) => setMaxTestsPerTube(normalizeBarcodeMaxTestsPerTube(e.target.value, 0))}
+                style={{ ...selectStyle, height: '34px', fontSize: '12px' }}
+              >
+                {MAX_TESTS_PER_TUBE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+                {!MAX_TESTS_PER_TUBE_OPTIONS.some((o) => o.value === maxTestsPerTube) && (
+                  <option value={maxTestsPerTube}>تقسيم بعد {maxTestsPerTube} فحصاً</option>
+                )}
+              </select>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '9px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: splitByCustomDepartment ? 'rgba(124, 58, 237, 0.08)' : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={splitByCustomDepartment}
+                onChange={(e) => setSplitByCustomDepartment(e.target.checked)}
+              />
+              <div>
+                <div>فصل الأنبوب حسب الأقسام المعدّلة يدوياً</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                  أبقِه مُغلقاً لمنع تكرار الـ Gel Tube عند اختلاف أسماء الأقسام في الدليل
+                </div>
+              </div>
+            </label>
+          </div>
+
+          {/* Section-to-Tube Mapping Table */}
+          <div
+            style={{
+              border: '1px solid var(--border-color)',
+              borderRadius: '10px',
+              overflow: 'hidden',
+              backgroundColor: 'var(--bg-input)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setShowSectionMap((prev) => !prev)}
+              style={{
+                width: '100%',
+                padding: '9px 12px',
+                border: 'none',
+                borderBottom: showSectionMap ? '1px solid var(--border-color)' : 'none',
+                backgroundColor: 'transparent',
+                color: 'var(--text-main)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <span>خريطة توزيع الأقسام على الأنابيب (تخصيص أنبوب كل قسم)</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                {showSectionMap ? 'إخفاء ▲' : 'عرض وتخصيص ▼'}
+              </span>
+            </button>
+
+            {showSectionMap && (
+              <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {STANDARD_TUBE_SECTIONS.map((sec) => {
+                  const defaultForMode: TubeCode = splitHormonesTube
+                    ? sec.defaultSplitTube
+                    : sec.defaultUnifiedTube;
+                  const effectiveTube: TubeCode = tubeSectionRules[sec.key] || defaultForMode;
+                  const tubeDef = TUBE_DEFINITIONS[effectiveTube] || TUBE_DEFINITIONS.SST;
+                  const isCustomRule = Boolean(tubeSectionRules[sec.key]);
+
+                  return (
+                    <div
+                      key={sec.key}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(0, 1.35fr) minmax(170px, 0.85fr)',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '6px 9px',
+                        borderRadius: '8px',
+                        backgroundColor: 'var(--bg-card)',
+                        border: `1px solid ${isCustomRule ? tubeDef.colorHex : 'var(--border-color)'}`,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span
+                            style={{
+                              width: '9px',
+                              height: '9px',
+                              borderRadius: '50%',
+                              backgroundColor: tubeDef.colorHex,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                            {sec.labelAr}
+                          </span>
+                          {isCustomRule && (
+                            <span
+                              style={{
+                                fontSize: '9.5px',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                backgroundColor: tubeDef.bgTint,
+                                color: tubeDef.colorHex,
+                              }}
+                            >
+                              مخصّص
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '10.5px',
+                            color: 'var(--text-muted)',
+                            marginTop: '2px',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                          title={sec.examplesAr}
+                        >
+                          {sec.examplesAr}
+                        </div>
+                      </div>
+
+                      <select
+                        value={effectiveTube}
+                        onChange={(e) =>
+                          handleSectionTubeChange(sec.key, e.target.value as TubeCode, defaultForMode)
+                        }
+                        style={{ ...selectStyle, height: '32px', fontSize: '11.5px' }}
+                      >
+                        {TUBE_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.labelAr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '3px 4px', lineHeight: 1.5 }}>
+                  حماية سريرية تلقائية: الفحوصات ذات العينة الثابتة مثل <code>HbA1c</code> و<code>CBC</code> تبقى دائماً على <code>EDTA</code>، و<code>PT/INR</code> على <code>Citrate</code>، و<code>Ferritin/Iron</code> على <code>Gel Tube</code>، إلا إذا خصّصت الفحص نفسه من دليل التحاليل.
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Live Tube Generation Simulator */}
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: '10px',
+              border: '1px solid rgba(15, 118, 110, 0.3)',
+              backgroundColor: 'rgba(15, 118, 110, 0.05)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ fontSize: '12px', fontWeight: 900, color: '#0f766e' }}>
+                محاكاة فورية لتوليد الباركود (مريض طلب: سكر + يوريا + كرياتينين + TSH + Vit D + CRP + CBC + HbA1c + PT + إدرار)
+              </div>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 900,
+                  padding: '2px 9px',
+                  borderRadius: '999px',
+                  backgroundColor: '#0f766e',
+                  color: '#fff',
+                }}
+              >
+                {simulatedTubes.length} {simulatedTubes.length === 1 ? 'أنبوب' : 'أنابيب'} / باركود
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {simulatedTubes.map((tb) => (
+                <div
+                  key={`${tb.tubeSequence}-${tb.tubeCode}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '5px 9px',
+                    borderRadius: '8px',
+                    backgroundColor: 'var(--bg-card)',
+                    border: `1px solid ${tb.colorHex}`,
+                    fontSize: '11px',
+                    fontWeight: 800,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '18px',
+                      height: '18px',
+                      borderRadius: '50%',
+                      backgroundColor: tb.colorHex,
+                      color: '#fff',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '10px',
+                      fontWeight: 900,
+                    }}
+                  >
+                    {tb.tubeSequence}
+                  </span>
+                  <span style={{ color: 'var(--text-main)' }}>{tb.shortTagAr}</span>
+                  <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                    ({tb.tests.map((t) => t.code).join(', ')})
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Label Visible Elements */}
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', fontSize: '12px', fontWeight: 800, color: 'var(--text-muted)' }}>
+              <Sliders size={14} />
+              <span>العناصر الظاهرة على الملصق</span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+              {[
+                { label: 'اسم المختبر', value: showLabName, set: setShowLabName },
+                { label: 'العمر والجنس', value: showAgeSex, set: setShowAgeSex },
+                { label: 'شارة لون الأنبوب والقسم', value: showTubeColor, set: setShowTubeColor },
+                { label: 'رموز الفحوصات', value: showTestCodes, set: setShowTestCodes },
+                { label: 'التاريخ والوقت', value: showTime, set: setShowTime },
+              ].map((opt) => (
+                <label
+                  key={opt.label}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 11px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: opt.value ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input type="checkbox" checked={opt.value} onChange={(e) => opt.set(e.target.checked)} />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Dedicated Thermal Printer Routing */}
         <div style={cardStyle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -699,164 +1317,6 @@ export default function BarcodeSettingsPanel({
             }}
           >
             تلميح المعايرة: إذا ظهر أسفل الملصق مقطوعاً على طابعتك، خفّض <strong>حجم المحتوى</strong> (مثلاً <code>90%</code> أو <code>85%</code>) أو ضع إزاحة عمودية <code>Y</code> سالبة (مثلاً <code>-1.5</code>)، وتأكد من تطابق مقاس الورق في تفضيلات الطابعة بويندوز.
-          </div>
-        </div>
-
-        {/* 2. Clinical Tube Partitioning & Automation */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <TestTube2 size={18} color="#7c3aed" />
-            <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-main)' }}>
-              قواعد تقسيم الأنابيب والأتمتة السريرية (CLSI Order of Draw)
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '10px 12px',
-                borderRadius: '9px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: splitHormonesTube ? 'rgba(8, 145, 178, 0.08)' : 'var(--bg-input)',
-                cursor: 'pointer',
-                fontSize: '12.5px',
-                fontWeight: 700,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={splitHormonesTube}
-                onChange={(e) => setSplitHormonesTube(e.target.checked)}
-              />
-              <div>
-                <div>فصل أنبوب سيروم الهرمونات والمناعة</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
-                  أنبوب سيروم مستقل للكيمياء وآخر للهرمونات والأمصال
-                </div>
-              </div>
-            </label>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '10px 12px',
-                borderRadius: '9px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: separateEsrTube ? 'rgba(51, 65, 85, 0.08)' : 'var(--bg-input)',
-                cursor: 'pointer',
-                fontSize: '12.5px',
-                fontWeight: 700,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={separateEsrTube}
-                onChange={(e) => setSeparateEsrTube(e.target.checked)}
-              />
-              <div>
-                <div>فصل ESR في أنبوب أسود مستقل</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
-                  عند الإلغاء يُدمج ESR مع أنبوب EDTA البنفسجي
-                </div>
-              </div>
-            </label>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '10px 12px',
-                borderRadius: '9px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: autoPrintOnSave ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
-                cursor: 'pointer',
-                fontSize: '12.5px',
-                fontWeight: 700,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={autoPrintOnSave}
-                onChange={(e) => setAutoPrintOnSave(e.target.checked)}
-              />
-              <div>
-                <div>طباعة الباركود تلقائياً عند حفظ مريض جديد</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>
-                  يرسل الملصقات صامتاً فور الحفظ (F9) إلى طابعة الباركود
-                </div>
-              </div>
-            </label>
-
-            <div
-              style={{
-                padding: '8px 12px',
-                borderRadius: '9px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: 'var(--bg-input)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700 }}>الحد الأقصى للفحوصات/أنبوب</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  يُقسم تلقائياً لأنبوبين عند التجاوز
-                </div>
-              </div>
-              <input
-                type="text"
-                inputMode="numeric"
-                dir="ltr"
-                lang="en-US"
-                value={String(maxTestsPerTube)}
-                onChange={(e) => setMaxTestsPerTube(Math.trunc(parseAsciiNum(e.target.value, maxTestsPerTube, 4, 25)))}
-                style={{ ...inputStyle, width: '72px', textAlign: 'center', fontFamily: 'monospace' }}
-              />
-            </div>
-          </div>
-
-          {/* Label Visible Elements */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', fontSize: '12px', fontWeight: 800, color: 'var(--text-muted)' }}>
-              <Sliders size={14} />
-              <span>العناصر الظاهرة على الملصق</span>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-              {[
-                { label: 'اسم المختبر', value: showLabName, set: setShowLabName },
-                { label: 'العمر والجنس', value: showAgeSex, set: setShowAgeSex },
-                { label: 'شارة لون الأنبوب والقسم', value: showTubeColor, set: setShowTubeColor },
-                { label: 'رموز الفحوصات', value: showTestCodes, set: setShowTestCodes },
-                { label: 'التاريخ والوقت', value: showTime, set: setShowTime },
-              ].map((opt) => (
-                <label
-                  key={opt.label}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 11px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-color)',
-                    backgroundColor: opt.value ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input type="checkbox" checked={opt.value} onChange={(e) => opt.set(e.target.checked)} />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
           </div>
         </div>
 

@@ -191,7 +191,7 @@ async function run() {
     console.log('  ✅ 3. resolveSafeReportPaperSize guarantees concrete A4/A5 and eliminates silent US Letter fallback');
   }
 
-  // 4. computeGeneralPageMaxWeight keeps legacy values exact and reserves space for modern bottom footer & tall headers
+  // 4. computeGeneralPageMaxWeight keeps Chromium-calibrated budgets, reserves modern footer & tall headers, and avoids preprinted double-counting
   {
     const baseA4 = computeGeneralPageMaxWeight({
       isA5: false,
@@ -201,7 +201,7 @@ async function run() {
       resultValueFontSize: 12,
       refRangeFontSize: 11,
     });
-    assert.strictEqual(baseA4, 16.5, 'Legacy call without new options must stay strictly 16.5');
+    assert.strictEqual(baseA4, 19.46, 'Chromium-calibrated COMFORTABLE+MEDIUM A4 budget must be strictly 19.46');
 
     const withModernFooter = computeGeneralPageMaxWeight({
       isA5: false,
@@ -213,8 +213,16 @@ async function run() {
       hasModernFooterOwner: true,
       hasModernFooterContact: true,
     });
-    assert.strictEqual(withModernFooter, 14.75, 'Modern owner+contact footer must reserve 1.75 rows on A4');
+    assert.strictEqual(withModernFooter, 17, 'Modern owner+contact footer must reserve 78px (~2.46 rows) on COMFORTABLE A4');
 
+    const baseA5 = computeGeneralPageMaxWeight({
+      isA5: true,
+      customCellPadding: '7px 10px',
+      tableRowSpacing: 'COMFORTABLE',
+      testNameFontSize: 12,
+      resultValueFontSize: 12,
+      refRangeFontSize: 11,
+    });
     const withTallHeaderAndFooter = computeGeneralPageMaxWeight({
       isA5: true,
       customCellPadding: '7px 10px',
@@ -228,8 +236,37 @@ async function run() {
       supervisorsInHeaderCount: 3,
       logoWidthMm: 36,
     });
-    assert.ok(withTallHeaderAndFooter < 10 && withTallHeaderAndFooter >= 4, `Tall header+footer on A5 must tighten budget safely (got ${withTallHeaderAndFooter})`);
-    console.log('  ✅ 4. computeGeneralPageMaxWeight preserves legacy pagination and reserves vertical room for modern footers');
+    assert.strictEqual(withTallHeaderAndFooter, 7.36, `Tall header+footer on A5 must match Chromium budget 7.36 (got ${withTallHeaderAndFooter})`);
+    assert.ok(withTallHeaderAndFooter < baseA5 && withTallHeaderAndFooter >= 4, `Tall header+footer on A5 must tighten budget safely (got ${withTallHeaderAndFooter})`);
+
+    const preprintedNoCodes = computeGeneralPageMaxWeight({
+      isA5: false,
+      customCellPadding: '11px 14px',
+      tableRowSpacing: 'RELAXED',
+      testNameFontSize: 13.5,
+      resultValueFontSize: 13.5,
+      refRangeFontSize: 12,
+      topMarginMm: 35,
+      bottomMarginMm: 25,
+      isPreprinted: true,
+    });
+    const preprintedWithTallDigitalParams = computeGeneralPageMaxWeight({
+      isA5: false,
+      customCellPadding: '11px 14px',
+      tableRowSpacing: 'RELAXED',
+      testNameFontSize: 13.5,
+      resultValueFontSize: 13.5,
+      refRangeFontSize: 12,
+      topMarginMm: 35,
+      bottomMarginMm: 25,
+      isPreprinted: true,
+      headerPaddingY: 26,
+      supervisorsInHeaderCount: 3,
+      logoWidthMm: 36,
+    });
+    assert.strictEqual(preprintedNoCodes, 15.07, 'Preprinted 35/25 RELAXED+LARGE budget must be 15.07');
+    assert.strictEqual(preprintedWithTallDigitalParams, preprintedNoCodes, 'Preprinted mode must ignore digital header penalties');
+    console.log('  ✅ 4. computeGeneralPageMaxWeight enforces Chromium-calibrated budgets for digital, modern footer, tall headers & preprinted');
   }
 
   // 5. Static verification of UI safeguards (flushPendingAutoSave, safe printer margin notice, interactive dialog button)

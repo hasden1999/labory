@@ -376,13 +376,297 @@ export function resolveBarcodeLabelDimensions(settings?: {
   return { preset: '50x25', widthMm: 50, heightMm: 25 };
 }
 
+export type TubeGroupingMode = 'UNIFIED_BY_TUBE' | 'SPLIT_BY_SECTION';
+
+export type StandardTubeSectionKey =
+  | 'BIOCHEMISTRY'
+  | 'HORMONES'
+  | 'IMMUNOLOGY_SEROLOGY'
+  | 'VITAMINS_MINERALS'
+  | 'HEMATOLOGY'
+  | 'COAGULATION'
+  | 'URINALYSIS'
+  | 'STOOL'
+  | 'SEMEN'
+  | 'MICROBIOLOGY';
+
+export interface StandardTubeSectionDefinition {
+  key: StandardTubeSectionKey;
+  labelAr: string;
+  labelEn: string;
+  examplesAr: string;
+  defaultUnifiedTube: TubeCode;
+  defaultSplitTube: TubeCode;
+  /** Whether clinically fixed tests in this section (e.g. HbA1c, Ferritin, PT) keep their own safe specimen */
+  hasClinicalExceptions?: boolean;
+}
+
+export const STANDARD_TUBE_SECTIONS: StandardTubeSectionDefinition[] = [
+  {
+    key: 'BIOCHEMISTRY',
+    labelAr: 'الكيمياء السريرية والسكري',
+    labelEn: 'Biochemistry & Diabetes',
+    examplesAr: 'السكر (FBS/RBS)، اليوريا، الكرياتينين، وظائف الكبد والكلى، الدهون، الشوارد',
+    defaultUnifiedTube: 'SST',
+    defaultSplitTube: 'SST',
+    hasClinicalExceptions: true,
+  },
+  {
+    key: 'HORMONES',
+    labelAr: 'الهرمونات والغدة والخصوبة',
+    labelEn: 'Hormones & Thyroid',
+    examplesAr: 'TSH, FT4, FT3, PRL, FSH, LH, E2, Testosterone, β-HCG, AMH, Cortisol',
+    defaultUnifiedTube: 'SST',
+    defaultSplitTube: 'SST_HORMONES',
+  },
+  {
+    key: 'IMMUNOLOGY_SEROLOGY',
+    labelAr: 'المناعة والأمصال والفيروسات والأورام',
+    labelEn: 'Immunology, Serology & Virology',
+    examplesAr: 'CRP, RF, ASO, Widal, Brucella, HBsAg, HCV, HIV, TORCH, ANA, PSA, CEA',
+    defaultUnifiedTube: 'SST',
+    defaultSplitTube: 'SST_HORMONES',
+  },
+  {
+    key: 'VITAMINS_MINERALS',
+    labelAr: 'الفيتامينات والمعادن والحديد',
+    labelEn: 'Vitamins, Iron & Minerals',
+    examplesAr: 'Vitamin D, Vitamin B12, Folate, Ferritin, Serum Iron, TIBC, Zinc',
+    defaultUnifiedTube: 'SST',
+    defaultSplitTube: 'SST_HORMONES',
+  },
+  {
+    key: 'HEMATOLOGY',
+    labelAr: 'أمراض الدم (CBC و HbA1c)',
+    labelEn: 'Hematology (Whole Blood)',
+    examplesAr: 'CBC, HbA1c, Blood Group, Retics, Blood Film, G6PD, ESR',
+    defaultUnifiedTube: 'EDTA',
+    defaultSplitTube: 'EDTA',
+    hasClinicalExceptions: true,
+  },
+  {
+    key: 'COAGULATION',
+    labelAr: 'التخثر والسيولة',
+    labelEn: 'Coagulation',
+    examplesAr: 'PT / INR, APTT, D-Dimer, Fibrinogen',
+    defaultUnifiedTube: 'CITRATE',
+    defaultSplitTube: 'CITRATE',
+  },
+  {
+    key: 'URINALYSIS',
+    labelAr: 'الإدرار العام وتحاليل البول',
+    labelEn: 'Urinalysis (G.U.E)',
+    examplesAr: 'G.U.E, Microalbumin, Urine Culture, UPT',
+    defaultUnifiedTube: 'URINE',
+    defaultSplitTube: 'URINE',
+  },
+  {
+    key: 'STOOL',
+    labelAr: 'الخروج العام وتحاليل البراز',
+    labelEn: 'Stool (G.S.E)',
+    examplesAr: 'G.S.E, H. Pylori Ag, Occult Blood, Calprotectin',
+    defaultUnifiedTube: 'STOOL',
+    defaultSplitTube: 'STOOL',
+  },
+  {
+    key: 'SEMEN',
+    labelAr: 'تحليل السائل المنوي',
+    labelEn: 'Seminal Fluid (S.F.A)',
+    examplesAr: 'S.F.A, Semen Culture',
+    defaultUnifiedTube: 'SEMEN',
+    defaultSplitTube: 'SEMEN',
+  },
+  {
+    key: 'MICROBIOLOGY',
+    labelAr: 'المسحات والزرع البكتيري',
+    labelEn: 'Microbiology & Swabs',
+    examplesAr: 'H.V.Swab, Throat/Wound Swab, Sputum Culture',
+    defaultUnifiedTube: 'SWAB',
+    defaultSplitTube: 'SWAB',
+  },
+];
+
 export interface TubeClassificationOptions {
-  /** Separate Hormones / Immunology / Serology / Vitamins into their own Serum tube (default: true) */
+  /** High-level tube generation strategy (default: 'UNIFIED_BY_TUBE') */
+  tubeGroupingMode?: TubeGroupingMode;
+  /** Separate Hormones / Immunology / Serology / Vitamins into their own Serum tube (default: false in unified mode) */
   splitHormonesTube?: boolean;
   /** Separate ESR into dedicated ESR Black tube instead of sharing EDTA (default: false) */
   separateEsrTube?: boolean;
-  /** Maximum number of tests placed on a single tube before splitting (default: 10) */
+  /** Merge serum-compatible tests (e.g. Glucose "Serum / Fluoride Plasma", Ionized Ca "Heparin / Serum") into Serum Gel SST (default: true) */
+  mergeSerumCompatibleIntoGel?: boolean;
+  /** Split same physical tube when tests carry different user-edited custom categories (default: false) */
+  splitByCustomDepartment?: boolean;
+  /** Maximum number of tests placed on a single tube before splitting; 0 = unlimited / single tube (default: 0) */
   maxTestsPerTube?: number;
+  /** Optional custom section-to-tube overrides keyed by StandardTubeSectionKey or section name */
+  tubeSectionRules?: Record<string, TubeCode>;
+}
+
+export interface TubeSettingsLike {
+  tubeGroupingMode?: string | null;
+  splitHormonesTube?: boolean | null;
+  separateEsrTube?: boolean | null;
+  mergeSerumCompatibleIntoGel?: boolean | null;
+  splitByCustomDepartment?: boolean | null;
+  barcodeMaxTestsPerTube?: number | null;
+  tubeSectionRules?: Record<string, string> | null;
+}
+
+export function sanitizeTubeSectionRules(raw: unknown): Record<string, TubeCode> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, TubeCode> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k || '').trim();
+    if (!key) continue;
+    const resolved = normalizeExplicitTubeType(typeof v === 'string' ? v : null);
+    if (resolved) {
+      cleaned[key] = resolved;
+    }
+  }
+  return cleaned;
+}
+
+export function normalizeBarcodeMaxTestsPerTube(raw: unknown, fallback = 0): number {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const intVal = Math.trunc(n);
+  if (intVal <= 0) return 0;
+  return Math.max(4, Math.min(50, intVal));
+}
+
+export function resolveTubeClassificationOptionsFromSettings(
+  settings?: TubeSettingsLike | null
+): TubeClassificationOptions {
+  const mode: TubeGroupingMode =
+    settings?.tubeGroupingMode === 'SPLIT_BY_SECTION'
+      ? 'SPLIT_BY_SECTION'
+      : settings?.tubeGroupingMode === 'UNIFIED_BY_TUBE'
+        ? 'UNIFIED_BY_TUBE'
+        : settings?.splitHormonesTube === true
+          ? 'SPLIT_BY_SECTION'
+          : 'UNIFIED_BY_TUBE';
+
+  const isSplitMode = mode === 'SPLIT_BY_SECTION';
+  const splitHormonesTube =
+    settings?.splitHormonesTube !== undefined && settings?.splitHormonesTube !== null
+      ? Boolean(settings.splitHormonesTube)
+      : isSplitMode;
+  const separateEsrTube = settings?.separateEsrTube === true;
+  const mergeSerumCompatibleIntoGel =
+    settings?.mergeSerumCompatibleIntoGel !== undefined && settings?.mergeSerumCompatibleIntoGel !== null
+      ? Boolean(settings.mergeSerumCompatibleIntoGel)
+      : true;
+  const splitByCustomDepartment =
+    settings?.splitByCustomDepartment !== undefined && settings?.splitByCustomDepartment !== null
+      ? Boolean(settings.splitByCustomDepartment)
+      : false;
+  const maxTestsPerTube = normalizeBarcodeMaxTestsPerTube(
+    settings?.barcodeMaxTestsPerTube,
+    isSplitMode ? 10 : 0
+  );
+  const rules = sanitizeTubeSectionRules(settings?.tubeSectionRules);
+
+  return {
+    tubeGroupingMode: mode,
+    splitHormonesTube,
+    separateEsrTube,
+    mergeSerumCompatibleIntoGel,
+    splitByCustomDepartment,
+    maxTestsPerTube,
+    ...(Object.keys(rules).length > 0 ? { tubeSectionRules: rules } : {}),
+  };
+}
+
+export function resolveStandardTubeSectionKey(
+  rawCategory?: string | null,
+  rawCode?: string | null,
+  rawName?: string | null
+): StandardTubeSectionKey {
+  const cat = String(rawCategory || '').trim().toLowerCase();
+  const code = String(rawCode || '').trim().toUpperCase();
+  const name = String(rawName || '').trim().toLowerCase();
+  const combined = `${code} ${name} ${cat}`;
+
+  if (
+    URINE_CODES.has(code) ||
+    cat.includes('urine') ||
+    cat.includes('إدرار') ||
+    cat.includes('ادرار') ||
+    combined.includes('gue')
+  ) {
+    return 'URINALYSIS';
+  }
+  if (
+    STOOL_CODES.has(code) ||
+    cat.includes('stool') ||
+    cat.includes('خروج') ||
+    cat.includes('براز') ||
+    combined.includes('gse')
+  ) {
+    return 'STOOL';
+  }
+  if (
+    SEMEN_CODES.has(code) ||
+    cat.includes('semen') ||
+    cat.includes('سائل منوي') ||
+    combined.includes('sfa')
+  ) {
+    return 'SEMEN';
+  }
+  if (cat.includes('microbiol') || cat.includes('زرع') || cat.includes('culture') || code.includes('SWAB')) {
+    return 'MICROBIOLOGY';
+  }
+  if (
+    CITRATE_CODES.has(code) ||
+    ((cat.includes('coagul') || cat.includes('تخثر')) &&
+      !cat.includes('hematol') &&
+      !cat.includes('أمراض الدم') &&
+      !cat.includes('امراض الدم'))
+  ) {
+    return 'COAGULATION';
+  }
+  if (cat.includes('vitamin') || cat.includes('فيتامين') || cat.includes('mineral') || cat.includes('معادن') || SERUM_OVERRIDE_CODES.has(code)) {
+    return 'VITAMINS_MINERALS';
+  }
+  if (
+    cat.includes('thyroid') ||
+    cat.includes('hormon') ||
+    cat.includes('غدة') ||
+    cat.includes('هرمون') ||
+    cat.includes('pregnan') ||
+    cat.includes('fertil') ||
+    cat.includes('خصوب')
+  ) {
+    return 'HORMONES';
+  }
+  if (
+    cat.includes('immun') ||
+    cat.includes('serolog') ||
+    cat.includes('virol') ||
+    cat.includes('infect') ||
+    cat.includes('autoimmun') ||
+    cat.includes('rheumat') ||
+    cat.includes('tumor') ||
+    cat.includes('مناعة') ||
+    cat.includes('أمصال') ||
+    cat.includes('امصال') ||
+    cat.includes('أورام') ||
+    cat.includes('اورام')
+  ) {
+    return 'IMMUNOLOGY_SEROLOGY';
+  }
+  if (
+    EDTA_CODES.has(code) ||
+    cat.includes('hematol') ||
+    cat.includes('أمراض الدم') ||
+    cat.includes('امراض الدم') ||
+    cat.includes('blood bank')
+  ) {
+    return 'HEMATOLOGY';
+  }
+  return 'BIOCHEMISTRY';
 }
 
 export interface ClassifiableTestInput {
@@ -468,7 +752,16 @@ const EDTA_CODES = new Set([
   'DIRECT-COOMBS',
 ]);
 
-const SERUM_OVERRIDE_CODES = new Set(['FER', 'FERRITIN', 'IRON', 'TIBC', 'UIBC', 'TRANSFERRIN', 'COOMBS-I']);
+const SERUM_OVERRIDE_CODES = new Set([
+  'FER',
+  'FERR',
+  'FERRITIN',
+  'IRON',
+  'TIBC',
+  'UIBC',
+  'TRANSFERRIN',
+  'COOMBS-I',
+]);
 
 const HORMONES_IMMUNO_CODES = new Set([
   'TSH',
@@ -635,16 +928,67 @@ export function normalizeExplicitTubeType(rawTubeType?: string | null): TubeCode
   return null;
 }
 
+function isHormonesOrImmunoTest(code: string, category: string): boolean {
+  return (
+    HORMONES_IMMUNO_CODES.has(code) ||
+    category.includes('غدة') ||
+    category.includes('هرمون') ||
+    category.includes('مناعة') ||
+    category.includes('أمصال') ||
+    category.includes('امصال') ||
+    category.includes('فيتامين') ||
+    category.includes('أورام') ||
+    category.includes('اورام') ||
+    category.includes('thyroid') ||
+    category.includes('hormon') ||
+    category.includes('immun') ||
+    category.includes('serolog') ||
+    category.includes('vitamin') ||
+    category.includes('tumor') ||
+    category.includes('pregnan') ||
+    category.includes('fertil') ||
+    category.includes('virol') ||
+    category.includes('autoimmun') ||
+    category.includes('cardiac')
+  );
+}
+
+function lookupCustomSectionTubeRule(
+  rules: Record<string, TubeCode> | undefined,
+  rawCategory: string,
+  sectionKey: StandardTubeSectionKey
+): TubeCode | null {
+  if (!rules || Object.keys(rules).length === 0) return null;
+  if (rules[sectionKey]) return rules[sectionKey];
+  const normalizedEn = rawCategory ? normalizeSectionToEnglish(rawCategory) : '';
+  if (normalizedEn && rules[normalizedEn]) return rules[normalizedEn];
+  const rawLower = rawCategory.trim().toLowerCase();
+  const normLower = normalizedEn.trim().toLowerCase();
+  for (const [k, v] of Object.entries(rules)) {
+    const kl = k.trim().toLowerCase();
+    if (kl === sectionKey.toLowerCase() || (rawLower && kl === rawLower) || (normLower && kl === normLower)) {
+      return v;
+    }
+  }
+  return null;
+}
+
 /**
  * Classifies a single test to its clinical collection tube/container.
- * Priority: explicit `tubeType` -> clinical code/sampleType/category rules.
+ * Priority: explicit `tubeType` -> clinically fixed specimens -> custom section rules -> unified/split serum grouping.
  */
 export function classifyTestToTubeSpec(
   test: ClassifiableTestInput,
   options: TubeClassificationOptions = {}
 ): ClassifiedTubeTest {
-  const splitHormonesTube = options.splitHormonesTube !== false; // default true
+  const isSplitMode = options.tubeGroupingMode === 'SPLIT_BY_SECTION';
+  const splitHormonesTube =
+    options.splitHormonesTube !== undefined
+      ? options.splitHormonesTube === true
+      : isSplitMode;
   const separateEsrTube = options.separateEsrTube === true; // default false
+  const mergeSerumCompatibleIntoGel = options.mergeSerumCompatibleIntoGel !== false; // default true
+  const splitByCustomDepartment = options.splitByCustomDepartment === true; // default false
 
   const rawCode = String(test.code || test.name || test.testId || 'TEST').trim();
   const code = rawCode.toUpperCase();
@@ -656,15 +1000,22 @@ export function classifyTestToTubeSpec(
 
   const userEditedDept =
     Boolean(test.categoryUserEdited) && rawCategory ? normalizeSectionToEnglish(rawCategory) : null;
+  const sectionKey = resolveStandardTubeSectionKey(rawCategory, code, name);
+  const hormonesImmunoFlag = isHormonesOrImmunoTest(code, category);
 
-  const finalize = (tubeCode: TubeCode): ClassifiedTubeTest => {
+  const finalize = (tubeCode: TubeCode, honorExplicitRule = false): ClassifiedTubeTest => {
     const resolvedTubeCode: TubeCode =
-      !splitHormonesTube && tubeCode === 'SST_HORMONES' ? 'SST' : tubeCode;
+      !splitHormonesTube && !honorExplicitRule && tubeCode === 'SST_HORMONES' ? 'SST' : tubeCode;
     const def = TUBE_DEFINITIONS[resolvedTubeCode] || TUBE_DEFINITIONS.SST;
-    const deptName = userEditedDept || def.departmentName;
-    const partitionKey = userEditedDept
-      ? `${def.code}:${userEditedDept.toUpperCase()}`
-      : def.code;
+    const deptName =
+      userEditedDept ||
+      (resolvedTubeCode === 'SST' && hormonesImmunoFlag
+        ? 'Hormones & Immunology'
+        : def.departmentName);
+    const partitionKey =
+      splitByCustomDepartment && userEditedDept
+        ? `${def.code}:${userEditedDept.toUpperCase()}`
+        : def.code;
     return {
       sampleTestId: test.sampleTestId,
       testId: test.testId,
@@ -769,10 +1120,27 @@ export function classifyTestToTubeSpec(
   }
 
   // 9. Heparin / Fluoride explicit sampleType
+  // When `mergeSerumCompatibleIntoGel` is enabled (default), tests accepting Serum alongside Fluoride/Heparin
+  // (e.g. FBS/RBS/OGTT "Serum / Fluoride Plasma" or Ionized Ca "Heparin Whole Blood / Serum") merge cleanly into SST Gel Tube
+  // directly (never falling through into EDTA "whole blood" matching, which would chelate Ionized Calcium).
+  const sampleAcceptsSerum =
+    sampleType.includes('serum') ||
+    sampleType.includes('مصل') ||
+    sampleType.includes('سيروم') ||
+    sampleType.includes('gel') ||
+    sampleType.includes('sst');
   if (sampleType.includes('heparin') || sampleType.includes('هيبارين')) {
+    if (mergeSerumCompatibleIntoGel && sampleAcceptsSerum) {
+      const customSectionTube = lookupCustomSectionTubeRule(options.tubeSectionRules, rawCategory, sectionKey);
+      return finalize(customSectionTube || 'SST', Boolean(customSectionTube));
+    }
     return finalize('HEPARIN');
   }
   if (sampleType.includes('fluoride') || sampleType.includes('فلورايد')) {
+    if (mergeSerumCompatibleIntoGel && sampleAcceptsSerum) {
+      const customSectionTube = lookupCustomSectionTubeRule(options.tubeSectionRules, rawCategory, sectionKey);
+      return finalize(customSectionTube || 'SST', Boolean(customSectionTube));
+    }
     return finalize('FLUORIDE');
   }
 
@@ -798,33 +1166,18 @@ export function classifyTestToTubeSpec(
     return finalize('EDTA');
   }
 
-  // 11. Hormones / Immunology / Serology / Vitamins / Tumor Markers
-  if (
-    HORMONES_IMMUNO_CODES.has(code) ||
-    category.includes('غدة') ||
-    category.includes('هرمون') ||
-    category.includes('مناعة') ||
-    category.includes('أمصال') ||
-    category.includes('امصال') ||
-    category.includes('فيتامين') ||
-    category.includes('أورام') ||
-    category.includes('اورام') ||
-    category.includes('thyroid') ||
-    category.includes('hormon') ||
-    category.includes('immun') ||
-    category.includes('serolog') ||
-    category.includes('vitamin') ||
-    category.includes('tumor') ||
-    category.includes('pregnan') ||
-    category.includes('fertil') ||
-    category.includes('virol') ||
-    category.includes('autoimmun') ||
-    category.includes('cardiac')
-  ) {
+  // 11. Optional custom per-section tube override (only reached for non-fixed serum/general tests, preserving clinical safety of EDTA/Citrate/Containers)
+  const customSectionTube = lookupCustomSectionTubeRule(options.tubeSectionRules, rawCategory, sectionKey);
+  if (customSectionTube) {
+    return finalize(customSectionTube, true);
+  }
+
+  // 12. Hormones / Immunology / Serology / Vitamins / Tumor Markers
+  if (hormonesImmunoFlag) {
     return finalize(splitHormonesTube ? 'SST_HORMONES' : 'SST');
   }
 
-  // 12. Default: Clinical Chemistry Serum Gel (SST - Yellow)
+  // 13. Default: Clinical Chemistry Serum Gel (SST - Yellow)
   return finalize('SST');
 }
 
@@ -835,7 +1188,7 @@ export function partitionSampleTestsToTubes(
   sampleTests: ClassifiableTestInput[],
   options: TubeClassificationOptions = {}
 ): PlannedTube[] {
-  const maxTestsPerTube = Math.max(4, Math.min(25, Math.trunc(options.maxTestsPerTube || 10)));
+  const maxTestsPerTube = normalizeBarcodeMaxTestsPerTube(options.maxTestsPerTube, 0);
 
   if (!Array.isArray(sampleTests) || sampleTests.length === 0) {
     const def = TUBE_DEFINITIONS.SST;
@@ -864,6 +1217,7 @@ export function partitionSampleTestsToTubes(
     {
       def: TubeDefinition;
       departmentName: string;
+      seenDepartments: Set<string>;
       tests: Array<{ sampleTestId?: string; testId?: string; code: string; name: string }>;
     }
   >();
@@ -875,9 +1229,12 @@ export function partitionSampleTestsToTubes(
       bucket = {
         def: c.definition,
         departmentName: c.departmentName,
+        seenDepartments: new Set([c.departmentName]),
         tests: [],
       };
       buckets.set(c.partitionKey, bucket);
+    } else {
+      bucket.seenDepartments.add(c.departmentName);
     }
     const duplicate = bucket.tests.some(
       (t) =>
@@ -895,18 +1252,30 @@ export function partitionSampleTestsToTubes(
     }
   }
 
-  const sortedBuckets = Array.from(buckets.values()).sort((a, b) => {
-    if (a.def.orderOfDraw !== b.def.orderOfDraw) {
-      return a.def.orderOfDraw - b.def.orderOfDraw;
-    }
-    return a.departmentName.localeCompare(b.departmentName);
-  });
+  const sortedBuckets = Array.from(buckets.values())
+    .map((bucket) => {
+      // When multiple serum sub-sections merge into one unified SST Gel Tube, display a clean unified label
+      let resolvedDept = bucket.departmentName;
+      if (bucket.def.code === 'SST' && bucket.seenDepartments.size > 1) {
+        resolvedDept = 'Serum / Gel';
+      }
+      return {
+        ...bucket,
+        departmentName: resolvedDept,
+      };
+    })
+    .sort((a, b) => {
+      if (a.def.orderOfDraw !== b.def.orderOfDraw) {
+        return a.def.orderOfDraw - b.def.orderOfDraw;
+      }
+      return a.departmentName.localeCompare(b.departmentName);
+    });
 
   const planned: PlannedTube[] = [];
   let seq = 1;
 
   for (const bucket of sortedBuckets) {
-    if (bucket.tests.length <= maxTestsPerTube) {
+    if (maxTestsPerTube <= 0 || bucket.tests.length <= maxTestsPerTube) {
       planned.push({
         tubeSequence: seq++,
         tubeCode: bucket.def.code,
@@ -924,7 +1293,7 @@ export function partitionSampleTestsToTubes(
         tests: bucket.tests,
       });
     } else {
-      const chunkSize = Math.max(4, Math.min(8, maxTestsPerTube - 2));
+      const chunkSize = Math.max(4, Math.min(maxTestsPerTube, Math.max(8, maxTestsPerTube - 2)));
       const totalChunks = Math.ceil(bucket.tests.length / chunkSize);
       for (let i = 0; i < bucket.tests.length; i += chunkSize) {
         const subIdx = Math.floor(i / chunkSize) + 1;

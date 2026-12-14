@@ -22,7 +22,7 @@ export default function WhatsAppSettingsView() {
 
   const [waStatus, setWaStatus] = useState<{
     connected: boolean;
-    status: 'DISCONNECTED' | 'PAIRING' | 'CONNECTED';
+    status: 'DISCONNECTED' | 'PAIRING' | 'RECONNECTING' | 'CONNECTED';
     user?: string;
     userName?: string;
     qrDataUrl?: string;
@@ -32,6 +32,8 @@ export default function WhatsAppSettingsView() {
     connected: false,
     status: 'DISCONNECTED',
   });
+  const waStatusRef = useRef(waStatus);
+  waStatusRef.current = waStatus;
   const [waLoading, setWaLoading] = useState(false);
   const [waAutoSend, setWaAutoSend] = useState<boolean>(Boolean(labProfile?.whatsappAutoSendEnabled));
   const wasActivelyScanningQrRef = useRef<boolean>(false);
@@ -98,9 +100,20 @@ export default function WhatsAppSettingsView() {
     };
   }, []);
 
-  const broadcastWaStatus = (connected: boolean) => {
+  const broadcastWaStatus = (
+    connected: boolean,
+    status?: 'DISCONNECTED' | 'PAIRING' | 'RECONNECTING' | 'CONNECTED'
+  ) => {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('labryo:whatsapp-status', { detail: { connected } }));
+      window.dispatchEvent(
+        new CustomEvent('labryo:whatsapp-status', {
+          detail: {
+            connected,
+            status: status || (connected ? 'CONNECTED' : 'DISCONNECTED'),
+            _fromSettingsView: true,
+          },
+        })
+      );
     }
   };
 
@@ -110,7 +123,16 @@ export default function WhatsAppSettingsView() {
       if (!res.ok) return;
       const data = await res.json();
       const nowConnected = Boolean(data?.connected);
-      broadcastWaStatus(nowConnected);
+      const resolvedStatus: 'DISCONNECTED' | 'PAIRING' | 'RECONNECTING' | 'CONNECTED' =
+        data?.status === 'PAIRING' ||
+        data?.status === 'RECONNECTING' ||
+        data?.status === 'CONNECTED' ||
+        data?.status === 'DISCONNECTED'
+          ? data.status
+          : nowConnected
+            ? 'CONNECTED'
+            : 'DISCONNECTED';
+      broadcastWaStatus(nowConnected, resolvedStatus);
       setWaStatus((prev) => {
         const wasConnected = prev.connected;
         const qrPresent = Boolean(data?.qrDataUrl || data?.qr);
@@ -131,7 +153,7 @@ export default function WhatsAppSettingsView() {
         }
         return {
           connected: nowConnected,
-          status: data?.status || (nowConnected ? 'CONNECTED' : 'DISCONNECTED'),
+          status: resolvedStatus,
           user: data?.user,
           userName: data?.userName,
           qrDataUrl: data?.qrDataUrl || data?.qr,
@@ -147,12 +169,84 @@ export default function WhatsAppSettingsView() {
     void fetchWaStatus();
   }, [fetchWaStatus]);
 
-  // Poll WhatsApp status ONLY while actively pairing QR or while connected on this page
+  // Subscribe to SSE-dispatched WhatsApp status transitions for immediate UI updates
+  useEffect(() => {
+    const onExternalWaStatus = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          connected?: boolean;
+          status?: string;
+          reconnecting?: boolean;
+          user?: string;
+          userName?: string;
+          hasSavedSession?: boolean;
+          lastError?: string;
+          _fromSettingsView?: boolean;
+        }>
+      )?.detail;
+      if (!detail || detail._fromSettingsView) return;
+
+      const prev = waStatusRef.current;
+      const nextConnected =
+        typeof detail.connected === 'boolean' ? detail.connected : prev.connected;
+      const nextStatus: 'DISCONNECTED' | 'PAIRING' | 'RECONNECTING' | 'CONNECTED' =
+        detail.status === 'PAIRING' ||
+        detail.status === 'RECONNECTING' ||
+        detail.status === 'CONNECTED' ||
+        detail.status === 'DISCONNECTED'
+          ? detail.status
+          : detail.reconnecting
+            ? 'RECONNECTING'
+            : nextConnected
+              ? 'CONNECTED'
+              : 'DISCONNECTED';
+
+      if (
+        !prev.connected &&
+        nextConnected &&
+        wasActivelyScanningQrRef.current &&
+        !hasNotifiedWaConnectRef.current
+      ) {
+        hasNotifiedWaConnectRef.current = true;
+        wasActivelyScanningQrRef.current = false;
+        toast.success('تم ربط حساب واتساب ويب بنجاح وحفظ الجلسة دائماً ✓');
+      }
+
+      setWaStatus((cur) => ({
+        ...cur,
+        connected: nextConnected,
+        status: nextStatus,
+        ...(detail.user !== undefined ? { user: detail.user } : {}),
+        ...(detail.userName !== undefined ? { userName: detail.userName } : {}),
+        ...(detail.hasSavedSession !== undefined
+          ? { hasSavedSession: Boolean(detail.hasSavedSession) }
+          : {}),
+        ...(nextConnected
+          ? { qrDataUrl: undefined, lastError: undefined }
+          : detail.lastError !== undefined
+            ? { lastError: detail.lastError || undefined }
+            : {}),
+      }));
+
+      const connectedFlipped = nextConnected !== prev.connected;
+      const reconnectingStarted =
+        nextStatus === 'RECONNECTING' && prev.status !== 'RECONNECTING';
+      if (connectedFlipped || reconnectingStarted) {
+        void fetchWaStatus();
+      }
+    };
+
+    window.addEventListener('labryo:whatsapp-status', onExternalWaStatus);
+    return () => window.removeEventListener('labryo:whatsapp-status', onExternalWaStatus);
+  }, [fetchWaStatus, toast]);
+
+  // Poll WhatsApp status while actively pairing QR, auto-reconnecting, or connected on this page
   useEffect(() => {
     const isActivelyPairing = waStatus.status === 'PAIRING';
+    const isReconnecting = waStatus.status === 'RECONNECTING';
     const isConnected = waStatus.connected;
-    if (!isActivelyPairing && !isConnected) return;
-    const intervalMs = isConnected ? 12000 : 2500;
+    if (!isActivelyPairing && !isReconnecting && !isConnected) return;
+    const intervalMs = isActivelyPairing ? 2500 : isReconnecting ? 4000 : 12000;
     const timer = setInterval(() => {
       void fetchWaStatus();
     }, intervalMs);
@@ -170,7 +264,7 @@ export default function WhatsAppSettingsView() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = data?.lastError || data?.message || 'تعذر بدء جلسة ربط واتساب ويب';
-        broadcastWaStatus(false);
+        broadcastWaStatus(false, 'DISCONNECTED');
         setWaStatus((prev) => ({
           ...prev,
           connected: false,
@@ -185,14 +279,23 @@ export default function WhatsAppSettingsView() {
       }
       const qrUrl = data?.qrDataUrl || data?.qr;
       const nowConnected = Boolean(data?.connected);
-      broadcastWaStatus(nowConnected);
+      const nextStatus: 'DISCONNECTED' | 'PAIRING' | 'RECONNECTING' | 'CONNECTED' =
+        data?.status === 'PAIRING' ||
+        data?.status === 'RECONNECTING' ||
+        data?.status === 'CONNECTED' ||
+        data?.status === 'DISCONNECTED'
+          ? data.status
+          : nowConnected
+            ? 'CONNECTED'
+            : 'PAIRING';
+      broadcastWaStatus(nowConnected, nextStatus);
       if (!nowConnected && qrUrl) {
         wasActivelyScanningQrRef.current = true;
         hasNotifiedWaConnectRef.current = false;
       }
       setWaStatus({
         connected: nowConnected,
-        status: data?.status || 'PAIRING',
+        status: nextStatus,
         user: data?.user,
         userName: data?.userName,
         qrDataUrl: qrUrl,
@@ -225,7 +328,7 @@ export default function WhatsAppSettingsView() {
       await fetch('/api/whatsapp/logout', { method: 'POST' });
       wasActivelyScanningQrRef.current = false;
       hasNotifiedWaConnectRef.current = false;
-      broadcastWaStatus(false);
+      broadcastWaStatus(false, 'DISCONNECTED');
       setWaStatus({
         connected: false,
         status: 'DISCONNECTED',
@@ -314,13 +417,17 @@ export default function WhatsAppSettingsView() {
             borderRadius: '999px',
             backgroundColor: waStatus.connected
               ? '#dcfce7'
-              : waStatus.status === 'PAIRING'
+              : waStatus.status === 'PAIRING' || waStatus.status === 'RECONNECTING'
                 ? '#fef3c7'
                 : 'var(--bg-card)',
-            border: waStatus.connected ? '1px solid #86efac' : '1px solid var(--border-color)',
+            border: waStatus.connected
+              ? '1px solid #86efac'
+              : waStatus.status === 'RECONNECTING'
+                ? '1px solid #fcd34d'
+                : '1px solid var(--border-color)',
             color: waStatus.connected
               ? '#15803d'
-              : waStatus.status === 'PAIRING'
+              : waStatus.status === 'PAIRING' || waStatus.status === 'RECONNECTING'
                 ? '#b45309'
                 : 'var(--text-muted)',
             fontSize: '12.5px',
@@ -329,9 +436,11 @@ export default function WhatsAppSettingsView() {
         >
           {waStatus.connected
             ? '✓ متصل ومحفوظ دائماً'
-            : waStatus.status === 'PAIRING'
-              ? '⏳ بانتظار مسح الباركود من هاتفك...'
-              : 'غير مرتبط'}
+            : waStatus.status === 'RECONNECTING'
+              ? '⏳ جاري استعادة الاتصال تلقائياً...'
+              : waStatus.status === 'PAIRING'
+                ? '⏳ بانتظار مسح الباركود من هاتفك...'
+                : 'غير مرتبط'}
         </span>
       </header>
 
@@ -554,9 +663,11 @@ export default function WhatsAppSettingsView() {
                       />
                     ) : (
                       <div style={{ textAlign: 'center', color: '#475569', padding: '16px', fontSize: '13px', fontWeight: 700 }}>
-                        {waLoading || waStatus.status === 'PAIRING'
-                          ? '⏳ جاري الاتصال وتوليد رمز الباركود (QR)... يرجى الانتظار ثوانٍ معدودة'
-                          : 'اضغط زر توليد الباركود بالأسفل'}
+                        {waStatus.status === 'RECONNECTING'
+                          ? '⏳ جاري استعادة الاتصال تلقائياً بالجلسة المحفوظة...'
+                          : waLoading || waStatus.status === 'PAIRING'
+                            ? '⏳ جاري الاتصال وتوليد رمز الباركود (QR)... يرجى الانتظار ثوانٍ معدودة'
+                            : 'اضغط زر توليد الباركود بالأسفل'}
                       </div>
                     )}
                   </div>

@@ -75,7 +75,7 @@ export default function ReceptionSidebar() {
   const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
   const [authUser, setAuthUser] = useState<AdminUser | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [waConnected, setWaConnected] = useState<boolean>(false);
+  const [waState, setWaState] = useState<'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED'>('DISCONNECTED');
   const sidebarRef = useRef<HTMLElement | null>(null);
   const isFlushingNavRef = useRef(false);
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,30 +145,77 @@ export default function ReceptionSidebar() {
     };
   }, []);
 
-  // Deferred passive read of WhatsApp connection status dot + live sync with WhatsAppSettingsView
+  // Deferred passive read of WhatsApp connection status dot + live sync with WhatsAppSettingsView & SSE
   useEffect(() => {
     let active = true;
-    const onWaStatus = (e: Event) => {
-      const detail = (e as CustomEvent<{ connected?: boolean }>)?.detail;
-      if (typeof detail?.connected === 'boolean') {
-        setWaConnected(detail.connected);
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const applyWaStatusPayload = (
+      data: { connected?: boolean; status?: string; reconnecting?: boolean } | null | undefined
+    ) => {
+      if (!active || !data || typeof data !== 'object') return;
+      if (data.connected) {
+        setWaState('CONNECTED');
+      } else if (data.status === 'RECONNECTING' || data.reconnecting) {
+        setWaState('RECONNECTING');
+      } else if (
+        typeof data.connected === 'boolean' ||
+        typeof data.status === 'string' ||
+        typeof data.reconnecting === 'boolean'
+      ) {
+        setWaState('DISCONNECTED');
       }
     };
-    window.addEventListener('labryo:whatsapp-status', onWaStatus);
-    const timer = setTimeout(() => {
+
+    const fetchWaStatusPassive = () => {
       void fetch('/api/whatsapp/status', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (active && data && typeof data.connected === 'boolean') {
-            setWaConnected(data.connected);
+          if (!active || !data) return;
+          if (data.connected) {
+            setWaState('CONNECTED');
+          } else if (data.status === 'RECONNECTING' || data.reconnecting) {
+            setWaState('RECONNECTING');
+          } else {
+            setWaState('DISCONNECTED');
           }
         })
         .catch(() => {});
+    };
+
+    const onWaStatus = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ connected?: boolean; status?: string; reconnecting?: boolean }>
+      )?.detail;
+      applyWaStatusPayload(detail);
+    };
+
+    const scheduleResumeRefresh = () => {
+      if (resumeTimer) {
+        clearTimeout(resumeTimer);
+      }
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        fetchWaStatusPassive();
+      }, 3000);
+    };
+
+    window.addEventListener('labryo:whatsapp-status', onWaStatus);
+    window.addEventListener('labryo:sync-reconnect', scheduleResumeRefresh);
+    window.addEventListener('labryo:power-resume', scheduleResumeRefresh);
+    const timer = setTimeout(() => {
+      fetchWaStatusPassive();
     }, 2800);
     return () => {
       active = false;
       clearTimeout(timer);
+      if (resumeTimer) {
+        clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
       window.removeEventListener('labryo:whatsapp-status', onWaStatus);
+      window.removeEventListener('labryo:sync-reconnect', scheduleResumeRefresh);
+      window.removeEventListener('labryo:power-resume', scheduleResumeRefresh);
     };
   }, []);
 
@@ -565,14 +612,30 @@ export default function ReceptionSidebar() {
                     </span>
                     {item.badgeDot === 'whatsapp' && (
                       <span
-                        title={waConnected ? 'واتساب متصل ونشط' : 'واتساب غير مرتبط'}
+                        title={
+                          waState === 'CONNECTED'
+                            ? 'واتساب متصل ونشط'
+                            : waState === 'RECONNECTING'
+                              ? 'واتساب يعيد الاتصال تلقائياً...'
+                              : 'واتساب غير مرتبط'
+                        }
                         style={{
                           width: '7px',
                           height: '7px',
                           borderRadius: '9999px',
                           flexShrink: 0,
-                          backgroundColor: waConnected ? '#16a34a' : '#94a3b8',
-                          boxShadow: waConnected ? '0 0 0 2px rgba(22, 163, 74, 0.22)' : 'none',
+                          backgroundColor:
+                            waState === 'CONNECTED'
+                              ? '#16a34a'
+                              : waState === 'RECONNECTING'
+                                ? '#f59e0b'
+                                : '#94a3b8',
+                          boxShadow:
+                            waState === 'CONNECTED'
+                              ? '0 0 0 2px rgba(22, 163, 74, 0.22)'
+                              : waState === 'RECONNECTING'
+                                ? '0 0 0 2px rgba(245, 158, 11, 0.28)'
+                                : 'none',
                         }}
                       />
                     )}

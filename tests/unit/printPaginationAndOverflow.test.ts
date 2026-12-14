@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {
   computeGeneralPageMaxWeight,
+  computeGeneralSectionHeaderWeights,
   computeGeneralTestRowWeight,
   parseVerticalPaddingPx,
   renderPrintBodyPages,
   type PrintBodyParams,
 } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
+import { INITIAL_TESTS_CATALOG } from '../../packages/data/src/index';
 
 console.log('🧪 Starting Print Pagination, Overflow & Result Wrapping Regression Tests...');
 
@@ -20,7 +22,7 @@ console.log('🧪 Starting Print Pagination, Overflow & Result Wrapping Regressi
   console.log('  ✅ 1. parseVerticalPaddingPx extracts first (vertical) px accurately');
 }
 
-// 2. Page weight budget must decrease for RELAXED, LARGE (>=13.5px), and AMENDED reports
+// 2. Page weight budget must stay Chromium-calibrated, monotonic, and immune to preprinted double-counting
 {
   const compactA4 = computeGeneralPageMaxWeight({
     isA5: false,
@@ -63,17 +65,96 @@ console.log('🧪 Starting Print Pagination, Overflow & Result Wrapping Regressi
     refRangeFontSize: 12,
     hasAmendedBanner: true,
   });
+  const relaxedLargeModFtrMultiA4 = computeGeneralPageMaxWeight({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+    hasModernFooterOwner: true,
+    hasModernFooterContact: true,
+  });
+  const relaxedLargeModFtrSingleA4 = computeGeneralPageMaxWeight({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+    hasModernFooterOwner: true,
+    hasModernFooterContact: true,
+    includePageBadge: false,
+  });
+  const preprinted35_25 = computeGeneralPageMaxWeight({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+    topMarginMm: 35,
+    bottomMarginMm: 25,
+    isPreprinted: true,
+  });
+  const preprintedWithIgnoredDigitalHeaderParams = computeGeneralPageMaxWeight({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+    topMarginMm: 35,
+    bottomMarginMm: 25,
+    isPreprinted: true,
+    headerPaddingY: 26,
+    supervisorsInHeaderCount: 3,
+    logoWidthMm: 36,
+  });
+  const letterheadBg35_25 = computeGeneralPageMaxWeight({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+    topMarginMm: 35,
+    bottomMarginMm: 25,
+    hasLetterheadBg: true,
+    headerPaddingY: 26,
+    supervisorsInHeaderCount: 3,
+    logoWidthMm: 36,
+  });
 
-  assert.equal(compactA4, 21);
-  assert.equal(comfortableA4, 16.5);
-  assert.equal(relaxedMediumA4, 12.5, 'RELAXED (11px 14px) must NEVER jump to COMPACT budget (21/22)');
-  assert.equal(relaxedLargeA4, 11, 'LARGE (13.5px) must apply font penalty even below 14px');
-  assert.equal(relaxedLargeAmendedA4, 9.5, 'AMENDED banner must reserve vertical budget');
-  assert.ok(compactA4 > comfortableA4 && comfortableA4 > relaxedMediumA4 && relaxedMediumA4 > relaxedLargeA4);
-  console.log('  ✅ 2. computeGeneralPageMaxWeight enforces monotonic budgets across spacing/font/amended');
+  assert.equal(compactA4, 24.21);
+  assert.equal(comfortableA4, 19.46);
+  assert.equal(relaxedMediumA4, 15.34, 'RELAXED (11px 14px) must NEVER jump to COMPACT budget');
+  assert.equal(relaxedLargeA4, 14.53, 'LARGE (13.5px) must reflect exact Chromium pixel height');
+  assert.equal(relaxedLargeAmendedA4, 13.2, 'AMENDED banner must reserve exact vertical budget');
+  assert.equal(relaxedLargeModFtrMultiA4, 12.67, 'Modern owner+contact footer must reserve vertical budget');
+  assert.equal(relaxedLargeModFtrSingleA4, 13.15, 'Single-page budget must recover 20px when Page X of Y badge is absent');
+  assert.equal(preprinted35_25, 15.07, 'Preprinted 35/25 without digital header must not double-count header height');
+  assert.equal(
+    preprintedWithIgnoredDigitalHeaderParams,
+    preprinted35_25,
+    'Preprinted reports must ignore digital-only header penalties (padding/supervisors/logo)'
+  );
+  assert.equal(
+    letterheadBg35_25,
+    preprinted35_25,
+    'Letterhead background reports must match preprinted header spacer accounting'
+  );
+  assert.ok(
+    compactA4 > comfortableA4 &&
+      comfortableA4 > relaxedMediumA4 &&
+      relaxedMediumA4 > relaxedLargeA4 &&
+      relaxedLargeA4 > relaxedLargeAmendedA4 &&
+      relaxedLargeAmendedA4 > relaxedLargeModFtrMultiA4
+  );
+  console.log('  ✅ 2. computeGeneralPageMaxWeight enforces Chromium-calibrated monotonic budgets & preprinted parity');
 }
 
-// 3. Row weight reflects multi-line reference ranges (ALL vs APPLICABLE_ONLY) and long names
+// 3. Row weight reflects multi-line reference ranges (ALL vs APPLICABLE_ONLY), spacing ratios, and proportional header weights
 {
   const twoRangeTest = {
     resultValue: '5.1',
@@ -118,12 +199,59 @@ console.log('🧪 Starting Print Pagination, Overflow & Result Wrapping Regressi
     },
   };
 
-  assert.equal(computeGeneralTestRowWeight(twoRangeTest, { printRangeScope: 'ALL' }), 1.35);
+  assert.equal(computeGeneralTestRowWeight(twoRangeTest, { printRangeScope: 'ALL' }), 1.51);
   assert.equal(computeGeneralTestRowWeight(twoRangeTest, { printRangeScope: 'APPLICABLE_ONLY' }), 1.0);
-  assert.equal(computeGeneralTestRowWeight(threeRangeTest, { printRangeScope: 'ALL' }), 1.7);
-  assert.ok(computeGeneralTestRowWeight(tshFiveRangeTest, { printRangeScope: 'ALL' }) >= 2.4);
-  assert.equal(computeGeneralTestRowWeight(multiLineTextTest, { printRangeScope: 'ALL' }), 1.35);
-  console.log('  ✅ 3. computeGeneralTestRowWeight accounts for multi-line brackets and text');
+  assert.equal(computeGeneralTestRowWeight(threeRangeTest, { printRangeScope: 'ALL' }), 1.99);
+  assert.equal(computeGeneralTestRowWeight(tshFiveRangeTest, { printRangeScope: 'ALL' }), 2.97);
+  assert.equal(computeGeneralTestRowWeight(multiLineTextTest, { printRangeScope: 'ALL' }), 1.51);
+
+  // Spacing-aware extra-line ratio: COMPACT extra line is a larger fraction of row height than RELAXED
+  const tshRelaxedLarge = computeGeneralTestRowWeight(tshFiveRangeTest, {
+    printRangeScope: 'ALL',
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+  });
+  const tshCompactLarge = computeGeneralTestRowWeight(tshFiveRangeTest, {
+    printRangeScope: 'ALL',
+    customCellPadding: '4px 8px',
+    tableRowSpacing: 'COMPACT',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+  });
+  assert.ok(
+    tshCompactLarge > tshRelaxedLarge && tshRelaxedLarge < 2.8,
+    `COMPACT TSH weight (${tshCompactLarge}) must exceed RELAXED (${tshRelaxedLarge}) without inflating RELAXED`
+  );
+
+  // Previous column + prior date line accounting
+  const simplePriorRow = computeGeneralTestRowWeight(twoRangeTest, {
+    printRangeScope: 'APPLICABLE_ONLY',
+    customCellPadding: '4px 8px',
+    testNameFontSize: 12,
+    resultValueFontSize: 12,
+    hasPreviousColumn: true,
+    hasPriorDate: true,
+  });
+  assert.ok(simplePriorRow > 1.0, `Prior date sub-line must increase compact row weight (got ${simplePriorRow})`);
+
+  // Proportional section header weights (never old inflated 1.5 / 1.0 on RELAXED+LARGE)
+  const relLargeHeaders = computeGeneralSectionHeaderWeights({
+    isA5: false,
+    customCellPadding: '11px 14px',
+    tableRowSpacing: 'RELAXED',
+    testNameFontSize: 13.5,
+    resultValueFontSize: 13.5,
+    refRangeFontSize: 12,
+  });
+  assert.equal(relLargeHeaders.specialty, 0.86);
+  assert.equal(relLargeHeaders.group, 0.71);
+  assert.equal(relLargeHeaders.category, 0.77);
+  assert.equal(relLargeHeaders.continued, 0.64);
+  console.log('  ✅ 3. computeGeneralTestRowWeight & section header weights match Chromium pixel ratios');
 }
 
 function makeBaseParams(
@@ -357,6 +485,321 @@ function makeBaseParams(
   assert.equal(amendedGuePages.length, 1);
   assert.ok(amendedGuePages[0].includes('padding: 3px 10px'), 'Amended G.U.E must tighten row padding to prevent 1-line footer spill');
   console.log('  ✅ 5. G.U.E preserves standard padding normally and prevents footer spill when AMENDED');
+}
+
+// Helpers for catalog-backed multi-config pagination assertions
+function getRealCatalogSampleTests(idsOrCodes: string[]) {
+  return idsOrCodes.map((key, idx) => {
+    const upper = key.toUpperCase();
+    const ct =
+      INITIAL_TESTS_CATALOG.find((t: any) => t.id === key) ||
+      INITIAL_TESTS_CATALOG.find((t: any) => String(t.code || '').toUpperCase() === upper);
+    assert.ok(ct, `Catalog test "${key}" must exist in INITIAL_TESTS_CATALOG`);
+    return { id: `st-cat-${idx}`, testId: ct.id, resultValue: '12.5', test: ct };
+  });
+}
+
+function assertPageRowIntegrity(pages: string[], label: string) {
+  assert.ok(pages.length >= 1, `${label}: must render at least 1 page`);
+  pages.forEach((pageHtml, idx) => {
+    const tbodies = [...pageHtml.matchAll(/<tbody>([\s\S]*?)<\/tbody>/g)];
+    assert.ok(tbodies.length > 0, `${label} p${idx + 1}: must contain tbody`);
+    const tbody = tbodies[tbodies.length - 1][1];
+    const rows = tbody.match(/<tr[\s\S]*?<\/tr>/g) || [];
+    assert.ok(rows.length > 0, `${label} p${idx + 1}: tbody must not be empty`);
+    const testRows = rows.filter((r) => !r.includes('colspan='));
+    assert.ok(testRows.length >= 1, `${label} p${idx + 1}: must have >= 1 test row (no header-only empty page!)`);
+    const lastRow = rows[rows.length - 1];
+    assert.ok(!lastRow.includes('colspan='), `${label} p${idx + 1}: must NOT end with an orphaned section/group header`);
+  });
+}
+
+function buildScenarioParams(
+  testKeys: string[],
+  cfg: {
+    paperSize?: 'A4' | 'A5';
+    spacing?: 'COMPACT' | 'COMFORTABLE' | 'RELAXED';
+    fontSize?: 'SMALL' | 'MEDIUM' | 'LARGE';
+    groupingStyle?: 'specialty' | 'category';
+    groupByCategory?: boolean;
+    printRangeScope?: 'ALL' | 'APPLICABLE_ONLY';
+    isPreprinted?: boolean;
+    hasHeaderCodes?: boolean;
+    modernArchFooter?: boolean;
+    topMarginMm?: number;
+    bottomMarginMm?: number;
+    reportVersion?: number;
+    tallHeader?: boolean;
+  } = {}
+): PrintBodyParams {
+  const paperSize = cfg.paperSize ?? 'A4';
+  const spacing = cfg.spacing ?? 'RELAXED';
+  const fontSize = cfg.fontSize ?? 'LARGE';
+  const tn = fontSize === 'SMALL' ? 10.5 : fontSize === 'LARGE' ? 13.5 : 12;
+  const rr = fontSize === 'SMALL' ? 9.5 : fontSize === 'LARGE' ? 12 : 11;
+  const pad = spacing === 'COMPACT' ? '4px 8px' : spacing === 'RELAXED' ? '11px 14px' : '7px 10px';
+  const isPreprinted = Boolean(cfg.isPreprinted);
+  const template = cfg.modernArchFooter ? 'SANA_EDITORIAL_SWEEP' : 'CLASSIC';
+  const topMarginMm = cfg.topMarginMm ?? (isPreprinted ? 35 : 15);
+  const bottomMarginMm = cfg.bottomMarginMm ?? (isPreprinted ? 25 : 15);
+  const hasCodes = cfg.hasHeaderCodes ?? !isPreprinted;
+  const supervisors = cfg.tallHeader
+    ? [
+        { name: 'Dr. Ahmed', title: 'Consultant Pathologist' },
+        { name: 'Dr. Sara', title: 'Hematology Specialist' },
+        { name: 'Dr. Ali', title: 'Clinical Biochemist' },
+      ]
+    : [{ name: 'Dr. Mohammed', title: 'Pathologist' }];
+
+  const settingsOverride: Record<string, any> = {
+    paperSize,
+    tableRowSpacing: spacing,
+    fontSize,
+    groupingStyle: cfg.groupingStyle ?? 'specialty',
+    printRangeScope: cfg.printRangeScope ?? 'ALL',
+    topMarginMm,
+    bottomMarginMm,
+    enableQrCode: hasCodes,
+    qrCodePosition: 'HEADER',
+    showBarcode: hasCodes,
+    barcodePosition: 'HEADER',
+    ...(isPreprinted ? { headerMode: 'PREPRINTED' } : {}),
+    ...(cfg.modernArchFooter
+      ? {
+          headerStyle: 'sana_editorial_sweep',
+          contactPlacement: 'footer',
+          ownerPlacement: cfg.tallHeader ? 'both' : 'footer',
+          whatsappNumber: '07701234567',
+          workingHours: '8-9',
+        }
+      : {}),
+    ...(cfg.tallHeader ? { headerPaddingY: 26, logoWidthMm: 36 } : {}),
+  };
+
+  const base = makeBaseParams(getRealCatalogSampleTests(testKeys), {
+    paperSize,
+    template,
+    testNameFontSize: tn,
+    resultValueFontSize: tn,
+    unitFontSize: rr,
+    refRangeFontSize: rr,
+    customCellPadding: pad,
+    groupByCategory: cfg.groupByCategory !== false,
+    reportVersion: cfg.reportVersion ?? 1,
+    settingsOverride,
+  });
+
+  base.headerParams = {
+    ...base.headerParams,
+    settings: base.settings,
+    template,
+    headerStyle: settingsOverride.headerStyle,
+    paperSize,
+    isPreprinted,
+    supervisors,
+    qrEnabled: hasCodes,
+    qrPosition: 'HEADER',
+    showBarcode: hasCodes,
+    barcodePosition: 'HEADER',
+  };
+  base.patientBoxParams = {
+    ...base.patientBoxParams,
+    settings: base.settings,
+    paperSize,
+    reportVersion: cfg.reportVersion ?? 1,
+  };
+  return base;
+}
+
+// 6. 3-test single-page guarantees across A4/A5, RELAXED/COMFORTABLE, LARGE/MEDIUM, grouping, scopes, Preprinted/Digital, Classic/Modern
+{
+  const singlePageCases: Array<{ label: string; tests: string[]; cfg: Parameters<typeof buildScenarioParams>[1] }> = [
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+specialty+ALL+Arch/ModFooter',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL', modernArchFooter: true },
+    },
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+specialty+ALL+Classic',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL' },
+    },
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+category+ALL+Arch/ModFooter',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'category', printRangeScope: 'ALL', modernArchFooter: true },
+    },
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+specialty+ALL+Preprinted 35/25',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL', isPreprinted: true, hasHeaderCodes: false },
+    },
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+specialty+ALL+Preprinted+QR/BC',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL', isPreprinted: true, hasHeaderCodes: true },
+    },
+    {
+      label: 'FBS+TSH+VITD A4 RELAXED+LARGE+no-grouping+ALL+Preprinted 35/25',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupByCategory: false, printRangeScope: 'ALL', isPreprinted: true, hasHeaderCodes: false },
+    },
+    {
+      label: 'FBS+TSH+VITD A5 COMFORTABLE+MEDIUM+specialty+ALL+Classic(noCodes)',
+      tests: ['t-fbs', 't-tsh', 't-vitd'],
+      cfg: { paperSize: 'A5', spacing: 'COMFORTABLE', fontSize: 'MEDIUM', groupingStyle: 'specialty', printRangeScope: 'ALL', hasHeaderCodes: false },
+    },
+    {
+      label: 'UREA+CRP+FT3 A4 RELAXED+LARGE+specialty+APPLICABLE_ONLY+Arch/ModFooter',
+      tests: ['t-urea', 't-crp', 't-ft3'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'APPLICABLE_ONLY', modernArchFooter: true },
+    },
+    {
+      label: 'UREA+CRP+FT3 A4 RELAXED+LARGE+specialty+ALL+Arch/ModFooter',
+      tests: ['t-urea', 't-crp', 't-ft3'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL', modernArchFooter: true },
+    },
+    {
+      label: 'UREA+CRP+FT3 A5 COMFORTABLE+MEDIUM+specialty+APPLICABLE_ONLY+Arch/ModFooter',
+      tests: ['t-urea', 't-crp', 't-ft3'],
+      cfg: { paperSize: 'A5', spacing: 'COMFORTABLE', fontSize: 'MEDIUM', groupingStyle: 'specialty', printRangeScope: 'APPLICABLE_ONLY', modernArchFooter: true },
+    },
+    {
+      label: 'FSH+LH+PRG A4 RELAXED+LARGE+specialty+ALL+Classic',
+      tests: ['t-fsh', 't-lh', 't-prg'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL' },
+    },
+    {
+      label: 'TSH+FER+PRG A4 RELAXED+LARGE+specialty+ALL+Classic',
+      tests: ['t-tsh', 't-fer', 't-prg'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL' },
+    },
+    {
+      label: 'TSH+FER+PRG A4 COMFORTABLE+MEDIUM+specialty+ALL+Arch/ModFooter',
+      tests: ['t-tsh', 't-fer', 't-prg'],
+      cfg: { paperSize: 'A4', spacing: 'COMFORTABLE', fontSize: 'MEDIUM', groupingStyle: 'specialty', printRangeScope: 'ALL', modernArchFooter: true },
+    },
+    {
+      label: 'HB+TSB+ALP A4 RELAXED+LARGE+specialty+ALL+Classic',
+      tests: ['t-hb', 't-tsb', 't-alp'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL' },
+    },
+    {
+      label: 'HB+TSB+ALP A4 RELAXED+LARGE+specialty+ALL+Preprinted 35/25',
+      tests: ['t-hb', 't-tsb', 't-alp'],
+      cfg: { paperSize: 'A4', spacing: 'RELAXED', fontSize: 'LARGE', groupingStyle: 'specialty', printRangeScope: 'ALL', isPreprinted: true, hasHeaderCodes: false },
+    },
+    {
+      label: 'HB+FBS+TSH A4 COMFORTABLE+MEDIUM+specialty+ALL+Classic',
+      tests: ['t-hb', 't-fbs', 't-tsh'],
+      cfg: { paperSize: 'A4', spacing: 'COMFORTABLE', fontSize: 'MEDIUM', groupingStyle: 'specialty', printRangeScope: 'ALL' },
+    },
+    {
+      label: 'TSH+FT4+FT3 A5 COMFORTABLE+MEDIUM+specialty+ALL+Arch/ModFooter',
+      tests: ['t-tsh', 't-ft4', 't-ft3'],
+      cfg: { paperSize: 'A5', spacing: 'COMFORTABLE', fontSize: 'MEDIUM', groupingStyle: 'specialty', printRangeScope: 'ALL', modernArchFooter: true },
+    },
+  ];
+
+  for (const sc of singlePageCases) {
+    const pages = renderPrintBodyPages(buildScenarioParams(sc.tests, sc.cfg));
+    assert.equal(pages.length, 1, `Expected 1 page for ${sc.label}, got ${pages.length}`);
+    assertPageRowIntegrity(pages, sc.label);
+  }
+  console.log(`  ✅ 6. All ${singlePageCases.length} 3-test single-page scenarios render cleanly on 1 page`);
+}
+
+// 7. Zero empty/header-only pages and zero orphan headers on physically multi-page & extreme stress reports
+{
+  // HB + FBS + TSH under Preprinted 35/25 RELAXED+LARGE+specialty+ALL (physically >1 page: MUST be 2 clean pages, NEVER header-only page!)
+  const hbPreprintedPages = renderPrintBodyPages(
+    buildScenarioParams(['t-hb', 't-fbs', 't-tsh'], {
+      paperSize: 'A4',
+      spacing: 'RELAXED',
+      fontSize: 'LARGE',
+      groupingStyle: 'specialty',
+      printRangeScope: 'ALL',
+      isPreprinted: true,
+      hasHeaderCodes: false,
+    })
+  );
+  assert.equal(hbPreprintedPages.length, 2, `HB+FBS+TSH Preprinted RELAXED+LARGE should split cleanly into 2 pages (got ${hbPreprintedPages.length})`);
+  assertPageRowIntegrity(hbPreprintedPages, 'HB+FBS+TSH Preprinted 35/25');
+
+  // TSH + FER + PRG under Arch+ModernFooter RELAXED+LARGE+specialty+ALL (physically >1 page: 2 clean pages)
+  const tshFerPrgArchPages = renderPrintBodyPages(
+    buildScenarioParams(['t-tsh', 't-fer', 't-prg'], {
+      paperSize: 'A4',
+      spacing: 'RELAXED',
+      fontSize: 'LARGE',
+      groupingStyle: 'specialty',
+      printRangeScope: 'ALL',
+      modernArchFooter: true,
+    })
+  );
+  assert.equal(tshFerPrgArchPages.length, 2, `TSH+FER+PRG Arch+ModFooter RELAXED+LARGE should split cleanly into 2 pages (got ${tshFerPrgArchPages.length})`);
+  assertPageRowIntegrity(tshFerPrgArchPages, 'TSH+FER+PRG Arch+ModFooter');
+
+  // Heavy stress: #2691-like catalog set under AMENDED + Modern Footer + Tall Header on A4 & A5
+  const heavyCatalogIds = [
+    't-fbs', 't-hba1c', 't-uric', 't-creat', 't-urea', 't-tg', 't-chol', 't-hdl', 't-ldl',
+    't-vitd', 't-fer', 't-alp', 't-ast', 't-alt', 't-tsb', 't-ft3', 't-tsh', 't-ft4', 't-hb', 't-crp',
+  ];
+  for (const paperSize of ['A4', 'A5'] as const) {
+    const heavyPages = renderPrintBodyPages(
+      buildScenarioParams(heavyCatalogIds, {
+        paperSize,
+        spacing: 'RELAXED',
+        fontSize: 'LARGE',
+        groupingStyle: 'specialty',
+        printRangeScope: 'ALL',
+        modernArchFooter: true,
+        tallHeader: true,
+        reportVersion: 2,
+      })
+    );
+    assert.ok(heavyPages.length >= (paperSize === 'A5' ? 4 : 3), `Heavy AMENDED+TallHeader report on ${paperSize} must paginate safely (got ${heavyPages.length})`);
+    assertPageRowIntegrity(heavyPages, `Heavy AMENDED+TallHeader ${paperSize}`);
+  }
+
+  // Synthetic giant single test (16 brackets) under A5 Preprinted 45/25 specialty mode: MUST NEVER strand specialty/group headers on an empty page
+  const giantTest = {
+    id: 'st-giant',
+    testId: 't-hb',
+    resultValue: '13.5',
+    test: {
+      id: 't-hb',
+      code: 'HB',
+      name: 'Hemoglobin (Extended Pediatric/Adult Reference Table)',
+      specialtyId: 'spec-hematology',
+      groupId: 'grp-routine-heme',
+      category: 'Hematology',
+      unit: 'g/dL',
+      referenceRanges: Array.from({ length: 16 }, (_, idx) => ({
+        label: `Age Bracket ${idx + 1} (Cohort ${idx + 1})`,
+        low: 10 + idx * 0.1,
+        high: 15 + idx * 0.1,
+      })),
+    },
+  };
+  const giantBase = makeBaseParams([giantTest], {
+    paperSize: 'A5',
+    customCellPadding: '4px 6px',
+    settingsOverride: {
+      paperSize: 'A5',
+      groupingStyle: 'specialty',
+      printRangeScope: 'ALL',
+      headerMode: 'PREPRINTED',
+      topMarginMm: 45,
+      bottomMarginMm: 25,
+    },
+  });
+  giantBase.headerParams = { ...giantBase.headerParams, isPreprinted: true, paperSize: 'A5' };
+  const giantPages = renderPrintBodyPages(giantBase);
+  assert.equal(giantPages.length, 1, 'Giant single test with specialty+group headers must stay together on 1 page without empty header-only page');
+  assertPageRowIntegrity(giantPages, 'Giant single test A5 Preprinted');
+
+  console.log('  ✅ 7. Zero empty/header-only pages and zero orphan headers across Preprinted, AMENDED, Tall Header & A5 stress');
 }
 
 console.log('🎉 All Print Pagination, Overflow & Result Wrapping Regression Tests PASSED!');

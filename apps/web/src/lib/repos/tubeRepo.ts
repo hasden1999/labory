@@ -5,9 +5,11 @@ import {
   normalizeExplicitTubeType,
   parseTubeBarcode,
   partitionSampleTestsToTubes,
+  resolveTubeClassificationOptionsFromSettings,
   type BarcodeFormatMode,
   type ClassifiableTestInput,
   type TubeCode,
+  type TubeSettingsLike,
   type TubeStatus,
 } from '@lab-manager/domain';
 import { withSqliteRetry, SQLITE_TX_OPTIONS } from '../sqliteLock';
@@ -223,12 +225,9 @@ export async function materializeInitialSampleTubesInTx(
     sampleNumber: number;
     sampleTests: any[];
     catalogById: Map<string, any>;
-    settings?: {
-      splitHormonesTube?: boolean;
-      separateEsrTube?: boolean;
-      barcodeMaxTestsPerTube?: number;
+    settings?: (TubeSettingsLike & {
       barcodeFormat?: string;
-    } | null;
+    }) | null;
   }
 ): Promise<SampleTubeDto[]> {
   const existing = await tx.sampleTube.findMany({
@@ -241,11 +240,8 @@ export async function materializeInitialSampleTubesInTx(
   }
 
   const inputs = buildClassifiableInputs(params.sampleTests || [], params.catalogById);
-  const planned = partitionSampleTestsToTubes(inputs, {
-    splitHormonesTube: params.settings?.splitHormonesTube !== false,
-    separateEsrTube: params.settings?.separateEsrTube === true,
-    maxTestsPerTube: Number(params.settings?.barcodeMaxTestsPerTube || 10),
-  });
+  const tubeOpts = resolveTubeClassificationOptionsFromSettings(params.settings);
+  const planned = partitionSampleTestsToTubes(inputs, tubeOpts);
   if (planned.length === 0) return [];
 
   const dbFormat = getEffectiveDbBarcodeFormat(barcodeFormat);
@@ -285,17 +281,13 @@ export async function syncSampleTubesInTx(
     sampleNumber: number;
     sampleTests: any[];
     catalogById: Map<string, any>;
-    settings?: {
-      splitHormonesTube?: boolean;
-      separateEsrTube?: boolean;
-      barcodeMaxTestsPerTube?: number;
+    settings?: (TubeSettingsLike & {
       barcodeFormat?: string;
-    } | null;
+    }) | null;
   }
 ): Promise<SampleTubeDto[]> {
-  const splitHormonesTube = params.settings?.splitHormonesTube !== false;
-  const separateEsrTube = params.settings?.separateEsrTube === true;
-  const maxTestsPerTube = Number(params.settings?.barcodeMaxTestsPerTube || 10);
+  const tubeOpts = resolveTubeClassificationOptionsFromSettings(params.settings);
+  const maxTestsPerTube = Number(tubeOpts.maxTestsPerTube ?? 0);
   const barcodeFormat = params.settings?.barcodeFormat;
   const dbFormat = getEffectiveDbBarcodeFormat(barcodeFormat);
 
@@ -360,11 +352,7 @@ export async function syncSampleTubesInTx(
 
   if (uncovered.length > 0) {
     const inputs = buildClassifiableInputs(uncovered, params.catalogById);
-    const plannedDelta = partitionSampleTestsToTubes(inputs, {
-      splitHormonesTube,
-      separateEsrTube,
-      maxTestsPerTube,
-    });
+    const plannedDelta = partitionSampleTestsToTubes(inputs, tubeOpts);
     let maxSeq = currentRows.reduce(
       (acc: number, r: any) => Math.max(acc, Number(r.tubeSequence || 0)),
       0
@@ -372,9 +360,16 @@ export async function syncSampleTubesInTx(
 
     for (const plan of plannedDelta) {
       const mergeTarget = currentRows.find((r: any) => {
-        if (r.status !== 'PENDING_DRAW' || r.tubeCode !== plan.tubeCode || r.isRecollection) {
+        if (r.status !== 'PENDING_DRAW' || r.isRecollection) {
           return false;
         }
+        const compatibleCode =
+          r.tubeCode === plan.tubeCode ||
+          (!tubeOpts.splitHormonesTube &&
+            ((r.tubeCode === 'SST_HORMONES' && plan.tubeCode === 'SST') ||
+              (r.tubeCode === 'SST' && plan.tubeCode === 'SST_HORMONES')));
+        if (!compatibleCode) return false;
+        if (maxTestsPerTube <= 0) return true;
         const refs = parseJsonSafe<SampleTubeTestRef[]>(r.testIdsJson, []);
         return Array.isArray(refs) && refs.length + plan.tests.length <= maxTestsPerTube;
       });
@@ -435,9 +430,8 @@ export async function ensureSampleTubesSql(
     if (t?.id) catalogById.set(String(t.id), t);
   }
 
-  const splitHormonesTube = settings.splitHormonesTube !== false;
-  const separateEsrTube = settings.separateEsrTube === true;
-  const maxTestsPerTube = Number(settings.barcodeMaxTestsPerTube || 10);
+  const tubeOpts = resolveTubeClassificationOptionsFromSettings(settings);
+  const maxTestsPerTube = Number(tubeOpts.maxTestsPerTube ?? 0);
   const dbFormat = getEffectiveDbBarcodeFormat(settings.barcodeFormat);
 
   const existingTubes: any[] = Array.isArray(sample.tubes) ? sample.tubes : [];
@@ -446,11 +440,7 @@ export async function ensureSampleTubesSql(
   // Case 1: No tubes yet -> generate full CLSI-ordered set atomically
   if (existingTubes.length === 0) {
     const inputs = buildClassifiableInputs(sampleTests, catalogById);
-    const planned = partitionSampleTestsToTubes(inputs, {
-      splitHormonesTube,
-      separateEsrTube,
-      maxTestsPerTube,
-    });
+    const planned = partitionSampleTestsToTubes(inputs, tubeOpts);
 
     const createdRows = await withSqliteRetry(
       () =>
@@ -518,11 +508,7 @@ export async function ensureSampleTubesSql(
 
     if (uncoveredSampleTests.length > 0) {
       const inputs = buildClassifiableInputs(uncoveredSampleTests, catalogById);
-      const plannedDelta = partitionSampleTestsToTubes(inputs, {
-        splitHormonesTube,
-        separateEsrTube,
-        maxTestsPerTube,
-      });
+      const plannedDelta = partitionSampleTestsToTubes(inputs, tubeOpts);
 
       const syncedRows = await withSqliteRetry(
         () =>
@@ -539,9 +525,16 @@ export async function ensureSampleTubesSql(
             for (const plan of plannedDelta) {
               // If an uncollected tube of the same type already exists with room, append tests to it
               const mergeTarget = currentRows.find((r: any) => {
-                if (r.status !== 'PENDING_DRAW' || r.tubeCode !== plan.tubeCode || r.isRecollection) {
+                if (r.status !== 'PENDING_DRAW' || r.isRecollection) {
                   return false;
                 }
+                const compatibleCode =
+                  r.tubeCode === plan.tubeCode ||
+                  (!tubeOpts.splitHormonesTube &&
+                    ((r.tubeCode === 'SST_HORMONES' && plan.tubeCode === 'SST') ||
+                      (r.tubeCode === 'SST' && plan.tubeCode === 'SST_HORMONES')));
+                if (!compatibleCode) return false;
+                if (maxTestsPerTube <= 0) return true;
                 const refs = parseJsonSafe<SampleTubeTestRef[]>(r.testIdsJson, []);
                 return Array.isArray(refs) && refs.length + plan.tests.length <= maxTestsPerTube;
               });
@@ -1182,11 +1175,10 @@ export async function listPhlebotomyQueueSql(options: {
         if (st?.test?.id) localCatalog.set(String(st.test.id), st.test);
       }
       const inputs = buildClassifiableInputs(s.tests || [], localCatalog);
-      const planned = partitionSampleTestsToTubes(inputs, {
-        splitHormonesTube: settings.splitHormonesTube !== false,
-        separateEsrTube: settings.separateEsrTube === true,
-        maxTestsPerTube: Number(settings.barcodeMaxTestsPerTube || 10),
-      });
+      const planned = partitionSampleTestsToTubes(
+        inputs,
+        resolveTubeClassificationOptionsFromSettings(settings)
+      );
       const dbFormat = getEffectiveDbBarcodeFormat(settings.barcodeFormat);
       tubes = planned.map((plan, idx) =>
         formatTubeRow(

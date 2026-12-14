@@ -55,6 +55,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
   const lastServerBootIdRef = useRef<string>('');
   const backoffRef = useRef<number>(1000);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waWakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const wasDisconnectedRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
@@ -162,6 +163,24 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
     } catch {
       return false;
     }
+  }, []);
+
+  const triggerWhatsAppWakeDebounced = useCallback(() => {
+    if (typeof window === 'undefined' || !isMountedRef.current) return;
+    if (waWakeTimerRef.current) {
+      clearTimeout(waWakeTimerRef.current);
+      waWakeTimerRef.current = null;
+    }
+    waWakeTimerRef.current = setTimeout(() => {
+      waWakeTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      void fetch('/api/whatsapp/wake', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'client-resume' }),
+        cache: 'no-store',
+      }).catch(() => {});
+    }, 2500);
   }, []);
 
   const connectSSE = useCallback(async () => {
@@ -303,6 +322,13 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
                 invalidateApiCache('/panels');
                 void catalogCache.invalidate().catch(() => {});
               }
+            } else if (evtType === 'system') {
+              const sysRecordId = String(parsed.recordId || '');
+              if (sysRecordId === 'whatsapp_status' && parsed.data) {
+                window.dispatchEvent(new CustomEvent('labryo:whatsapp-status', { detail: parsed.data }));
+              } else if (sysRecordId === 'whatsapp_outbox' && parsed.data) {
+                window.dispatchEvent(new CustomEvent('labryo:whatsapp-outbox', { detail: parsed.data }));
+              }
             }
             window.dispatchEvent(new CustomEvent(`labryo:${evtType}`, { detail: parsed }));
           }
@@ -386,6 +412,10 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
         clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = null;
       }
+      if (waWakeTimerRef.current) {
+        clearTimeout(waWakeTimerRef.current);
+        waWakeTimerRef.current = null;
+      }
       if (eventSourceRef.current) {
         try {
           eventSourceRef.current.close();
@@ -407,6 +437,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       backoffRef.current = 1000;
       consecutiveReachFailRef.current = 0;
       connectSSE();
+      triggerWhatsAppWakeDebounced();
     };
 
     const handleOffline = () => {
@@ -433,6 +464,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
       backoffRef.current = 1000;
       consecutiveReachFailRef.current = 0;
       connectSSE();
+      triggerWhatsAppWakeDebounced();
     };
 
     const handleVisibilityChange = () => {
@@ -498,6 +530,10 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
         clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = null;
       }
+      if (waWakeTimerRef.current) {
+        clearTimeout(waWakeTimerRef.current);
+        waWakeTimerRef.current = null;
+      }
       if (eventSourceRef.current) {
         try {
           eventSourceRef.current.close();
@@ -505,7 +541,7 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
         eventSourceRef.current = null;
       }
     };
-  }, [connectSSE]);
+  }, [connectSSE, triggerWhatsAppWakeDebounced]);
 
   const handleVersionReload = useCallback(async () => {
     if (!versionMismatch || isReloadingForVersion) return;

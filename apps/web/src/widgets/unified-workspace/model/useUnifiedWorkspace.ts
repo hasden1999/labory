@@ -45,6 +45,7 @@ import {
   computeAllDerivedTests,
   isFormulaCalculatedTest,
   hasAnyFormulaSupport,
+  resolveTubeClassificationOptionsFromSettings,
   type DerivedTestEntryInput,
   type ManualFlagOverride,
 } from '@lab-manager/domain';
@@ -2054,11 +2055,24 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   }, [loadSampleIntoWorkspace]);
 
   // -------------------------------------------------------------
-  // 6. Tube Badges State
+  // 6. Tube Badges State (synced 1:1 with Lab Barcode Tube Rules)
   // -------------------------------------------------------------
+  const tubeClassificationOptions = useMemo(
+    () => resolveTubeClassificationOptionsFromSettings(labProfile),
+    [
+      labProfile?.tubeGroupingMode,
+      labProfile?.splitHormonesTube,
+      labProfile?.separateEsrTube,
+      labProfile?.mergeSerumCompatibleIntoGel,
+      labProfile?.splitByCustomDepartment,
+      labProfile?.barcodeMaxTestsPerTube,
+      labProfile?.tubeSectionRules,
+    ]
+  );
+
   const tubeBadges = useMemo(() => {
-    return deriveTubeBadges(selectedTests);
-  }, [selectedTests]);
+    return deriveTubeBadges(selectedTests, tubeClassificationOptions);
+  }, [selectedTests, tubeClassificationOptions]);
 
   return useMemo(() => ({
     // Patient

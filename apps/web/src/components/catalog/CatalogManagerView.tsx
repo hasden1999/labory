@@ -23,6 +23,7 @@ import {
   DETAILED_ENGLISH_SECTIONS,
   TUBE_TYPE_OPTIONS,
   classifyTestToTubeSpec,
+  resolveTubeClassificationOptionsFromSettings,
   normalizeSectionToEnglish,
   isGenericReferenceRangeLabel,
   normalizeStandardRangeLabelToEnglish,
@@ -1517,11 +1518,9 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
                                   category: t.category,
                                   sampleType: t.sampleType,
                                   tubeType: t.tubeType,
+                                  categoryUserEdited: Boolean(t.categoryUserEdited),
                                 },
-                                {
-                                  splitHormonesTube: labProfile?.splitHormonesTube !== false,
-                                  separateEsrTube: Boolean(labProfile?.separateEsrTube),
-                                }
+                                resolveTubeClassificationOptionsFromSettings(labProfile)
                               );
                               return (
                                 <span
