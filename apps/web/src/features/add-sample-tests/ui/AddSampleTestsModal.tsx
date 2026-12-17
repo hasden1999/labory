@@ -20,6 +20,7 @@ import {
   AddSampleTestsPaymentMode,
 } from '../api/addSampleTests';
 import { formatTestDisplayName } from '../../../lib/formatters';
+import { resolveDisplayCategorySection, matchesLegacySectionSearch } from '../../../lib/sectionDisplay';
 import {
   isFastingGlucoseTest,
   isFastingInsulinTest,
@@ -115,7 +116,12 @@ export function AddSampleTestsModal({
   const categories = useMemo(() => {
     const set = new Set<string>();
     catalogTests.forEach((t) => {
-      const eng = normalizeSectionToEnglish(t.category);
+      const eng = resolveDisplayCategorySection({
+        id: t.id,
+        name: t.name,
+        code: t.code ?? undefined,
+        category: t.category,
+      });
       if (eng) {
         set.add(eng);
       }
@@ -127,15 +133,22 @@ export function AddSampleTestsModal({
     const q = searchQuery.trim().toLowerCase();
     return catalogTests.filter((t) => {
       if (t.active === false) return false;
-      const engCat = normalizeSectionToEnglish(t.category);
-      if (selectedCategory !== 'ALL' && engCat !== selectedCategory) {
+      const groupable = {
+        id: t.id,
+        name: t.name,
+        code: t.code ?? undefined,
+        category: t.category,
+      };
+      const engCat = resolveDisplayCategorySection(groupable);
+      const rawCat = normalizeSectionToEnglish(t.category);
+      if (selectedCategory !== 'ALL' && engCat !== selectedCategory && rawCat !== selectedCategory) {
         return false;
       }
       if (!q) return true;
       const nameMatch = (t.name || '').toLowerCase().includes(q);
       const arMatch = (t.arabicName || '').toLowerCase().includes(q);
       const codeMatch = (t.code || '').toLowerCase().includes(q);
-      const catMatch = engCat.toLowerCase().includes(q);
+      const catMatch = engCat.toLowerCase().includes(q) || matchesLegacySectionSearch(groupable, q);
       return nameMatch || arMatch || codeMatch || catMatch;
     });
   }, [catalogTests, searchQuery, selectedCategory]);

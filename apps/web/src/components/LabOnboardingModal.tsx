@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useLab, LabProfile } from './LabContext';
 import { useToast } from './Toast';
 import {
@@ -24,9 +24,10 @@ import {
   Check,
 } from 'lucide-react';
 import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../lib/supervisors';
+import { readPrintColorMode } from '../lib/printDesignExtensions';
 import { TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
 
-type WizardStep = 1 | 2 | 3;
+type WizardStep = 0 | 1 | 2 | 3;
 
 const CURRENCY_PRESETS = [
   { value: 'د.ع', label: 'د.ع (دينار عراقي)' },
@@ -209,11 +210,17 @@ function resizeLogoFileToDataUrl(file: File, maxDimension = 420): Promise<string
 }
 
 export default function LabOnboardingModal() {
+  const router = useRouter();
   const { labProfile, updateLabProfile, showSetupModal, setShowSetupModal, dismissSetupWizard } = useLab();
   const toast = useToast();
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [step, setStep] = useState<WizardStep>(1);
+  const [step, setStep] = useState<WizardStep>(0);
+  const [authRole, setAuthRole] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
+  const [restoreGuideMsg, setRestoreGuideMsg] = useState<string | null>(null);
+  const [printColorMode, setPrintColorMode] = useState<'COLOR' | 'BW_ARROWS'>('COLOR');
+  const [fieldErrors, setFieldErrors] = useState<{ labName?: string; doctorName?: string; phone?: string; address?: string }>({});
   const [labName, setLabName] = useState('');
   const [labSubtitle, setLabSubtitle] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
@@ -234,10 +241,30 @@ export default function LabOnboardingModal() {
   const doctorTitle = supervisors[0]?.title || '';
 
   useEffect(() => {
+    if (!showSetupModal) return;
+    let active = true;
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const mode = data.authMode === 'MULTI_USER' ? 'MULTI_USER' : 'SINGLE_USER';
+        setAuthMode(mode);
+        setAuthRole(data.user?.role ? String(data.user.role).toUpperCase() : null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [showSetupModal]);
+
+  useEffect(() => {
     if (showSetupModal) {
-      setStep(1);
+      setStep(labProfile?.isConfigured ? 1 : 0);
+      setRestoreGuideMsg(null);
+      setFieldErrors({});
     }
     if (labProfile) {
+      setPrintColorMode(readPrintColorMode(labProfile));
       setLabName(labProfile.labName || '');
       setLabSubtitle(labProfile.labSubtitle || '');
       setLogoUrl(labProfile.logoUrl || '');
@@ -265,35 +292,56 @@ export default function LabOnboardingModal() {
   }, [labProfile, showSetupModal]);
 
   const pathname = usePathname();
+  const isBlockedForStaff =
+    authMode === 'MULTI_USER' && authRole !== null && authRole !== 'OWNER';
+
   if (
     !showSetupModal ||
+    isBlockedForStaff ||
     pathname?.startsWith('/verify') ||
     pathname?.startsWith('/connect') ||
     pathname === '/ready' ||
-    pathname === '/health'
+    pathname === '/health' ||
+    pathname === '/login'
   ) {
     return null;
   }
 
   const validateStep1 = (): boolean => {
+    const errs: typeof fieldErrors = {};
     if (!labName.trim()) {
-      toast.warning('يرجى إدخال اسم المختبر الرسمي للمتابعة', 'حقل إلزامي');
-      return false;
+      errs.labName = 'يرجى إدخال اسم المختبر الرسمي للمتابعة.';
     }
     if (!doctorName.trim()) {
-      toast.warning('يرجى إدخال اسم الطبيب أو المدير المسؤول للمتابعة', 'حقل إلزامي');
+      errs.doctorName = 'يرجى إدخال اسم الطبيب أو المدير المسؤول للمتابعة.';
+    }
+    setFieldErrors(errs);
+    if (errs.labName) {
+      toast.warning(errs.labName, 'حقل إلزامي');
+      return false;
+    }
+    if (errs.doctorName) {
+      toast.warning(errs.doctorName, 'حقل إلزامي');
       return false;
     }
     return true;
   };
 
   const validateStep2 = (): boolean => {
+    const errs: typeof fieldErrors = {};
     if (!phone.trim()) {
-      toast.warning('يرجى إدخال رقم هاتف المختبر الرسمي للمتابعة', 'حقل إلزامي');
-      return false;
+      errs.phone = 'يرجى إدخال رقم هاتف المختبر الرسمي للمتابعة.';
     }
     if (!address.trim()) {
-      toast.warning('يرجى إدخال عنوان المختبر والمحافظة للمتابعة', 'حقل إلزامي');
+      errs.address = 'يرجى إدخال عنوان المختبر والمحافظة للمتابعة.';
+    }
+    setFieldErrors(errs);
+    if (errs.phone) {
+      toast.warning(errs.phone, 'حقل إلزامي');
+      return false;
+    }
+    if (errs.address) {
+      toast.warning(errs.address, 'حقل إلزامي');
       return false;
     }
     return true;
@@ -391,6 +439,7 @@ export default function LabOnboardingModal() {
         paperSize,
         reportHeader: labName.trim(),
         isConfigured: true,
+        ...({ printColorMode } as Partial<LabProfile>),
       });
 
       if (typeof window !== 'undefined') {
@@ -486,7 +535,7 @@ export default function LabOnboardingModal() {
                       fontWeight: 800,
                     }}
                   >
-                    الخطوة {step} من 3
+                    {step === 0 ? 'اختيار البداية' : <>الخطوة {step} من 3</>}
                   </span>
                 </div>
                 <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '3px 0 0 0' }}>
@@ -519,7 +568,104 @@ export default function LabOnboardingModal() {
             )}
           </div>
 
-          {/* 3-Step Visual Stepper */}
+          {/* 3-Step Visual Stepper (shown on steps 1..3) */}
+          {step === 0 ? (
+            <div style={{ padding: '14px 4px 4px 4px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestoreGuideMsg(null);
+                    setStep(1);
+                  }}
+                  style={{
+                    textAlign: 'right',
+                    padding: '14px',
+                    borderRadius: '12px',
+                    border: '2px solid var(--accent-cyan)',
+                    background: 'var(--accent-cyan-subtle)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>إعداد مختبر جديد</strong>
+                  <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    إدخال اسم المختبر والتواصل واختيار الفورمة الأولى في 3 خطوات سريعة.
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (authMode === 'MULTI_USER' && authRole !== 'OWNER') {
+                      setRestoreGuideMsg('استعادة النسخة الاحتياطية تتطلب تسجيل دخول مدير المختبر (OWNER) أولاً من صفحة النظام.');
+                      return;
+                    }
+                    setShowSetupModal(false);
+                    router.push('/system?tab=backup');
+                  }}
+                  style={{
+                    textAlign: 'right',
+                    padding: '14px',
+                    borderRadius: '12px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-input-deep)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>استعادة نسخة احتياطية</strong>
+                  <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    الانتقال إلى مسار الاستعادة المحمي مع التحقق من الصلاحية والتأكيد (بدون استعادة تلقائية).
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSetupModal(false);
+                    router.push('/connect');
+                  }}
+                  style={{
+                    textAlign: 'right',
+                    padding: '14px',
+                    borderRadius: '12px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-input-deep)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>الاتصال بمختبر موجود</strong>
+                  <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    ربط هذا الجهاز بمختبر يعمل على الشبكة المحلية (LAN) دون إنشاء مختبر محلي جديد.
+                  </span>
+                </button>
+              </div>
+              {restoreGuideMsg && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: '9px',
+                    background: 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid rgba(245, 158, 11, 0.4)',
+                    color: '#92400e',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                  }}
+                >
+                  {restoreGuideMsg}
+                </div>
+              )}
+            </div>
+          ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
             {stepsMeta.map((item) => {
               const Icon = item.icon;
@@ -606,9 +752,11 @@ export default function LabOnboardingModal() {
               );
             })}
           </div>
+          )}
         </div>
 
         {/* Scrollable Step Body */}
+        {step > 0 && (
         <form
           onSubmit={handleSubmit}
           style={{
@@ -633,6 +781,22 @@ export default function LabOnboardingModal() {
             {/* ==================== STEP 1: Identity & Supervisors ==================== */}
             {step === 1 && (
               <>
+                {(fieldErrors.labName || fieldErrors.doctorName) && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(239, 68, 68, 0.1)',
+                      border: '1px solid rgba(239, 68, 68, 0.35)',
+                      color: '#dc2626',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {fieldErrors.labName || fieldErrors.doctorName}
+                  </div>
+                )}
                 <div
                   style={{
                     background: 'var(--bg-card)',
@@ -1443,6 +1607,7 @@ export default function LabOnboardingModal() {
             </div>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

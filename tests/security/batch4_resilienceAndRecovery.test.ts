@@ -14,6 +14,7 @@
  * Strictly isolated inside `os.tmpdir()`.
  * Run with: npx tsx tests/security/batch4_resilienceAndRecovery.test.ts
  */
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,7 +29,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js');
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
@@ -374,6 +375,29 @@ async function runTests() {
     assert.ok(autoRes.lastFileName && autoRes.lastFileName.includes('auto_daily'));
     const healthNow = await getAutoBackupHealthSummary(Date.now());
     assert.strictEqual(healthNow.overdue48h, false);
+
+    // REC-01: a valid local file must not mask a failed secondary destination.
+    const unavailable = path.join(tmpDir, 'unavailable-drive');
+    fs.writeFileSync(unavailable, 'not a directory');
+    process.env.LABRYO_SECONDARY_BACKUP_DIR = unavailable;
+    const partial = await runAutoBackupIfDue({ force: true });
+    assert.equal(partial.lastStatus, 'FAILED');
+    assert.ok(partial.lastFileName && fs.existsSync(path.join(resolveBackupDir(), partial.lastFileName)));
+    assert.match((await getAutoBackupHealthSummary()).warningMessage || '', /الثانوية/);
+    const localFiles = fs.readdirSync(resolveBackupDir()).sort();
+    assert.equal((await runAutoBackupIfDue()).lastStatus, 'FAILED');
+    assert.equal((await runAutoBackupIfDue({ nowMs: Date.now() + 3600_000 })).lastStatus, 'FAILED');
+    process.env.LABRYO_SECONDARY_BACKUP_DIR = secondaryDir;
+    const retry = await runAutoBackupIfDue({ nowMs: Date.now() + 7200_000 });
+    assert.equal(retry.lastStatus, 'SUCCESS');
+    assert.equal(retry.lastFileName, partial.lastFileName);
+    assert.equal(retry.lastSuccessAt, partial.lastSuccessAt);
+    assert.deepEqual(fs.readdirSync(resolveBackupDir()).sort(), localFiles);
+    assert.ok(retry.lastFileName);
+    assert.deepEqual(fs.readFileSync(path.join(secondaryDir, retry.lastFileName)),
+      fs.readFileSync(path.join(resolveBackupDir(), retry.lastFileName)));
+    assert.equal((await getAutoBackupHealthSummary()).warningMessage, null);
+    delete process.env.LABRYO_SECONDARY_BACKUP_DIR;
     const healthFuture = await getAutoBackupHealthSummary(Date.now() + 49 * 60 * 60 * 1000);
     assert.strictEqual(healthFuture.overdue48h, true, 'Must raise >48h overdue warning after 49 hours');
     assert.ok(healthFuture.warningMessage && healthFuture.warningMessage.length > 0);

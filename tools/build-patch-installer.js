@@ -230,6 +230,8 @@ function buildPatchInstaller({
 
     const args = [
       '/V2',
+      '/INPUTCHARSET',
+      'UTF8',
       `/DPATCH_VERSION=${pkgVersion}`,
       `/DVI_VERSION=${viVersion}`,
       `/DREQUIRED_BASE_HASH=${runtimeManifest.baseRuntimeHash}`,

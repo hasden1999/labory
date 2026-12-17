@@ -32,22 +32,113 @@ interface Step1Props {
   state: DesignerSnapshot;
   update: UpdateDesignFn;
   searchQuery: string;
+  approvedHeaderStyle?: string;
+  advancedMode?: boolean;
+  onToggleAdvanced?: () => void;
   extractedColors: string[];
   onSelectArchitectural: (opt: ReportHeaderOption) => void;
   onLetterheadUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', msg: string, title?: string) => void;
 }
 
+const CURATED_SIX_PRESETS: Array<{
+  id: string;
+  labelAr: string;
+  descAr: string;
+  apply: (state: DesignerSnapshot) => Partial<DesignerSnapshot>;
+}> = [
+  {
+    id: 'classic',
+    labelAr: 'كلاسيكي',
+    descAr: 'تصميم طبي رسمي متوازن',
+    apply: () => ({
+      headerStyle: 'default',
+      reportTemplate: 'CLASSIC',
+      headerMode: 'DIGITAL',
+      useLetterheadBackground: false,
+      letterheadMode: 'DIGITAL_BACKGROUND',
+    }),
+  },
+  {
+    id: 'modern',
+    labelAr: 'حديث',
+    descAr: 'ترويسة معمارية عصرية',
+    apply: () => ({
+      headerStyle: 'suspended_wave_orb',
+      reportTemplate: 'SUSPENDED_WAVE_ORB',
+      headerMode: 'DIGITAL',
+      useLetterheadBackground: false,
+      letterheadMode: 'DIGITAL_BACKGROUND',
+    }),
+  },
+  {
+    id: 'official',
+    labelAr: 'رسمي',
+    descAr: 'إطار ملكي معتمد',
+    apply: () => ({
+      headerStyle: 'regal_box',
+      reportTemplate: 'ROYAL_CLASSIC',
+      headerMode: 'DIGITAL',
+      useLetterheadBackground: false,
+      letterheadMode: 'DIGITAL_BACKGROUND',
+    }),
+  },
+  {
+    id: 'economic',
+    labelAr: 'اقتصادي',
+    descAr: 'مضغوط يوفر المساحة والحبر',
+    apply: () => ({
+      headerStyle: 'compact_strip',
+      reportTemplate: 'COMPACT_GRID',
+      headerMode: 'DIGITAL',
+      useLetterheadBackground: false,
+      letterheadMode: 'DIGITAL_BACKGROUND',
+      tableRowSpacing: 'COMPACT',
+    }),
+  },
+  {
+    id: 'laser',
+    labelAr: 'ليزري',
+    descAr: 'أحادي اللون للطباعة الليزرية',
+    apply: () => ({
+      headerStyle: 'minimal_pure',
+      reportTemplate: 'BLACK_WHITE',
+      headerMode: 'DIGITAL',
+      useLetterheadBackground: false,
+      letterheadMode: 'DIGITAL_BACKGROUND',
+      printColorMode: 'BW_ARROWS',
+    }),
+  },
+  {
+    id: 'preprinted',
+    labelAr: 'ورق مروّس',
+    descAr: 'ترك فراغ لورق المطبعة الجاهز',
+    apply: () => ({
+      headerMode: 'PREPRINTED',
+      letterheadMode: 'PREPRINTED',
+      useLetterheadBackground: false,
+      topMarginMm: 35,
+      bottomMarginMm: 25,
+    }),
+  },
+];
+
 export default function Step1TemplateColors({
   state,
   update,
   searchQuery,
+  approvedHeaderStyle,
+  advancedMode = false,
+  onToggleAdvanced,
   extractedColors,
   onSelectArchitectural,
   onLetterheadUpload,
   onNotify,
 }: Step1Props) {
   const letterheadInputRef = useRef<HTMLInputElement>(null);
+  const [showAllTemplates, setShowAllTemplates] = React.useState(false);
+  const showAdvanced = advancedMode || searchQuery.trim().length > 0;
+  const approvedOpt = REPORT_HEADER_OPTIONS.find((o) => o.id === (approvedHeaderStyle || state.headerStyle));
 
   const paperMode: 'DIGITAL' | 'PREPRINTED' | 'BACKGROUND' =
     state.useLetterheadBackground && state.customLetterheadUrl
@@ -58,7 +149,93 @@ export default function Step1TemplateColors({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* 1. Paper / Letterhead Mode + Quick Presets */}
+      {/* Current Approved Design Banner + 6 Curated Quick Choices */}
+      <DesignerCard
+        title="القوالب والمظهر"
+        subtitle="التصميم المعتمد حالياً مع 6 أنماط مقترحة سريعة — يمكنك فتح جميع القوالب في أي وقت"
+        badge={approvedOpt ? approvedOpt.titleAr : state.headerStyle}
+        icon={<Layers size={17} />}
+        keywords="قالب ترويسة معماري كلاسيكي حديث رسمي اقتصادي ليزري مروّس كل القوالب template header style"
+        searchQuery={searchQuery}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '9px 12px',
+            borderRadius: '10px',
+            background: 'var(--accent-cyan-subtle)',
+            border: '1px solid var(--border-color)',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)' }}>
+              التصميم المعتمد حالياً في المختبر:
+            </span>
+            <strong style={{ fontSize: '12.5px', color: 'var(--text-main)' }}>
+              {approvedOpt ? `${approvedOpt.titleAr} (${approvedOpt.titleEn})` : state.headerStyle}
+            </strong>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAllTemplates((v) => !v)}
+            className="btn-secondary"
+            style={{ fontSize: '11px', padding: '5px 10px', fontWeight: 800 }}
+          >
+            {showAllTemplates || showAdvanced ? 'إخفاء كل القوالب' : `كل القوالب (${REPORT_HEADER_OPTIONS.length})`}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '7px' }}>
+          {CURATED_SIX_PRESETS.map((preset) => {
+            const isSelected =
+              (preset.id === 'preprinted' && state.headerMode === 'PREPRINTED') ||
+              (preset.id === 'laser' && state.printColorMode === 'BW_ARROWS' && state.headerStyle === 'minimal_pure') ||
+              (preset.id === 'classic' && state.headerStyle === 'default' && state.headerMode === 'DIGITAL') ||
+              (preset.id === 'modern' && state.headerStyle === 'suspended_wave_orb' && state.headerMode === 'DIGITAL') ||
+              (preset.id === 'official' && state.headerStyle === 'regal_box' && state.headerMode === 'DIGITAL') ||
+              (preset.id === 'economic' && state.headerStyle === 'compact_strip' && state.headerMode === 'DIGITAL');
+            return (
+              <SegmentedOption
+                key={preset.id}
+                active={isSelected}
+                title={preset.labelAr}
+                description={preset.descAr}
+                onClick={() => {
+                  update(preset.apply(state));
+                  onNotify('info', `تمت معاينة النمط المقترح: ${preset.labelAr} (في المسودة فقط)`);
+                }}
+              />
+            );
+          })}
+        </div>
+
+        {(showAllTemplates || showAdvanced) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--border-color)' }}>
+            <ArchitecturalPresetsGallery
+              activeHeaderStyle={state.headerStyle}
+              onSelectArchitectural={onSelectArchitectural}
+              onSelectLegacy={(hs) => {
+                update({
+                  headerStyle: hs.id,
+                  ...(HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]
+                    ? { reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[hs.id] }
+                    : {}),
+                  ...(state.headerMode === 'PREPRINTED' ? { headerMode: 'DIGITAL' } : {}),
+                  ...(state.letterheadMode === 'PREPRINTED' ? { letterheadMode: 'DIGITAL_BACKGROUND' } : {}),
+                });
+                onNotify('info', `تم اختيار القالب: ${hs.titleAr} (في المسودة فقط)`);
+              }}
+            />
+          </div>
+        )}
+      </DesignerCard>
+
+      {/* 1. Paper / Letterhead Mode + Quick Presets (shown in Advanced or Search) */}
+      {showAdvanced && (
       <DesignerCard
         title="نوع ورقة الطباعة والترويسة"
         subtitle="اختر بين ترويسة رقمية كاملة، ورق مطبعة مروّس جاهز، أو صورة فورمة المختبر كخلفية"
@@ -339,8 +516,10 @@ export default function Step1TemplateColors({
           </div>
         </DesignerDisclosure>
       </DesignerCard>
+      )}
 
-      {/* 2. Curated Templates Gallery (12 Architectural + 27 Legacy) */}
+      {/* 2. Curated Templates Gallery (Dropdown in Advanced) */}
+      {showAdvanced && (
       <DesignerCard
         title="قالب الترويسة والهيكل المعماري"
         subtitle="12 تصميماً معمارياً مطبعياً حديثاً + 27 قالباً كلاسيكياً معتمداً متوافقة 100% مع الطباعة"
@@ -395,6 +574,7 @@ export default function Step1TemplateColors({
           </select>
         </DesignerDisclosure>
       </DesignerCard>
+      )}
 
       {/* 3. Colors & Medical Palettes */}
       <DesignerCard

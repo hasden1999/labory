@@ -10,6 +10,7 @@
  *
  * Run with: npx tsx tests/unit/phase3FinancialsShiftsAndCsv.test.ts
  */
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -33,7 +34,7 @@ function readSource(relPath: string): string {
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],

@@ -7,6 +7,7 @@
  *
  * Run with: npx tsx tests/unit/issue4_5_upgradePersistenceAndLocking.test.ts
  */
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,7 +20,7 @@ const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js');
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],

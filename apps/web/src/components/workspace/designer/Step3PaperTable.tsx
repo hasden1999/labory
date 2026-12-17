@@ -30,6 +30,9 @@ interface Step3Props {
   state: DesignerSnapshot;
   update: UpdateDesignFn;
   searchQuery: string;
+  sectionFilter?: 'all' | 'results' | 'paper';
+  advancedMode?: boolean;
+  onToggleAdvanced?: () => void;
   onPaperSizeChange: (paperSize: 'A4' | 'A5') => void;
   onEnsureNormalPreview: () => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', msg: string, title?: string) => void;
@@ -49,11 +52,17 @@ export default function Step3PaperTable({
   state,
   update,
   searchQuery,
+  sectionFilter = 'all',
+  advancedMode = true,
+  onToggleAdvanced,
   onPaperSizeChange,
   onEnsureNormalPreview,
   onNotify,
 }: Step3Props) {
   const [linkSideMargins, setLinkSideMargins] = useState(false);
+  const showPaperSection = sectionFilter === 'all' || sectionFilter === 'paper' || searchQuery.trim().length > 0;
+  const showResultsSection = sectionFilter === 'all' || sectionFilter === 'results' || searchQuery.trim().length > 0;
+  const showAdvanced = advancedMode || searchQuery.trim().length > 0;
 
   const applyFontSizePreset = (size: 'SMALL' | 'MEDIUM' | 'LARGE') => {
     if (size === 'SMALL') {
@@ -101,13 +110,14 @@ export default function Step3PaperTable({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* 1. Paper Size & Millimeter Margins */}
+      {/* 1. Paper Size, Print Color Mode (BW+Arrows), Receipt Mode & Millimeter Margins */}
+      {showPaperSection && (
       <DesignerCard
-        title="حجم الورقة ومعايرة الهوامش بالمليمتر"
-        subtitle="اختيار ورق A4 أو A5 وضبط الهوامش الأربعة وحشوة الترويسة بدقة الطباعة"
+        title="الورقة والطباعة ووصل الضمان"
+        subtitle="حجم الورقة، وضع الطباعة (ملوّن أو أسود مع أسهم)، وتفاصيل وصل الضمان الاجتماعي"
         badge={state.paperSize === 'A5' ? 'A5 (148×210 mm)' : 'A4 (210×297 mm)'}
         icon={<FileText size={17} />}
-        keywords="حجم ورق A4 A5 هوامش مليمتر هامش علوي سفلي أيمن أيسر حشوة الترويسة برواز إطار الورقة paperSize margins headerPaddingY showReportBorder"
+        keywords="حجم ورق A4 A5 هوامش مليمتر هامش علوي سفلي أيمن أيسر حشوة الترويسة برواز إطار الورقة أسود مع أسهم ليزر وصل ضمان تفصيلي المجموع فقط paperSize margins printColorMode receiptDisplayMode"
         searchQuery={searchQuery}
       >
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
@@ -153,6 +163,50 @@ export default function Step3PaperTable({
           })}
         </div>
 
+        {/* Item 4: Independent Print Color Mode (Color vs Black with Arrows) */}
+        <div style={{ paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+          <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main)', display: 'block', marginBottom: '6px' }}>
+            نمط لون الطباعة (مستقل عن القالب ويحفظ ألوان التصميم الأصلية):
+          </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+            <SegmentedOption
+              active={state.printColorMode !== 'BW_ARROWS'}
+              title="ملوّن (الإخراج الحالي)"
+              description="يحفظ ألوان الترويسة والنتائج حسب التصميم"
+              onClick={() => update({ printColorMode: 'COLOR' })}
+            />
+            <SegmentedOption
+              active={state.printColorMode === 'BW_ARROWS'}
+              title="أسود مع أسهم (↑ ↓)"
+              description="نصوص وحدود سوداء صريحة على أبيض مع أسهم الارتفاع والانخفاض"
+              onClick={() => update({ printColorMode: 'BW_ARROWS' })}
+            />
+          </div>
+        </div>
+
+        {/* Item 5: Social Security Receipt Mode (Detailed vs Total Only) */}
+        <div style={{ paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+          <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-main)', display: 'block', marginBottom: '6px' }}>
+            تفاصيل وصل الضمان الاجتماعي (يُطبّق في الاستقبال والمرضى والمالية):
+          </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+            <SegmentedOption
+              active={state.receiptDisplayMode !== 'TOTAL_ONLY'}
+              title="تفصيلي (الافتراضي)"
+              description="يعرض جدول الفحوصات وأسعارها والإجمالي والخصم والصافي"
+              onClick={() => update({ receiptDisplayMode: 'DETAILED' })}
+            />
+            <SegmentedOption
+              active={state.receiptDisplayMode === 'TOTAL_ONLY'}
+              title="المجموع فقط"
+              description="يحذف جدول الفحوصات ويعرض الصافي النهائي بعد الخصم فقط"
+              onClick={() => update({ receiptDisplayMode: 'TOTAL_ONLY' })}
+            />
+          </div>
+        </div>
+
+        {showAdvanced ? (
+        <>
         {/* Margin Presets */}
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           {[
@@ -316,9 +370,22 @@ export default function Step3PaperTable({
             onChange={(checked) => update({ showReportBorder: checked })}
           />
         </DesignerDisclosure>
+        </>
+        ) : onToggleAdvanced ? (
+          <button
+            type="button"
+            onClick={onToggleAdvanced}
+            className="btn-secondary"
+            style={{ fontSize: '11.5px', padding: '7px 12px', alignSelf: 'flex-start', fontWeight: 700 }}
+          >
+            فتح الخيارات المتقدمة (الهوامش بالمليمتر ومعايرة الورق المروّس)
+          </button>
+        ) : null}
       </DesignerCard>
+      )}
 
       {/* 2. Patient Box Layout */}
+      {showResultsSection && showAdvanced && (
       <DesignerCard
         title="بطاقة بيانات المريض"
         subtitle="التحكم في إظهار بطاقة المريض وشكلها داخل التقرير"
@@ -355,8 +422,10 @@ export default function Step3PaperTable({
           </div>
         )}
       </DesignerCard>
+      )}
 
       {/* 3. Results Table, Typography & Columns */}
+      {showResultsSection && (
       <DesignerCard
         title="جدول النتائج والخطوط والأعمدة"
         subtitle="نمط الجدول، التجميع حسب الفئة، نطاق المديات، الخطوط المحلية (14 خطاً)، وإدارة الأعمدة"
@@ -643,35 +712,94 @@ export default function Step3PaperTable({
               </div>
             </div>
 
-            <DesignerRange
-              label="الوحدة (Unit)"
-              value={state.unitFontSize}
-              unit="px"
-              min={8}
-              max={16}
-              step={0.5}
-              onChange={(v) => update({ unitFontSize: v }, { coalesceKey: 'fs-unit' })}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <DesignerRange
+                label="الوحدة (Unit)"
+                value={state.unitFontSize}
+                unit="px"
+                min={8}
+                max={16}
+                step={0.5}
+                onChange={(v) => update({ unitFontSize: v }, { coalesceKey: 'fs-unit' })}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
+                <SegmentedOption
+                  active={state.unitFontWeight !== 'bold'}
+                  title="عادي (Regular)"
+                  onClick={() => update({ unitFontWeight: 'normal' })}
+                />
+                <SegmentedOption
+                  active={state.unitFontWeight === 'bold'}
+                  title="عريض (Bold)"
+                  onClick={() => update({ unitFontWeight: 'bold' })}
+                />
+              </div>
+            </div>
 
-            <DesignerRange
-              label="المعدل الطبيعي (Ref. Range)"
-              value={state.refRangeFontSize}
-              unit="px"
-              min={8}
-              max={16}
-              step={0.5}
-              onChange={(v) => update({ refRangeFontSize: v }, { coalesceKey: 'fs-refRange' })}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <DesignerRange
+                label="المعدل الطبيعي (Ref. Range)"
+                value={state.refRangeFontSize}
+                unit="px"
+                min={8}
+                max={16}
+                step={0.5}
+                onChange={(v) => update({ refRangeFontSize: v }, { coalesceKey: 'fs-refRange' })}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
+                <SegmentedOption
+                  active={state.refRangeFontWeight !== 'bold'}
+                  title="عادي (Regular)"
+                  onClick={() => update({ refRangeFontWeight: 'normal' })}
+                />
+                <SegmentedOption
+                  active={state.refRangeFontWeight === 'bold'}
+                  title="عريض (Bold)"
+                  onClick={() => update({ refRangeFontWeight: 'bold' })}
+                />
+              </div>
+            </div>
 
-            <DesignerRange
-              label="الفورمات الجاهزة (إدرار / خروج / منوي / CBC)"
-              value={state.specialFormFontSize}
-              unit="px"
-              min={10}
-              max={18}
-              step={0.5}
-              onChange={(v) => update({ specialFormFontSize: v }, { coalesceKey: 'fs-specialForm' })}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <DesignerRange
+                label="حجم خط الفورمات الجاهزة (إدرار / خروج / منوي / CBC)"
+                value={state.specialFormFontSize}
+                unit="px"
+                min={10}
+                max={18}
+                step={0.5}
+                onChange={(v) => update({ specialFormFontSize: v }, { coalesceKey: 'fs-specialForm' })}
+              />
+              <DesignerRange
+                label="تباعد أسطر وصفوف الفورمات الجاهزة (100% = الأصلي)"
+                value={state.specialFormLineSpacingPct}
+                unit="%"
+                min={80}
+                max={150}
+                step={5}
+                extra={
+                  (state.specialFormFontSize !== 14 || state.specialFormLineSpacingPct !== 100) ? (
+                    <button
+                      type="button"
+                      onClick={() => update({ specialFormFontSize: 14, specialFormLineSpacingPct: 100 })}
+                      style={{
+                        padding: '1.5px 6px',
+                        borderRadius: '5px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-input-deep)',
+                        color: 'var(--accent-cyan)',
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      استعادة الأصلي
+                    </button>
+                  ) : null
+                }
+                onChange={(v) => update({ specialFormLineSpacingPct: v }, { coalesceKey: 'ls-specialForm' })}
+              />
+            </div>
 
             <DesignerRange
               label="اسم المريض (Patient Name)"
@@ -845,8 +973,10 @@ export default function Step3PaperTable({
           </div>
         </DesignerDisclosure>
       </DesignerCard>
+      )}
 
       {/* 4. Footer, Bottom Contact Bar & Owner Signature / Stamp */}
+      {showPaperSection && showAdvanced && (
       <DesignerCard
         title="التذييل وموضع التواصل وتوقيع وختم المختبر"
         subtitle="عبارة الاعتماد القانوني، شريط التواصل السفلي، وبطاقة توقيع وختم صاحب المختبر"
@@ -907,6 +1037,7 @@ export default function Step3PaperTable({
           />
         </DesignerDisclosure>
       </DesignerCard>
+      )}
     </div>
   );
 }

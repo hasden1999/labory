@@ -27,6 +27,13 @@ import {
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { evaluateClinicalResult } from '../../../../../lib/formatters';
 import {
+  readPrintColorMode,
+  readRefRangeFontWeight,
+  readSpecialFormLineSpacingPct,
+  readUnitFontWeight,
+} from '../../../../../lib/printDesignExtensions';
+import { resolveDisplayCategorySection } from '../../../../../lib/sectionDisplay';
+import {
   renderCbcTemplate,
   parseCbcData as parseCbcDataFromTemplates,
   ParsedCbc as ParsedCbcFromTemplates,
@@ -382,20 +389,32 @@ export function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: numbe
   `;
 }
 
-export function renderClinicalFindingBadge(p: string, isPositive?: boolean, textColor = '#0f172a', badgeFontSize = 11.5): string {
+function renderScaledClinicalFindingBadge(
+  p: string,
+  isPositive?: boolean,
+  textColor = '#0f172a',
+  badgeFontSize = 11.5,
+  lineScale = 1
+): string {
   const colonIdx = p.indexOf(':');
   let innerHtml = '';
   if (colonIdx > 0) {
     const key = p.substring(0, colonIdx).trim();
     const val = p.substring(colonIdx + 1).trim();
-    innerHtml = `<span style="color: #64748b; font-weight: 700; white-space: nowrap;">${escapeHtml(key)}:</span> <span style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(val))}</span>`;
+    innerHtml = `<span style="color: #64748b; font-weight: 700; white-space: nowrap;">${escapeHtml(key)}:</span> <span${isPositive ? ' class="bw-abnormal-emphasis"' : ''} style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(val))}</span>`;
   } else {
-    innerHtml = `<span style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(p))}</span>`;
+    innerHtml = `<span${isPositive ? ' class="bw-abnormal-emphasis"' : ''} style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(p))}</span>`;
   }
 
   const borderCol = isPositive ? '#fecaca' : '#e2e8f0';
   const bgCol = isPositive ? '#fef2f2' : '#f8fafc';
-  return `<div style="background: ${bgCol}; border: 1px solid ${borderCol}; padding: 6px 10px; border-radius: 4px; font-size: ${badgeFontSize}px; text-align: left; direction: ltr; unicode-bidi: isolate; display: flex; align-items: center; justify-content: flex-start;">${innerHtml}</div>`;
+  const padV = Number((6 * lineScale).toFixed(1));
+  const lhCss = lineScale === 1 ? '' : ` line-height: ${Number((1.4 * lineScale).toFixed(2))};`;
+  return `<div style="background: ${bgCol}; border: 1px solid ${borderCol}; padding: ${padV}px 10px; border-radius: 4px; font-size: ${badgeFontSize}px;${lhCss} text-align: left; direction: ltr; unicode-bidi: isolate; display: flex; align-items: center; justify-content: flex-start;">${innerHtml}</div>`;
+}
+
+export function renderClinicalFindingBadge(p: string, isPositive?: boolean, textColor = '#0f172a', badgeFontSize = 11.5): string {
+  return renderScaledClinicalFindingBadge(p, isPositive, textColor, badgeFontSize, 1);
 }
 
 export function parseVerticalPaddingPx(paddingStr?: string): number {
@@ -1410,13 +1429,43 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
   } = params;
 
   const isA5 = paperSize === 'A5';
+  const isBwArrowsMode = readPrintColorMode(settings) === 'BW_ARROWS';
+  const unitFontWeight = readUnitFontWeight(settings);
+  const refRangeFontWeight = readRefRangeFontWeight(settings);
   const testNameFontSize = isA5 ? Math.max(9.5, Math.round(rawTestNameFontSize * 0.85)) : rawTestNameFontSize;
   const resultValueFontSize = isA5 ? Math.max(9.5, Math.round(rawResultValueFontSize * 0.85)) : rawResultValueFontSize;
   const unitFontSize = isA5 ? Math.max(8.5, Math.round(rawUnitFontSize * 0.85)) : rawUnitFontSize;
   const refRangeFontSize = isA5 ? Math.max(8.5, Math.round(rawRefRangeFontSize * 0.85)) : rawRefRangeFontSize;
   const customCellPadding = isA5 ? '4px 6px' : rawCustomCellPadding;
-  const baseSpecialFormFontSize = rawSpecialFormFontSize || Number(settings?.print_special_form_font_size) || Number(settings?.specialFormFontSize) || 13;
-  const specialFormFontSize = isA5 ? Math.max(9.5, baseSpecialFormFontSize - 2) : baseSpecialFormFontSize;
+  const rawBaseSpecialFs =
+    Number(rawSpecialFormFontSize) ||
+    Number(settings?.specialFormFontSize) ||
+    Number(settings?.print_special_form_font_size) ||
+    14;
+  const baseSpecialFormFontSize = Number.isFinite(rawBaseSpecialFs)
+    ? Math.min(18, Math.max(10, rawBaseSpecialFs))
+    : 14;
+  // Item 6: Respect the user's chosen specialFormFontSize directly on both A4 & A5 without silently shrinking
+  const specialFormFontSize = baseSpecialFormFontSize;
+  const specialFormLineSpacingPct = readSpecialFormLineSpacingPct(settings);
+  const specialFormLineScale = Number((specialFormLineSpacingPct / 100).toFixed(2));
+  const scaleSpecialPx = (basePx: number): string =>
+    `${Number((basePx * specialFormLineScale).toFixed(1))}px`;
+  const scaleSpecialPad = (vPx: number, hPx: number): string =>
+    `${scaleSpecialPx(vPx)} ${hPx}px`;
+  const scaleSpecialLineHeight = (baseLh: number): number =>
+    Number((baseLh * specialFormLineScale).toFixed(2));
+  const specialFormLineHeight = scaleSpecialLineHeight(1.32);
+  const specialFormBodyLineHeight = scaleSpecialLineHeight(1.4);
+  const specialFormLineHeightStyle =
+    specialFormLineSpacingPct === 100 ? '' : ` line-height: ${specialFormBodyLineHeight};`;
+  const specialFormTopMm = Number.isFinite(Number(settings?.topMarginMm)) ? Number(settings.topMarginMm) : 6;
+  const specialFormBottomMm = Number.isFinite(Number(settings?.bottomMarginMm)) ? Number(settings.bottomMarginMm) : 5;
+  const computeSpecialAvailableBodyPx = (chromeA4 = 335, chromeA5 = 290): number =>
+    Math.max(
+      180,
+      (isA5 ? 794 : 1123) - (specialFormTopMm + specialFormBottomMm) * PRINT_MM_TO_PX - (isA5 ? chromeA5 : chromeA4)
+    );
 
   const renderedPages: string[] = [];
 
@@ -1653,50 +1702,68 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const numericEval = classifyResultRange(effectiveValue, t.test || t, patientContext);
       const clinicalEval = (() => {
         if (manualFlagOverride === 'NORMAL') {
-          return { ...numericEval, isAbnormal: false, color: '', arrow: '' as const };
+          return { ...numericEval, isAbnormal: false, isNonDirectional: false, color: '', arrow: '' as const };
         }
         if (manualFlagOverride === 'ABNORMAL') {
+          const hasNumericDir = numericEval.arrow === '↑' || numericEval.arrow === '↓';
           return {
             ...numericEval,
             isAbnormal: true,
-            color: '#dc2626',
-            arrow: (numericEval.arrow || '↑') as '↑' | '↓' | '',
+            isNonDirectional: !hasNumericDir,
+            color: isBwArrowsMode ? '#000000' : '#dc2626',
+            arrow: (hasNumericDir ? numericEval.arrow : (isBwArrowsMode ? '' : '↑')) as '↑' | '↓' | '',
           };
         }
         if (numericEval.isAbnormal) {
-          return numericEval;
+          return {
+            ...numericEval,
+            isNonDirectional: !(numericEval.arrow === '↑' || numericEval.arrow === '↓'),
+            color: isBwArrowsMode ? '#000000' : numericEval.color,
+          };
         }
         const qual = evaluateClinicalResult(effectiveValue, t.test || t, patientContext, {
           technicianNotes: t.technicianNotes,
           subfield: t.__priorSubfield,
         });
         if (qual.isAbnormal) {
+          const hasNumericQuantity = /\d/.test(String(effectiveValue ?? ''));
+          const hasQualDir = (qual.arrow === '▲' || qual.arrow === '▼') && (!isBwArrowsMode || hasNumericQuantity);
           return {
             ...numericEval,
             isAbnormal: true,
-            color: qual.color || '#dc2626',
-            arrow: (qual.arrow === '▼' ? '↓' : '↑') as '↑' | '↓' | '',
+            isNonDirectional: !hasQualDir,
+            color: isBwArrowsMode ? '#000000' : (qual.color || '#dc2626'),
+            arrow: (hasQualDir ? (qual.arrow === '▼' ? '↓' : '↑') : (isBwArrowsMode ? '' : '↑')) as '↑' | '↓' | '',
           };
         }
         if (qual.isBorderline && qual.color) {
           return {
             ...numericEval,
             isAbnormal: false,
-            color: qual.color,
+            isNonDirectional: false,
+            color: isBwArrowsMode ? '#000000' : qual.color,
             arrow: '' as const,
           };
         }
-        return numericEval;
+        return { ...numericEval, isNonDirectional: false };
       })();
       const isAbnormal = clinicalEval.isAbnormal;
-      const resColor = isAbnormal
-        ? clinicalEval.color
-        : clinicalEval.color
+      const resColor = isBwArrowsMode
+        ? '#000000'
+        : isAbnormal
           ? clinicalEval.color
-          : textColor;
+          : clinicalEval.color
+            ? clinicalEval.color
+            : textColor;
       const arrowHtml = isAbnormal && clinicalEval.arrow
-        ? ` <strong style="color: ${clinicalEval.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${clinicalEval.arrow}</strong>`
+        ? ` <strong style="color: ${isBwArrowsMode ? '#000000' : clinicalEval.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${clinicalEval.arrow}</strong>`
         : '';
+      const bwNonDirectionalStyle =
+        isBwArrowsMode && isAbnormal && !clinicalEval.arrow
+          ? 'text-decoration:underline;text-underline-offset:2px;'
+          : '';
+      const bwNonDirectionalClass =
+        isBwArrowsMode && isAbnormal && !clinicalEval.arrow ? ' class="bw-abnormal-emphasis"' : '';
 
       const baseName = t.__subtestName || getReportEnglishTestName(t.test || t);
       const testName = escapeHtml(baseName);
@@ -1720,6 +1787,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           ? '<span style="color:#0284c7;font-weight:900;margin-right:3px;">&#9656;</span>'
           : '';
 
+        const refBaseWt = refRangeFontWeight === 'bold' ? 800 : 500;
+        const refLabelWt = refRangeFontWeight === 'bold' ? 800 : 700;
+        const refMatchedWt = 900;
+
         if (isVerbatimRow) {
           const verbatimVal =
             explicitText !== ''
@@ -1738,11 +1809,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           const valDirCss = valDir === 'ltr' ? 'direction:ltr;' : '';
 
           if (isPlaceholderLbl) {
-            return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 600};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+            return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
           }
           const rowDir = hasArabicChars(displayLbl) || hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
           const rowDirCss = rowDir === 'ltr' ? 'direction:ltr;' : '';
-          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(displayLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(displayLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
         }
 
         const rawTxt =
@@ -1785,9 +1856,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }
 
         if (!engLbl) {
-          return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 600};">${escapeHtml(cleanVal || '-')}</span></div>`;
+          return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
         }
-        return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}" dir="ltr">${matchDot}<span style="font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(engLbl)}:</span> <span dir="ltr" style="unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? 800 : 700};">${escapeHtml(cleanVal || '-')}</span></div>`;
+        return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}" dir="ltr">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(engLbl)}:</span> <span dir="ltr" style="unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
       };
 
       const resolved = resolveReferenceRange(
@@ -1955,8 +2026,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       }
 
       let displayValue = effectiveValue
-        ? `<span style="font-weight:${isAbnormal ? 900 : (resultValueFontWeight === 'bold' ? 800 : 500)};color:${resColor};">${escapeHtml(toEnglishDigits(effectiveValue))}${arrowHtml}</span>`
-        : '<span style="color:#94a3b8;">Pending</span>';
+        ? `<span${bwNonDirectionalClass} style="font-weight:${isAbnormal ? 900 : (resultValueFontWeight === 'bold' ? 800 : 500)};color:${resColor};${bwNonDirectionalStyle}">${escapeHtml(toEnglishDigits(effectiveValue))}${arrowHtml}</span>`
+        : `<span style="color:${isBwArrowsMode ? '#000000' : '#94a3b8'};">Pending</span>`;
 
       const isZebraActive = Boolean(tableZebraStriping || settings?.tableZebraStriping || settings?.tableStyle === 'zebra'); const rowBg = isZebraActive && rowIdx % 2 === 1 ? '#edf2f7' : 'transparent'; const zebraCellCss = isZebraActive && rowIdx % 2 === 1 ? 'background-color: #edf2f7; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;' : '';
       const borderStyle = tableRowBorders ? `border-bottom: 1px solid ${borderColor};` : '';
@@ -1972,27 +2043,33 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         if (effectivePriorValue.trim() !== '') {
           const priorNumericEval = classifyResultRange(effectivePriorValue, t.test || t, patientContext);
           const priorEval = priorNumericEval.isAbnormal
-            ? priorNumericEval
+            ? { ...priorNumericEval, color: isBwArrowsMode ? '#000000' : priorNumericEval.color }
             : (() => {
                 const qual = evaluateClinicalResult(effectivePriorValue, t.test || t, patientContext, {
                   subfield: t.__priorSubfield,
                 });
                 if (qual.isAbnormal) {
+                  const hasNumericQuantity = /\d/.test(String(effectivePriorValue ?? ''));
+                  const hasQualDir = (qual.arrow === '▲' || qual.arrow === '▼') && (!isBwArrowsMode || hasNumericQuantity);
                   return {
                     ...priorNumericEval,
                     isAbnormal: true,
-                    color: qual.color || '#dc2626',
-                    arrow: (qual.arrow === '▼' ? '↓' : '↑') as '↑' | '↓' | '',
+                    color: isBwArrowsMode ? '#000000' : (qual.color || '#dc2626'),
+                    arrow: (hasQualDir ? (qual.arrow === '▼' ? '↓' : '↑') : (isBwArrowsMode ? '' : '↑')) as '↑' | '↓' | '',
                   };
                 }
                 return priorNumericEval;
               })();
-          const priorArrow = priorEval.isAbnormal
-            ? ` <strong style="color: ${priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
+          const priorArrow = priorEval.isAbnormal && priorEval.arrow
+            ? ` <strong style="color: ${isBwArrowsMode ? '#000000' : priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
             : '';
-          priorHtml = `<span style="color:${priorEval.isAbnormal ? priorEval.color : '#475569'};font-weight:${priorEval.isAbnormal ? 800 : 500};">${escapeHtml(toEnglishDigits(effectivePriorValue))}${priorArrow}</span>`;
+          const priorNonDirStyle =
+            isBwArrowsMode && priorEval.isAbnormal && !priorEval.arrow
+              ? 'text-decoration:underline;text-underline-offset:2px;'
+              : '';
+          priorHtml = `<span style="color:${isBwArrowsMode ? '#000000' : (priorEval.isAbnormal ? priorEval.color : '#475569')};font-weight:${priorEval.isAbnormal ? 800 : 500};${priorNonDirStyle}">${escapeHtml(toEnglishDigits(effectivePriorValue))}${priorArrow}</span>`;
           if (prior.date) {
-            priorHtml += `<br/><span style="font-size: 8.5px; color: #94a3b8; font-weight: 500; direction: ltr; display: inline-block;">${escapeHtml(prior.date)}</span>`;
+            priorHtml += `<br/><span style="font-size: 8.5px; color: ${isBwArrowsMode ? '#000000' : '#94a3b8'}; font-weight: 500; direction: ltr; display: inline-block;">${escapeHtml(prior.date)}</span>`;
           }
         }
       }
@@ -2012,10 +2089,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               return `<td style="padding: ${customCellPadding}; ${alignStyle}">${priorHtml}</td>`;
             }
             if (col.id === 'unit') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; color: ${textColor}; opacity: 0.85; ${alignStyle}">${testUnit}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${unitFontWeight === 'bold' ? 1 : 0.85}; ${alignStyle}">${testUnit}</td>`;
             }
             if (col.id === 'refRange') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; color: ${textColor}; opacity: 0.85; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${refRangeFontWeight === 'bold' ? 1 : 0.85}; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}</td>`;
             }
             if (col.id === 'notes') {
               return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; color: ${textColor}; opacity: 0.85; ${alignStyle}">${escapeHtml(t.notes || '-')}</td>`;
@@ -2290,8 +2367,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             categoryName: secTitle,
             html: `
               <tr style="background: ${headerBgColor}15; page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                <td colspan="${effectiveColumns.length}" style="padding: 7px 12px; font-weight: 900; font-size: ${testNameFontSize + 1}px; color: ${headerBgColor}; border-top: 2px solid ${headerBgColor}; border-bottom: 1.5px solid ${borderColor}; text-transform: uppercase; letter-spacing: 0.5px;">
-                  🏥 ${escapeHtml(secTitle)}
+                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 7px 12px; font-weight: 900; font-size: ${testNameFontSize + 1}px; color: ${headerBgColor}; border-top: 2px solid ${headerBgColor}; border-bottom: 1.5px solid ${borderColor}; text-transform: uppercase; letter-spacing: 0.5px;">
+                  ${escapeHtml(secTitle)}
                 </td>
               </tr>
             `,
@@ -2305,8 +2382,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               categoryName: grpTitle,
               html: `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                  <td colspan="${effectiveColumns.length}" style="padding: 5px 16px; font-weight: 800; font-size: ${testNameFontSize}px; color: #334155; border-bottom: 1px solid ${borderColor};">
-                    📁 ${escapeHtml(grpTitle)}
+                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 5px 16px; font-weight: 800; font-size: ${testNameFontSize}px; color: #334155; border-bottom: 1px solid ${borderColor};">
+                    ${escapeHtml(grpTitle)}
                   </td>
                 </tr>
               `,
@@ -2319,7 +2396,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       } else {
         const categories: { [key: string]: any[] } = {};
         generalWithLipid.forEach((t: any) => {
-          const cat = normalizeSectionToEnglish(t.test?.category || t.category || 'General');
+          const cat = resolveDisplayCategorySection(t);
           if (!categories[cat]) categories[cat] = [];
           categories[cat].push(t);
         });
@@ -2331,8 +2408,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             categoryName: catName,
             html: `
               <tr style="background: rgba(0,0,0,0.04); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                <td colspan="${effectiveColumns.length}" style="padding: 6px 12px; font-weight: 800; font-size: ${testNameFontSize}px; color: ${headerBgColor}; border-bottom: 2px solid ${borderColor};">
-                  📂 ${escapeHtml(catName)}
+                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 6px 12px; font-weight: 800; font-size: ${testNameFontSize}px; color: ${headerBgColor}; border-bottom: 2px solid ${borderColor};">
+                  ${escapeHtml(catName)}
                 </td>
               </tr>
             `,
@@ -2393,8 +2470,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             if (item.type === 'row' && activeCategoryName && groupByCategory) {
               const contHeader = `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid;">
-                  <td colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${testNameFontSize - 1}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
-                    📂 ${escapeHtml(activeCategoryName)} <span style="font-size: 10px; font-weight: 500; color: #64748b;">(Continued)</span>
+                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${testNameFontSize - 1}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
+                    ${escapeHtml(activeCategoryName)}
                   </td>
                 </tr>
               `;
@@ -2650,6 +2727,67 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
   const gueCustomRanges = resolveGueEffectiveRanges(settings);
 
+  const isDirectionalGueNumericEntry = (rawKey: string, cleanVal: string): boolean => {
+    const valStr = String(cleanVal || '').trim();
+    if (!/\d/.test(valStr)) return false;
+    // Exclude qualitative plus notations like "+1", "2+", "Trace"
+    if (/^(?:\++|\d\+|trace|pos|positive|neg|negative|few|many|moderate|occasional|present|turbid|cloudy)/i.test(valStr)) {
+      return false;
+    }
+    const k = rawKey.toLowerCase();
+    return (
+      k.includes('sp') ||
+      k.includes('grav') ||
+      k === 'ph' ||
+      k.includes('reaction') ||
+      k.includes('pus') ||
+      k.includes('wbc') ||
+      k.includes('rbc') ||
+      k.includes('vol')
+    );
+  };
+
+  const renderGueSingleRowHtml = (
+    entry: string,
+    idx: number,
+    section: GueSection,
+    cellPad: string,
+    fontSizePx: number,
+    flagOverrides?: GueFieldFlagMap
+  ): string => {
+    const colonIdx = entry.indexOf(':');
+    const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
+    const rawVal = colonIdx > 0 ? entry.substring(colonIdx + 1).trim() : '-';
+    const rawDisplayVal = toEnglishDigits(translateQualitativeResult(rawVal || '-'));
+    const kLower = rawKey.toLowerCase();
+    const cleanVal =
+      section === 'microscopic' && (kLower.includes('pus') || kLower.includes('wbc') || kLower.includes('rbc'))
+        ? formatGueMicroscopicHpf(rawDisplayVal)
+        : rawDisplayVal;
+    const meta = parseGueDisplayMeta(rawKey, section, gueCustomRanges);
+    const evalRes = evaluateGueEntry(`${rawKey}: ${cleanVal}`, section, flagOverrides, gueCustomRanges);
+    const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+
+    const allowArrow =
+      evalRes.isAbnormal &&
+      Boolean(evalRes.arrow) &&
+      (!isBwArrowsMode || isDirectionalGueNumericEntry(rawKey, cleanVal));
+    const isBwNonDirectional = isBwArrowsMode && evalRes.isAbnormal && !allowArrow;
+    const resColor = isBwArrowsMode ? '#000000' : (evalRes.isAbnormal ? evalRes.color : textColor);
+    const arrowHtml = allowArrow
+      ? ` <strong style="color: ${isBwArrowsMode ? '#000000' : evalRes.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalRes.arrow}</strong>`
+      : '';
+    const valueHtml = `<span${isBwNonDirectional ? ' class="bw-abnormal-emphasis"' : ''} style="font-weight: ${evalRes.isAbnormal ? 900 : 700}; color: ${resColor};${isBwNonDirectional ? ' text-decoration: underline; text-underline-offset: 2px;' : ''} unicode-bidi: isolate;">${escapeHtml(cleanVal)}${arrowHtml}</span>`;
+
+    return `
+      <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0; page-break-inside: avoid; break-inside: avoid;">
+        <td style="padding: ${cellPad}; font-weight: 600; color: #1e293b; text-align: left; font-size: ${fontSizePx}px;">${escapeHtml(meta.label)}</td>
+        <td style="padding: ${cellPad}; text-align: center; font-size: ${fontSizePx}px;">${valueHtml}</td>
+        <td style="padding: ${cellPad}; text-align: center; color: #64748b; font-weight: 500; font-size: ${Math.max(9, fontSizePx - 1)}px;">${escapeHtml(meta.normalRange)}</td>
+      </tr>
+    `;
+  };
+
   const renderGueTableRows = (
     entries: string[],
     section: GueSection,
@@ -2660,34 +2798,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     if (entries.length === 0) {
       return `<tr><td colspan="3" style="padding: ${cellPad}; color: #94a3b8; font-size: ${fontSizePx}px; text-align: left;">Pending</td></tr>`;
     }
-    return entries.map((entry, idx) => {
-      const colonIdx = entry.indexOf(':');
-      const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
-      const rawVal = colonIdx > 0 ? entry.substring(colonIdx + 1).trim() : '-';
-      const rawDisplayVal = toEnglishDigits(translateQualitativeResult(rawVal || '-'));
-      const kLower = rawKey.toLowerCase();
-      const cleanVal =
-        section === 'microscopic' && (kLower.includes('pus') || kLower.includes('wbc') || kLower.includes('rbc'))
-          ? formatGueMicroscopicHpf(rawDisplayVal)
-          : rawDisplayVal;
-      const meta = parseGueDisplayMeta(rawKey, section, gueCustomRanges);
-      const evalRes = evaluateGueEntry(`${rawKey}: ${cleanVal}`, section, flagOverrides, gueCustomRanges);
-      const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
-
-      const resColor = evalRes.isAbnormal ? evalRes.color : textColor;
-      const arrowHtml = evalRes.isAbnormal && evalRes.arrow
-        ? ` <strong style="color: ${evalRes.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalRes.arrow}</strong>`
-        : '';
-      const valueHtml = `<span style="font-weight: ${evalRes.isAbnormal ? 900 : 700}; color: ${resColor}; unicode-bidi: isolate;">${escapeHtml(cleanVal)}${arrowHtml}</span>`;
-
-      return `
-        <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0;">
-          <td style="padding: ${cellPad}; font-weight: 600; color: #1e293b; text-align: left; font-size: ${fontSizePx}px;">${escapeHtml(meta.label)}</td>
-          <td style="padding: ${cellPad}; text-align: center; font-size: ${fontSizePx}px;">${valueHtml}</td>
-          <td style="padding: ${cellPad}; text-align: center; color: #64748b; font-weight: 500; font-size: ${Math.max(9, fontSizePx - 1)}px;">${escapeHtml(meta.normalRange)}</td>
-        </tr>
-      `;
-    }).join('');
+    return entries
+      .map((entry, idx) => renderGueSingleRowHtml(entry, idx, section, cellPad, fontSizePx, flagOverrides))
+      .join('');
   };
 
   // 3. Dedicated General Urine Examination (G.U.E) Page
@@ -2778,71 +2891,140 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const hasGueAmendedBanner = Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
       const totalGueRows = printablePhysical.length + chemicalParts.length + printableMicro.length;
       const isTightGue = !isA5 && (hasGueAmendedBanner || totalGueRows >= 18 || Boolean(noteText));
-      const gueRowPad = isA5 ? '2.5px 8px' : isTightGue ? '3px 10px' : '4.5px 10px';
-      const gueFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : isTightGue ? Math.min(specialFormFontSize, 12) : specialFormFontSize;
-      const gueHeadPad = isA5 ? '4px 8px' : isTightGue ? '4.5px 10px' : '6px 10px';
-      const gueSecPad = isA5 ? '3.5px 8px' : isTightGue ? '3.5px 10px' : '5px 10px';
-      const accentColor = primaryCol || '#0284c7';
+      const gueRowPadV = isA5 ? 2.5 : isTightGue ? 3 : 4.5;
+      const gueRowPadH = isA5 ? 8 : 10;
+      const gueRowPad = `${scaleSpecialPx(gueRowPadV)} ${gueRowPadH}px`;
+      // Item 6: Respect user's specialFormFontSize directly without silently capping or shrinking
+      const gueFontSize = specialFormFontSize;
+      const gueHeadPad = `${scaleSpecialPx(isA5 ? 4 : isTightGue ? 4.5 : 6)} ${gueRowPadH}px`;
+      const gueSecPad = `${scaleSpecialPx(isA5 ? 3.5 : isTightGue ? 3.5 : 5)} ${gueRowPadH}px`;
+      const accentColor = isBwArrowsMode ? '#000000' : (primaryCol || '#0284c7');
 
-      renderedPages.push(`
-        <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
-          ${renderWatermark()}
-          <div class="report-main-content">
-            ${renderPrintHeader(headerParams)}
-            ${renderPatientMetaBox(patientBoxParams)}
+      // Calibrated G.U.E pagination budget so large specialFormFontSize (up to 18px) and
+      // specialFormLineSpacingPct (up to 150%) split cleanly onto multiple pages on A4/A5
+      // with 1:1 parity between preview pageCount and real PDF pages (zero clipping/overflow).
+      const gueTopMm = Number.isFinite(Number(settings?.topMarginMm)) ? Number(settings.topMarginMm) : 6;
+      const gueBottomMm = Number.isFinite(Number(settings?.bottomMarginMm)) ? Number(settings.bottomMarginMm) : 5;
+      const guePageTotalPx = isA5 ? 794 : 1123;
+      const gueChromeOverheadPx = isA5 ? 300 : 345;
+      const gueAvailableTablePx = Math.max(
+        180,
+        guePageTotalPx - (gueTopMm + gueBottomMm) * PRINT_MM_TO_PX - gueChromeOverheadPx
+      );
+      const gueSecPadV = (isA5 ? 3.5 : isTightGue ? 3.5 : 5) * specialFormLineScale;
+      const gueScaledRowPadV = gueRowPadV * specialFormLineScale;
+      const gueEstRowPx = gueScaledRowPadV * 2 + gueFontSize * specialFormLineHeight + 2;
+      const gueEstSecPx = gueSecPadV * 2 + gueFontSize * specialFormLineHeight + 3;
+      const gueEstNotePx = noteText ? (isA5 ? 44 : 54) + gueFontSize * specialFormLineHeight : 0;
 
-            <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-              <span>GENERAL URINE EXAMINATION (G.U.E)</span>
-              <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.92;">COMPLETE URINALYSIS REPORT</span>
-            </div>
+      interface GueRenderUnit {
+        type: 'sec' | 'row';
+        heightPx: number;
+        html: string;
+      }
+      const gueUnits: GueRenderUnit[] = [];
+      const pushGueSection = (title: string, entries: string[], secType: GueSection) => {
+        gueUnits.push({
+          type: 'sec',
+          heightPx: gueEstSecPx,
+          html: `
+            <tr>
+              <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
+                ${title}
+              </td>
+            </tr>
+          `,
+        });
+        if (entries.length === 0) {
+          gueUnits.push({
+            type: 'row',
+            heightPx: gueEstRowPx,
+            html: renderGueTableRows([], secType, gueRowPad, gueFontSize, gueFlagOverrides),
+          });
+        } else {
+          entries.forEach((entry, idx) => {
+            gueUnits.push({
+              type: 'row',
+              heightPx: gueEstRowPx,
+              html: renderGueSingleRowHtml(entry, idx, secType, gueRowPad, gueFontSize, gueFlagOverrides),
+            });
+          });
+        }
+      };
 
-            <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};" dir="ltr">
-              <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gueFontSize}px;" dir="ltr">
-                <thead>
-                  <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
-                    <th style="padding: ${gueHeadPad}; text-align: left; width: 38%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">PARAMETER</th>
-                    <th style="padding: ${gueHeadPad}; text-align: center; width: 34%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">RESULT</th>
-                    <th style="padding: ${gueHeadPad}; text-align: center; width: 28%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
-                      1. PHYSICAL EXAMINATION
-                    </td>
-                  </tr>
-                  ${renderGueTableRows(printablePhysical, 'physical', gueRowPad, gueFontSize, gueFlagOverrides)}
+      pushGueSection('1. PHYSICAL EXAMINATION', printablePhysical, 'physical');
+      pushGueSection('2. CHEMICAL EXAMINATION', chemicalParts, 'chemical');
+      pushGueSection('3. MICROSCOPIC EXAMINATION', printableMicro, 'microscopic');
 
-                  <tr>
-                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
-                      2. CHEMICAL EXAMINATION
-                    </td>
-                  </tr>
-                  ${renderGueTableRows(chemicalParts, 'chemical', gueRowPad, gueFontSize, gueFlagOverrides)}
+      const totalGueUnitsHeightPx = gueUnits.reduce((sum, u) => sum + u.heightPx, 0) + gueEstNotePx;
+      const guePageChunks: string[][] = [];
+      if (totalGueUnitsHeightPx <= gueAvailableTablePx || (gueFontSize <= 14 && specialFormLineSpacingPct <= 105 && !isA5)) {
+        guePageChunks.push(gueUnits.map((u) => u.html));
+      } else {
+        let curChunk: string[] = [];
+        let curH = 0;
+        let hasRowInChunk = false;
+        for (let i = 0; i < gueUnits.length; i++) {
+          const u = gueUnits[i];
+          const lookahead = u.type === 'sec' && i + 1 < gueUnits.length ? gueUnits[i + 1].heightPx : 0;
+          if (hasRowInChunk && curH + u.heightPx + lookahead > gueAvailableTablePx) {
+            guePageChunks.push(curChunk);
+            curChunk = [];
+            curH = 0;
+            hasRowInChunk = false;
+          }
+          curChunk.push(u.html);
+          curH += u.heightPx;
+          if (u.type === 'row') hasRowInChunk = true;
+        }
+        if (curChunk.length > 0) {
+          guePageChunks.push(curChunk);
+        }
+      }
 
-                  <tr>
-                    <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
-                      3. MICROSCOPIC EXAMINATION
-                    </td>
-                  </tr>
-                  ${renderGueTableRows(printableMicro, 'microscopic', gueRowPad, gueFontSize, gueFlagOverrides)}
-                </tbody>
-              </table>
-            </div>
+      guePageChunks.forEach((chunkRows, chunkIdx) => {
+        const isLastGuePage = chunkIdx === guePageChunks.length - 1;
+        renderedPages.push(`
+          <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
+            ${renderWatermark()}
+            <div class="report-main-content">
+              ${renderPrintHeader(headerParams)}
+              ${renderPatientMetaBox(patientBoxParams)}
 
-            ${noteText ? `
-              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-bottom: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, gueFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
-                <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
-                <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
+              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <span>GENERAL URINE EXAMINATION (G.U.E)</span>
+                <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.92;">${guePageChunks.length > 1 ? `PAGE ${chunkIdx + 1} OF ${guePageChunks.length}` : 'COMPLETE URINALYSIS REPORT'}</span>
               </div>
-            ` : ''}
-          </div>
 
-          <div class="report-footer-pinned">
-            ${renderFooter(safeFooter, safeLabName)}
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};" dir="ltr">
+                <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gueFontSize}px; line-height: ${specialFormLineHeight};" dir="ltr">
+                  <thead>
+                    <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
+                      <th style="padding: ${gueHeadPad}; text-align: left; width: 38%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">PARAMETER</th>
+                      <th style="padding: ${gueHeadPad}; text-align: center; width: 34%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">RESULT</th>
+                      <th style="padding: ${gueHeadPad}; text-align: center; width: 28%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${chunkRows.join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              ${isLastGuePage && noteText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-bottom: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, gueFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="report-footer-pinned">
+              ${renderFooter(safeFooter, safeLabName)}
+            </div>
           </div>
-        </div>
-      `);
+        `);
+      });
     }
   }
 
@@ -2907,112 +3089,180 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }
       });
 
-      renderedPages.push(`
+      const gseCardMb = scaleSpecialPx(isA5 ? 10 : 14);
+      const gseSecHeadPad = scaleSpecialPad(isA5 ? 5 : 7, isA5 ? 10 : 12);
+      const gseGridGap =
+        specialFormLineSpacingPct === 100
+          ? (isA5 ? '5px' : '8px')
+          : `${scaleSpecialPx(isA5 ? 5 : 8)} ${isA5 ? '5px' : '8px'}`;
+      const gseGridPad = scaleSpecialPad(isA5 ? 8 : 12, isA5 ? 8 : 12);
+      const gseFobtPad = scaleSpecialPad(isA5 ? 8 : 12, isA5 ? 10 : 12);
+      const gseNotePad = scaleSpecialPad(isA5 ? 5 : 7, isA5 ? 10 : 12);
+      const gseNoteMb = scaleSpecialPx(isA5 ? 6 : 10);
+      const gseEstBadgeRowPx =
+        12 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight + (isA5 ? 5 : 8) * specialFormLineScale + 4;
+      const gseEstCardOverheadPx =
+        ((isA5 ? 5 : 7) * 2 + (isA5 ? 8 : 12) * 2 + (isA5 ? 10 : 14)) * specialFormLineScale +
+        specialFormFontSize * specialFormBodyLineHeight +
+        6;
+      const printableGseMicro = microParts.filter(p => {
+        const colonIdx = p.indexOf(':');
+        const val = colonIdx >= 0 ? p.substring(colonIdx + 1).trim().toLowerCase() : '';
+        const key = colonIdx >= 0 ? p.substring(0, colonIdx).trim().toLowerCase() : p.toLowerCase();
+        if (key.includes('yeast') || key.includes('monilia')) {
+          return Boolean(val) && !['not seen', 'nil', 'none', '-', 'negative'].includes(val);
+        }
+        return true;
+      });
+
+      const gseBlocks: Array<{ html: string; estHeightPx: number }> = [];
+      gseBlocks.push({
+        estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(physicalParts.length / 2)) * gseEstBadgeRowPx,
+        html: `
+              <!-- Physical Examination Section -->
+              <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                  <span>PHYSICAL EXAMINATION</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
+                  ${physicalParts.length > 0 ? physicalParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
+                </div>
+              </div>`,
+      });
+
+      if (phVal || reducingVal || phReducingParts.length > 0) {
+        const chemCount = (phVal ? 1 : 0) + (reducingVal ? 1 : 0) || phReducingParts.length;
+        gseBlocks.push({
+          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(chemCount / (reducingVal ? 2 : 1))) * gseEstBadgeRowPx,
+          html: `
+              <!-- Chemical Evaluation (pH & Reducing Substances) Section -->
+                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                    <span>CHEMICAL EVALUATION ${reducingVal ? '(pH &amp; REDUCING SUBSTANCES)' : '(STOOL pH)'}</span>
+                  </div>
+                  <div style="display: grid; grid-template-columns: repeat(${reducingVal ? '2' : '1'}, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
+                    ${phVal ? (() => {
+                      const isPhAbnormal = evaluateGseParameter('ph', phVal, gseFlagOverrides).isAbnormal;
+                      return renderScaledClinicalFindingBadge(`pH: ${phVal}`, isPhAbnormal, textColor, specialFormFontSize, specialFormLineScale);
+                    })() : ''}
+                    ${reducingVal ? (() => {
+                      const isRedAbnormal = evaluateGseParameter('reducingSubstances', reducingVal, gseFlagOverrides).isAbnormal;
+                      return renderScaledClinicalFindingBadge(`Reducing Substances: ${reducingVal}`, isRedAbnormal, textColor, specialFormFontSize, specialFormLineScale);
+                    })() : ''}
+                    ${(!phVal && !reducingVal && phReducingParts.length > 0) ? phReducingParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : ''}
+                  </div>
+                </div>`,
+        });
+      }
+
+      if (fobtVal) {
+        gseBlocks.push({
+          estHeightPx: gseEstCardOverheadPx + gseEstBadgeRowPx,
+          html: `
+              <!-- Occult Blood FOBT Section -->
+                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                    <span>OCCULT BLOOD (F.O.B.T)</span>
+                  </div>
+                  <div style="padding: ${gseFobtPad};" dir="ltr">
+                    ${renderScaledClinicalFindingBadge(`Occult Blood (FOBT): ${fobtVal}`, evaluateGseParameter('fobt', fobtVal, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)}
+                  </div>
+                </div>`,
+        });
+      }
+
+      gseBlocks.push({
+        estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(printableGseMicro.length / (isA5 ? 2 : 3))) * gseEstBadgeRowPx,
+        html: `
+              <!-- Microscopic Examination Section -->
+              <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                  <span>MICROSCOPIC EXAMINATION (HPF)</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(${isA5 ? 2 : 3}, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
+                  ${printableGseMicro.length > 0 ? printableGseMicro.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
+                </div>
+              </div>`,
+      });
+
+      if (paraParts.length > 0) {
+        gseBlocks.push({
+          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(paraParts.length / 2)) * gseEstBadgeRowPx,
+          html: `
+              <!-- Parasitology & Helminths Section -->
+                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                    <span>PARASITOLOGY &amp; HELMINTHS</span>
+                  </div>
+                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
+                    ${paraParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseParameter('parasites', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('')}
+                  </div>
+                </div>`,
+        });
+      }
+
+      if (sensitivityParts.length > 0) {
+        gseBlocks.push({
+          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(sensitivityParts.length / 2)) * gseEstBadgeRowPx,
+          html: `
+              <!-- Culture & Sensitivity Section -->
+                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
+                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                    <span>STOOL CULTURE &amp; SENSITIVITY PROFILE</span>
+                  </div>
+                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
+                    ${sensitivityParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseParameter('sensitivity', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('')}
+                  </div>
+                </div>`,
+        });
+      }
+
+      if (noteText) {
+        gseBlocks.push({
+          estHeightPx: 46 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight,
+          html: `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${gseNotePad}; margin-bottom: ${gseNoteMb}; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px;${specialFormLineHeightStyle} color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
+                </div>`,
+        });
+      }
+
+      const gseAvailablePx = computeSpecialAvailableBodyPx(340, 295);
+      const totalGseEstPx = gseBlocks.reduce((s, b) => s + b.estHeightPx, 0);
+      const gsePageChunks: string[][] = [];
+      if (totalGseEstPx <= gseAvailablePx || (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)) {
+        gsePageChunks.push(gseBlocks.map(b => b.html));
+      } else {
+        let curChunk: string[] = [];
+        let curH = 0;
+        for (const blk of gseBlocks) {
+          if (curChunk.length > 0 && curH + blk.estHeightPx > gseAvailablePx) {
+            gsePageChunks.push(curChunk);
+            curChunk = [];
+            curH = 0;
+          }
+          curChunk.push(blk.html);
+          curH += blk.estHeightPx;
+        }
+        if (curChunk.length > 0) gsePageChunks.push(curChunk);
+      }
+
+      gsePageChunks.forEach((chunkBlocks, chunkIdx) => {
+        renderedPages.push(`
         <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
           ${renderWatermark()}
           <div class="report-main-content">
             ${renderPrintHeader(headerParams)}
             ${renderPatientMetaBox(patientBoxParams)}
             
-            <div style="background: ${primaryCol}; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+            <div style="background: ${primaryCol}; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${scaleSpecialPx(16)}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
               <span>GENERAL STOOL EXAMINATION (G.S.E)</span>
-              <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">STOOL ROUTINE &amp; PARASITOLOGY REPORT</span>
+              <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">${gsePageChunks.length > 1 ? `PAGE ${chunkIdx + 1} OF ${gsePageChunks.length}` : 'STOOL ROUTINE &amp; PARASITOLOGY REPORT'}</span>
             </div>
 
-            <div style="margin-bottom: 16px;">
-              <!-- Physical Examination Section -->
-              <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>PHYSICAL EXAMINATION</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${physicalParts.length > 0 ? physicalParts.map(p => renderClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>
-
-              <!-- Chemical Evaluation (pH & Reducing Substances) Section -->
-              ${(phVal || reducingVal || phReducingParts.length > 0) ? `
-                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>CHEMICAL EVALUATION ${reducingVal ? '(pH &amp; REDUCING SUBSTANCES)' : '(STOOL pH)'}</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(${reducingVal ? '2' : '1'}, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
-                    ${phVal ? (() => {
-                      const isPhAbnormal = evaluateGseParameter('ph', phVal, gseFlagOverrides).isAbnormal;
-                      return renderClinicalFindingBadge(`pH: ${phVal}`, isPhAbnormal, textColor, specialFormFontSize);
-                    })() : ''}
-                    ${reducingVal ? (() => {
-                      const isRedAbnormal = evaluateGseParameter('reducingSubstances', reducingVal, gseFlagOverrides).isAbnormal;
-                      return renderClinicalFindingBadge(`Reducing Substances: ${reducingVal}`, isRedAbnormal, textColor, specialFormFontSize);
-                    })() : ''}
-                    ${(!phVal && !reducingVal && phReducingParts.length > 0) ? phReducingParts.map(p => renderClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)).join('') : ''}
-                  </div>
-                </div>
-              ` : ''}
-
-              <!-- Occult Blood FOBT Section -->
-              ${fobtVal ? `
-                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>OCCULT BLOOD (F.O.B.T)</span>
-                  </div>
-                  <div style="padding: ${isA5 ? '8px 10px' : '12px'};" dir="ltr">
-                    ${renderClinicalFindingBadge(`Occult Blood (FOBT): ${fobtVal}`, evaluateGseParameter('fobt', fobtVal, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)}
-                  </div>
-                </div>
-              ` : ''}
-
-              <!-- Microscopic Examination Section -->
-              <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>MICROSCOPIC EXAMINATION (HPF)</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(${isA5 ? 2 : 3}, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
-                  ${(() => {
-                    const printableGseMicro = microParts.filter(p => {
-                      const colonIdx = p.indexOf(':');
-                      const val = colonIdx >= 0 ? p.substring(colonIdx + 1).trim().toLowerCase() : '';
-                      const key = colonIdx >= 0 ? p.substring(0, colonIdx).trim().toLowerCase() : p.toLowerCase();
-                      if (key.includes('yeast') || key.includes('monilia')) {
-                        return Boolean(val) && !['not seen', 'nil', 'none', '-', 'negative'].includes(val);
-                      }
-                      return true;
-                    });
-                    return printableGseMicro.length > 0 ? printableGseMicro.map(p => renderClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>';
-                  })()}
-                </div>
-              </div>
-
-              <!-- Parasitology & Helminths Section -->
-              ${paraParts.length > 0 ? `
-                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>PARASITOLOGY &amp; HELMINTHS</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
-                    ${paraParts.map(p => renderClinicalFindingBadge(p, evaluateGseParameter('parasites', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)).join('')}
-                  </div>
-                </div>
-              ` : ''}
-
-              <!-- Culture & Sensitivity Section -->
-              ${sensitivityParts.length > 0 ? `
-                <div style="margin-bottom: ${isA5 ? '10px' : '14px'}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>STOOL CULTURE &amp; SENSITIVITY PROFILE</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${isA5 ? '5px' : '8px'}; padding: ${isA5 ? '8px' : '12px'}; font-size: ${specialFormFontSize}px;" dir="ltr">
-                    ${sensitivityParts.map(p => renderClinicalFindingBadge(p, evaluateGseParameter('sensitivity', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize)).join('')}
-                  </div>
-                </div>
-              ` : ''}
-
-              ${noteText ? `
-                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-bottom: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
-                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
-                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
-                </div>
-              ` : ''}
+            <div style="margin-bottom: ${scaleSpecialPx(16)};">
+              ${chunkBlocks.join('\n')}
             </div>
           </div>
 
@@ -3021,6 +3271,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           </div>
         </div>
       `);
+      });
     }
   }
 
@@ -3144,24 +3395,50 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       }
       const amhFlagColor = flag === 'L' ? '#2563eb' : flag === 'H' ? '#dc2626' : '#0f172a';
 
-      const amhRowsHtml = amhAgeRanges.map((r, idx) => {
+      const amhRowPad = scaleSpecialPad(9, 18);
+      const amhHeadPad = scaleSpecialPad(8, 16);
+      const amhTitleMb = isA5 && specialFormLineSpacingPct > 100 ? '8px' : '22px';
+      const amhResultMb = isA5 && specialFormLineSpacingPct > 100 ? '10px' : '26px';
+      const amhRowItems = amhAgeRanges.map((r, idx) => {
         const isMatched = amhAgeRanges.length > 1 && matchedBracket?.id === r.id && matchedBracket?.label === r.label;
         const bg = isMatched ? '#f0fdf4' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
         const fontWt = isMatched ? '800' : '600';
         const txtCol = isMatched ? '#047857' : '#1e293b';
         return `
           <tr style="background: ${bg}; border-bottom: 1px solid #e2e8f0;">
-            <td style="padding: 9px 18px; font-weight: ${fontWt}; color: ${txtCol}; text-align: left; font-size: ${specialFormFontSize}px;">
+            <td style="padding: ${amhRowPad}; font-weight: ${fontWt}; color: ${txtCol}; text-align: left; font-size: ${specialFormFontSize}px;">
               ${escapeHtml(r.label)}${isMatched ? ' &nbsp;<span style="font-size: 10px; background: #059669; color: #ffffff; padding: 2px 6px; border-radius: 4px; font-weight: 700;">Patient Age Group</span>' : ''}
             </td>
-            <td style="padding: 9px 18px; font-weight: 800; color: #0f172a; text-align: right; font-family: monospace; font-size: ${specialFormFontSize + 0.5}px;">
+            <td style="padding: ${amhRowPad}; font-weight: 800; color: #0f172a; text-align: right; font-family: monospace; font-size: ${specialFormFontSize + 0.5}px;">
               ${escapeHtml(r.rangeText)}
             </td>
           </tr>
         `;
-      }).join('');
+      });
 
-      renderedPages.push(`
+      const amhAvailablePx = computeSpecialAvailableBodyPx(340, 290);
+      const amhEstRowPx = 18 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight + 4;
+      const amhTopBlockPx = (isA5 ? 115 : 145) + 16 * specialFormLineScale;
+      const amhNoteEstPx = (interpretationText || notesText) ? 58 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight : 0;
+      const amhChunks: string[][] = [];
+      if (
+        amhTopBlockPx + amhRowItems.length * amhEstRowPx + amhNoteEstPx <= amhAvailablePx ||
+        (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)
+      ) {
+        amhChunks.push(amhRowItems);
+      } else {
+        const firstCap = Math.max(1, Math.floor((amhAvailablePx - amhTopBlockPx) / amhEstRowPx));
+        const nextCap = Math.max(2, Math.floor((amhAvailablePx - 75) / amhEstRowPx));
+        amhChunks.push(amhRowItems.slice(0, firstCap));
+        for (let idx = firstCap; idx < amhRowItems.length; idx += nextCap) {
+          amhChunks.push(amhRowItems.slice(idx, idx + nextCap));
+        }
+      }
+
+      amhChunks.forEach((chunkRows, chunkIdx) => {
+        const isFirstAmh = chunkIdx === 0;
+        const isLastAmh = chunkIdx === amhChunks.length - 1;
+        renderedPages.push(`
         <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
           ${renderWatermark()}
           <div class="report-main-content">
@@ -3169,32 +3446,34 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${renderPatientMetaBox(patientBoxParams)}
 
             <!-- AMH Title & Result Container matching user image -->
-            <div style="margin-top: 14px; margin-bottom: 24px; text-align: center;" dir="ltr">
-              <div style="color: #15803d; font-size: ${specialFormFontSize + 5}px; font-weight: 800; margin-bottom: 22px; font-family: sans-serif; letter-spacing: 0.2px;">
-                ${amhHeadingText}
+            <div style="margin-top: ${isA5 && specialFormLineSpacingPct > 100 ? '6px' : '14px'}; margin-bottom: ${isA5 && specialFormLineSpacingPct > 100 ? '8px' : '24px'}; text-align: center;" dir="ltr">
+              <div style="color: #15803d; font-size: ${specialFormFontSize + 5}px; font-weight: 800; margin-bottom: ${amhTitleMb}; font-family: sans-serif; letter-spacing: 0.2px;">
+                ${amhHeadingText}${amhChunks.length > 1 ? ` (Page ${chunkIdx + 1} of ${amhChunks.length})` : ''}
               </div>
 
-              <div style="margin-bottom: 26px; font-size: ${specialFormFontSize + 3}px; font-weight: 700; color: #0f172a; display: inline-flex; align-items: baseline; gap: 10px;">
+              ${isFirstAmh ? `
+              <div style="margin-bottom: ${amhResultMb}; font-size: ${specialFormFontSize + 3}px; font-weight: 700; color: #0f172a; display: inline-flex; align-items: baseline; gap: 10px;">
                 <span>Result:</span>
                 ${flag ? `<span style="color: ${amhFlagColor}; font-weight: 900; font-size: ${specialFormFontSize + 4}px;">${flag}</span>` : ''}
                 <span style="font-size: ${specialFormFontSize + 7}px; font-weight: 900; color: ${amhFlagColor}; font-family: monospace;">${escapeHtml(cleanVal)}</span>
                 <span style="font-size: ${specialFormFontSize + 1}px; font-weight: 700; color: #475569;">${escapeHtml(unit)}</span>
               </div>
+              ` : ''}
 
               <!-- Interpretation Table Box matching user image -->
               <div style="max-width: 580px; margin: 0 auto; border: 1px solid #94a3b8; border-radius: 6px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
-                <div style="background: #cbd5e1; color: #0f172a; padding: 8px 16px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; text-align: center; border-bottom: 1px solid #94a3b8; letter-spacing: 0.5px;">
+                <div style="background: #cbd5e1; color: #0f172a; padding: ${amhHeadPad}; font-weight: 800; font-size: ${specialFormFontSize + 1}px;${specialFormLineHeightStyle} text-align: center; border-bottom: 1px solid #94a3b8; letter-spacing: 0.5px;">
                   Interpretation (${escapeHtml(unit)})
                 </div>
-                <table style="width: 100%; border-collapse: collapse;">
+                <table style="width: 100%; border-collapse: collapse;${specialFormLineHeightStyle}">
                   <tbody>
-                    ${amhRowsHtml}
+                    ${chunkRows.join('')}
                   </tbody>
                 </table>
               </div>
 
-              ${(interpretationText || notesText) ? `
-                <div style="max-width: 580px; margin: 12px auto 0 auto; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #15803d; border-radius: 6px; padding: 8px 12px; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+              ${isLastAmh && (interpretationText || notesText) ? `
+                <div style="max-width: 580px; margin: ${scaleSpecialPx(12)} auto 0 auto; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #15803d; border-radius: 6px; padding: ${scaleSpecialPad(8, 12)}; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px;${specialFormLineHeightStyle} color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
                   ${interpretationText ? `<div style="margin-bottom: ${notesText ? '4px' : '0'};"><strong style="color: #0f172a;">Clinical Interpretation:</strong> <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(interpretationText))}</span></div>` : ''}
                   ${notesText ? `<div><strong style="color: #0f172a;">Laboratory Notes &amp; Remarks:</strong> <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(notesText))}</span></div>` : ''}
                 </div>
@@ -3207,6 +3486,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           </div>
         </div>
       `);
+      });
     }
   }
 
@@ -3291,10 +3571,17 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const accentColor = primaryCol || '#0284c7';
       const valueInkColor = isReactive ? accentColor : '#0f172a';
       const statusInkColor = isReactive ? accentColor : '#0f172a';
-      const bhcgRowPad = isA5 ? '3.5px 10px' : '5.5px 12px';
-      const bhcgHeadPad = isA5 ? '4.5px 10px' : '6px 12px';
-      const bhcgSecPad = isA5 ? '4px 10px' : '5px 12px';
+      const bhcgRowPadV = isA5 ? 3.5 : 5.5;
+      const bhcgRowPad = scaleSpecialPad(bhcgRowPadV, isA5 ? 10 : 12);
+      const bhcgSubRowPad = isA5 ? scaleSpecialPad(bhcgRowPadV, 5) : bhcgRowPad;
+      const bhcgHeadPad = scaleSpecialPad(isA5 ? 2 : 6, isA5 ? 5 : 12);
+      const bhcgSecPad = scaleSpecialPad(isA5 ? 2 : 5, isA5 ? 7 : 12);
+      const bhcgCardPad = scaleSpecialPad(isA5 ? 2.5 : 8, isA5 ? 6 : 12);
       const bhcgFontSize = isA5 ? Math.max(9, specialFormFontSize - 1) : specialFormFontSize;
+      const bhcgCardLh = isA5 ? Math.max(1.04, Number((1.12 * specialFormLineScale).toFixed(2))) : scaleSpecialLineHeight(1.3);
+      const bhcgTableLhStyle = isA5
+        ? ` line-height: ${Math.max(1.02, Number((1.1 * specialFormLineScale).toFixed(2)))};`
+        : specialFormLineHeightStyle;
 
       const effectiveStatus = statusText
         ? translateRefRangeToEnglish(statusText) || statusText
@@ -3312,7 +3599,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           ? bhcgRanges[matchedIdx].week
           : '-';
 
-      const bhcgRowsHtml = bhcgRanges.map((r, idx) => {
+      const bhcgRowItems = bhcgRanges.map((r, idx) => {
         const isMatched = idx === matchedIdx;
         const bg = isMatched ? '#f1f5f9' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
         const fontWt = isMatched ? '800' : '600';
@@ -3322,19 +3609,42 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           <tr style="background: ${bg}; border-bottom: 1px solid #e2e8f0;">
             <td style="padding: ${bhcgRowPad}; ${matchedLeftBorder} font-weight: ${fontWt}; color: ${txtCol}; text-align: left; border-right: 1px solid #e2e8f0; font-size: ${bhcgFontSize - 0.5}px;">
               ${escapeHtml(r.week)}
-              ${isMatched ? `&nbsp;<span style="font-size: 9px; background: ${accentColor}; color: #ffffff; padding: 1.5px 6px; border-radius: 3px; font-weight: 800; letter-spacing: 0.3px;">&#10003; PATIENT BRACKET</span>` : ''}
+              ${isMatched ? `&nbsp;<span style="font-size: ${isA5 ? '8px' : '9px'}; background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '1px 4px' : '1.5px 6px'}; border-radius: 3px; font-weight: 800; letter-spacing: 0.2px; white-space: nowrap;">&#10003; PATIENT BRACKET</span>` : ''}
             </td>
-            <td style="padding: ${bhcgRowPad}; font-weight: ${fontWt}; color: ${isMatched ? accentColor : txtCol}; text-align: center; border-right: 1px solid #e2e8f0; font-family: monospace; font-size: ${bhcgFontSize}px;">
+            <td style="padding: ${bhcgSubRowPad}; font-weight: ${fontWt}; color: ${isMatched ? accentColor : txtCol}; text-align: center; border-right: 1px solid #e2e8f0; ${isA5 ? 'font-variant-numeric: tabular-nums; white-space: nowrap;' : 'font-family: monospace;'} font-size: ${bhcgFontSize}px;">
               ${escapeHtml(r.rangeText)} <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; color: #64748b; font-weight: 600;">${escapeHtml(unit)}</span>
             </td>
-            <td style="padding: ${bhcgRowPad}; font-weight: ${isMatched ? '700' : '500'}; color: ${isMatched ? '#0f172a' : '#475569'}; text-align: left; font-size: ${Math.max(8.5, bhcgFontSize - 1)}px;">
+            <td style="padding: ${bhcgSubRowPad}; font-weight: ${isMatched ? '700' : '500'}; color: ${isMatched ? '#0f172a' : '#475569'}; text-align: left; font-size: ${Math.max(8.5, bhcgFontSize - 1)}px;">
               ${escapeHtml(r.phase)}
             </td>
           </tr>
         `;
-      }).join('');
+      });
 
-      renderedPages.push(`
+      const bhcgAvailablePx = computeSpecialAvailableBodyPx(360, 295);
+      const bhcgEstRowPx =
+        bhcgRowPadV * 2 * specialFormLineScale +
+        bhcgFontSize * specialFormBodyLineHeight * (isA5 ? 1.85 : 1.25) +
+        4;
+      const bhcgSummaryAndHeadPx = (isA5 ? 215 : 230) + 40 * specialFormLineScale;
+      const bhcgEstNotePx = notesText ? 54 * specialFormLineScale + bhcgFontSize * specialFormBodyLineHeight : 0;
+      const bhcgTotalEstPx = bhcgSummaryAndHeadPx + bhcgRowItems.length * bhcgEstRowPx + bhcgEstNotePx;
+      const bhcgChunks: string[][] = [];
+      if (bhcgTotalEstPx <= bhcgAvailablePx || (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)) {
+        bhcgChunks.push(bhcgRowItems);
+      } else {
+        const firstPageRowsCap = Math.max(1, Math.floor((bhcgAvailablePx - bhcgSummaryAndHeadPx) / bhcgEstRowPx));
+        const nextPageRowsCap = Math.max(2, Math.floor((bhcgAvailablePx - 95) / bhcgEstRowPx));
+        bhcgChunks.push(bhcgRowItems.slice(0, firstPageRowsCap));
+        for (let idx = firstPageRowsCap; idx < bhcgRowItems.length; idx += nextPageRowsCap) {
+          bhcgChunks.push(bhcgRowItems.slice(idx, idx + nextPageRowsCap));
+        }
+      }
+
+      bhcgChunks.forEach((chunkRows, chunkIdx) => {
+        const isFirstBhcg = chunkIdx === 0;
+        const isLastBhcg = chunkIdx === bhcgChunks.length - 1;
+        renderedPages.push(`
         <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
           ${renderWatermark()}
           <div class="report-main-content">
@@ -3342,35 +3652,36 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${renderPatientMetaBox(patientBoxParams)}
 
             <!-- Full-Width Clinical Report for Total Beta-HCG (Harmonized with Primary Form Color & G.U.E. Style) -->
-            <div style="margin-top: ${isA5 ? '4px' : '6px'}; margin-bottom: ${isA5 ? '8px' : '12px'}; text-align: left;" dir="ltr">
+            <div style="margin-top: ${isA5 ? '2px' : '6px'}; margin-bottom: ${isA5 ? '4px' : '12px'}; text-align: left;" dir="ltr">
               <!-- Top Clinical Banner -->
-              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '4px 8px' : '8px 14px'}; border-radius: 6px; margin-bottom: ${scaleSpecialPx(isA5 ? 4 : 11)}; display: flex; justify-content: space-between; align-items: center; gap: ${isA5 ? '6px' : '8px'};">
                 <div>
-                  <div style="font-size: ${specialFormFontSize + 1}px; font-weight: 800; letter-spacing: 0.3px; text-transform: uppercase;">
+                  <div style="font-size: ${isA5 ? specialFormFontSize : specialFormFontSize + 1}px; font-weight: 800; letter-spacing: 0.2px; text-transform: uppercase;">
                     QUANTITATIVE SERUM BETA-HCG ASSAY (Total &beta;-HCG)
                   </div>
                   <div style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; opacity: 0.92; font-weight: 600;">
-                    Reproductive Endocrinology &amp; Quantitative Pregnancy Report
+                    ${bhcgChunks.length > 1 ? `Page ${chunkIdx + 1} of ${bhcgChunks.length} • ` : ''}Reproductive Endocrinology &amp; Quantitative Pregnancy Report
                   </div>
                 </div>
-                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
-                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: 2px 8px; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700;">
+                <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
+                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: ${isA5 ? '1px 6px' : '2px 8px'}; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700; white-space: nowrap;">
                     SPECIMEN: ${escapeHtml(specimen.toUpperCase())}
                   </span>
-                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: 2px 8px; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700;">
+                  <span style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.28); padding: ${isA5 ? '1px 6px' : '2px 8px'}; border-radius: 4px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 700; white-space: nowrap;">
                     METHOD: ${escapeHtml(method)}
                   </span>
                 </div>
               </div>
 
+              ${isFirstBhcg ? `
               <!-- Section 1: Quantitative Assay & Diagnostic Summary Cards -->
-              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};">
-                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px; border-bottom: 1px solid #cbd5e1; text-align: left;">
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${scaleSpecialPx(isA5 ? 4 : 10)};">
+                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px;${bhcgTableLhStyle} border-bottom: 1px solid #cbd5e1; text-align: left;">
                   1. QUANTITATIVE ASSAY RESULT &amp; DIAGNOSTIC SUMMARY
                 </div>
-                <div style="display: grid; grid-template-columns: 1.15fr 1.35fr 1.1fr; gap: ${isA5 ? '6px' : '10px'}; padding: ${isA5 ? '7px 10px' : '10px 12px'}; background: #ffffff;">
+                <div style="display: grid; grid-template-columns: 1.15fr 1.35fr 1.1fr; gap: ${isA5 ? '4px' : '10px'}; padding: ${scaleSpecialPad(isA5 ? 3 : 10, isA5 ? 5 : 12)}; background: #ffffff;">
                   <!-- Quantitative Value Box -->
-                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
                     <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Quantitative Total &beta;-HCG
                     </div>
@@ -3385,56 +3696,57 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   </div>
 
                   <!-- Diagnostic Impression Box -->
-                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
                     <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Diagnostic Impression / Status
                     </div>
-                    <div style="font-size: ${bhcgFontSize}px; font-weight: 800; color: ${statusInkColor}; line-height: 1.3;">
+                    <div style="font-size: ${bhcgFontSize}px; font-weight: 800; color: ${statusInkColor}; line-height: ${bhcgCardLh};">
                       ${escapeHtml(effectiveStatus)}
                     </div>
                   </div>
 
                   <!-- Gestational Age Bracket Box -->
-                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: ${isA5 ? '6px 10px' : '8px 12px'}; display: flex; flex-direction: column; justify-content: center;">
+                  <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
                     <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Gestational Age (Since LMP*)
                     </div>
-                    <div style="font-size: ${bhcgFontSize + 0.5}px; font-weight: 800; color: #0f172a; line-height: 1.3;">
+                    <div style="font-size: ${bhcgFontSize + 0.5}px; font-weight: 800; color: #0f172a; line-height: ${bhcgCardLh};">
                       ${escapeHtml(effectiveWeeks)}
                     </div>
                   </div>
                 </div>
               </div>
+              ` : ''}
 
               <!-- Section 2: Full-Width Gestational Reference Table -->
               <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+                <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px;${bhcgTableLhStyle} border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
                   <span>2. GESTATIONAL AGE &amp; DEMOGRAPHIC REFERENCE INTERVALS (SINCE LMP*)</span>
-                  <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 600; color: #64748b;">WHO / Standardized International Reference</span>
+                  <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 600; color: #64748b; white-space: nowrap;">WHO / Standardized International Reference</span>
                 </div>
-                <table style="width: 100%; border-collapse: collapse;">
+                <table style="width: 100%; border-collapse: collapse;${bhcgTableLhStyle}">
                   <thead>
                     <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
-                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; border-right: 1px solid #cbd5e1; width: 38%; letter-spacing: 0.3px;">
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; border-right: 1px solid #cbd5e1; width: ${isA5 ? '28%' : '38%'}; letter-spacing: 0.2px;">
                         GESTATIONAL AGE (WEEKS SINCE LMP*)
                       </th>
-                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: center; border-right: 1px solid #cbd5e1; width: 34%; letter-spacing: 0.3px;">
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: center; border-right: 1px solid #cbd5e1; width: ${isA5 ? '36%' : '34%'}; letter-spacing: 0.2px;">
                         REFERENCE INTERVAL (${escapeHtml(unit)})
                       </th>
-                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; width: 28%; letter-spacing: 0.3px;">
+                      <th style="padding: ${bhcgHeadPad}; font-weight: 800; font-size: ${Math.max(9, bhcgFontSize - 1)}px; text-align: left; width: ${isA5 ? '36%' : '28%'}; letter-spacing: 0.2px;">
                         PHYSIOLOGICAL STAGE
                       </th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${bhcgRowsHtml}
+                    ${chunkRows.join('')}
                   </tbody>
                 </table>
               </div>
 
-              ${notesText ? `
-                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-top: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, bhcgFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
-                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+              ${isLastBhcg && notesText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${scaleSpecialPad(isA5 ? 3.5 : 7, isA5 ? 8 : 12)}; margin-top: ${scaleSpecialPx(isA5 ? 4 : 10)}; font-size: ${Math.max(9.5, bhcgFontSize - 0.5)}px;${bhcgTableLhStyle} color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a; ${isA5 ? 'display: inline; margin-right: 4px;' : 'display: block; margin-bottom: 2px;'}">Laboratory Notes &amp; Remarks:</strong>
                   <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(notesText))}</span>
                 </div>
               ` : ''}
@@ -3446,6 +3758,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           </div>
         </div>
       `);
+      });
     }
   }
 
@@ -3620,15 +3933,20 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
       const accentColor = primaryCol || '#0284c7';
       const cultFontSize = isA5 ? Math.max(9, specialFormFontSize - 1.5) : Math.max(11, specialFormFontSize - 0.5);
-      const cultSecPad = isA5 ? '4px 10px' : '5.5px 12px';
-      const cultCellPad = isA5 ? '3.5px 7px' : '5.5px 10px';
-      const cultMetaPad = isA5 ? '6px 10px' : '8px 12px';
+      const cultSecPad = scaleSpecialPad(isA5 ? 4 : 5.5, isA5 ? 10 : 12);
+      const cultCellPadV = isA5 ? 3.5 : 5.5;
+      const cultCellPad = scaleSpecialPad(cultCellPadV, isA5 ? 7 : 10);
+      const cultMetaPad = scaleSpecialPad(isA5 ? 6 : 8, isA5 ? 10 : 12);
+      const cultHeadPadV = isA5 ? 4.5 : 6;
+      const cultHeadPadLeft = scaleSpecialPad(cultHeadPadV, isA5 ? 7 : 10);
+      const cultHeadPadZone = scaleSpecialPad(cultHeadPadV, isA5 ? 5 : 6);
+      const cultHeadPadRes = scaleSpecialPad(cultHeadPadV, isA5 ? 6 : 8);
 
       const half = Math.ceil(sortedAntibiogram.length / 2);
       const leftCol = sortedAntibiogram.slice(0, half);
       const rightCol = sortedAntibiogram.slice(half);
 
-      let dualRowsHtml = '';
+      const dualRowItems: string[] = [];
       for (let i = 0; i < half; i++) {
         const L = leftCol[i];
         const R = rightCol[i];
@@ -3651,18 +3969,17 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           `;
         };
 
-        dualRowsHtml += `
+        dualRowItems.push(`
           <tr style="background:${rowBg}; border-bottom:1px solid #e2e8f0; page-break-inside:avoid;">
             ${renderHalfCells(L, true)}
             ${renderHalfCells(R, false)}
           </tr>
-        `;
+        `);
       }
 
-      const antibiogramSectionHtml = sortedAntibiogram.length > 0
-        ? `
-          <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};">
-            <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+      const renderAntibiogramTableBox = (rowsHtml: string, includeLegend: boolean) => `
+          <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${scaleSpecialPx(isA5 ? 7 : 10)};">
+            <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px;${specialFormLineHeightStyle} font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
               <span>2. ANTIMICROBIAL SUSCEPTIBILITY PROFILE (ANTIBIOGRAM)</span>
               <div style="display: flex; gap: 10px; font-size: ${Math.max(8.5, cultFontSize - 1.5)}px;">
                 <span style="color:#166534;">&#9679; Sensitive (S): <strong>${sCount}</strong></span>
@@ -3670,30 +3987,32 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 <span style="color:#991b1b;">&#9679; Resistant (R): <strong>${rCount}</strong></span>
               </div>
             </div>
-            <table style="width: 100%; border-collapse: collapse; font-size: ${cultFontSize}px;">
+            <table style="width: 100%; border-collapse: collapse; font-size: ${cultFontSize}px;${specialFormLineHeightStyle}">
               <thead>
                 <tr style="background: #0f172a; color: #ffffff; font-size: ${Math.max(8.5, cultFontSize - 1.5)}px; letter-spacing: 0.3px;">
-                  <th style="padding: ${isA5 ? '4.5px 7px' : '6px 10px'}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
-                  ${hasAnyZone ? `<th style="padding: ${isA5 ? '4.5px 5px' : '6px 6px'}; text-align: center; width: 9%;">ZONE</th>` : ''}
-                  <th style="padding: ${isA5 ? '4.5px 6px' : '6px 8px'}; text-align: center; width: 10%; border-right: 2px solid #475569;">RESULT</th>
-                  <th style="padding: ${isA5 ? '4.5px 7px' : '6px 10px'}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
-                  ${hasAnyZone ? `<th style="padding: ${isA5 ? '4.5px 5px' : '6px 6px'}; text-align: center; width: 9%;">ZONE</th>` : ''}
-                  <th style="padding: ${isA5 ? '4.5px 6px' : '6px 8px'}; text-align: center; width: 10%;">RESULT</th>
+                  <th style="padding: ${cultHeadPadLeft}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
+                  ${hasAnyZone ? `<th style="padding: ${cultHeadPadZone}; text-align: center; width: 9%;">ZONE</th>` : ''}
+                  <th style="padding: ${cultHeadPadRes}; text-align: center; width: 10%; border-right: 2px solid #475569;">RESULT</th>
+                  <th style="padding: ${cultHeadPadLeft}; text-align: left; width: ${hasAnyZone ? '31%' : '40%'};">ANTIBIOTIC AGENT</th>
+                  ${hasAnyZone ? `<th style="padding: ${cultHeadPadZone}; text-align: center; width: 9%;">ZONE</th>` : ''}
+                  <th style="padding: ${cultHeadPadRes}; text-align: center; width: 10%;">RESULT</th>
                 </tr>
               </thead>
               <tbody>
-                ${dualRowsHtml}
+                ${rowsHtml}
               </tbody>
             </table>
-            <div style="background: #f8fafc; padding: ${isA5 ? '4px 10px' : '5px 12px'}; border-top: 1px solid #cbd5e1; font-size: ${Math.max(8, cultFontSize - 2)}px; color: #475569; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            ${includeLegend ? `
+            <div style="background: #f8fafc; padding: ${scaleSpecialPad(isA5 ? 4 : 5, isA5 ? 10 : 12)}; border-top: 1px solid #cbd5e1; font-size: ${Math.max(8, cultFontSize - 2)}px;${specialFormLineHeightStyle} color: #475569; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <span><strong>Legend:</strong> <strong>S</strong> = Susceptible (Therapeutically Effective) &nbsp;|&nbsp; <strong>I</strong> = Intermediate (Dose-Dependent) &nbsp;|&nbsp; <strong>R</strong> = Resistant (Ineffective)</span>
               <span style="white-space: nowrap; font-weight: 700;">CLSI Breakpoints</span>
-            </div>
+            </div>` : ''}
           </div>
-        `
-        : isSterile
-          ? `
-            <div style="border: 1.5px solid #86efac; background: #f0fdf4; border-radius: 8px; padding: ${isA5 ? '12px 14px' : '18px 20px'}; text-align: center; margin-bottom: ${isA5 ? '7px' : '10px'};">
+        `;
+
+      const nonAntibiogramSectionHtml = isSterile
+        ? `
+            <div style="border: 1.5px solid #86efac; background: #f0fdf4; border-radius: 8px; padding: ${scaleSpecialPad(isA5 ? 12 : 18, isA5 ? 14 : 20)}; text-align: center; margin-bottom: ${scaleSpecialPx(isA5 ? 7 : 10)};${specialFormLineHeightStyle}">
               <div style="display:inline-block; background:#16a34a; color:#ffffff; font-size:${Math.max(9, cultFontSize - 1)}px; font-weight:800; padding:3px 12px; border-radius:999px; letter-spacing:0.5px; margin-bottom:6px;">
                 &#10003; STERILE CULTURE &mdash; NO BACTERIAL GROWTH
               </div>
@@ -3705,13 +4024,44 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               </div>
             </div>
           `
-          : `
-            <div style="border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 7px; padding: ${isA5 ? '8px 12px' : '12px 16px'}; text-align: center; color: #475569; font-size: ${cultFontSize}px; font-weight: 600; margin-bottom: ${isA5 ? '7px' : '10px'};">
+        : `
+            <div style="border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 7px; padding: ${scaleSpecialPad(isA5 ? 8 : 12, isA5 ? 12 : 16)}; text-align: center; color: #475569; font-size: ${cultFontSize}px;${specialFormLineHeightStyle} font-weight: 600; margin-bottom: ${scaleSpecialPx(isA5 ? 7 : 10)};">
               Antimicrobial susceptibility panel not performed for this isolate.
             </div>
           `;
 
-      renderedPages.push(`
+      const cultAvailablePx = computeSpecialAvailableBodyPx(355, 295);
+      const cultEstRowPx =
+        cultCellPadV * 2 * specialFormLineScale +
+        cultFontSize * specialFormBodyLineHeight * (isA5 ? 1.5 : 1.1) +
+        6;
+      const cultSec1AndHeadPx = (isA5 ? 270 : 255) + 52 * specialFormLineScale;
+      const cultEstNotePx = notesText ? 56 * specialFormLineScale + cultFontSize * specialFormBodyLineHeight : 0;
+      const cultRowChunks: string[][] = [];
+      if (
+        dualRowItems.length === 0 ||
+        cultSec1AndHeadPx + dualRowItems.length * cultEstRowPx + cultEstNotePx <= cultAvailablePx ||
+        (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)
+      ) {
+        cultRowChunks.push(dualRowItems);
+      } else {
+        const firstCap = Math.max(1, Math.floor((cultAvailablePx - cultSec1AndHeadPx) / cultEstRowPx));
+        const nextCap = Math.max(2, Math.floor((cultAvailablePx - 105) / cultEstRowPx));
+        cultRowChunks.push(dualRowItems.slice(0, firstCap));
+        for (let idx = firstCap; idx < dualRowItems.length; idx += nextCap) {
+          cultRowChunks.push(dualRowItems.slice(idx, idx + nextCap));
+        }
+      }
+
+      cultRowChunks.forEach((chunkRows, chunkIdx) => {
+        const isFirstCult = chunkIdx === 0;
+        const isLastCult = chunkIdx === cultRowChunks.length - 1;
+        const pageAntibiogramHtml =
+          sortedAntibiogram.length > 0
+            ? renderAntibiogramTableBox(chunkRows.join(''), isLastCult)
+            : nonAntibiogramSectionHtml;
+
+        renderedPages.push(`
         <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
           ${renderWatermark()}
           <div class="report-main-content">
@@ -3721,13 +4071,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             <!-- Full-Width Clinical Report for Microbiology Culture & Antibiogram (Model 1) -->
             <div style="margin-top: ${isA5 ? '4px' : '6px'}; margin-bottom: ${isA5 ? '8px' : '12px'}; text-align: left;" dir="ltr">
               <!-- Top Full-Width Clinical Banner -->
-              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '9px 15px'}; border-radius: 7px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+              <div style="background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '9px 15px'}; border-radius: 7px; margin-bottom: ${scaleSpecialPx(isA5 ? 7 : 11)}; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div>
                   <div style="font-size: ${isA5 ? specialFormFontSize + 0.5 : specialFormFontSize + 1.5}px; font-weight: 900; letter-spacing: 0.4px; text-transform: uppercase;">
                     MICROBIOLOGY CULTURE &amp; ANTIBIOGRAM REPORT
                   </div>
                   <div style="font-size: ${Math.max(8.5, specialFormFontSize - 2)}px; opacity: 0.92; font-weight: 600;">
-                    Clinical Bacteriology &amp; Antimicrobial Susceptibility &bull; ${testTitle}
+                    ${cultRowChunks.length > 1 ? `Page ${chunkIdx + 1} of ${cultRowChunks.length} &bull; ` : ''}Clinical Bacteriology &amp; Antimicrobial Susceptibility &bull; ${testTitle}
                   </div>
                 </div>
                 <div style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3); padding: 3px 10px; border-radius: 5px; font-size: ${Math.max(8.5, specialFormFontSize - 2.5)}px; font-weight: 800; white-space: nowrap;">
@@ -3735,15 +4085,16 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </div>
               </div>
 
+              ${isFirstCult ? `
               <!-- Section 1: Specimen & Bacteriological Isolation Summary -->
-              <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '11px'};">
-                <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+              <div style="border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; margin-bottom: ${scaleSpecialPx(isA5 ? 7 : 11)};">
+                <div style="background: #f1f5f9; padding: ${cultSecPad}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px;${specialFormLineHeightStyle} font-weight: 800; color: #0f172a; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
                   <span>1. SPECIMEN &amp; BACTERIOLOGICAL ISOLATION SUMMARY</span>
                   <span style="color: ${isPositive ? '#dc2626' : isSterile ? '#15803d' : '#475569'}; font-weight: 900;">
                     &#9679; ${isPositive ? 'POSITIVE ISOLATION' : isSterile ? 'STERILE / NO GROWTH' : 'CULTURE REPORT'}
                   </span>
                 </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; background: #ffffff; font-size: ${cultFontSize}px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; background: #ffffff; font-size: ${cultFontSize}px;${specialFormLineHeightStyle}">
                   <div style="padding: ${cultMetaPad}; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0;">
                     <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Specimen Source</div>
                     <div style="font-weight: 800; color: #0f172a; margin-top: 2px;">${escapeHtml(specimen)}</div>
@@ -3764,12 +4115,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   </div>
                 </div>
               </div>
+              ` : ''}
 
               <!-- Section 2: Antibiogram or Sterile Confirmation -->
-              ${antibiogramSectionHtml}
+              ${pageAntibiogramHtml}
 
-              ${notesText ? `
-                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+              ${isLastCult && notesText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${scaleSpecialPad(isA5 ? 5 : 7, isA5 ? 10 : 12)}; font-size: ${Math.max(9.5, cultFontSize - 0.5)}px;${specialFormLineHeightStyle} color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
                   <strong style="color: #0f172a;">Microbiologist Remarks &amp; Clinical Notes:</strong>
                   <span style="unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(notesText))}</span>
                 </div>
@@ -3782,6 +4134,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           </div>
         </div>
       `);
+      });
     }
   }
 
@@ -3850,40 +4203,96 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             };
           });
 
-        renderedPages.push(`
-          <div class="${containerClass}">
+        const bfCardGap = scaleSpecialPx(10);
+        const bfCardPad = scaleSpecialPad(10, 14);
+        const bfValueLh = scaleSpecialLineHeight(1.5);
+        const bfCardBlocks: Array<{ html: string; estHeightPx: number }> =
+          morphSections.length > 0
+            ? morphSections.map(secItem => {
+                const linesEst = Math.max(1, Math.ceil(secItem.value.length / (isA5 ? 48 : 74)));
+                return {
+                  estHeightPx:
+                    (20 + 10) * specialFormLineScale +
+                    (specialFormFontSize - 1) * 1.3 +
+                    linesEst * specialFormFontSize * bfValueLh +
+                    10,
+                  html: `
+                    <div style="border: 1px solid ${secItem.cardBorder}; border-left: 4px solid ${secItem.cardAccent}; border-radius: 6px; background: #ffffff; padding: ${bfCardPad}; box-shadow: 0 1px 2px rgba(0,0,0,0.02);">
+                      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: ${scaleSpecialPx(4)};">
+                        <span style="font-size: ${specialFormFontSize - 1}px; font-weight: 900; color: ${secItem.cardAccent}; letter-spacing: 0.4px;">${secItem.title}</span>
+                        <span style="font-size: 9.5px; font-weight: 800; background: ${secItem.isAbnormal ? '#fef2f2' : secItem.bg}; color: ${secItem.cardAccent}; padding: 1px 7px; border-radius: 4px;">${secItem.code}</span>
+                      </div>
+                      <div style="font-size: ${specialFormFontSize}px; color: ${secItem.valColor}; line-height: ${bfValueLh}; font-weight: ${secItem.isAbnormal ? 800 : 600};">${escapeHtml(secItem.value)}</div>
+                    </div>
+                  `,
+                };
+              })
+            : [
+                {
+                  estHeightPx: 46,
+                  html: '<div style="padding: 12px; color: #64748b; border: 1px solid #e2e8f0; border-radius: 6px;">No microscopic findings recorded.</div>',
+                },
+              ];
+
+        const bfNoteBlock =
+          impression || recommendation
+            ? {
+                estHeightPx: 46 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight * (impression && recommendation ? 2 : 1),
+                html: `
+                  <div style="margin-top: ${scaleSpecialPx(12)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #991b1b; border-radius: 6px; padding: ${scaleSpecialPad(8, 12)}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: #1e293b;">
+                    ${impression ? `<div style="margin-bottom: ${recommendation ? scaleSpecialPx(6) : '0'};"><strong style="color: #7f1d1d;">Diagnostic Impression:</strong> <span>${escapeHtml(impression)}</span></div>` : ''}
+                    ${recommendation ? `<div><strong style="color: #0f172a;">Recommendation &amp; Comments:</strong> <span>${escapeHtml(recommendation)}</span></div>` : ''}
+                  </div>
+                `,
+              }
+            : null;
+
+        const bfAvailablePx = computeSpecialAvailableBodyPx(345, 300);
+        const bfTotalEstPx =
+          bfCardBlocks.reduce((s, b) => s + b.estHeightPx, 0) + (bfNoteBlock ? bfNoteBlock.estHeightPx : 0);
+        const bfPageChunks: Array<{ cards: string[]; showNote: boolean }> = [];
+        if (bfTotalEstPx <= bfAvailablePx || (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)) {
+          bfPageChunks.push({ cards: bfCardBlocks.map(b => b.html), showNote: Boolean(bfNoteBlock) });
+        } else {
+          let curCards: string[] = [];
+          let curH = 0;
+          for (const blk of bfCardBlocks) {
+            if (curCards.length > 0 && curH + blk.estHeightPx > bfAvailablePx) {
+              bfPageChunks.push({ cards: curCards, showNote: false });
+              curCards = [];
+              curH = 0;
+            }
+            curCards.push(blk.html);
+            curH += blk.estHeightPx;
+          }
+          if (bfNoteBlock && curCards.length > 0 && curH + bfNoteBlock.estHeightPx > bfAvailablePx) {
+            bfPageChunks.push({ cards: curCards, showNote: false });
+            bfPageChunks.push({ cards: [], showNote: true });
+          } else {
+            bfPageChunks.push({ cards: curCards, showNote: Boolean(bfNoteBlock) });
+          }
+        }
+
+        bfPageChunks.forEach((chunk, chunkIdx) => {
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
             ${renderWatermark()}
             <div class="report-main-content">
               ${renderPrintHeader(headerParams)}
               ${renderPatientMetaBox(patientBoxParams)}
 
               <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
-                <div style="background: linear-gradient(135deg, #7f1d1d 0%, #b91c1c 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div style="background: linear-gradient(135deg, #7f1d1d 0%, #b91c1c 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: ${scaleSpecialPx(14)}; display: flex; justify-content: space-between; align-items: center;">
                   <div>
                     <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">PERIPHERAL BLOOD SMEAR &amp; MORPHOLOGY REPORT</div>
-                    <div style="font-size: 11px; opacity: 0.9;">Microscopic Hematology Consultative Evaluation • ${testTitle}</div>
+                    <div style="font-size: 11px; opacity: 0.9;">${bfPageChunks.length > 1 ? `Page ${chunkIdx + 1} of ${bfPageChunks.length} • ` : ''}Microscopic Hematology Consultative Evaluation • ${testTitle}</div>
                   </div>
                   <span style="background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 6px; font-size: 10px; font-weight: 800;">LEISHMAN / WRIGHT STAIN</span>
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 10px;">
-                  ${morphSections.length > 0 ? morphSections.map(secItem => `
-                    <div style="border: 1px solid ${secItem.cardBorder}; border-left: 4px solid ${secItem.cardAccent}; border-radius: 6px; background: #ffffff; padding: 10px 14px; box-shadow: 0 1px 2px rgba(0,0,0,0.02);">
-                      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                        <span style="font-size: ${specialFormFontSize - 1}px; font-weight: 900; color: ${secItem.cardAccent}; letter-spacing: 0.4px;">${secItem.title}</span>
-                        <span style="font-size: 9.5px; font-weight: 800; background: ${secItem.isAbnormal ? '#fef2f2' : secItem.bg}; color: ${secItem.cardAccent}; padding: 1px 7px; border-radius: 4px;">${secItem.code}</span>
-                      </div>
-                      <div style="font-size: ${specialFormFontSize}px; color: ${secItem.valColor}; line-height: 1.5; font-weight: ${secItem.isAbnormal ? 800 : 600};">${escapeHtml(secItem.value)}</div>
-                    </div>
-                  `).join('') : '<div style="padding: 12px; color: #64748b; border: 1px solid #e2e8f0; border-radius: 6px;">No microscopic findings recorded.</div>'}
-                </div>
+                ${chunk.cards.length > 0 ? `<div style="display: flex; flex-direction: column; gap: ${bfCardGap};">${chunk.cards.join('')}</div>` : ''}
 
-                ${(impression || recommendation) ? `
-                  <div style="margin-top: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #991b1b; border-radius: 6px; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #1e293b;">
-                    ${impression ? `<div style="margin-bottom: ${recommendation ? '6px' : '0'};"><strong style="color: #7f1d1d;">Diagnostic Impression:</strong> <span>${escapeHtml(impression)}</span></div>` : ''}
-                    ${recommendation ? `<div><strong style="color: #0f172a;">Recommendation &amp; Comments:</strong> <span>${escapeHtml(recommendation)}</span></div>` : ''}
-                  </div>
-                ` : ''}
+                ${chunk.showNote && bfNoteBlock ? bfNoteBlock.html : ''}
               </div>
             </div>
 
@@ -3892,6 +4301,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       } else if (formType === 'BODY_FLUID') {
         const bfFieldFlags = extractClinicalFieldFlags(data);
         const fluidType = pick('fluidType', 'specimenType', 'sampleType') || 'Serous / Body Fluid';
@@ -3938,71 +4348,93 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         ];
         const impression = pick('impression', 'classification', 'notes', 'comment');
 
-        renderedPages.push(`
-          <div class="${containerClass}">
+        const bfSecHeadPad = scaleSpecialPad(6, 12);
+        const bfPhysCellPad = scaleSpecialPad(5, 10);
+        const bfMicroCellPad = scaleSpecialPad(6, 12);
+        const bfTopGridHtml = `
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: ${scaleSpecialPx(12)};">
+                  <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+                    <div style="background: #0284c7; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${bfSecHeadPad};${specialFormLineHeightStyle}">1. PHYSICAL EXAMINATION</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
+                      <tbody>
+                        ${physRows.map((r, i) => `
+                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${bfPhysCellPad}; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+                    <div style="background: #0d9488; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${bfSecHeadPad};${specialFormLineHeightStyle}">2. BIOCHEMICAL EXAMINATION</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
+                      <tbody>
+                        ${chemRows.map((r, i) => `
+                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${bfPhysCellPad}; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>`;
+        const bfMicroBoxHtml = `
+                <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
+                  <div style="background: #1e293b; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${bfSecHeadPad};${specialFormLineHeightStyle}">3. MICROSCOPIC, CELL DIFFERENTIAL &amp; MICROBIOLOGICAL STAIN</div>
+                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
+                    <tbody>
+                      ${microRows.map((r, i) => `
+                        <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+                          <td style="padding: ${bfMicroCellPad}; font-weight: 700; color: #334155; width: 45%;">${escapeHtml(r.label)}</td>
+                          <td style="padding: ${bfMicroCellPad};">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>`;
+        const bfImpressionHtml = impression
+          ? `
+                  <div style="margin-top: ${scaleSpecialPx(12)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #0369a1; border-radius: 6px; padding: ${scaleSpecialPad(8, 12)}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: #1e293b;">
+                    <strong style="color: #0f172a;">Clinical Impression &amp; Remarks:</strong> <span>${escapeHtml(impression)}</span>
+                  </div>
+                `
+          : '';
+
+        const bfAvailablePx = computeSpecialAvailableBodyPx(350, 295);
+        const bfTopEstPx = 6 * (10 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight * (isA5 ? 1.25 : 1) + 2) + 52 * specialFormLineScale;
+        const bfMicroEstPx = 7 * (12 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight * (isA5 ? 1.35 : 1) + 2) + 50 * specialFormLineScale;
+        const bfImpEstPx = impression ? 54 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight : 0;
+        const splitBodyFluidPages =
+          (specialFormLineSpacingPct > 100 || (isA5 && specialFormFontSize > 14)) &&
+          bfTopEstPx + bfMicroEstPx + bfImpEstPx > bfAvailablePx;
+
+        const bfPageBodies = splitBodyFluidPages
+          ? bfImpressionHtml && bfMicroEstPx + bfImpEstPx > bfAvailablePx
+            ? [bfTopGridHtml, bfMicroBoxHtml, bfImpressionHtml]
+            : [bfTopGridHtml, `${bfMicroBoxHtml}${bfImpressionHtml}`]
+          : [`${bfTopGridHtml}${bfMicroBoxHtml}${bfImpressionHtml}`];
+
+        bfPageBodies.forEach((bodyHtml, chunkIdx) => {
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
             ${renderWatermark()}
             <div class="report-main-content">
               ${renderPrintHeader(headerParams)}
               ${renderPatientMetaBox(patientBoxParams)}
 
               <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
-                <div style="background: linear-gradient(135deg, #0f172a 0%, #0369a1 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div style="background: linear-gradient(135deg, #0f172a 0%, #0369a1 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: ${scaleSpecialPx(14)}; display: flex; justify-content: space-between; align-items: center;">
                   <div>
                     <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">BODY FLUID COMPREHENSIVE ANALYSIS REPORT</div>
-                    <div style="font-size: 11px; opacity: 0.9;">Physical, Biochemical &amp; Cytological Examination • ${testTitle}</div>
+                    <div style="font-size: 11px; opacity: 0.9;">${bfPageBodies.length > 1 ? `Page ${chunkIdx + 1} of ${bfPageBodies.length} • ` : ''}Physical, Biochemical &amp; Cytological Examination • ${testTitle}</div>
                   </div>
                   <span style="background: rgba(255,255,255,0.22); padding: 4px 12px; border-radius: 6px; font-size: 11px; font-weight: 900;">SPECIMEN: ${escapeHtml(fluidType.toUpperCase())}</span>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
-                  <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                    <div style="background: #0284c7; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: 6px 12px;">1. PHYSICAL EXAMINATION</div>
-                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
-                      <tbody>
-                        ${physRows.map((r, i) => `
-                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: 5px 10px; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
-                            <td style="padding: 5px 10px; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                    <div style="background: #0d9488; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: 6px 12px;">2. BIOCHEMICAL EXAMINATION</div>
-                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
-                      <tbody>
-                        ${chemRows.map((r, i) => `
-                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: 5px 10px; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
-                            <td style="padding: 5px 10px; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                  <div style="background: #1e293b; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: 6px 12px;">3. MICROSCOPIC, CELL DIFFERENTIAL &amp; MICROBIOLOGICAL STAIN</div>
-                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
-                    <tbody>
-                      ${microRows.map((r, i) => `
-                        <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                          <td style="padding: 6px 12px; font-weight: 700; color: #334155; width: 45%;">${escapeHtml(r.label)}</td>
-                          <td style="padding: 6px 12px;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                </div>
-
-                ${impression ? `
-                  <div style="margin-top: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #0369a1; border-radius: 6px; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #1e293b;">
-                    <strong style="color: #0f172a;">Clinical Impression &amp; Remarks:</strong> <span>${escapeHtml(impression)}</span>
-                  </div>
-                ` : ''}
+                ${bodyHtml}
               </div>
             </div>
 
@@ -4011,6 +4443,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       } else if (formType === 'STONE_ANALYSIS') {
         const stoneWeightRaw = pick('weight', 'weightMg');
         // AUD-39: Never fabricate physical stone attributes when blank
@@ -4037,44 +4470,31 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const primaryType = pick('primaryType', 'stoneType', 'dominantComponent');
         const impression = pick('impression', 'dietaryAdvice', 'notes', 'comment');
 
-        renderedPages.push(`
-          <div class="${containerClass}">
-            ${renderWatermark()}
-            <div class="report-main-content">
-              ${renderPrintHeader(headerParams)}
-              ${renderPatientMetaBox(patientBoxParams)}
-
-              <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
-                <div style="background: linear-gradient(135deg, #78350f 0%, #d97706 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
-                  <div>
-                    <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">URINARY / RENAL CALCULUS (STONE) ANALYSIS</div>
-                    <div style="font-size: 11px; opacity: 0.92;">Morphological &amp; Quantitative Chemical Composition • ${testTitle}</div>
-                  </div>
-                  <span style="background: rgba(255,255,255,0.22); padding: 4px 10px; border-radius: 6px; font-size: 10.5px; font-weight: 800;">CHEMICAL / FTIR ANALYSIS</span>
-                </div>
-
-                <div style="display: grid; grid-template-columns: 1fr 1.3fr; gap: 14px;">
+        const stoneSecHeadPad = scaleSpecialPad(6, 12);
+        const stoneHeadPad = scaleSpecialPad(5, 10);
+        const stoneCellPad = scaleSpecialPad(6, 10);
+        const stonePhysBoxHtml = `
                   <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                    <div style="background: #92400e; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: 6px 12px;">1. MACROSCOPIC &amp; PHYSICAL PROPERTIES</div>
-                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
+                    <div style="background: #92400e; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${stoneSecHeadPad};${specialFormLineHeightStyle}">1. MACROSCOPIC &amp; PHYSICAL PROPERTIES</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
                       <tbody>
                         ${physRows.map((r, i) => `
                           <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#fffbeb' : '#ffffff'};">
-                            <td style="padding: 6px 10px; font-weight: 700; color: #475569;">${escapeHtml(r.label)}</td>
-                            <td style="padding: 6px 10px; font-weight: 800; color: #0f172a; text-align: right;">${escapeHtml(r.val)}</td>
+                            <td style="padding: ${stoneCellPad}; font-weight: 700; color: #475569;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${stoneCellPad}; font-weight: 800; color: #0f172a; text-align: right;">${escapeHtml(r.val)}</td>
                           </tr>
                         `).join('')}
                       </tbody>
                     </table>
-                  </div>
-
+                  </div>`;
+        const stoneChemBoxHtml = `
                   <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                    <div style="background: #0f172a; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: 6px 12px;">2. QUANTITATIVE CHEMICAL COMPOSITION</div>
-                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
+                    <div style="background: #0f172a; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${stoneSecHeadPad};${specialFormLineHeightStyle}">2. QUANTITATIVE CHEMICAL COMPOSITION</div>
+                    <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
                       <thead>
                         <tr style="background: #f1f5f9; border-bottom: 1px solid #cbd5e1; font-size: 10.5px; color: #475569;">
-                          <th style="padding: 5px 10px; text-align: left;">Constituent Compound</th>
-                          <th style="padding: 5px 10px; text-align: right;">Result / %</th>
+                          <th style="padding: ${stoneHeadPad}; text-align: left;">Constituent Compound</th>
+                          <th style="padding: ${stoneHeadPad}; text-align: right;">Result / %</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -4084,8 +4504,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                           const isPos = (!isNaN(numPct) && numPct > 0) || /positive|\+|present/i.test(rawC);
                           return `
                             <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                              <td style="padding: 6px 10px; font-weight: 700; color: #1e293b;">${escapeHtml(c.name)}</td>
-                              <td style="padding: 6px 10px; font-weight: 900; color: ${isPos ? '#b45309' : '#64748b'}; text-align: right;">
+                              <td style="padding: ${stoneCellPad}; font-weight: 700; color: #1e293b;">${escapeHtml(c.name)}</td>
+                              <td style="padding: ${stoneCellPad}; font-weight: 900; color: ${isPos ? '#b45309' : '#64748b'}; text-align: right;">
                                 ${escapeHtml(!isNaN(numPct) && !rawC.includes('%') ? `${rawC}%` : rawC)}
                               </td>
                             </tr>
@@ -4093,15 +4513,58 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                         }).join('')}
                       </tbody>
                     </table>
-                  </div>
-                </div>
-
-                ${(primaryType || impression) ? `
-                  <div style="margin-top: 12px; background: #fffbeb; border: 1px solid #fde68a; border-left: 3.5px solid #b45309; border-radius: 6px; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #1e293b;">
-                    ${primaryType ? `<div style="margin-bottom: ${impression ? '6px' : '0'};"><strong style="color: #92400e;">Primary Calculus Type:</strong> <span>${escapeHtml(primaryType)}</span></div>` : ''}
+                  </div>`;
+        const stoneGridHtml = `
+                <div style="display: grid; grid-template-columns: 1fr 1.3fr; gap: 14px;">
+                  ${stonePhysBoxHtml}
+                  ${stoneChemBoxHtml}
+                </div>`;
+        const stoneNoteHtml =
+          primaryType || impression
+            ? `
+                  <div style="margin-top: ${scaleSpecialPx(12)}; background: #fffbeb; border: 1px solid #fde68a; border-left: 3.5px solid #b45309; border-radius: 6px; padding: ${scaleSpecialPad(8, 12)}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: #1e293b;">
+                    ${primaryType ? `<div style="margin-bottom: ${impression ? scaleSpecialPx(6) : '0'};"><strong style="color: #92400e;">Primary Calculus Type:</strong> <span>${escapeHtml(primaryType)}</span></div>` : ''}
                     ${impression ? `<div><strong style="color: #0f172a;">Clinical Impression &amp; Advice:</strong> <span>${escapeHtml(impression)}</span></div>` : ''}
                   </div>
-                ` : ''}
+                `
+            : '';
+
+        const stoneAvailablePx = computeSpecialAvailableBodyPx(345, 295);
+        const stoneGridEstPx = 7 * (12 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight * (isA5 ? 1.85 : 1.15) + 2) + 72 * specialFormLineScale;
+        const stoneNoteEstPx = stoneNoteHtml ? 54 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight : 0;
+        const splitStoneSectionsOnA5 =
+          isA5 && (specialFormLineSpacingPct > 100 || specialFormFontSize > 14) && stoneGridEstPx > stoneAvailablePx;
+        const splitStoneNote =
+          !splitStoneSectionsOnA5 &&
+          Boolean(stoneNoteHtml) &&
+          (specialFormLineSpacingPct > 100 || (isA5 && specialFormFontSize > 14)) &&
+          stoneGridEstPx + stoneNoteEstPx > stoneAvailablePx;
+        const stonePageBodies = splitStoneSectionsOnA5
+          ? stoneNoteHtml
+            ? [stonePhysBoxHtml, stoneChemBoxHtml, stoneNoteHtml]
+            : [stonePhysBoxHtml, stoneChemBoxHtml]
+          : splitStoneNote
+            ? [stoneGridHtml, stoneNoteHtml]
+            : [`${stoneGridHtml}${stoneNoteHtml}`];
+
+        stonePageBodies.forEach((bodyHtml, chunkIdx) => {
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
+            ${renderWatermark()}
+            <div class="report-main-content">
+              ${renderPrintHeader(headerParams)}
+              ${renderPatientMetaBox(patientBoxParams)}
+
+              <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
+                <div style="background: linear-gradient(135deg, #78350f 0%, #d97706 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: ${scaleSpecialPx(14)}; display: flex; justify-content: space-between; align-items: center;">
+                  <div>
+                    <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">URINARY / RENAL CALCULUS (STONE) ANALYSIS</div>
+                    <div style="font-size: 11px; opacity: 0.92;">${stonePageBodies.length > 1 ? `Page ${chunkIdx + 1} of ${stonePageBodies.length} • ` : ''}Morphological &amp; Quantitative Chemical Composition • ${testTitle}</div>
+                  </div>
+                  <span style="background: rgba(255,255,255,0.22); padding: 4px 10px; border-radius: 6px; font-size: 10.5px; font-weight: 800;">CHEMICAL / FTIR ANALYSIS</span>
+                </div>
+
+                ${bodyHtml}
               </div>
             </div>
 
@@ -4110,6 +4573,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       } else if (formType === 'COAG_PROFILE') {
         const ptControl = pick('ptControl', 'controlPt') || '12.0';
         const resolvedCoagDefs = resolveCoagEffectiveRanges(settings, ptControl);
@@ -4150,78 +4614,106 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const therapy = pick('anticoagulantTherapy', 'therapy');
         const impression = pick('impression', 'notes', 'comment');
 
-        renderedPages.push(`
-          <div class="${containerClass}">
+        const coagCellPad = scaleSpecialPad(8, 12);
+        const coagRowItems = coagParams.map((r, i) => {
+          // AUD-40: Operator-aware evaluation ("> 120" -> HIGH, D-Dimer >= 0.50 -> HIGH)
+          const parsedCoag = parseClinicalNumericValue(r.val);
+          const num = parsedCoag.value;
+          const isHigh =
+            num !== null &&
+            r.high !== null &&
+            (r.highExclusive
+              ? parsedCoag.operator === '<'
+                ? num > r.high
+                : num >= r.high
+              : parsedCoag.operator === '>'
+                ? num >= r.high
+                : num > r.high);
+          const isLow =
+            !isHigh &&
+            num !== null &&
+            r.low !== null &&
+            (parsedCoag.operator === '<' ? num <= r.low : num < r.low);
+          const isAbn = isHigh || isLow;
+          const clr = isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a';
+          const arrow = isHigh ? ' ↑' : isLow ? ' ↓' : '';
+          return `
+            <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+              <td style="padding: ${coagCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(r.name)}</td>
+              <td style="padding: ${coagCellPad}; text-align: center; font-weight: ${isAbn ? 900 : 700}; color: ${clr};">
+                ${escapeHtml(r.val || '-')}${arrow ? `<strong style="margin-left:3px;">${arrow}</strong>` : ''}
+              </td>
+              <td style="padding: ${coagCellPad}; text-align: center; color: #475569; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.unit)}</td>
+              <td style="padding: ${coagCellPad}; color: #334155; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.ref)}</td>
+            </tr>
+          `;
+        });
+
+        const coagAvailablePx = computeSpecialAvailableBodyPx(350, 295);
+        const coagEstRowPx =
+          16 * specialFormLineScale +
+          specialFormFontSize * specialFormBodyLineHeight * (isA5 ? 2.0 : 1.15) +
+          4;
+        const coagHeaderOverheadPx = (therapy ? 52 : 0) + 70 + 24 * specialFormLineScale;
+        const coagNoteEstPx = impression ? 54 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight : 0;
+        const coagChunks: string[][] = [];
+        if (
+          coagHeaderOverheadPx + coagRowItems.length * coagEstRowPx + coagNoteEstPx <= coagAvailablePx ||
+          (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)
+        ) {
+          coagChunks.push(coagRowItems);
+        } else {
+          const firstCap = Math.max(1, Math.floor((coagAvailablePx - coagHeaderOverheadPx) / coagEstRowPx));
+          const nextCap = Math.max(2, Math.floor((coagAvailablePx - 80) / coagEstRowPx));
+          coagChunks.push(coagRowItems.slice(0, firstCap));
+          for (let idx = firstCap; idx < coagRowItems.length; idx += nextCap) {
+            coagChunks.push(coagRowItems.slice(idx, idx + nextCap));
+          }
+        }
+
+        coagChunks.forEach((chunkRows, chunkIdx) => {
+          const isFirstCoag = chunkIdx === 0;
+          const isLastCoag = chunkIdx === coagChunks.length - 1;
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
             ${renderWatermark()}
             <div class="report-main-content">
               ${renderPrintHeader(headerParams)}
               ${renderPatientMetaBox(patientBoxParams)}
 
               <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
-                <div style="background: linear-gradient(135deg, #1e1b4b 0%, #4338ca 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div style="background: linear-gradient(135deg, #1e1b4b 0%, #4338ca 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: ${scaleSpecialPx(14)}; display: flex; justify-content: space-between; align-items: center;">
                   <div>
                     <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">HEMOSTASIS &amp; COAGULATION PROFILE REPORT</div>
-                    <div style="font-size: 11px; opacity: 0.9;">Citrated Plasma Coagulation Cascade Evaluation • ${testTitle}</div>
+                    <div style="font-size: 11px; opacity: 0.9;">${coagChunks.length > 1 ? `Page ${chunkIdx + 1} of ${coagChunks.length} • ` : ''}Citrated Plasma Coagulation Cascade Evaluation • ${testTitle}</div>
                   </div>
                   <span style="background: rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 6px; font-size: 10.5px; font-weight: 800;">3.2% SODIUM CITRATE</span>
                 </div>
 
-                ${therapy ? `
-                  <div style="margin-bottom: 10px; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 6px; padding: 6px 12px; font-size: ${specialFormFontSize - 1}px; color: #312e81;">
+                ${isFirstCoag && therapy ? `
+                  <div style="margin-bottom: ${scaleSpecialPx(10)}; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 6px; padding: ${scaleSpecialPad(6, 12)}; font-size: ${specialFormFontSize - 1}px;${specialFormLineHeightStyle} color: #312e81;">
                     <strong>Anticoagulant / Clinical Context:</strong> <span style="margin-left: 6px; font-weight: 700;">${escapeHtml(therapy)}</span>
                   </div>
                 ` : ''}
 
                 <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
+                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
                     <thead>
                       <tr style="background: #1e293b; color: #ffffff;">
-                        <th style="padding: 8px 12px; text-align: left; width: 42%;">COAGULATION PARAMETER</th>
-                        <th style="padding: 8px 12px; text-align: center; width: 18%;">RESULT</th>
-                        <th style="padding: 8px 12px; text-align: center; width: 12%;">UNIT</th>
-                        <th style="padding: 8px 12px; text-align: left; width: 28%;">REFERENCE INTERVAL</th>
+                        <th style="padding: ${coagCellPad}; text-align: left; width: 42%;">COAGULATION PARAMETER</th>
+                        <th style="padding: ${coagCellPad}; text-align: center; width: 18%;">RESULT</th>
+                        <th style="padding: ${coagCellPad}; text-align: center; width: 12%;">UNIT</th>
+                        <th style="padding: ${coagCellPad}; text-align: left; width: 28%;">REFERENCE INTERVAL</th>
                       </tr>
                     </thead>
                     <tbody>
-                      ${coagParams.map((r, i) => {
-                        // AUD-40: Operator-aware evaluation ("> 120" -> HIGH, D-Dimer >= 0.50 -> HIGH)
-                        const parsedCoag = parseClinicalNumericValue(r.val);
-                        const num = parsedCoag.value;
-                        const isHigh =
-                          num !== null &&
-                          r.high !== null &&
-                          (r.highExclusive
-                            ? parsedCoag.operator === '<'
-                              ? num > r.high
-                              : num >= r.high
-                            : parsedCoag.operator === '>'
-                              ? num >= r.high
-                              : num > r.high);
-                        const isLow =
-                          !isHigh &&
-                          num !== null &&
-                          r.low !== null &&
-                          (parsedCoag.operator === '<' ? num <= r.low : num < r.low);
-                        const isAbn = isHigh || isLow;
-                        const clr = isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a';
-                        const arrow = isHigh ? ' ↑' : isLow ? ' ↓' : '';
-                        return `
-                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: 8px 12px; font-weight: 700; color: #0f172a;">${escapeHtml(r.name)}</td>
-                            <td style="padding: 8px 12px; text-align: center; font-weight: ${isAbn ? 900 : 700}; color: ${clr};">
-                              ${escapeHtml(r.val || '-')}${arrow ? `<strong style="margin-left:3px;">${arrow}</strong>` : ''}
-                            </td>
-                            <td style="padding: 8px 12px; text-align: center; color: #475569; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.unit)}</td>
-                            <td style="padding: 8px 12px; color: #334155; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.ref)}</td>
-                          </tr>
-                        `;
-                      }).join('')}
+                      ${chunkRows.join('')}
                     </tbody>
                   </table>
                 </div>
 
-                ${impression ? `
-                  <div style="margin-top: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #4338ca; border-radius: 6px; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #1e293b;">
+                ${isLastCoag && impression ? `
+                  <div style="margin-top: ${scaleSpecialPx(12)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #4338ca; border-radius: 6px; padding: ${scaleSpecialPad(8, 12)}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: #1e293b;">
                     <strong style="color: #1e1b4b;">Clinical Impression &amp; Remarks:</strong> <span>${escapeHtml(impression)}</span>
                   </div>
                 ` : ''}
@@ -4233,6 +4725,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       } else if (formType === 'OGTT_CURVE') {
         const glucoseLoad = pick('glucoseLoad', 'load') || '75g Anhydrous Oral Glucose';
         const resolvedOgttDefs = resolveOgttEffectiveRanges(settings);
@@ -4253,11 +4746,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
         // Build SVG glycemic curve chart
         const svgW = 540;
-        const svgH = isA5 ? 130 : 170;
+        const svgH = isA5 ? 78 : 170;
         const padL = 44;
         const padR = 24;
-        const padT = 18;
-        const padB = 28;
+        const padT = isA5 ? 13 : 18;
+        const padB = isA5 ? 17 : 28;
         const plotW = svgW - padL - padR;
         const plotH = svgH - padT - padB;
         const maxVal = Math.max(240, ...plottedPoints.map(p => p.numVal + 20));
@@ -4281,81 +4774,72 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
         const impression = pick('interpretation', 'impression', 'classification', 'notes', 'comment');
 
-        renderedPages.push(`
-          <div class="${containerClass}">
-            ${renderWatermark()}
-            <div class="report-main-content">
-              ${renderPrintHeader(headerParams)}
-              ${renderPatientMetaBox(patientBoxParams)}
-
-              <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: 8px;">
-                <div style="background: linear-gradient(135deg, #065f46 0%, #0d9488 100%); color: #ffffff; padding: 10px 16px; border-radius: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-                  <div>
-                    <div style="font-size: ${specialFormFontSize + 2}px; font-weight: 900; letter-spacing: 0.6px; text-transform: uppercase;">ORAL GLUCOSE TOLERANCE TEST (OGTT) &amp; GLYCEMIC CURVE</div>
-                    <div style="font-size: 11px; opacity: 0.92;">Serial Venous Plasma Glucose &amp; Renal Threshold Evaluation • ${testTitle}</div>
-                  </div>
-                  <span style="background: rgba(255,255,255,0.22); padding: 4px 10px; border-radius: 6px; font-size: 10.5px; font-weight: 800;">LOAD: ${escapeHtml(glucoseLoad.toUpperCase())}</span>
-                </div>
-
-                <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: 12px;">
-                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;">
+        const ogttCellPad = scaleSpecialPad(7, 12);
+        const ogttSubCellPad = isA5 ? scaleSpecialPad(7, 5) : ogttCellPad;
+        const ogttHeadPad = isA5 ? scaleSpecialPad(4, 5) : ogttCellPad;
+        const ogttTableLhStyle = isA5
+          ? ` line-height: ${Math.max(1.06, Number((1.16 * specialFormLineScale).toFixed(2)))};`
+          : specialFormLineHeightStyle;
+        const ogttRowItems = timePoints.map((tp, i) => {
+          const parsedBg = parseClinicalNumericValue(tp.blood);
+          const nv = parsedBg.value;
+          const isHigh =
+            nv !== null &&
+            (tp.highExclusive
+              ? parsedBg.operator === '<'
+                ? nv > tp.cutoff
+                : nv >= tp.cutoff
+              : parsedBg.operator === '>'
+                ? nv >= tp.cutoff
+                : nv > tp.cutoff);
+          const isLow =
+            !isHigh &&
+            nv !== null &&
+            (parsedBg.operator === '<' ? nv <= tp.lowCutoff : nv < tp.lowCutoff);
+          const valColor = isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a';
+          const arrowHtmlOgtt = isHigh
+            ? ' <strong style="color:#dc2626;">↑</strong>'
+            : isLow
+              ? ' <strong style="color:#2563eb;">↓</strong>'
+              : '';
+          const urineColor =
+            tp.urine === '-'
+              ? '#64748b'
+              : /pos|\+|trace/i.test(tp.urine)
+                ? '#dc2626'
+                : '#059669';
+          return `
+            <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+              <td style="padding: ${ogttCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(tp.label)}</td>
+              <td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 900; color: ${valColor};${isA5 ? ' white-space: nowrap;' : ''}">
+                ${escapeHtml(tp.blood || '-')} ${tp.blood ? '<span style="font-size:10px;font-weight:600;color:#64748b;">mg/dL</span>' : ''}${arrowHtmlOgtt}
+              </td>
+              <td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 700; color: ${urineColor};${isA5 ? ' white-space: nowrap;' : ''}">${escapeHtml(tp.urine)}</td>
+              <td style="padding: ${ogttSubCellPad}; font-size: ${specialFormFontSize - 1}px; color: #475569;">${escapeHtml(tp.refText)}</td>
+            </tr>
+          `;
+        });
+        const renderOgttTableBox = (rowsHtml: string) => `
+                <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${scaleSpecialPx(isA5 ? 5 : 12)};">
+                  <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${ogttTableLhStyle}">
                     <thead>
-                      <tr style="background: #0f172a; color: #ffffff;">
-                        <th style="padding: 7px 12px; text-align: left;">SAMPLING TIMEPOINT</th>
-                        <th style="padding: 7px 12px; text-align: center;">PLASMA GLUCOSE</th>
-                        <th style="padding: 7px 12px; text-align: center;">URINE GLUCOSE</th>
-                        <th style="padding: 7px 12px; text-align: left;">DIAGNOSTIC CUT-OFF (ADA/WHO)</th>
+                      <tr style="background: #0f172a; color: #ffffff;${isA5 ? ` font-size: ${Math.max(10, specialFormFontSize - 3)}px;` : ''}">
+                        <th style="padding: ${ogttHeadPad}; text-align: left;${isA5 ? ' width: 28%;' : ''}">SAMPLING TIMEPOINT</th>
+                        <th style="padding: ${ogttHeadPad}; text-align: center;${isA5 ? ' width: 20%;' : ''}">PLASMA GLUCOSE</th>
+                        <th style="padding: ${ogttHeadPad}; text-align: center;${isA5 ? ' width: 14%;' : ''}">URINE GLUCOSE</th>
+                        <th style="padding: ${ogttHeadPad}; text-align: left;${isA5 ? ' width: 38%;' : ''}">DIAGNOSTIC CUT-OFF (ADA/WHO)</th>
                       </tr>
                     </thead>
                     <tbody>
-                      ${timePoints.map((tp, i) => {
-                        const parsedBg = parseClinicalNumericValue(tp.blood);
-                        const nv = parsedBg.value;
-                        const isHigh =
-                          nv !== null &&
-                          (tp.highExclusive
-                            ? parsedBg.operator === '<'
-                              ? nv > tp.cutoff
-                              : nv >= tp.cutoff
-                            : parsedBg.operator === '>'
-                              ? nv >= tp.cutoff
-                              : nv > tp.cutoff);
-                        const isLow =
-                          !isHigh &&
-                          nv !== null &&
-                          (parsedBg.operator === '<' ? nv <= tp.lowCutoff : nv < tp.lowCutoff);
-                        const valColor = isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a';
-                        const arrowHtmlOgtt = isHigh
-                          ? ' <strong style="color:#dc2626;">↑</strong>'
-                          : isLow
-                            ? ' <strong style="color:#2563eb;">↓</strong>'
-                            : '';
-                        const urineColor =
-                          tp.urine === '-'
-                            ? '#64748b'
-                            : /pos|\+|trace/i.test(tp.urine)
-                              ? '#dc2626'
-                              : '#059669';
-                        return `
-                          <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: 7px 12px; font-weight: 700; color: #0f172a;">${escapeHtml(tp.label)}</td>
-                            <td style="padding: 7px 12px; text-align: center; font-weight: 900; color: ${valColor};">
-                              ${escapeHtml(tp.blood || '-')} ${tp.blood ? '<span style="font-size:10px;font-weight:600;color:#64748b;">mg/dL</span>' : ''}${arrowHtmlOgtt}
-                            </td>
-                            <td style="padding: 7px 12px; text-align: center; font-weight: 700; color: ${urineColor};">${escapeHtml(tp.urine)}</td>
-                            <td style="padding: 7px 12px; font-size: ${specialFormFontSize - 1}px; color: #475569;">${escapeHtml(tp.refText)}</td>
-                          </tr>
-                        `;
-                      }).join('')}
+                      ${rowsHtml}
                     </tbody>
                   </table>
-                </div>
-
-                ${validCoords.length >= 2 ? `
-                  <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; background: #ffffff; margin-bottom: 10px;">
-                    <div style="font-size: 11px; font-weight: 900; color: #0f172a; margin-bottom: 6px; display: flex; justify-content: space-between;">
+                </div>`;
+        const ogttCurveHtml = validCoords.length >= 2 ? `
+                  <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: ${scaleSpecialPad(isA5 ? 4 : 10, isA5 ? 8 : 14)}; background: #ffffff; margin-bottom: ${scaleSpecialPx(isA5 ? 5 : 10)};">
+                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; font-weight: 900; color: #0f172a; margin-bottom: ${isA5 ? '3px' : '6px'}; display: flex; justify-content: space-between; align-items: baseline; gap: 6px;">
                       <span>GLYCEMIC RESPONSE CURVE (PLASMA GLUCOSE mg/dL vs. TIME)</span>
-                      <span style="color: #dc2626; font-size: 10px;">--- 140 mg/dL (IGT Threshold) | --- 200 mg/dL (Diabetic Threshold)</span>
+                      <span style="color: #dc2626; font-size: ${isA5 ? '8.5px' : '10px'}; white-space: nowrap;">--- 140 mg/dL (IGT Threshold) | --- 200 mg/dL (Diabetic Threshold)</span>
                     </div>
                     <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
                       <!-- Threshold lines -->
@@ -4370,19 +4854,74 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                       <polyline fill="none" stroke="#0d9488" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />
                       <!-- Data points -->
                       ${validCoords.map(pt => `
-                        <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.5" fill="${pt.nv >= 200 ? '#dc2626' : pt.nv >= 140 ? '#d97706' : pt.nv < 70 ? '#2563eb' : '#0d9488'}" stroke="#ffffff" stroke-width="1.5" />
-                        <text x="${pt.x.toFixed(1)}" y="${(pt.y - 8).toFixed(1)}" font-size="10" font-weight="800" fill="#0f172a" text-anchor="middle">${pt.nv}</text>
-                        <text x="${pt.x.toFixed(1)}" y="${svgH - 10}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="middle">${pt.label}</text>
+                        <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${isA5 ? '3.8' : '4.5'}" fill="${pt.nv >= 200 ? '#dc2626' : pt.nv >= 140 ? '#d97706' : pt.nv < 70 ? '#2563eb' : '#0d9488'}" stroke="#ffffff" stroke-width="1.5" />
+                        <text x="${pt.x.toFixed(1)}" y="${(pt.y - (isA5 ? 6 : 8)).toFixed(1)}" font-size="${isA5 ? '9.5' : '10'}" font-weight="800" fill="#0f172a" text-anchor="middle">${pt.nv}</text>
+                        <text x="${pt.x.toFixed(1)}" y="${svgH - (isA5 ? 6 : 10)}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="middle">${pt.label}</text>
                       `).join('')}
                     </svg>
                   </div>
-                ` : ''}
-
-                ${impression ? `
-                  <div style="margin-top: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #0d9488; border-radius: 6px; padding: 8px 12px; font-size: ${specialFormFontSize}px; color: #1e293b;">
+                ` : '';
+        const ogttImpressionHtml = impression ? `
+                  <div style="margin-top: ${scaleSpecialPx(isA5 ? 5 : 10)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #0d9488; border-radius: 6px; padding: ${scaleSpecialPad(isA5 ? 4.5 : 8, isA5 ? 8 : 12)}; font-size: ${specialFormFontSize}px;${ogttTableLhStyle} color: #1e293b;">
                     <strong style="color: #065f46;">Clinical Interpretation &amp; Remarks:</strong> <span>${escapeHtml(impression)}</span>
                   </div>
-                ` : ''}
+                ` : '';
+
+        const ogttAvailablePx = computeSpecialAvailableBodyPx(350, 315);
+        const ogttEstRowPx =
+          14 * specialFormLineScale +
+          specialFormFontSize * specialFormBodyLineHeight * (isA5 ? 2.25 : 1.15) +
+          4;
+        const ogttHeadPx = (isA5 ? 100 : 60) + 24 * specialFormLineScale;
+        const ogttTableEstPx = ogttHeadPx + ogttRowItems.length * ogttEstRowPx;
+        const ogttCurveEstPx = ogttCurveHtml ? svgH + 54 * specialFormLineScale : 0;
+        const ogttImpEstPx = ogttImpressionHtml ? 54 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight : 0;
+        const ogttPageBodies: string[] = [];
+        if (
+          ogttTableEstPx + ogttCurveEstPx + ogttImpEstPx <= ogttAvailablePx ||
+          (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)
+        ) {
+          ogttPageBodies.push(`${renderOgttTableBox(ogttRowItems.join(''))}${ogttCurveHtml}${ogttImpressionHtml}`);
+        } else if (ogttTableEstPx <= ogttAvailablePx) {
+          ogttPageBodies.push(renderOgttTableBox(ogttRowItems.join('')));
+          if (ogttCurveHtml || ogttImpressionHtml) {
+            ogttPageBodies.push(`${ogttCurveHtml}${ogttImpressionHtml}`);
+          }
+        } else {
+          const rowsPerPage = Math.max(1, Math.floor((ogttAvailablePx - ogttHeadPx) / ogttEstRowPx));
+          for (let idx = 0; idx < ogttRowItems.length; idx += rowsPerPage) {
+            ogttPageBodies.push(renderOgttTableBox(ogttRowItems.slice(idx, idx + rowsPerPage).join('')));
+          }
+          if (ogttCurveHtml || ogttImpressionHtml) {
+            const lastIdx = ogttPageBodies.length - 1;
+            const lastCount = ogttRowItems.length % rowsPerPage || rowsPerPage;
+            const lastUsedPx = ogttHeadPx + lastCount * ogttEstRowPx;
+            if (lastUsedPx + ogttCurveEstPx + ogttImpEstPx <= ogttAvailablePx) {
+              ogttPageBodies[lastIdx] += `${ogttCurveHtml}${ogttImpressionHtml}`;
+            } else {
+              ogttPageBodies.push(`${ogttCurveHtml}${ogttImpressionHtml}`);
+            }
+          }
+        }
+
+        ogttPageBodies.forEach((bodyHtml, chunkIdx) => {
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
+            ${renderWatermark()}
+            <div class="report-main-content">
+              ${renderPrintHeader(headerParams)}
+              ${renderPatientMetaBox(patientBoxParams)}
+
+              <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${isA5 ? '2px' : '8px'};">
+                <div style="background: linear-gradient(135deg, #065f46 0%, #0d9488 100%); color: #ffffff; padding: ${isA5 ? '4px 8px' : '10px 16px'}; border-radius: 8px; margin-bottom: ${scaleSpecialPx(isA5 ? 4 : 12)}; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <div>
+                    <div style="font-size: ${isA5 ? specialFormFontSize : specialFormFontSize + 2}px; font-weight: 900; letter-spacing: ${isA5 ? '0.3px' : '0.6px'}; text-transform: uppercase;">ORAL GLUCOSE TOLERANCE TEST (OGTT) &amp; GLYCEMIC CURVE</div>
+                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; opacity: 0.92;">${ogttPageBodies.length > 1 ? `Page ${chunkIdx + 1} of ${ogttPageBodies.length} • ` : ''}Serial Venous Plasma Glucose &amp; Renal Threshold Evaluation • ${testTitle}</div>
+                  </div>
+                  <span style="background: rgba(255,255,255,0.22); padding: ${isA5 ? '2px 7px' : '4px 10px'}; border-radius: 6px; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 800; white-space: nowrap;">LOAD: ${escapeHtml(glucoseLoad.toUpperCase())}</span>
+                </div>
+
+                ${bodyHtml}
               </div>
             </div>
 
@@ -4391,6 +4930,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       } else if (formType === 'HVS_SWAB') {
         const hvsFieldFlags = extractClinicalFieldFlags(data);
         const hvsNotes = pick('notes', 'comment', 'impression');
@@ -4504,14 +5044,31 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           fontFamily: String(settings?.fontFamily || 'Tajawal'),
         });
 
+        const scaleHvsPadStr = (padStr: string): string => {
+          if (specialFormLineSpacingPct === 100) return padStr;
+          const m = /^\s*(\d+(?:\.\d+)?)px\s+(.+)$/i.exec(padStr);
+          if (!m) return padStr;
+          const scaledV = Number((parseFloat(m[1]) * specialFormLineScale).toFixed(1));
+          return `${scaledV}px ${m[2]}`;
+        };
+        const effHvsRowPad = scaleHvsPadStr(hvsLayout.rowPad);
+        const effHvsHeadPad = scaleHvsPadStr(hvsLayout.headPad);
+        const effHvsSecPad = scaleHvsPadStr(hvsLayout.secPad);
+        const effHvsNotesPad = scaleHvsPadStr(hvsLayout.notesPad);
+        const baseHvsLhNum = parseFloat(hvsLayout.lineHeight) || 1.22;
+        const effHvsLineHeight =
+          specialFormLineSpacingPct === 100
+            ? hvsLayout.lineHeight
+            : String(Math.max(1.06, Number((baseHvsLhNum * specialFormLineScale).toFixed(2))));
+
         const renderHvsSectionRows = (rows: Array<{ key: string; label: string; val: string; ideal: string }>) =>
           rows
             .map(
               (r, i) => `
               <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'}; page-break-inside: avoid;">
-                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.paramFontSize}px !important; font-weight: 800 !important; color: #0f172a; width: ${hvsLayout.colParamPct}%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
-                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.resultFontSize}px !important; font-weight: 800 !important; text-align: center; width: ${hvsLayout.colResultPct}%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
-                <td style="padding: ${hvsLayout.rowPad} !important; line-height: ${hvsLayout.lineHeight} !important; color: #0f172a; font-weight: 700 !important; font-size: ${hvsLayout.idealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: ${hvsLayout.colIdealPct}%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
+                <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.paramFontSize}px !important; font-weight: 800 !important; color: #0f172a; width: ${hvsLayout.colParamPct}%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
+                <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.resultFontSize}px !important; font-weight: 800 !important; text-align: center; width: ${hvsLayout.colResultPct}%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
+                <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; color: #0f172a; font-weight: 700 !important; font-size: ${hvsLayout.idealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: ${hvsLayout.colIdealPct}%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
               </tr>
             `
             )
@@ -4534,8 +5091,70 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </div>
           `;
 
-        renderedPages.push(`
-          <div class="${containerClass}">
+        const hvsSectionBlocks = [
+          {
+            rowCount: macroRows.length,
+            html: `
+                      <tr style="background: ${primaryCol}16; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${effHvsSecPad} !important; line-height: ${effHvsLineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
+                          1. MACROSCOPIC EXAMINATION (Appearance of Sample)
+                        </td>
+                      </tr>
+                      ${renderHvsSectionRows(macroRows)}`,
+          },
+          {
+            rowCount: microRows.length,
+            html: `
+                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${effHvsSecPad} !important; line-height: ${effHvsLineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
+                          2. MICROSCOPIC EXAMINATION (Wet Mount) — H.P.F
+                        </td>
+                      </tr>
+                      ${renderHvsSectionRows(microRows)}`,
+          },
+          {
+            rowCount: gramRows.length,
+            html: `
+                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
+                        <td colspan="3" style="padding: ${effHvsSecPad} !important; line-height: ${effHvsLineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
+                          3. GRAM STAIN EXAMINATION
+                        </td>
+                      </tr>
+                      ${renderHvsSectionRows(gramRows)}`,
+          },
+        ];
+
+        const effHvsEstPx = Math.round(hvsLayout.estimatedPx * specialFormLineScale);
+        const hvsRowPadVNum = parseVerticalPaddingPx(effHvsRowPad);
+        const hvsSecPadVNum = parseVerticalPaddingPx(effHvsSecPad);
+        const hvsLhNum = parseFloat(effHvsLineHeight) || baseHvsLhNum;
+        const hvsPerRowEstPx = hvsRowPadVNum * 2 + Math.max(hvsLayout.paramFontSize, hvsLayout.idealFontSize) * hvsLhNum * 1.15 + 2;
+        const hvsPerSecEstPx = hvsSecPadVNum * 2 + hvsLayout.secFontSize * hvsLhNum + 3;
+        const hvsBudgetPx = Math.max(200, hvsLayout.availablePx - (isA5 ? 70 : 88));
+
+        const hvsPageChunks: string[][] = [];
+        if (specialFormLineSpacingPct <= 100 || effHvsEstPx <= hvsLayout.availablePx) {
+          hvsPageChunks.push(hvsSectionBlocks.map(b => b.html));
+        } else {
+          let curChunk: string[] = [];
+          let curH = 0;
+          for (const secBlk of hvsSectionBlocks) {
+            const blkH = hvsPerSecEstPx + secBlk.rowCount * hvsPerRowEstPx;
+            if (curChunk.length > 0 && curH + blkH > hvsBudgetPx) {
+              hvsPageChunks.push(curChunk);
+              curChunk = [];
+              curH = 0;
+            }
+            curChunk.push(secBlk.html);
+            curH += blkH;
+          }
+          if (curChunk.length > 0) hvsPageChunks.push(curChunk);
+        }
+
+        hvsPageChunks.forEach((chunkSections, chunkIdx) => {
+          const isLastHvs = chunkIdx === hvsPageChunks.length - 1;
+          renderedPages.push(`
+          <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
             ${renderWatermark()}
             <div class="report-main-content">
               ${renderPrintHeader(headerParams)}
@@ -4548,36 +5167,19 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                   <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${hvsLayout.paramFontSize}px;">
                     <thead>
                       <tr style="background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; color: #0f172a;">
-                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colParamPct}%;">PARAMETER</th>
-                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: center; font-weight: 900 !important; width: ${hvsLayout.colResultPct}%;">RESULT</th>
-                        <th scope="col" style="padding: ${hvsLayout.headPad} !important; line-height: ${hvsLayout.lineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colIdealPct}%;">IDEAL RANGES</th>
+                        <th scope="col" style="padding: ${effHvsHeadPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colParamPct}%;">PARAMETER</th>
+                        <th scope="col" style="padding: ${effHvsHeadPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: center; font-weight: 900 !important; width: ${hvsLayout.colResultPct}%;">RESULT</th>
+                        <th scope="col" style="padding: ${effHvsHeadPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.headFontSize}px !important; text-align: left; font-weight: 900 !important; width: ${hvsLayout.colIdealPct}%;">IDEAL RANGES</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr style="background: ${primaryCol}16; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
-                          1. MACROSCOPIC EXAMINATION (Appearance of Sample)
-                        </td>
-                      </tr>
-                      ${renderHvsSectionRows(macroRows)}
-                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
-                          2. MICROSCOPIC EXAMINATION (Wet Mount) — H.P.F
-                        </td>
-                      </tr>
-                      ${renderHvsSectionRows(microRows)}
-                      <tr style="background: ${primaryCol}16; border-top: 1.5px solid #cbd5e1; border-bottom: 1px solid #cbd5e1;">
-                        <td colspan="3" style="padding: ${hvsLayout.secPad} !important; line-height: ${hvsLayout.lineHeight} !important; text-align: left; font-weight: 900 !important; color: ${primaryCol}; font-size: ${hvsLayout.secFontSize}px !important; letter-spacing: 0.3px;">
-                          3. GRAM STAIN EXAMINATION
-                        </td>
-                      </tr>
-                      ${renderHvsSectionRows(gramRows)}
+                      ${chunkSections.join('')}
                     </tbody>
                   </table>
                 </div>
 
-                ${hvsNotes ? `
-                  <div style="margin-top: ${hvsLayout.notesMarginTop}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${primaryCol}; border-radius: ${hvsLayout.tableRadius}; padding: ${hvsLayout.notesPad}; font-size: ${hvsLayout.notesFontSize}px; font-weight: 700; line-height: ${hvsLayout.lineHeight}; color: #0f172a;">
+                ${isLastHvs && hvsNotes ? `
+                  <div style="margin-top: ${hvsLayout.notesMarginTop}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${primaryCol}; border-radius: ${hvsLayout.tableRadius}; padding: ${effHvsNotesPad}; font-size: ${hvsLayout.notesFontSize}px; font-weight: 700; line-height: ${effHvsLineHeight}; color: #0f172a;">
                     <strong style="color: #0f172a; font-weight: 900;">Clinical Remarks:</strong> <span>${escapeHtml(hvsNotes)}</span>
                   </div>
                 ` : ''}
@@ -4589,6 +5191,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             </div>
           </div>
         `);
+        });
       }
     }
   }

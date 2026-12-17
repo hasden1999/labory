@@ -29,6 +29,7 @@ import {
   normalizeStandardRangeLabelToEnglish,
   hasAnyFormulaSupport,
 } from '@lab-manager/domain';
+import { resolveDisplayCategorySection, matchesLegacySectionSearch } from '../../lib/sectionDisplay';
 import { catalogCache } from '../../lib/catalogCache';
 import { parseMultiSegmentRefRangeText } from '../../lib/refRangeTextParser';
 import {
@@ -459,8 +460,8 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
   const availableCategoryOptions = useMemo(() => {
     const set = new Set<string>(DETAILED_ENGLISH_SECTIONS);
     tests.forEach((t) => {
-      const raw = String(t.category || '').trim();
-      if (raw) set.add(raw);
+      const displayCat = resolveDisplayCategorySection(t);
+      if (displayCat) set.add(displayCat);
     });
     if (editCategory && editCategory.trim()) set.add(editCategory.trim());
     return Array.from(set);
@@ -471,14 +472,24 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
     return tests.filter((t) => {
       const rawCat = String(t.category || '').trim();
       const engCat = normalizeSectionToEnglish(t.category);
-      if (catalogCategory !== 'ALL' && rawCat !== catalogCategory && engCat !== catalogCategory) return false;
+      const displayCat = resolveDisplayCategorySection(t);
+      if (
+        catalogCategory !== 'ALL' &&
+        rawCat !== catalogCategory &&
+        engCat !== catalogCategory &&
+        displayCat !== catalogCategory
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         (t.name || '').toLowerCase().includes(q) ||
         (t.arabicName || '').toLowerCase().includes(q) ||
         (t.code || '').toLowerCase().includes(q) ||
         engCat.toLowerCase().includes(q) ||
-        rawCat.toLowerCase().includes(q)
+        displayCat.toLowerCase().includes(q) ||
+        rawCat.toLowerCase().includes(q) ||
+        matchesLegacySectionSearch(t, q)
       );
     });
   }, [tests, debouncedCatalogSearch, catalogCategory]);

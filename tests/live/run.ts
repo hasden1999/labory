@@ -16,6 +16,7 @@
  *   npm run test:live -- --base-url=http://127.0.0.1:8080  # Attach to existing server
  */
 
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -93,7 +94,7 @@ function provisionIsolatedDb(dataDir: string): string {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(WEB_DIR, 'prisma', 'schema.prisma');
   const dbPath = path.join(dataDir, 'lab.db');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
 
   const push = spawnSync(
     process.execPath,
@@ -233,6 +234,10 @@ function safeRm(dirPath: string): void {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  const scale = process.argv.find(arg => arg.startsWith('--scale='))?.slice(8);
+  if (scale !== undefined && (args.baseUrl || args.devMode || !['10000', '100000', '300000', '1000000'].includes(scale))) {
+    throw new Error('Scale tests require an isolated production server and a supported patient count');
+  }
   const { appVersion, schemaVersion } = readExpectedVersions();
 
   if (args.listOnly) {
@@ -289,6 +294,10 @@ async function main(): Promise<void> {
     if (!baseUrl) {
       console.log('🔧 [SETUP] Provisioning isolated SQLite v153 database in os.tmpdir()...');
       dbPath = provisionIsolatedDb(dataDir);
+      if (scale) {
+        const { seedIsolatedScale } = await import('../stress/isolatedScale');
+        await seedIsolatedScale(dataDir, dbPath, scale);
+      }
       console.log(`🔧 [SETUP] Starting REAL production Next.js server (${args.devMode ? 'dev' : 'next start'}) behind TrustedSocketProxy...`);
       const started = await startLiveServer({
         dataDir,
@@ -302,6 +311,12 @@ async function main(): Promise<void> {
       console.log(`✅ [SETUP] Live production server + TrustedSocketProxy ready at ${baseUrl}\n`);
     } else {
       console.log(`🌐 [SETUP] Attaching to external live server: ${baseUrl}\n`);
+    }
+
+    if (scale) {
+      const { measureIsolatedScale } = await import('../stress/isolatedScale');
+      await measureIsolatedScale(baseUrl, dbPath, artifactsDir, Number(scale));
+      return;
     }
 
     harness = new LiveHarness({

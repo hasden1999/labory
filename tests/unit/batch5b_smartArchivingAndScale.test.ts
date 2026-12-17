@@ -8,6 +8,7 @@
  * Run with: npx tsx tests/unit/batch5b_smartArchivingAndScale.test.ts
  */
 
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,7 +20,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
@@ -444,6 +445,18 @@ async function runTests() {
     assert.equal(yr2021Eligible.eligibleSamples, 2);
     assert.equal(yr2021Eligible.openOrUnpaidSamples, 2);
 
+    // REC-01: a disconnected configured mirror must leave the source data intact.
+    const blocked = path.join(tmpDir, 'offline-drive');
+    fs.writeFileSync(blocked, 'unavailable');
+    await repos.updateSettingsSql({ secondaryBackupDir: blocked });
+    await assert.rejects(
+      archiveYearData({ year: 2021, minRetentionYears: 3, skipPreArchiveBackup: true }),
+      /الثانوية/
+    );
+    assert.equal(await prisma.sample.count({ where: { id: s2021SettledGlu.id } }), 1);
+    assert.deepEqual(await prisma.$queryRawUnsafe('SELECT 1 FROM "PatientArchiveIndex" LIMIT 1'), []);
+    await repos.updateSettingsSql({ secondaryBackupDir: secondaryDir });
+
     const runRes = await archiveRunRoute.POST(
       new Request('http://localhost/api/archive/run', {
         method: 'POST',
@@ -467,6 +480,9 @@ async function runTests() {
       rep.secondaryArchivePath && fs.existsSync(rep.secondaryArchivePath),
       'archive_2021.db must be mirrored to secondaryBackupDir'
     );
+    assert.deepEqual(fs.readFileSync(rep.secondaryArchivePath), fs.readFileSync(rep.archivePath));
+    assert.deepEqual(fs.readFileSync(rep.secondaryArchivePath + '.sha256.json'),
+      fs.readFileSync(rep.archivePath + '.sha256.json'));
     pass('Smart Tiered Annual Archiving built archive_2021.db, verified SHA-256, and mirrored to secondaryBackupDir');
 
     // 6. Verify ALL invariants after archiving:

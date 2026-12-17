@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../../helpers/prepareSqliteFixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +34,7 @@ export function getIsolatedE2eEnv(): Promise<IsolatedE2eEnv> {
     _envPromise = (async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-e2e-suite-'));
       const dbPath = path.join(tmpDir, 'lab.db');
-      const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+      const dbUrl = prepareSqliteFixture(dbPath);
       const prismaCli = _require.resolve('prisma/build/index.js', { paths: [process.cwd()] });
       const schemaPath = path.resolve(process.cwd(), 'apps/web/prisma/schema.prisma');
 

@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -11,7 +12,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 function pushSchemaToTempDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],

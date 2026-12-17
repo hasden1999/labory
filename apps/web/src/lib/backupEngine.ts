@@ -35,6 +35,7 @@ import { broadcastEvent } from './networkDeviceManager';
 import { captureConfigLockSnapshot } from './configLockSnapshot';
 import { writeFileAtomicDurable } from './atomicFile';
 import { assertSufficientSpaceForBackup } from './diskSpaceMonitor';
+import { computeFileSha256, mirrorBackupFile } from './backupMirror';
 
 export const LABBAK_MAGIC = Buffer.from('LABRYOBK', 'ascii');
 export const LABBAK_FORMAT_VERSION = 1;
@@ -338,15 +339,6 @@ export async function verifySqliteFileIntegrity(dbFilePath: string): Promise<{
   }
 }
 
-async function computeFileSha256(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath, { highWaterMark: 64 * 1024 });
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(hash.digest('hex')));
-  });
-}
 
 function deriveEncryptionKey(
   kdf: 'scrypt-passphrase' | 'hkdf-backup-secret',
@@ -1270,22 +1262,16 @@ export async function createBackupSnapshotUnified(
       }
       if (secondaryDir) {
         const resolvedSecondary = path.resolve(secondaryDir);
-        if (resolvedSecondary.toLowerCase() !== path.resolve(backupDir).toLowerCase()) {
-          try {
-            fs.mkdirSync(resolvedSecondary, { recursive: true });
-            const secDest = path.join(resolvedSecondary, fileName);
-            const secTmp = `${secDest}.${process.pid}.${Date.now()}.tmp`;
-            fs.copyFileSync(destPath, secTmp);
-            fs.renameSync(secTmp, secDest);
-            secondaryMirror = { attempted: true, copied: true, destPath: secDest };
-          } catch (mirrorErr: any) {
-            secondaryMirror = {
-              attempted: true,
-              copied: false,
-              warning: `تعذر نسخ النسخة الاحتياطية إلى الوجهة الثانوية (${resolvedSecondary}): ${mirrorErr?.message || mirrorErr}`,
-            };
-            console.warn('[Backup] Secondary mirror warning:', secondaryMirror.warning);
-          }
+        try {
+          const secDest = await mirrorBackupFile(destPath, resolvedSecondary);
+          secondaryMirror = { attempted: true, copied: true, destPath: secDest };
+        } catch (mirrorErr: any) {
+          secondaryMirror = {
+            attempted: true,
+            copied: false,
+            warning: `تعذر نسخ النسخة الاحتياطية إلى الوجهة الثانوية (${resolvedSecondary}): ${mirrorErr?.message || mirrorErr}`,
+          };
+          console.warn('[Backup] Secondary mirror warning:', secondaryMirror.warning);
         }
       }
 
@@ -1828,6 +1814,47 @@ async function syncAdditionalJsonCollectionsToSqlite(
   }
 }
 
+// The daily snapshot includes the index, not the separate annual databases.
+// Validate the incoming index before changing any live records.
+async function checkRestoreArchives(dbFile: string): Promise<string | null> {
+  const source = new PrismaClient({ datasources: { db: { url: toPrismaSqliteUrl(dbFile) } } });
+  try {
+    if (!(await getTableSet(source)).has('PatientArchiveIndex')) return null;
+    const years = await source.$queryRawUnsafe<Array<{ archiveYear: number }>>(
+      'SELECT DISTINCT "archiveYear" FROM "PatientArchiveIndex" ORDER BY "archiveYear"'
+    );
+    const directory = process.env.LABRYO_ARCHIVE_DIR?.trim() || path.join(resolveBackupDataDir(), 'archives');
+    for (const row of years) {
+      const year = Number(row.archiveYear);
+      if (!Number.isInteger(year)) return 'سنة أرشيف غير صالحة';
+      const archive = path.resolve(directory, `archive_${year}.db`);
+      const manifest = archive + '.sha256.json';
+      if (!fs.existsSync(archive) || !fs.existsSync(manifest)) {
+        return `أرشيف سنة ${year} أو ملف التحقق مفقود. انقل ملفات الأرشيف من النسخة الخارجية ثم أعد المحاولة.`;
+      }
+      try {
+        const metadata = JSON.parse(await fs.promises.readFile(manifest, 'utf8'));
+        if (metadata.year !== year || metadata.sha256 !== await computeFileSha256(archive)) {
+          return `فشل التحقق من سلامة أرشيف سنة ${year}.`;
+        }
+        await source.$executeRawUnsafe('ATTACH DATABASE ? AS yearly', archive);
+        const missing = await source.$queryRawUnsafe(
+          'SELECT 1 FROM PatientArchiveIndex i LEFT JOIN yearly.Sample s ON s.id=i.sampleId ' +
+          'AND s.patientId=i.patientId AND s.sampleNumber=i.sampleNumber ' +
+          'WHERE i.archiveYear=? AND s.id IS NULL LIMIT 1', year
+        );
+        await source.$executeRawUnsafe('DETACH DATABASE yearly');
+        if (Array.isArray(missing) && missing.length) return `أرشيف سنة ${year} لا يطابق الزيارات في النسخة.`;
+      } catch {
+        return `تعذّر فحص أرشيف سنة ${year}. تحقق من الملفات ثم أعد المحاولة.`;
+      }
+    }
+    return null;
+  } finally {
+    await source.$disconnect();
+  }
+}
+
 export async function restoreBackupUnified(input: {
   kind: 'fileName' | 'labbakBuffer' | 'labbakFile' | 'jsonText';
   fileName?: string;
@@ -1895,6 +1922,8 @@ export async function restoreBackupUnified(input: {
           tempRestoredDb,
           input.password
         );
+        const archiveError = await checkRestoreArchives(tempRestoredDb);
+        if (archiveError) return { success: false, message: archiveError };
 
         const client = await ensureDbReady();
         const liveCounts = await queryBackupCoreCounts(client);

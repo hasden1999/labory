@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,7 +17,7 @@ if (ownsTempDir) {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [rootDir] });
   const schemaPath = path.join(rootDir, 'apps', 'web', 'prisma', 'schema.prisma');
   const tempDb = path.join(tempDir, 'isolated.db');
-  const pushUrl = `file:${tempDb.replace(/\\/g, '/')}`;
+  const pushUrl = prepareSqliteFixture(tempDb);
   const pushRes = spawnSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
@@ -269,14 +270,14 @@ async function run() {
     console.log('  ✅ 4. computeGeneralPageMaxWeight enforces Chromium-calibrated budgets for digital, modern footer, tall headers & preprinted');
   }
 
-  // 5. Static verification of UI safeguards (flushPendingAutoSave, safe printer margin notice, interactive dialog button)
+  // 5. Static verification of UI safeguards (explicit draft commit isolation, safe printer margin notice, interactive dialog button)
   {
     const designerSrc = fs.readFileSync(
       path.join(rootDir, 'apps/web/src/components/workspace/PaperDesignerV2.tsx'),
       'utf8'
     );
-    assert.ok(designerSrc.includes('flushPendingAutoSave'), 'PaperDesignerV2 must flush debounced edits on unmount/pagehide');
-    assert.ok(designerSrc.includes('keepalive: true'), 'PaperDesignerV2 flush must use keepalive fetch');
+    assert.ok(!designerSrc.includes('flushPendingAutoSave'), 'PaperDesignerV2 must NOT auto-flush unsaved draft edits on unmount/pagehide');
+    assert.ok(designerSrc.includes('computeDesignerSettingsDiff'), 'PaperDesignerV2 must commit only modified fields via computeDesignerSettingsDiff');
 
     const step3Src = fs.readFileSync(
       path.join(rootDir, 'apps/web/src/components/workspace/designer/Step3PaperTable.tsx'),

@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,7 +17,7 @@ if (ownsTempDir) {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [rootDir] });
   const schemaPath = path.join(rootDir, 'apps', 'web', 'prisma', 'schema.prisma');
   const tempDb = path.join(tempDir, 'isolated.db');
-  const pushUrl = `file:${tempDb.replace(/\\/g, '/')}`;
+  const pushUrl = prepareSqliteFixture(tempDb);
   const pushRes = spawnSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],

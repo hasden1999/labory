@@ -8,6 +8,7 @@
  *
  * Run with: npx tsx tests/unit/firstRunTrialAndOnboarding.test.ts
  */
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +25,7 @@ function readSource(relPath: string): string {
 function provisionFreshPrismaDb(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
 
   const res = spawnSync(
     process.execPath,

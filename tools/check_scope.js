@@ -101,11 +101,11 @@ function checkScope() {
   let changedFiles = [];
   try {
     const diffOutput = execSync('git diff --name-only HEAD', { encoding: 'utf8' }).trim();
-    const statusOutput = execSync('git status --porcelain', { encoding: 'utf8' }).trim();
+    const statusOutput = execSync('git status --porcelain --untracked-files=all', { encoding: 'utf8' }).trimEnd();
 
     const diffFiles = diffOutput ? diffOutput.split('\n').map(s => s.trim().replace(/\\/g, '/')) : [];
     const statusFiles = statusOutput
-      ? statusOutput.split('\n').map(line => line.replace(/^[ ?MADRCU]{1,3}\s*/, '').trim().replace(/\\/g, '/'))
+      ? statusOutput.split('\n').map(line => line.slice(3).trim().replace(/\\/g, '/'))
       : [];
 
     changedFiles = Array.from(new Set([...diffFiles, ...statusFiles])).filter(Boolean);

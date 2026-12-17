@@ -13,6 +13,7 @@
  *
  * Run with: npm run test:upgrade  (or: npx tsx tests/upgrade/upgrade_matrix.test.ts)
  */
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -127,7 +128,7 @@ function makePrisma(dbPath: string): PrismaClient {
 function pushCurrentSchema(dbPath: string): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${path.resolve(dbPath).replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(path.resolve(dbPath));
   execFileSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],
@@ -1457,6 +1458,22 @@ async function runMatrixSuite(): Promise<void> {
         injectFaultBeforeUpgrade: true,
       }),
     ];
+
+    // Exercise version transitions on a migrated synthetic fixture, not an installer.
+    const candidate = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    for (const from of ['2.6.0', '2.6.1']) {
+      const fixture = await createModernSchemaFixture({
+        baseDir: tmpRoot,
+        folder: 'fx_' + from,
+        name: `v${from} -> v${candidate} (synthetic version transition)`,
+        userVersion: 148,
+        targetVersion: candidate,
+        catalogSyncVersionInKv: null,
+        authMode: 'MULTI_USER',
+      });
+      invokeIsolatedBoot(tsxCli, fixture.dbPath, fixture.dataDir, from, 'baseline');
+      fixtures.push(fixture);
+    }
 
     // Pluggable real anonymized customer DBs
     const realFixtureDirs = [

@@ -13,6 +13,7 @@
  * workspace, prints a clear pass/fail/excluded summary, and exits non-zero on any failure.
  */
 
+import { prepareSqliteFixture } from '../tests/helpers/prepareSqliteFixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,7 +109,7 @@ function provisionTemplateSqliteDb(tmpRoot) {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [ROOT] });
   const schemaPath = path.join(ROOT, 'apps', 'web', 'prisma', 'schema.prisma');
   const dbPath = path.join(tmpRoot, 'template.db');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(dbPath);
 
   const pushRes = spawnSync(
     process.execPath,

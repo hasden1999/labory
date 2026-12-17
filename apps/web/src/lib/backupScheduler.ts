@@ -1,6 +1,10 @@
+import path from 'path';
+import { mirrorBackupFile } from './backupMirror';
+import { getSettingsSql } from './repos/settingsLicenseRepo';
 import {
   createBackupSnapshotUnified,
   listBackupSnapshotsUnified,
+  resolveBackupDir,
   resolveBackupDataDir,
 } from './backupEngine';
 import { getDiskSpaceInfo } from './diskSpaceMonitor';
@@ -13,6 +17,7 @@ export const SHUTDOWN_BACKUP_OVERDUE_MS = 12 * 60 * 60 * 1000;
 export const BACKUP_ALERT_OVERDUE_MS = 48 * 60 * 60 * 1000;
 export const SCHEDULER_POLL_INTERVAL_MS = 60 * 60 * 1000; // Hourly check (.unref())
 export const SCHEDULER_INITIAL_DELAY_MS = 5 * 60 * 1000; // 5 min after cold boot
+const MIRROR_FAILURE = 'حُفظت النسخة المحلية، وتعذّر إكمال النسخة الثانوية. تحقّق من اتصال القرص وتوفّر المساحة.';
 
 export interface AutoBackupPersistedStatus {
   lastSuccessAt: string | null;
@@ -128,6 +133,8 @@ function isFailureSupersededByNewerBackup(
   if (!kv || kv.lastStatus !== 'FAILED' || latestMs === null) {
     return false;
   }
+  // A local snapshot alone cannot prove the secondary copy succeeded.
+  if (kv.lastError === MIRROR_FAILURE) return false;
   if (!kv.lastAttemptAt) {
     return true;
   }
@@ -170,6 +177,24 @@ export async function runAutoBackupIfDue(options?: {
 
     const latestMs = resolveLatestHealthyBackupMs(prev);
     if (!options?.force && latestMs !== null && nowMs - latestMs < maxAgeMs) {
+      if (prev?.lastStatus === 'FAILED' && prev.lastError === MIRROR_FAILURE && prev.lastAttemptAt &&
+          nowMs - Date.parse(prev.lastAttemptAt) >= SCHEDULER_POLL_INTERVAL_MS) {
+        const retry = { ...prev, lastAttemptAt: new Date(nowMs).toISOString() };
+        try {
+          const directory = process.env.LABRYO_SECONDARY_BACKUP_DIR?.trim() ||
+            (await getSettingsSql()).secondaryBackupDir?.trim();
+          const file = prev.lastFileName;
+          if (directory && file && path.basename(file) === file && file.endsWith('.labbak')) {
+            await mirrorBackupFile(path.join(resolveBackupDir(), file), directory);
+            retry.lastStatus = 'SUCCESS';
+            retry.lastError = null;
+          }
+        } catch {
+          console.warn('[BackupScheduler]', MIRROR_FAILURE);
+        }
+        await writeAutoBackupStatusKv(retry);
+        return retry;
+      }
       const recovered = isFailureSupersededByNewerBackup(prev, latestMs);
       return {
         lastSuccessAt: new Date(latestMs).toISOString(),
@@ -201,16 +226,18 @@ export async function runAutoBackupIfDue(options?: {
         trigger,
         encrypt: true,
       });
+      const mirrorFailed = res.secondaryMirror?.copied === false;
       const status: AutoBackupPersistedStatus = {
         lastSuccessAt: res.createdAt,
         lastAttemptAt: new Date(nowMs).toISOString(),
-        lastStatus: 'SUCCESS',
+        lastStatus: mirrorFailed ? 'FAILED' : 'SUCCESS',
         lastFileName: res.fileName,
-        lastError: null,
+        lastError: mirrorFailed ? MIRROR_FAILURE : null,
         lastTrigger: trigger,
       };
       await writeAutoBackupStatusKv(status);
-      console.log(`💾 [BackupScheduler] Automatic encrypted backup completed: ${res.fileName}`);
+      if (mirrorFailed) console.warn('[BackupScheduler]', MIRROR_FAILURE);
+      else console.log(`💾 [BackupScheduler] Automatic encrypted backup completed: ${res.fileName}`);
       return status;
     } catch (err: any) {
       const status: AutoBackupPersistedStatus = {
@@ -336,6 +363,8 @@ export async function getAutoBackupHealthSummary(nowMs = Date.now()): Promise<Au
       hoursSinceLastBackup !== null
         ? `تنبيه النسخ الاحتياطي: مضى أكثر من ${Math.floor(hoursSinceLastBackup)} ساعة دون نسخة احتياطية سليمة. يرجى أخذ نسخة احتياطية الآن.`
         : 'تنبيه النسخ الاحتياطي: فشل آخر نسخ احتياطي تلقائي ولا توجد نسخة سليمة حديثة.';
+  } else if (effectiveError === MIRROR_FAILURE) {
+    warningMessage = MIRROR_FAILURE;
   } else if (effectiveStatus === 'FAILED' && effectiveError) {
     warningMessage = `فشلت آخر محاولة نسخ احتياطي تلقائي: ${effectiveError}`;
   }

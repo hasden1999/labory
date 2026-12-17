@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
@@ -32,7 +33,7 @@ const prevDataDir = process.env.LABRYO_DATA_DIR;
 function provisionIsolatedDb(): void {
   const prismaCli = require.resolve('prisma/build/index.js', { paths: [process.cwd()] });
   const schemaPath = path.resolve(process.cwd(), 'apps', 'web', 'prisma', 'schema.prisma');
-  const dbUrl = `file:${tmpDbPath.replace(/\\/g, '/')}`;
+  const dbUrl = prepareSqliteFixture(tmpDbPath);
   const res = spawnSync(
     process.execPath,
     [prismaCli, 'db', 'push', '--schema', schemaPath, '--skip-generate', '--accept-data-loss'],

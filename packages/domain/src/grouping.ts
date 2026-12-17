@@ -77,11 +77,12 @@ export interface GroupedTestsResult<T> {
 export const DETAILED_ENGLISH_SECTIONS = [
   'Clinical Chemistry & Diabetes',
   'Liver Function',
-  'Renal Function & Electrolytes',
+  'Renal Function',
+  'Electrolytes',
   'Lipid Profile & Cardiac',
   'Hematology & Coagulation',
   'Blood Bank',
-  'Thyroid & Hormones',
+  'Hormones',
   'Pregnancy & Fertility',
   'Immunology & Serology',
   'Autoimmune & Rheumatology',
@@ -100,6 +101,86 @@ export const DETAILED_ENGLISH_SECTIONS = [
   'Wellness & Health Panels',
   'General',
 ] as const;
+
+/**
+ * The 5 unresolved tests from the combined "Renal Function & Electrolytes" section.
+ * Explicitly preserved in their existing classification for human review (never force-reclassified).
+ */
+const UNRESOLVED_RENAL_ELECTROLYTE_CODES = new Set<string>([
+  'AG-CORR',
+  'TRP',
+  'DELTA-GAP',
+  'DELTA-RATIO',
+  'TONICITY',
+]);
+
+/**
+ * Reviewed standard Renal Function test codes (11 from combined section + common Renal tests).
+ */
+const STANDARD_RENAL_FUNCTION_CODES = new Set<string>([
+  'UREA',
+  'CREAT',
+  'BUN',
+  'EGFR',
+  'URIC',
+  'UA',
+  'U-PROT-24H',
+  'BUN/CREAT',
+  'UREA/CREAT',
+  'EGFR-PED',
+  'EGFR-CYSC',
+  'EGFR-CRCYS',
+  'EGFR-MDRD',
+  'CRCL-CG',
+  'FEUREA',
+  'FEUA',
+  'CRCL',
+  'CYSC',
+  'MICROALB',
+  'ACR',
+  'UPCR',
+]);
+
+/**
+ * Reviewed standard Electrolytes test codes (12 from combined section + common Electrolytes).
+ */
+const STANDARD_ELECTROLYTES_CODES = new Set<string>([
+  'NA',
+  'K',
+  'CL',
+  'MG',
+  'CA',
+  'CA-ION',
+  'PHOS',
+  'PO4',
+  'HCO3',
+  'CO2',
+  'LI',
+  'U-PHOS-24H',
+  'OSM',
+  'OSM-URINE',
+  'FENA',
+  'FEK',
+  'TTKG',
+  'NA-CORR',
+  'CA-PO4',
+  'OSM-CALC',
+  'CA-ION-EST',
+  'FWD',
+  'NA/K',
+  'ANION-GAP',
+]);
+
+const DEFAULT_SPLITTABLE_CATEGORIES = new Set<string>([
+  'renal function & electrolytes',
+  'renal function',
+  'renal function tests',
+  'electrolytes',
+  'clinical chemistry & diabetes',
+  'clinical chemistry',
+  'biochemistry',
+  'chemistry',
+]);
 
 export type DetailedEnglishSection = (typeof DETAILED_ENGLISH_SECTIONS)[number];
 
@@ -142,8 +223,12 @@ const EXACT_SECTION_NORMALIZATION_MAP: Record<string, string> = {
   'الكيمياء الحيوية': 'Clinical Chemistry & Diabetes',
   'وظائف الكبد': 'Liver Function',
   'الكبد': 'Liver Function',
-  'وظائف الكلى': 'Renal Function & Electrolytes',
-  'الكلى': 'Renal Function & Electrolytes',
+  'وظائف الكلى': 'Renal Function',
+  'الكلى': 'Renal Function',
+  'الأملاح': 'Electrolytes',
+  'أملاح': 'Electrolytes',
+  'الشوارد': 'Electrolytes',
+  'الأملاح والمعادن': 'Electrolytes',
   'دهون الدم': 'Lipid Profile & Cardiac',
   'الدهون': 'Lipid Profile & Cardiac',
   'أمراض الدم': 'Hematology & Coagulation',
@@ -152,10 +237,10 @@ const EXACT_SECTION_NORMALIZATION_MAP: Record<string, string> = {
   'هيماتولوجي': 'Hematology & Coagulation',
   'تخثر': 'Hematology & Coagulation',
   'التخثر': 'Hematology & Coagulation',
-  'هرمونات': 'Thyroid & Hormones',
-  'الهرمونات': 'Thyroid & Hormones',
-  'الغدة الدرقية': 'Thyroid & Hormones',
-  'غدد صماء': 'Thyroid & Hormones',
+  'هرمونات': 'Hormones',
+  'الهرمونات': 'Hormones',
+  'الغدة الدرقية': 'Hormones',
+  'غدد صماء': 'Hormones',
   'مناعة': 'Immunology & Serology',
   'المناعة': 'Immunology & Serology',
   'أمصال': 'Immunology & Serology',
@@ -211,6 +296,8 @@ const EXACT_SECTION_NORMALIZATION_MAP: Record<string, string> = {
   'clinical chemistry & diabetes': 'Clinical Chemistry & Diabetes',
   'liver function': 'Liver Function',
   'renal function & electrolytes': 'Renal Function & Electrolytes',
+  'renal function': 'Renal Function',
+  'renal function tests': 'Renal Function',
   'lipid profile & cardiac': 'Lipid Profile & Cardiac',
   'hematology & coagulation': 'Hematology & Coagulation',
   'blood bank': 'Blood Bank',
@@ -1257,6 +1344,76 @@ function sortTestsByOrder<T extends GroupableTest>(items: T[]): T[] {
 }
 
 /**
+ * Resolves the display category section for a test (Items 1 & 2):
+ * - Preserves lab manual overrides (`categoryUserEdited === true`) verbatim.
+ * - Preserves the 5 unresolved tests (`AG-CORR`, `TRP`, `DELTA-GAP`, `DELTA-RATIO`, `TONICITY`)
+ *   in their existing classification for human review.
+ * - Unifies non-user-edited `Thyroid & Hormones` -> `Hormones` without duplicate headers.
+ * - Separates reviewed standard `Renal Function` and `Electrolytes` codes into two sections.
+ */
+function resolveDisplayCategorySection(test: GroupableTest): string {
+  const isUserEdited = Boolean(resolveTestField(test, 'categoryUserEdited'));
+  const rawCat = resolveTestField(test, 'category');
+  const normalized = normalizeSectionToEnglish(rawCat);
+
+  if (isUserEdited && rawCat && String(rawCat).trim()) {
+    return normalized;
+  }
+
+  const code = String(test.code ?? test.test?.code ?? '').trim().toUpperCase();
+
+  // Keep the 5 unresolved tests visible in their existing classification for review
+  if (code && UNRESOLVED_RENAL_ELECTROLYTE_CODES.has(code)) {
+    return normalized;
+  }
+
+  // Item 1: Unify default Thyroid & Hormones -> Hormones
+  if (normalized === 'Thyroid & Hormones') {
+    return 'Hormones';
+  }
+
+  // Item 2: Separate reviewed standard Renal Function & Electrolytes codes
+  if (code && DEFAULT_SPLITTABLE_CATEGORIES.has(normalized.toLowerCase())) {
+    if (STANDARD_RENAL_FUNCTION_CODES.has(code)) {
+      return 'Renal Function';
+    }
+    if (STANDARD_ELECTROLYTES_CODES.has(code)) {
+      return 'Electrolytes';
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Checks whether a search query matches legacy section names (e.g. "Thyroid & Hormones",
+ * "Renal Function & Electrolytes", "الغدة الدرقية", "وظائف الكلى والأملاح") for a test.
+ */
+function matchesLegacySectionSearch(test: GroupableTest, query: string): boolean {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return false;
+  const displayCat = resolveDisplayCategorySection(test).toLowerCase();
+  const rawCat = String(resolveTestField(test, 'category') || '').trim().toLowerCase();
+  if (displayCat.includes(q) || rawCat.includes(q)) return true;
+  if (displayCat === 'hormones') {
+    return (
+      'thyroid & hormones'.includes(q) ||
+      'الغدة الدرقية والهرمونات'.includes(q) ||
+      'هرمونات'.includes(q)
+    );
+  }
+  if (displayCat === 'renal function' || displayCat === 'electrolytes') {
+    return (
+      'renal function & electrolytes'.includes(q) ||
+      'وظائف الكلى والأملاح'.includes(q) ||
+      (displayCat === 'renal function' && 'وظائف الكلى'.includes(q)) ||
+      (displayCat === 'electrolytes' && ('الأملاح'.includes(q) || 'الشوارد'.includes(q)))
+    );
+  }
+  return false;
+}
+
+/**
  * Pure function to group tests either by Category or by Specialty hierarchy.
  */
 export function groupTests<T extends GroupableTest>(
@@ -1278,8 +1435,7 @@ export function groupTests<T extends GroupableTest>(
     const categoryMap = new Map<string, T[]>();
 
     for (const t of tests) {
-      const rawCat = resolveTestField(t, 'category');
-      const cat = normalizeSectionToEnglish(rawCat);
+      const cat = resolveDisplayCategorySection(t);
       if (!categoryMap.has(cat)) {
         categoryMap.set(cat, []);
       }

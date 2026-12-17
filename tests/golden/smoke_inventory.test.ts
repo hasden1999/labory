@@ -1,23 +1,12 @@
 import assert from 'node:assert';
 import { PrismaClient } from '@prisma/client';
-import fs from 'node:fs';
-import path from 'node:path';
 
-function resolveCanonicalDbUrl(): string {
-  const repoRoot = path.resolve(__dirname, '../..');
-  const primaryDb = path.join(repoRoot, 'apps', 'web', 'prisma', 'lab.db');
-  const fallbackDb = path.join(repoRoot, 'apps', 'web', 'data', 'lab.db');
-  const dbPath =
-    fs.existsSync(primaryDb) && fs.statSync(primaryDb).size > 10000
-      ? primaryDb
-      : fallbackDb;
-  return `file:${dbPath.replace(/\\/g, '/')}`;
-}
+import { goldenFixtureUrl } from './fixture';
 
 async function runSmokeInventoryGoldenTest() {
   console.log('🧪 [Golden Test] Running Smoke Tests for all 17 Feature Inventory Items...');
   const prisma = new PrismaClient({
-    datasources: { db: { url: resolveCanonicalDbUrl() } }
+    datasources: { db: { url: await goldenFixtureUrl() } }
   });
 
   try {

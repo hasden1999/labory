@@ -572,16 +572,57 @@ class UpdateService {
     });
   }
 
+  resolveInstalledAppDir() {
+    try {
+      const candidates = [];
+      if (process.resourcesPath) candidates.push(path.dirname(process.resourcesPath));
+      if (process.execPath) candidates.push(path.dirname(process.execPath));
+      for (const cand of candidates) {
+        if (cand && fs.existsSync(path.join(cand, 'resources', 'engine', 'base-runtime.json'))) {
+          return cand.replace(/[\\\/]+$/, '');
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   async launchDownloadedPatch(patchPath) {
+    const installDir = this.resolveInstalledAppDir();
     if (typeof this.patchLauncher === 'function') {
-      return await Promise.resolve(this.patchLauncher(patchPath));
+      return await Promise.resolve(this.patchLauncher(patchPath, { installDir }));
+    }
+    const escaped = String(patchPath).replace(/'/g, "''");
+    if (installDir) {
+      // Pass NSIS /D=<dir> (unquoted, last argument per NSIS spec) so custom install paths work directly.
+      const escapedArg = `/D=${installDir}`.replace(/'/g, "''");
+      const res = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `Start-Process -FilePath '${escaped}' -ArgumentList '${escapedArg}' -Verb RunAs`,
+        ],
+        { timeout: 10000 }
+      );
+      if (res.ok) {
+        return { ok: true, method: 'powershell.Start-Process', installDir };
+      }
+      const errText = `${res.stderr || ''} ${res.err?.message || ''}`;
+      if (/canceled by the user|1223/i.test(errText)) {
+        throw new Error(errText.trim() || 'User canceled elevation for lightweight patch installer');
+      }
+      this.log(
+        `Elevated Start-Process with /D failed (${errText.trim()}); falling back to shell.openPath...`,
+        'WARN'
+      );
     }
     if (shell && typeof shell.openPath === 'function') {
       const errMsg = await shell.openPath(patchPath);
       if (!errMsg) return { ok: true, method: 'shell.openPath' };
       this.log(`shell.openPath returned error for patch (${errMsg}); trying elevated Start-Process fallback...`, 'WARN');
     }
-    const escaped = String(patchPath).replace(/'/g, "''");
     const res = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Start-Process -FilePath '${escaped}' -Verb RunAs`],

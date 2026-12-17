@@ -12,6 +12,7 @@
  */
 
 import { evaluateSemenDiagnosticReport } from '@lab-manager/domain';
+import { readSpecialFormLineSpacingPct } from '../../../../../../lib/printDesignExtensions';
 import {
   parseSemen,
   computeSemenDerivedMetrics,
@@ -63,8 +64,8 @@ function isMonochromeTemplate(template: string): boolean {
 function renderSectionHeading(title: string, accent: string, fontSizePx: number, isA5: boolean): string {
   const bulletSize = isA5 ? 6 : 7;
   return `
-    <div style="margin-bottom: ${isA5 ? '5px' : '8px'}; display: flex; align-items: center;" dir="ltr">
-      <div style="display: inline-flex; align-items: center; gap: ${isA5 ? '6px' : '7px'}; border-bottom: 1.5px solid ${accent}; padding-bottom: 2px; padding-right: ${isA5 ? '14px' : '22px'};">
+    <div style="margin-bottom: ${isA5 ? '2px' : '8px'}; display: flex; align-items: center;" dir="ltr">
+      <div style="display: inline-flex; align-items: center; gap: ${isA5 ? '5px' : '7px'}; border-bottom: 1.5px solid ${accent}; padding-bottom: ${isA5 ? '1px' : '2px'}; padding-right: ${isA5 ? '12px' : '22px'};">
         <span style="display: inline-block; width: ${bulletSize}px; height: ${bulletSize}px; background: ${accent}; flex-shrink: 0;"></span>
         <span style="font-size: ${fontSizePx}px; font-weight: 800; color: #0f172a; letter-spacing: 0.15px;">${escapeHtml(title)}</span>
       </div>
@@ -74,13 +75,17 @@ function renderSectionHeading(title: string, accent: string, fontSizePx: number,
 
 function renderSubHeading(title: string, accent: string, fontSizePx: number, isA5: boolean): string {
   return `
-    <div style="margin-top: ${isA5 ? '2px' : '4px'}; margin-bottom: ${isA5 ? '6px' : '8px'}; display: flex; align-items: center;" dir="ltr">
-      <div style="display: inline-flex; align-items: center; gap: 6px; border-bottom: 1.2px solid ${accent}; padding-bottom: 1.5px; padding-right: ${isA5 ? '12px' : '18px'};">
+    <div style="margin-top: ${isA5 ? '1px' : '4px'}; margin-bottom: ${isA5 ? '3px' : '8px'}; display: flex; align-items: center;" dir="ltr">
+      <div style="display: inline-flex; align-items: center; gap: 6px; border-bottom: 1.2px solid ${accent}; padding-bottom: ${isA5 ? '1px' : '1.5px'}; padding-right: ${isA5 ? '10px' : '18px'};">
         <span style="font-size: ${Math.max(10, fontSizePx - 1)}px; line-height: 1; color: ${accent};">&#9656;</span>
         <span style="font-size: ${fontSizePx}px; font-weight: 800; color: #0f172a;">${escapeHtml(title)}</span>
       </div>
     </div>
   `;
+}
+
+function withSvgMaxHeight(svgHtml: string, maxHeightPx: number): string {
+  return svgHtml.replace(/max-height:\s*\d+(?:\.\d+)?px/i, `max-height: ${maxHeightPx}px`);
 }
 
 function formatValueHtml(text: string, abnormal: boolean, normalColor: string, isMono: boolean): string {
@@ -117,9 +122,9 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   const sfaRef = resolveSfaEffectiveRanges(settings);
   const data = parseSemen(rawResultValue);
   const metrics = computeSemenDerivedMetrics(data, sfaRef);
-  const isMono = isMonochromeTemplate(template);
-  const accent = isMono ? '#0f172a' : (primaryCol || '#0f766e');
-  const mainTextCol = textColor || '#0f172a';
+  const isMono = isMonochromeTemplate(template) || settings?.printColorMode === 'BW_ARROWS';
+  const accent = isMono ? '#000000' : (primaryCol || '#0f766e');
+  const mainTextCol = isMono ? '#000000' : (textColor || '#0f172a');
 
   // Resolve active S.F.A Report Template:
   // - Explicit 'CLASSIC_2PAGE': Original classic 2-page report (no Page 3, no Pie Chart / Total No. col)
@@ -140,13 +145,18 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
       : metrics.morphologyBreakdown.shouldRenderMorphologyPage);
   const totalPages = includePage3 ? 3 : 2;
 
-  // Responsive typography & vertical rhythm tuned cleanly for A4 and A5
-  const baseFont = isA5 ? Math.max(9.0, specialFormFontSize - 1.5) : Math.max(11.2, specialFormFontSize);
+  // Item 6: Respect user's specialFormFontSize & specialFormLineSpacingPct directly on A4 and A5
+  const baseFont = Math.min(18, Math.max(10, Number(specialFormFontSize) || 14));
   const secFont = isA5 ? baseFont + 0.8 : baseFont + 1.5;
   const subFont = isA5 ? baseFont + 0.4 : baseFont + 1;
   const titleFont = isA5 ? baseFont + 2.5 : baseFont + 4.5;
-  const rowPad = isA5 ? '1.5px 4px' : '3.5px 6px';
-  const secGap = isA5 ? '6px' : '11px';
+  const sfaLineSpacingPct = readSpecialFormLineSpacingPct(settings);
+  const sfaLineScale = Number((sfaLineSpacingPct / 100).toFixed(2));
+  const scaleSfaPad = (vPx: number, hPx: number): string =>
+    `${Number((vPx * sfaLineScale).toFixed(1))}px ${hPx}px`;
+  const rowPad = scaleSfaPad(isA5 ? 1.5 : 3.5, isA5 ? 4 : 6);
+  const secGap = `${Number(((isA5 ? 2.5 : 11) * sfaLineScale).toFixed(1))}px`;
+  const p1TableLhCss = isA5 ? ' line-height: 1.15;' : '';
 
   // Normalize display values
   const volumeDisplay = data.volume
@@ -178,14 +188,20 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   if (metrics.vitality4thNum !== null) extraVitalityRows.push({ label: 'After 4 hours', value: metrics.vitality4thNum });
 
   // Reactive Vector SVGs (same engine as Live Preview)
-  const vitalityCurveSvg = renderSemenVitalityCurveSvg(metrics, { accentColor: accent, compact: isA5 });
-  const vitalityOvumSvg = renderSemenVitalityOvumSvg(metrics, { accentColor: accent, compact: isA5 });
-  const motilityBarSvg = renderSemenMotilityBarChartSvg(metrics, { accentColor: accent, compact: isA5 });
-  const motilityPieSvg = renderSemenMotilityPieChartSvg(metrics, {
+  const rawVitalityCurveSvg = renderSemenVitalityCurveSvg(metrics, { accentColor: accent, compact: isA5 });
+  const rawVitalityOvumSvg = renderSemenVitalityOvumSvg(metrics, { accentColor: accent, compact: isA5 });
+  const rawMotilityBarSvg = renderSemenMotilityBarChartSvg(metrics, { accentColor: accent, compact: isA5 });
+  const rawMotilityPieSvg = renderSemenMotilityPieChartSvg(metrics, {
     accentColor: accent,
     compact: isA5,
     monochrome: isMono,
   });
+  const a5VitMaxH = sfaLineSpacingPct > 120 ? 74 : 84;
+  const a5MotChartMaxH = isClassicMode ? 96 : (sfaLineSpacingPct > 120 ? 82 : 90);
+  const vitalityCurveSvg = isA5 ? withSvgMaxHeight(rawVitalityCurveSvg, a5VitMaxH) : rawVitalityCurveSvg;
+  const vitalityOvumSvg = isA5 ? withSvgMaxHeight(rawVitalityOvumSvg, a5VitMaxH) : rawVitalityOvumSvg;
+  const motilityBarSvg = isA5 ? withSvgMaxHeight(rawMotilityBarSvg, a5MotChartMaxH) : rawMotilityBarSvg;
+  const motilityPieSvg = isA5 ? withSvgMaxHeight(rawMotilityPieSvg, a5MotChartMaxH) : rawMotilityPieSvg;
 
   // Optional morphology defects breakdown summary (never display Nil%)
   const defectParts: string[] = [];
@@ -271,8 +287,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         ${renderPatientMetaBox(patientBoxParams)}
 
         <!-- Centered Classic Double-Rule Title harmonized with Primary Report -->
-        <div style="text-align: center; margin: ${isA5 ? '0 0 6px' : '2px 0 12px'};" dir="ltr">
-          <div style="display: inline-block; min-width: ${isA5 ? '58%' : '46%'}; padding: ${isA5 ? '2px 16px' : '3.5px 28px'}; border-top: 1.5px solid ${accent}; border-bottom: 1.5px solid ${accent}; font-size: ${titleFont}px; font-weight: 800; color: #0f172a; letter-spacing: 0.3px;">
+        <div style="text-align: center; margin: ${isA5 ? '0 0 3px' : '2px 0 12px'};" dir="ltr">
+          <div style="display: inline-block; min-width: ${isA5 ? '58%' : '46%'}; padding: ${isA5 ? '1px 12px' : '3.5px 28px'}; border-top: 1.5px solid ${accent}; border-bottom: 1.5px solid ${accent}; font-size: ${titleFont}px; font-weight: 800; color: #0f172a; letter-spacing: 0.3px;">
             Seminal Fluid Analysis
           </div>
         </div>
@@ -280,7 +296,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         <!-- 1. Collection -->
         <div style="margin-bottom: ${secGap};" dir="ltr">
           ${renderSectionHeading('Collection', accent, secFont, isA5)}
-          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;" dir="ltr">
+          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;${p1TableLhCss}" dir="ltr">
             <tbody>
               ${renderKvPairRow(
                 'Sample obtained by',
@@ -303,7 +319,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         <!-- 2. Macroscopic Examination -->
         <div style="margin-bottom: ${secGap};" dir="ltr">
           ${renderSectionHeading('Macroscopic Examination', accent, secFont, isA5)}
-          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;" dir="ltr">
+          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;${p1TableLhCss}" dir="ltr">
             <tbody>
               ${renderKvPairRow(
                 'Volume',
@@ -330,7 +346,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
           ${renderSectionHeading('Microscopic Examination', accent, secFont, isA5)}
 
           <!-- Prominent Full-Width Total Sperm Count Equation Row -->
-          <div style="padding: ${isA5 ? '3px 4px 5px' : '5px 6px 8px'}; font-size: ${baseFont}px; display: flex; flex-wrap: wrap; align-items: baseline; gap: ${isA5 ? '5px' : '9px'};" dir="ltr">
+          <div style="padding: ${isA5 ? '1px 2px 2px' : '5px 6px 8px'}; font-size: ${baseFont}px;${p1TableLhCss} display: flex; flex-wrap: wrap; align-items: baseline; gap: ${isA5 ? '3px' : '9px'};" dir="ltr">
             <span style="font-weight: 700; color: #1e293b;">Total Sperm Count :</span>
             <span style="font-size: ${baseFont + 1}px;">${formatValueHtml(concDisplay, metrics.abnormal.concentration, mainTextCol, isMono)}</span>
             <span style="font-weight: 700; color: #334155;">million / mL</span>
@@ -344,7 +360,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
             }
           </div>
 
-          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;" dir="ltr">
+          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;${p1TableLhCss}" dir="ltr">
             <tbody>
               ${renderKvPairRow(
                 'Pus',
@@ -381,10 +397,10 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         </div>
 
         <!-- 4. Sperm Vitality + Reactive Curve & Ovum Graphic -->
-        <div style="margin-bottom: ${isA5 ? '2px' : '6px'};" dir="ltr">
+        <div style="margin-bottom: ${isA5 ? '1px' : '6px'};" dir="ltr">
           ${renderSectionHeading('Sperm Vitality', accent, secFont, isA5)}
 
-          <table style="width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: ${isA5 ? '4px' : '8px'};" dir="ltr">
+          <table style="width: 100%; border-collapse: collapse; table-layout: fixed;${p1TableLhCss} margin-bottom: ${isA5 ? '2px' : '8px'};" dir="ltr">
             <tbody>
               <tr>
                 <td style="padding: ${rowPad}; width: 22%; font-weight: 700; color: #1e293b; font-size: ${baseFont}px;">After 1 hour</td>
@@ -436,8 +452,10 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   // PAGE 2 OF N: Sperm Motility (Classic 2-Page vs Advanced Dynamic + Pie Chart) + Comment + Optional Diagnostic Report
   // =========================================================================
   const motilityCellPad = isClassicMode
-    ? (isA5 ? '3px 4px' : '4.5px 6px')
-    : (isA5 ? '2.5px 3px' : '4px 5px');
+    ? scaleSfaPad(isA5 ? 3 : 4.5, isA5 ? 4 : 6)
+    : scaleSfaPad(isA5 ? 2.5 : 4, isA5 ? 3 : 5);
+  const motilityLineHeight =
+    sfaLineSpacingPct === 100 ? 1.28 : Math.max(1.06, Number((1.28 * sfaLineScale).toFixed(2)));
   const motilityFont = isClassicMode
     ? (isA5 ? Math.max(8.8, baseFont - 0.5) : baseFont)
     : (isA5 ? Math.max(8.5, baseFont - 0.6) : Math.max(10.4, baseFont - 0.5));
@@ -450,7 +468,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
     options?: { boldLabel?: boolean; underlineLabel?: boolean; abnormal?: boolean }
   ): string => `
     <tr>
-      <td style="padding: ${motilityCellPad}; font-size: ${motilityFont}px; font-weight: ${options?.boldLabel ? 800 : 700}; color: #1e293b; ${options?.underlineLabel ? 'text-decoration: underline;' : ''} line-height: 1.28;">
+      <td style="padding: ${motilityCellPad}; font-size: ${motilityFont}px; font-weight: ${options?.boldLabel ? 800 : 700}; color: #1e293b; ${options?.underlineLabel ? 'text-decoration: underline;' : ''} line-height: ${motilityLineHeight};">
         ${escapeHtml(label)}
       </td>
       <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? '14px' : '10px'}; text-align: center; font-weight: 700; color: #475569; font-size: ${motilityFont}px; vertical-align: middle;">:</td>
@@ -544,97 +562,191 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         ${renderPatientMetaBox(patientBoxParams)}
 
         <!-- 5. Sperm Motility -->
-        <div style="margin-top: ${isA5 ? '3px' : '6px'}; margin-bottom: ${isClassicMode ? (isA5 ? '14px' : '22px') : (isA5 ? '8px' : '14px')};" dir="ltr">
+        <div style="margin-top: ${isA5 ? '2px' : '6px'}; margin-bottom: ${isClassicMode ? (isA5 ? '8px' : '22px') : (isA5 ? '4px' : '14px')};" dir="ltr">
           ${renderSectionHeading('Sperm Motility', accent, secFont, isA5)}
           ${renderSubHeading('First hour profile', accent, subFont, isA5)}
 
-          <!-- 2-Column Split: Motility Table (Left) + Reactive Bar Chart (Right) -->
-          <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: ${isA5 ? '6px' : '14px'};" dir="ltr">
-            <div style="flex: ${isClassicMode ? '1.45' : '1.62'}; min-width: 0;">
-              <table style="width: 100%; border-collapse: collapse;" dir="ltr">
+          ${
+            isA5
+              ? `
+                <!-- A5 Full-Width Motility Table (prevents narrow 4-line label wrapping) + Side-by-Side Charts Below -->
+                <table style="width: 100%; border-collapse: collapse;" dir="ltr">
+                  ${
+                    !isClassicMode
+                      ? `<thead>
+                          <tr style="border-bottom: 1px solid #cbd5e1; color: #475569; font-size: ${Math.max(7.6, motilityFont - 1.3)}px;">
+                            <th style="text-align: left; padding: 2px 3px; font-weight: 800;">Classification</th>
+                            <th></th>
+                            <th style="text-align: right; padding: 2px 3px; font-weight: 800;">%</th>
+                            <th style="text-align: left; padding: 2px 3px 2px 5px; font-weight: 800;">Conc.</th>
+                            <th style="text-align: left; padding: 2px 3px; font-weight: 800;">Total No.</th>
+                          </tr>
+                        </thead>`
+                      : ''
+                  }
+                  <tbody>
+                    ${renderMotilityRow(
+                      'Grade A (Rapid, straight line motility)',
+                      metrics.gradeANum,
+                      metrics.gradeAMillion,
+                      metrics.gradeAEjac,
+                      { abnormal: metrics.abnormal.gradeA }
+                    )}
+                    ${renderMotilityRow(
+                      'Grade B (Slower, lateral movement)',
+                      metrics.gradeBNum,
+                      metrics.gradeBMillion,
+                      metrics.gradeBEjac
+                    )}
+                    ${renderMotilityRow(
+                      'Grade C (No forward progression)',
+                      metrics.gradeCNum,
+                      metrics.gradeCMillion,
+                      metrics.gradeCEjac
+                    )}
+                    ${renderMotilityRow(
+                      'Grade D (No movement)',
+                      metrics.gradeDNum,
+                      metrics.gradeDMillion,
+                      metrics.gradeDEjac
+                    )}
+                    ${renderMotilityRow(
+                      'Grade A+B',
+                      metrics.gradeABNum,
+                      metrics.gradeABMillion,
+                      metrics.gradeABEjac,
+                      { boldLabel: true, abnormal: metrics.abnormal.gradeAB }
+                    )}
+                    <tr>
+                      <td colspan="${isClassicMode ? '4' : '5'}" style="padding: 3px 3px 2px; font-size: ${Math.max(8.2, motilityFont - 0.6)}px; font-weight: 800; font-style: italic; color: #1e293b; line-height: 1.2;">
+                        Normal: Progressive Motility (Grade A+B) &ge; ${sfaRef.progressiveABMin}%, Total Motility (A+B+C) &ge; ${sfaRef.totalMotilityMin}% (WHO 6th Ed. 2021)
+                      </td>
+                    </tr>
+                    ${renderMotilityRow(
+                      'Dead forms in first hour:',
+                      metrics.deadFormsNum,
+                      metrics.deadFormsMillion,
+                      metrics.deadFormsEjac,
+                      { boldLabel: true, underlineLabel: true, abnormal: metrics.abnormal.deadForms }
+                    )}
+                  </tbody>
+                </table>
+
                 ${
                   !isClassicMode
-                    ? `<thead>
-                        <tr style="border-bottom: 1px solid #cbd5e1; color: #475569; font-size: ${Math.max(7.6, motilityFont - 1.3)}px;">
-                          <th style="text-align: left; padding: 2px 4px; font-weight: 800;">Classification</th>
-                          <th></th>
-                          <th style="text-align: right; padding: 2px 4px; font-weight: 800;">%</th>
-                          <th style="text-align: left; padding: 2px 4px 2px 7px; font-weight: 800;">Conc.</th>
-                          <th style="text-align: left; padding: 2px 4px; font-weight: 800;">Total No.</th>
+                    ? `
+                      <div style="margin-top: 5px; padding-top: 4px; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 8px;" dir="ltr">
+                        <div style="flex: 1.05; min-width: 0; max-width: 52%;">
+                          ${motilityBarSvg}
+                        </div>
+                        <div style="flex: 0.95; min-width: 0; max-width: 48%;">
+                          ${motilityPieSvg}
+                        </div>
+                      </div>
+                      <div style="margin-top: 4px; font-size: ${Math.max(7.8, baseFont - 2.6)}px; color: #334155; line-height: 1.25; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 5px; padding: 4px 7px;" dir="ltr">
+                        <div style="font-weight: 800; color: #0f172a; margin-bottom: 1px;">WHO Motility Reference Definitions:</div>
+                        <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
+                        <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>
+                        <div><strong>IM (Grade D — Immotile):</strong> No flagellar movement observed.</div>
+                      </div>
+                    `
+                    : `
+                      <div style="margin-top: 5px; max-width: 68%; margin-left: auto; margin-right: auto;" dir="ltr">
+                        ${motilityBarSvg}
+                      </div>
+                    `
+                }
+              `
+              : `
+                <!-- A4 2-Column Split: Motility Table (Left) + Reactive Bar Chart (Right) -->
+                <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;" dir="ltr">
+                  <div style="flex: ${isClassicMode ? '1.45' : '1.62'}; min-width: 0;">
+                    <table style="width: 100%; border-collapse: collapse;" dir="ltr">
+                      ${
+                        !isClassicMode
+                          ? `<thead>
+                              <tr style="border-bottom: 1px solid #cbd5e1; color: #475569; font-size: ${Math.max(7.6, motilityFont - 1.3)}px;">
+                                <th style="text-align: left; padding: 2px 4px; font-weight: 800;">Classification</th>
+                                <th></th>
+                                <th style="text-align: right; padding: 2px 4px; font-weight: 800;">%</th>
+                                <th style="text-align: left; padding: 2px 4px 2px 7px; font-weight: 800;">Conc.</th>
+                                <th style="text-align: left; padding: 2px 4px; font-weight: 800;">Total No.</th>
+                              </tr>
+                            </thead>`
+                          : ''
+                      }
+                      <tbody>
+                        ${renderMotilityRow(
+                          'Grade A (Rapid, straight line motility)',
+                          metrics.gradeANum,
+                          metrics.gradeAMillion,
+                          metrics.gradeAEjac,
+                          { abnormal: metrics.abnormal.gradeA }
+                        )}
+                        ${renderMotilityRow(
+                          'Grade B (Slower, lateral movement)',
+                          metrics.gradeBNum,
+                          metrics.gradeBMillion,
+                          metrics.gradeBEjac
+                        )}
+                        ${renderMotilityRow(
+                          'Grade C (No forward progression)',
+                          metrics.gradeCNum,
+                          metrics.gradeCMillion,
+                          metrics.gradeCEjac
+                        )}
+                        ${renderMotilityRow(
+                          'Grade D (No movement)',
+                          metrics.gradeDNum,
+                          metrics.gradeDMillion,
+                          metrics.gradeDEjac
+                        )}
+                        ${renderMotilityRow(
+                          'Grade A+B',
+                          metrics.gradeABNum,
+                          metrics.gradeABMillion,
+                          metrics.gradeABEjac,
+                          { boldLabel: true, abnormal: metrics.abnormal.gradeAB }
+                        )}
+                        <tr>
+                          <td colspan="${isClassicMode ? '4' : '5'}" style="padding: 9px 5px 7px; font-size: ${Math.max(8.2, motilityFont - 0.4)}px; font-weight: 800; font-style: italic; color: #1e293b;">
+                            Normal: Progressive Motility (Grade A+B) &ge; ${sfaRef.progressiveABMin}%, Total Motility (A+B+C) &ge; ${sfaRef.totalMotilityMin}% (WHO 6th Ed. 2021)
+                          </td>
                         </tr>
-                      </thead>`
+                        ${renderMotilityRow(
+                          'Dead forms in first hour:',
+                          metrics.deadFormsNum,
+                          metrics.deadFormsMillion,
+                          metrics.deadFormsEjac,
+                          { boldLabel: true, underlineLabel: true, abnormal: metrics.abnormal.deadForms }
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- Right Reactive Bar Chart -->
+                  <div style="flex: ${isClassicMode ? '0.95' : '0.85'}; min-width: 0; max-width: ${isClassicMode ? '39%' : '35%'}; padding-top: 2px;">
+                    ${motilityBarSvg}
+                  </div>
+                </div>
+
+                ${
+                  !isClassicMode
+                    ? `<!-- Secondary Row (Advanced Mode): Reactive PR/NP/IM Pie Chart + Accurate WHO Motility Definitions -->
+                      <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 14px;" dir="ltr">
+                        <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(7.8, baseFont - 2.2)}px; color: #334155; line-height: 1.48; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 5px; padding: 7px 10px;">
+                          <div style="font-weight: 800; color: #0f172a; margin-bottom: 2px;">WHO Motility Reference Definitions:</div>
+                          <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
+                          <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>
+                          <div><strong>IM (Grade D — Immotile):</strong> No flagellar movement observed.</div>
+                        </div>
+                        <div style="flex: 0.9; min-width: 0; max-width: 42%;">
+                          ${motilityPieSvg}
+                        </div>
+                      </div>`
                     : ''
                 }
-                <tbody>
-                  ${renderMotilityRow(
-                    'Grade A (Rapid, straight line motility)',
-                    metrics.gradeANum,
-                    metrics.gradeAMillion,
-                    metrics.gradeAEjac,
-                    { abnormal: metrics.abnormal.gradeA }
-                  )}
-                  ${renderMotilityRow(
-                    'Grade B (Slower, lateral movement)',
-                    metrics.gradeBNum,
-                    metrics.gradeBMillion,
-                    metrics.gradeBEjac
-                  )}
-                  ${renderMotilityRow(
-                    'Grade C (No forward progression)',
-                    metrics.gradeCNum,
-                    metrics.gradeCMillion,
-                    metrics.gradeCEjac
-                  )}
-                  ${renderMotilityRow(
-                    'Grade D (No movement)',
-                    metrics.gradeDNum,
-                    metrics.gradeDMillion,
-                    metrics.gradeDEjac
-                  )}
-                  ${renderMotilityRow(
-                    'Grade A+B',
-                    metrics.gradeABNum,
-                    metrics.gradeABMillion,
-                    metrics.gradeABEjac,
-                    { boldLabel: true, abnormal: metrics.abnormal.gradeAB }
-                  )}
-                  <tr>
-                    <td colspan="${isClassicMode ? '4' : '5'}" style="padding: ${isA5 ? '5px 4px 4px' : '9px 5px 7px'}; font-size: ${Math.max(8.2, motilityFont - 0.4)}px; font-weight: 800; font-style: italic; color: #1e293b;">
-                      Normal: Progressive Motility (Grade A+B) &ge; ${sfaRef.progressiveABMin}%, Total Motility (A+B+C) &ge; ${sfaRef.totalMotilityMin}% (WHO 6th Ed. 2021)
-                    </td>
-                  </tr>
-                  ${renderMotilityRow(
-                    'Dead forms in first hour:',
-                    metrics.deadFormsNum,
-                    metrics.deadFormsMillion,
-                    metrics.deadFormsEjac,
-                    { boldLabel: true, underlineLabel: true, abnormal: metrics.abnormal.deadForms }
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <!-- Right Reactive Bar Chart -->
-            <div style="flex: ${isClassicMode ? '0.95' : '0.85'}; min-width: 0; max-width: ${isClassicMode ? (isA5 ? '40%' : '39%') : (isA5 ? '36%' : '35%')}; padding-top: 2px;">
-              ${motilityBarSvg}
-            </div>
-          </div>
-
-          ${
-            !isClassicMode
-              ? `<!-- Secondary Row (Advanced Mode): Reactive PR/NP/IM Pie Chart + Accurate WHO Motility Definitions -->
-                <div style="margin-top: ${isA5 ? '6px' : '10px'}; padding-top: ${isA5 ? '5px' : '8px'}; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: ${isA5 ? '8px' : '14px'};" dir="ltr">
-                  <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(7.8, baseFont - 2.2)}px; color: #334155; line-height: 1.48; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 5px; padding: ${isA5 ? '5px 7px' : '7px 10px'};">
-                    <div style="font-weight: 800; color: #0f172a; margin-bottom: 2px;">WHO Motility Reference Definitions:</div>
-                    <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
-                    <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>
-                    <div><strong>IM (Grade D — Immotile):</strong> No flagellar movement observed.</div>
-                  </div>
-                  <div style="flex: 0.9; min-width: 0; max-width: ${isA5 ? '44%' : '42%'};">
-                    ${motilityPieSvg}
-                  </div>
-                </div>`
-              : ''
+              `
           }
         </div>
 
@@ -660,8 +772,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   if (includePage3) {
     const mb = metrics.morphologyBreakdown;
     const isDensePage3 = hasDiagnosticBox || Boolean(customNotes);
-    const barMaxHeight = isA5 ? (isDensePage3 ? 98 : 108) : (isDensePage3 ? 132 : 144);
-    const diagramMaxHeight = isA5 ? (isDensePage3 ? 64 : 74) : (isDensePage3 ? 88 : 98);
+    const barMaxHeight = isA5 ? (isDensePage3 ? 86 : 94) : (isDensePage3 ? 132 : 144);
+    const diagramMaxHeight = isA5 ? (isDensePage3 ? 54 : 62) : (isDensePage3 ? 88 : 98);
 
     const morphBarSvg = renderSemenMorphologyBarChartSvg(mb, {
       accentColor: accent,
@@ -694,8 +806,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
       ? (isDensePage3 ? Math.max(7.0, baseFont - 2.0) : Math.max(7.6, baseFont - 1.5))
       : (isDensePage3 ? Math.max(9.0, baseFont - 1.8) : Math.max(9.4, baseFont - 1.4));
     const mPad = isA5
-      ? (isDensePage3 ? '1px 3px' : '1.5px 4px')
-      : (isDensePage3 ? '1.8px 5px' : '2.2px 6px');
+      ? scaleSfaPad(isDensePage3 ? 1 : 1.5, isDensePage3 ? 3 : 4)
+      : scaleSfaPad(isDensePage3 ? 1.8 : 2.2, isDensePage3 ? 5 : 6);
 
     const renderSubRows = (rows: Array<[string, number]>): string =>
       rows

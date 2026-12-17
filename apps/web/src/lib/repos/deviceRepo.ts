@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { parseTubeBarcode } from '@lab-manager/domain';
 import {
+  formatSmartAnalyzerResultValue,
   parseDeviceMessages,
   sanitizeHistograms,
   type CbcHistogramData,
@@ -572,6 +573,7 @@ export async function createDeviceSql(data: Record<string, any>): Promise<any> {
             }
           }
 
+          const resolvedCategory = String(data.category || matchedPreset?.category || 'CBC').toUpperCase();
           const seenDeviceCodes = new Set<string>();
           for (const m of presetMappings) {
             const devCode = String(m?.deviceTestCode || '').trim();
@@ -581,12 +583,15 @@ export async function createDeviceSql(data: Record<string, any>): Promise<any> {
 
             const explicitId = m.testCatalogId || m.catalogId;
             const targetCode = String(m.testCatalogCode || m.catalogCode || '').toUpperCase().trim();
+            const allowCbcFallback =
+              resolvedCategory === 'CBC' || targetCode === 'CBC' || CBC_PANEL_PARAM_CODES.has(dedupKey);
             const resolvedCatalogId =
               (explicitId && catById.get(String(explicitId))) ||
               (targetCode && catByCode.get(targetCode)) ||
+              (targetCode && resolveCatalogIdByAlias(targetCode, resolvedCategory, catByCode)) ||
               (targetCode === 'HB' && catByCode.get('HGB')) ||
               (targetCode === 'HGB' && catByCode.get('HB')) ||
-              (targetCode && catByCode.get('CBC')) ||
+              (allowCbcFallback && targetCode ? catByCode.get('CBC') : null) ||
               null;
 
             if (!resolvedCatalogId) continue;
@@ -827,6 +832,224 @@ const CBC_PANEL_PARAM_CODES = new Set([
   'BASO#',
 ]);
 
+// Category-scoped clinical synonym groups for automatic analyzer code matching.
+// Strictly scoped by device category so domain-specific codes never cross-collide
+// (e.g. Chemistry TP = Total Protein vs Immunology TP = Syphilis; CBC PCT = Plateletcrit vs Immunology PCT = Procalcitonin).
+const CHEMISTRY_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ['FBS', 'GLU-F'],
+  ['RBS', 'GLU-R'],
+  ['GLU', 'GLUC', 'FBS', 'GLU-F', 'RBS', 'GLU-R'],
+  ['UREA', 'UR'],
+  ['CREA', 'CRE', 'CREJ', 'CREAT'],
+  ['UA', 'URIC'],
+  ['ALT', 'ALTL', 'GPT', 'SGPT'],
+  ['AST', 'ASTL', 'GOT', 'SGOT'],
+  ['ALP', 'ALKP'],
+  ['TBIL', 'T-BIL', 'TB', 'TSB'],
+  ['DBIL', 'D-BIL', 'DB', 'DIR-BIL'],
+  ['IBIL', 'I-BIL', 'INDIR-BIL'],
+  ['TP', 'TPROT'],
+  ['CHOL', 'TC', 'CHO'],
+  ['TG', 'TRIG'],
+  ['HDL', 'HDL-C'],
+  ['LDL', 'LDL-C'],
+  ['CA', 'CAL'],
+  ['PHOS', 'IP'],
+  ['FE', 'IRON'],
+  ['AMY', 'AMYL'],
+  ['LIP', 'LIPA'],
+  ['CK', 'CPK', 'CK-NAC'],
+  ['CKMB', 'CK-MB'],
+  ['CRP', 'CRP-Q', 'HS-CRP'],
+  ['ASO', 'ASOT'],
+];
+
+const IMMUNOLOGY_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ['T4', 'TT4'],
+  ['T3', 'TT3'],
+  ['ANTI-TPO', 'TPO', 'TPO-AB', 'ATPO'],
+  ['ANTI-TG', 'TG-AB', 'ATG'],
+  ['PRL', 'PROL'],
+  ['PROG', 'PRG', 'P4'],
+  ['TESTO', 'TEST', 'TT'],
+  ['FTESTO', 'FREE-TESTO'],
+  ['DHEAS', 'DHEA-S'],
+  ['BHCG', 'HCG', 'B-HCG'],
+  ['17-OHP', '17OHP', '17-HYDROXYPROGESTERONE'],
+  ['VITD', 'VIT-D', '25-OH-VD', 'VITAMIN D'],
+  ['B12', 'VB12', 'VITB12'],
+  ['FOL', 'FOLATE', 'FA'],
+  ['FERR', 'FER'],
+  ['INS', 'INSULIN'],
+  ['CPEP', 'C-PEP', 'CPEPTIDE'],
+  ['CORT', 'CORTISOL', 'CORT-AM', 'CORT-PM'],
+  ['PTH', 'IPTH'],
+  ['GH', 'HGH'],
+  ['IGF1', 'IGF-1'],
+  ['PSA', 'TPSA', 'PSA-TOT'],
+  ['FPSA', 'F-PSA', 'PSA-FREE'],
+  ['CA125', 'CA-125'],
+  ['CA153', 'CA15-3'],
+  ['CA199', 'CA19-9'],
+  ['CA724', 'CA72-4'],
+  ['CYFRA', 'CYFRA21-1'],
+  ['TROP-I', 'CTNI', 'TNI', 'CARD-TNI'],
+  ['NTPROBNP', 'NT-PROBNP'],
+  ['DDIMER', 'D-DIMER'],
+  ['PCT', 'PCT-QUANT'],
+  ['IL6', 'IL-6'],
+  ['HBSAB', 'ANTI-HBS'],
+  ['HBCAB', 'ANTI-HBC', 'ANTI-HBC-TOT'],
+  ['HCV', 'HCVAB', 'ANTI-HCV'],
+  ['HIV', 'HIV-COMBO'],
+  ['TP', 'SYPH', 'SYPHILIS', 'SYPH-EIA'],
+  ['TOXO-G', 'TOXIGG', 'TOXO-IGG'],
+  ['TOXO-M', 'TOXIGM', 'TOXO-IGM'],
+  ['RUB-G', 'RUBIGG', 'RUB-IGG'],
+  ['RUB-M', 'RUBIGM', 'RUB-IGM'],
+  ['CMV-G', 'CMVIGG', 'CMV-IGG'],
+  ['CMV-M', 'CMVIGM', 'CMV-IGM'],
+  ['HSV-G', 'HSV-IGG', 'HSV1-IGG'],
+  ['HSV-M', 'HSV-IGM'],
+  ['IGE', 'TIGE'],
+];
+
+const CBC_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ['HGB', 'HB'],
+  ['HCT', 'PCV'],
+];
+
+const AMBIGUOUS_CROSS_CATEGORY_CODES = new Set(['TP', 'PCT']);
+
+export function getClinicalAliasCandidates(
+  rawCode: string,
+  deviceCategory?: string | null
+): string[] {
+  const norm = String(rawCode || '').trim().toUpperCase();
+  if (!norm) return [];
+
+  const cat = String(deviceCategory || '').trim().toUpperCase();
+  let groups: readonly (readonly string[])[];
+  if (cat === 'CBC') {
+    groups = CBC_ALIAS_GROUPS;
+  } else if (cat === 'IMMUNOLOGY') {
+    groups = IMMUNOLOGY_ALIAS_GROUPS;
+  } else if (cat === 'CHEMISTRY' || cat === 'ELECTROLYTES') {
+    groups = CHEMISTRY_ALIAS_GROUPS;
+  } else {
+    if (AMBIGUOUS_CROSS_CATEGORY_CODES.has(norm)) return [];
+    groups = [...CHEMISTRY_ALIAS_GROUPS, ...IMMUNOLOGY_ALIAS_GROUPS, ...CBC_ALIAS_GROUPS];
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>([norm]);
+  for (const grp of groups) {
+    if (!grp.includes(norm)) continue;
+    // Specific glycemic codes (FBS/GLU-F or RBS/GLU-R) stay within their own specific group
+    // and must NOT cross-match into the opposite glucose type via the generic GLU group.
+    if (
+      (norm === 'FBS' || norm === 'GLU-F' || norm === 'RBS' || norm === 'GLU-R') &&
+      grp.includes('GLU')
+    ) {
+      continue;
+    }
+    for (const candidate of grp) {
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        out.push(candidate);
+      }
+    }
+  }
+  return out;
+}
+
+function isBlockedCatalogTargetForCategory(
+  catalogCode: string,
+  deviceCategory?: string | null
+): boolean {
+  const norm = String(catalogCode || '').trim().toUpperCase();
+  const cat = String(deviceCategory || '').trim().toUpperCase();
+  if (cat === 'IMMUNOLOGY' && norm === 'TP') return true;
+  if (cat === 'CBC' && (norm === 'PCT' || norm === 'MONO')) return true;
+  return false;
+}
+
+function resolveCatalogIdByAlias(
+  targetCode: string,
+  deviceCategory: string | null | undefined,
+  catByCode: Map<string, string>
+): string | null {
+  const candidates = getClinicalAliasCandidates(targetCode, deviceCategory);
+  for (const cand of candidates) {
+    if (isBlockedCatalogTargetForCategory(cand, deviceCategory)) continue;
+    const id = catByCode.get(cand);
+    if (id) return id;
+  }
+  return null;
+}
+
+function resolveSampleTestByAlias(
+  incomingCode: string,
+  mappedCatalogCode: string | null | undefined,
+  deviceCategory: string | null | undefined,
+  sampleTestByCode: Map<string, any>
+): any | undefined {
+  for (const cand of getClinicalAliasCandidates(incomingCode, deviceCategory)) {
+    if (isBlockedCatalogTargetForCategory(cand, deviceCategory)) continue;
+    const hit = sampleTestByCode.get(cand);
+    if (hit) return hit;
+  }
+  if (mappedCatalogCode) {
+    const mappedNorm = String(mappedCatalogCode).trim().toUpperCase();
+    if (mappedNorm && !isBlockedCatalogTargetForCategory(mappedNorm, deviceCategory)) {
+      const directMapped = sampleTestByCode.get(mappedNorm);
+      if (directMapped) return directMapped;
+      for (const cand of getClinicalAliasCandidates(mappedNorm, deviceCategory)) {
+        if (isBlockedCatalogTargetForCategory(cand, deviceCategory)) continue;
+        const hit = sampleTestByCode.get(cand);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+const KNOWN_CBC_PROFILE_IDS = new Set([
+  'SWELAB_3PART',
+  'MINDRAY_3PART',
+  'MINDRAY_5PART',
+  'SYSMEX_3PART',
+  'CUSTOM_CBC',
+]);
+
+export function resolveCbcSummaryDeviceProfile(
+  deviceRow: { id?: string | null; name?: string | null; model?: string | null; brand?: string | null } | null | undefined,
+  itemsMap: Record<string, string>
+): string {
+  const rawId = String(deviceRow?.id || '').trim();
+  if (KNOWN_CBC_PROFILE_IDS.has(rawId)) return rawId;
+
+  const hasFivePartDiff = Boolean(
+    itemsMap['EOS%'] ||
+      itemsMap['EOS#'] ||
+      itemsMap['BAS%'] ||
+      itemsMap['BAS#'] ||
+      itemsMap['BASO%'] ||
+      itemsMap['BASO#'] ||
+      itemsMap['MON%'] ||
+      itemsMap['MONO%'] ||
+      itemsMap['MON#'] ||
+      itemsMap['MONO#']
+  );
+  const meta = `${deviceRow?.brand || ''} ${deviceRow?.model || ''} ${deviceRow?.name || ''}`;
+  if (hasFivePartDiff || /5-?\s*part|aha-?5700|bc-?5\d{3}|xn-?\d{3}/i.test(meta)) {
+    return 'MINDRAY_5PART';
+  }
+  if (/swelab|boule|lumi/i.test(meta)) return 'SWELAB_3PART';
+  if (/sysmex|xp-?300|kx-?21/i.test(meta)) return 'SYSMEX_3PART';
+  return 'MINDRAY_3PART';
+}
+
 function extractHistogramsFromRawFrame(
   protocol: string | null | undefined,
   rawFrame: string | null | undefined,
@@ -1004,13 +1227,14 @@ export async function applyIncomingResultSql(
           }
 
           let stId = st?.id;
+          const normalizedIncValue = formatSmartAnalyzerResultValue(String(inc.resultValue ?? ''));
           const nextStStatus = st && st.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED';
           if (st) {
             if (itemLocked || sampleLocked) overwroteLocked = true;
             await tx.sampleTest.update({
               where: { id: st.id },
               data: {
-                resultValue: inc.resultValue,
+                resultValue: normalizedIncValue,
                 isAbnormal: Boolean(inc.isAbnormal),
                 isCritical: Boolean(inc.isCritical),
                 status: nextStStatus,
@@ -1030,7 +1254,7 @@ export async function applyIncomingResultSql(
               testId: catTest.id,
               code: catTest.code ?? inc.testCode ?? null,
               oldValue: st.resultValue ?? null,
-              newValue: String(inc.resultValue ?? ''),
+              newValue: normalizedIncValue,
               oldStatus: st.status ?? null,
               newStatus: nextStStatus,
             });
@@ -1042,7 +1266,7 @@ export async function applyIncomingResultSql(
                 id: stId,
                 sampleId: sample.id,
                 testId: catTest.id,
-                resultValue: inc.resultValue,
+                resultValue: normalizedIncValue,
                 isAbnormal: Boolean(inc.isAbnormal),
                 isCritical: Boolean(inc.isCritical),
                 status: 'COMPLETED',
@@ -1069,7 +1293,7 @@ export async function applyIncomingResultSql(
               testId: catTest.id,
               code: catTest.code ?? inc.testCode ?? null,
               oldValue: null,
-              newValue: String(inc.resultValue ?? ''),
+              newValue: normalizedIncValue,
               oldStatus: null,
               newStatus: 'COMPLETED',
             });
@@ -1210,13 +1434,21 @@ export async function applyIncomingResultSql(
         for (const row of batchRows) {
           const code = String(row.testCode || '').trim().toUpperCase();
           if (!code) continue;
-          cbcComponentMap[code] = String(row.resultValue ?? '');
+          const normalizedRowValue = formatSmartAnalyzerResultValue(String(row.resultValue ?? ''));
+          cbcComponentMap[code] = normalizedRowValue;
 
           const mapping = mappings.find((m) => m.deviceTestCode.toUpperCase() === code);
+          const allowDirectCodeMatch = !isBlockedCatalogTargetForCategory(code, deviceRow?.category);
           let matchedSt =
             (mapping ? sampleTestByTestId.get(mapping.testCatalogId) : undefined) ||
             (row.matchedTestCatalogId ? sampleTestByTestId.get(row.matchedTestCatalogId) : undefined) ||
-            sampleTestByCode.get(code);
+            (allowDirectCodeMatch ? sampleTestByCode.get(code) : undefined) ||
+            resolveSampleTestByAlias(
+              code,
+              mapping?.testCatalog?.code,
+              deviceRow?.category,
+              sampleTestByCode
+            );
 
           if (matchedSt) {
             const lockedItem = isSampleTestLockedForAutoOverwrite(sample.status, matchedSt.status);
@@ -1230,7 +1462,7 @@ export async function applyIncomingResultSql(
             await tx.sampleTest.update({
               where: { id: matchedSt.id },
               data: {
-                resultValue: row.resultValue,
+                resultValue: normalizedRowValue,
                 isAbnormal: Boolean(row.isAbnormal),
                 isCritical: Boolean(row.isCritical),
                 status: nextStStatus,
@@ -1250,7 +1482,7 @@ export async function applyIncomingResultSql(
               testId: matchedSt.testId,
               code: matchedSt.test?.code ?? code,
               oldValue: matchedSt.resultValue ?? null,
-              newValue: String(row.resultValue ?? ''),
+              newValue: normalizedRowValue,
               oldStatus: matchedSt.status ?? null,
               newStatus: nextStStatus,
             });
@@ -1273,8 +1505,26 @@ export async function applyIncomingResultSql(
           if (!catTest && row.matchedTestCatalogId) {
             catTest = await tx.testCatalog.findUnique({ where: { id: row.matchedTestCatalogId } });
           }
-          if (!catTest) {
+          if (!catTest && allowDirectCodeMatch) {
             catTest = await tx.testCatalog.findFirst({ where: { code } });
+          }
+          if (!catTest) {
+            const aliasCodes = getClinicalAliasCandidates(code, deviceRow?.category).filter(
+              (c) => !isBlockedCatalogTargetForCategory(c, deviceRow?.category)
+            );
+            if (aliasCodes.length > 0) {
+              const aliasMatches = await tx.testCatalog.findMany({
+                where: { code: { in: aliasCodes }, active: true },
+              });
+              const byUpper = new Map(aliasMatches.map((t) => [String(t.code || '').toUpperCase(), t]));
+              for (const aliasCode of aliasCodes) {
+                const hit = byUpper.get(aliasCode);
+                if (hit) {
+                  catTest = hit;
+                  break;
+                }
+              }
+            }
           }
 
           if (catTest) {
@@ -1296,7 +1546,7 @@ export async function applyIncomingResultSql(
               await tx.sampleTest.update({
                 where: { id: existingAfterCreate.id },
                 data: {
-                  resultValue: row.resultValue,
+                  resultValue: normalizedRowValue,
                   isAbnormal: Boolean(row.isAbnormal),
                   isCritical: Boolean(row.isCritical),
                   status: nextExistingStatus,
@@ -1316,7 +1566,7 @@ export async function applyIncomingResultSql(
                 testId: catTest.id,
                 code: catTest.code ?? code,
                 oldValue: existingAfterCreate.resultValue ?? null,
-                newValue: String(row.resultValue ?? ''),
+                newValue: normalizedRowValue,
                 oldStatus: existingAfterCreate.status ?? null,
                 newStatus: nextExistingStatus,
               });
@@ -1334,7 +1584,7 @@ export async function applyIncomingResultSql(
                   id: newStId,
                   sampleId: sample.id,
                   testId: catTest.id,
-                  resultValue: row.resultValue,
+                  resultValue: normalizedRowValue,
                   isAbnormal: Boolean(row.isAbnormal),
                   isCritical: Boolean(row.isCritical),
                   status: 'COMPLETED',
@@ -1361,7 +1611,7 @@ export async function applyIncomingResultSql(
                 testId: catTest.id,
                 code: catTest.code ?? code,
                 oldValue: null,
-                newValue: String(row.resultValue ?? ''),
+                newValue: normalizedRowValue,
                 oldStatus: null,
                 newStatus: 'COMPLETED',
               });
@@ -1387,7 +1637,7 @@ export async function applyIncomingResultSql(
           } else {
             const cbcVal = buildCbcSummaryFromAnalyzerItems(
               cbcComponentMap,
-              deviceRow?.id || 'MINDRAY_3PART'
+              resolveCbcSummaryDeviceProfile(deviceRow, cbcComponentMap)
             );
             if (cbcVal) {
               if (cbcLocked || sampleLocked) overwroteLocked = true;
@@ -1600,12 +1850,12 @@ export function buildCbcSummaryFromAnalyzerItems(
   const plcc = cleanVal(itemsMap['P-LCC'] || itemsMap['PLCC']);
   const wbc = cleanVal(itemsMap['WBC']);
 
-  const graP = cleanVal(itemsMap['GRA%'] || itemsMap['GRAN%'] || itemsMap['NEU%']);
-  const graA = cleanVal(itemsMap['GRA'] || itemsMap['GRA#'] || itemsMap['GRAN#'] || itemsMap['NEU#']);
+  const graP = cleanVal(itemsMap['GRA%'] || itemsMap['GRAN%'] || itemsMap['NEU%'] || itemsMap['NEUT%']);
+  const graA = cleanVal(itemsMap['GRA'] || itemsMap['GRA#'] || itemsMap['GRAN#'] || itemsMap['NEU#'] || itemsMap['NEUT#']);
   const lymP = cleanVal(itemsMap['LYM%'] || itemsMap['LYMPH%']);
   const lymA = cleanVal(itemsMap['LYM'] || itemsMap['LYM#'] || itemsMap['LYMPH#']);
-  const midP = cleanVal(itemsMap['MID%'] || itemsMap['MXD%'] || itemsMap['MON%']);
-  const midA = cleanVal(itemsMap['MID'] || itemsMap['MID#'] || itemsMap['MXD#'] || itemsMap['MON#']);
+  const midP = cleanVal(itemsMap['MID%'] || itemsMap['MXD%'] || itemsMap['MON%'] || itemsMap['MONO%']);
+  const midA = cleanVal(itemsMap['MID'] || itemsMap['MID#'] || itemsMap['MXD#'] || itemsMap['MON#'] || itemsMap['MONO#']);
 
   const wbcNum = wbc ? parseFloat(wbc) : NaN;
   const hasWbc = Number.isFinite(wbcNum) && wbcNum > 0;
@@ -1613,13 +1863,15 @@ export function buildCbcSummaryFromAnalyzerItems(
   const lymACalc = lymA || (hasWbc && parseFloat(lymP) > 0 ? ((wbcNum * parseFloat(lymP)) / 100).toFixed(2) : '');
   const midACalc = midA || (hasWbc && parseFloat(midP) > 0 ? ((wbcNum * parseFloat(midP)) / 100).toFixed(2) : '');
 
-  const neu = cleanVal(itemsMap['NEU%'] || itemsMap['GRAN%'] || graP);
-  const lym = cleanVal(itemsMap['LYM%'] || lymP);
-  const mon = cleanVal(itemsMap['MON%'] || itemsMap['MID%'] || midP);
+  const neu = cleanVal(itemsMap['NEU%'] || itemsMap['NEUT%'] || itemsMap['GRAN%'] || graP);
+  const lym = cleanVal(itemsMap['LYM%'] || itemsMap['LYMPH%'] || lymP);
+  const mon = cleanVal(itemsMap['MON%'] || itemsMap['MONO%'] || itemsMap['MID%'] || midP);
   const eos = cleanVal(itemsMap['EOS%']);
-  const bas = cleanVal(itemsMap['BAS%']);
-  const eosA = cleanVal(itemsMap['EOS#'] || itemsMap['EOS']);
-  const basA = cleanVal(itemsMap['BAS#'] || itemsMap['BAS']);
+  const bas = cleanVal(itemsMap['BAS%'] || itemsMap['BASO%']);
+  const eosARaw = cleanVal(itemsMap['EOS#'] || itemsMap['EOS']);
+  const basARaw = cleanVal(itemsMap['BAS#'] || itemsMap['BASO#'] || itemsMap['BAS']);
+  const eosA = eosARaw || (hasWbc && parseFloat(eos) > 0 ? ((wbcNum * parseFloat(eos)) / 100).toFixed(2) : '');
+  const basA = basARaw || (hasWbc && parseFloat(bas) > 0 ? ((wbcNum * parseFloat(bas)) / 100).toFixed(2) : '');
 
   const diffNums = [neu, lym, mon, eos, bas]
     .map((v) => (v ? parseFloat(v) : NaN))
@@ -1767,10 +2019,9 @@ async function applySingleParsedMessageSql(params: {
               const mapping = unmatchedMappings.find(
                 (m: any) => String(m.deviceTestCode || '').toUpperCase() === code
               );
-              let valStr = String(item.value ?? '');
-              if (mapping && mapping.multiplier !== 1 && !Number.isNaN(Number(valStr))) {
-                valStr = String(Math.round(Number(valStr) * mapping.multiplier * 100) / 100);
-              }
+              const valStr = formatSmartAnalyzerResultValue(String(item.value ?? ''), {
+                multiplier: mapping?.multiplier ?? 1,
+              });
               await tx.incomingResult.create({
                 data: {
                   deviceId: deviceRow.id,
@@ -1882,16 +2133,22 @@ async function applySingleParsedMessageSql(params: {
         for (const item of parsed.items) {
           const code = String(item.testCode || '').trim().toUpperCase();
           const mapping = mappings.find((m: any) => m.deviceTestCode.toUpperCase() === code);
-          let valStr = String(item.value ?? '');
-          if (mapping && mapping.multiplier !== 1 && !Number.isNaN(Number(valStr))) {
-            valStr = String(Math.round(Number(valStr) * mapping.multiplier * 100) / 100);
-          }
+          const valStr = formatSmartAnalyzerResultValue(String(item.value ?? ''), {
+            multiplier: mapping?.multiplier ?? 1,
+          });
 
           cbcComponentMap[code] = valStr;
 
+          const allowDirectCodeMatch = !isBlockedCatalogTargetForCategory(code, deviceRow?.category);
           const matchedSt =
             (mapping ? sampleTestByTestId.get(mapping.testCatalogId) : undefined) ||
-            sampleTestByCode.get(code);
+            (allowDirectCodeMatch ? sampleTestByCode.get(code) : undefined) ||
+            resolveSampleTestByAlias(
+              code,
+              mapping?.testCatalog?.code,
+              deviceRow?.category,
+              sampleTestByCode
+            );
           let applied = false;
           let isConflict = false;
 
@@ -1981,7 +2238,10 @@ async function applySingleParsedMessageSql(params: {
         // ONLY when the sample and CBC row are NOT VERIFIED/DELIVERED.
         if (cbcRow && Object.keys(cbcComponentMap).length > 0 && deviceRow?.category === 'CBC') {
           if (!cbcRowLocked) {
-            const cbcVal = buildCbcSummaryFromAnalyzerItems(cbcComponentMap, deviceRow.id);
+            const cbcVal = buildCbcSummaryFromAnalyzerItems(
+              cbcComponentMap,
+              resolveCbcSummaryDeviceProfile(deviceRow, cbcComponentMap)
+            );
             if (cbcVal) {
               await tx.sampleTest.update({
                 where: { id: cbcRow.id },

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -446,24 +446,43 @@ async function run() {
     assert.ok(remoteNames.includes('Labryo.LIMS.Setup.2.6.1.exe'), 'Upload plan must keep full Setup .exe');
     console.log('  ✓ 6/8 publish_desktop_release.js manifest (`modern.patch`, `--disable-patch`) & upload plan verified');
 
-    // 7. NSIS patch script static safety & escaping audit
-    const nsiSrc = fs.readFileSync(path.join(ROOT, 'apps', 'desktop', 'installer-patch.nsi'), 'utf8');
+    // 7. NSIS patch script static safety, UTF-8 BOM, /INPUTCHARSET UTF8 & install-dir detection audit
+    const nsiPath = path.join(ROOT, 'apps', 'desktop', 'installer-patch.nsi');
+    const nsiBytes = fs.readFileSync(nsiPath);
+    assert.ok(
+      nsiBytes.length >= 3 && nsiBytes[0] === 0xef && nsiBytes[1] === 0xbb && nsiBytes[2] === 0xbf,
+      'installer-patch.nsi MUST start with UTF-8 BOM (EF BB BF) so makensis never decodes Arabic as ANSI mojibake'
+    );
+    const nsiSrc = nsiBytes.toString('utf8');
     for (const requiredToken of [
       'Unicode true',
       'SetCompressor /SOLID lzma',
       'RequestExecutionLevel admin',
+      'InstallDir "$PROGRAMFILES64\\@lab-managerdesktop"',
+      '939165ad-9c45-5906-a12c-e4586bfaffee',
+      'ReadRegStr $0 HKLM "SOFTWARE\\${LABRYO_APP_GUID}" "InstallLocation"',
+      'UninstallString',
+      'DisplayIcon',
+      'FileReadUTF16LE',
+      'LABRYO_PATCH_INSTDIR',
       'REQUIRED_BASE_HASH',
       '_patch_staging',
       '_patch_prev',
       '_patch_pending.json',
       'swapRollback:',
+      'rb8:',
       'DisplayVersion',
     ]) {
       assert.ok(nsiSrc.includes(requiredToken), `installer-patch.nsi missing required safeguard: ${requiredToken}`);
     }
-    console.log('  ✓ 7/8 installer-patch.nsi atomic staging, rollback, UAC, hash gate & DisplayVersion verified');
+    const buildPatchSrc = fs.readFileSync(path.join(ROOT, 'tools', 'build-patch-installer.js'), 'utf8');
+    assert.ok(
+      buildPatchSrc.includes("'/INPUTCHARSET'") && buildPatchSrc.includes("'UTF8'"),
+      'tools/build-patch-installer.js MUST pass /INPUTCHARSET UTF8 to makensis.exe'
+    );
+    console.log('  ✓ 7/8 installer-patch.nsi UTF-8 BOM, /INPUTCHARSET UTF8, @lab-managerdesktop detection & rollback verified');
 
-    // 8. Live NSIS compilation with ZERO warnings when makensis + win-unpacked exist locally
+    // 8. Live NSIS compilation with ZERO warnings + UTF-16LE Arabic binary verification + live dry-run apply
     const makensis = patchBuilder.findMakeNsisBinary();
     const realUnpacked = path.join(ROOT, 'apps', 'desktop', 'dist', 'win-unpacked');
     if (process.platform === 'win32' && makensis && fs.existsSync(path.join(realUnpacked, 'resources', 'app.asar'))) {
@@ -471,28 +490,98 @@ async function run() {
       const stageTmp = path.join(tmpDir, 'live-stage-check');
       patchBuilder.stagePatchPayload({ unpackedDir: realUnpacked, stageRoot: stageTmp });
       fs.mkdirSync(liveOutDir, { recursive: true });
-      const liveOutExe = path.join(liveOutDir, 'Labryo.LIMS.Patch.2.6.0.exe');
+      const liveOutExe = path.join(liveOutDir, 'Labryo.LIMS.Patch.2.6.1.exe');
       const liveOut = execFileSync(
         makensis,
         [
           '/V2',
           '/WX',
-          '/DPATCH_VERSION=2.6.0',
-          '/DVI_VERSION=2.6.0.0',
+          '/INPUTCHARSET',
+          'UTF8',
+          '/DPATCH_VERSION=2.6.1',
+          '/DVI_VERSION=2.6.1.0',
           `/DREQUIRED_BASE_HASH=${validHash}`,
           `/DSTAGE_ROOT=${stageTmp}`,
           `/DOUT_FILE=${liveOutExe}`,
           `/DICON_FILE=${path.join(ROOT, 'apps', 'desktop', 'assets', 'app.ico')}`,
-          path.join(ROOT, 'apps', 'desktop', 'installer-patch.nsi'),
+          nsiPath,
         ],
         { cwd: path.join(ROOT, 'apps', 'desktop'), encoding: 'utf8', windowsHide: true }
       );
       assert.ok(fs.existsSync(liveOutExe), 'Live NSIS Patch EXE must be produced with /WX (zero warnings)');
-      const patchSizeMb = fs.statSync(liveOutExe).size / (1024 * 1024);
+      const exeBuf = fs.readFileSync(liveOutExe);
+      const patchSizeMb = exeBuf.length / (1024 * 1024);
       assert.ok(patchSizeMb > 1 && patchSizeMb < 15, `Lightweight patch size expected 1-15 MB (got ${patchSizeMb.toFixed(2)} MB)`);
-      assert.equal(fs.readFileSync(liveOutExe).subarray(0, 2).toString('ascii'), 'MZ');
+      assert.equal(exeBuf.subarray(0, 2).toString('ascii'), 'MZ');
       assert.ok(!/warning \d+:/i.test(liveOut), `NSIS compile must emit zero warnings (got: ${liveOut})`);
-      console.log(`  ✓ 8/8 Live NSIS compilation with /WX (0 warnings) succeeded: ${patchSizeMb.toFixed(2)} MB PE binary`);
+      // Verify uncompressed PE VersionInfo resource contains intact UTF-16LE Arabic (proves zero mojibake)
+      const arabicMarkerUtf16 = Buffer.from('نظام لابريو لإدارة المختبرات الطبية', 'utf16le');
+      assert.ok(
+        exeBuf.includes(arabicMarkerUtf16),
+        'Compiled patch PE resources MUST contain intact UTF-16LE Arabic product name (zero mojibake)'
+      );
+
+      // End-to-end silent patch execution against an isolated temp installation (including Arabic folder name!)
+      const mockInstallDir = path.join(tmpDir, 'مختبر تجريبي @lab-managerdesktop');
+      const mockResDir = path.join(mockInstallDir, 'resources');
+      const mockWebDir = path.join(mockResDir, 'engine', 'standalone', 'apps', 'web');
+      fs.mkdirSync(path.join(mockResDir, 'app.asar.unpacked'), { recursive: true });
+      fs.mkdirSync(path.join(mockResDir, 'engine', 'standalone', 'node_modules', 'next'), { recursive: true });
+      fs.mkdirSync(path.join(mockWebDir, '.next'), { recursive: true });
+      fs.mkdirSync(path.join(mockWebDir, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(mockWebDir, 'prisma'), { recursive: true });
+      fs.mkdirSync(path.join(mockWebDir, 'data'), { recursive: true });
+      fs.writeFileSync(path.join(mockResDir, 'app.asar'), 'OLD_ASAR_V260');
+      fs.writeFileSync(path.join(mockResDir, 'engine', 'standalone', 'node_modules', 'next', 'package.json'), '{"name":"next"}');
+      fs.writeFileSync(path.join(mockResDir, 'engine', 'base-runtime.json'), JSON.stringify({ baseRuntimeHash: validHash }));
+      fs.writeFileSync(path.join(mockWebDir, '.next', 'old.txt'), 'OLD_NEXT');
+      fs.writeFileSync(path.join(mockWebDir, 'server.js'), 'OLD_SERVER_JS');
+      fs.writeFileSync(path.join(mockWebDir, 'package.json'), '{"version":"2.6.0"}');
+      fs.writeFileSync(path.join(mockWebDir, 'data', 'lab.db'), 'CUSTOMER_SENTINEL_DB_UNTOUCHED');
+
+      const applyRun = spawnSync(liveOutExe, ['/S', '/NORUN', '/TESTMODE', `/D=${mockInstallDir}`], {
+        env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' },
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        timeout: 60000,
+      });
+      assert.equal(applyRun.status, 0, `Live isolated patch apply must exit 0 (got ${applyRun.status}, err=${applyRun.error?.message || ''})`);
+
+      assert.notEqual(
+        fs.readFileSync(path.join(mockResDir, 'app.asar'), 'utf8'),
+        'OLD_ASAR_V260',
+        'Live patch must replace app.asar atomically'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(mockResDir, '_patch_prev', 'app.asar'), 'utf8'),
+        'OLD_ASAR_V260',
+        'Live patch must preserve previous app.asar in _patch_prev for recovery'
+      );
+      assert.ok(fs.existsSync(path.join(mockResDir, '_patch_pending.json')), '_patch_pending.json must be written');
+      assert.ok(!fs.existsSync(path.join(mockResDir, '_patch_staging')), '_patch_staging must be cleaned up');
+      assert.equal(
+        fs.readFileSync(path.join(mockWebDir, 'data', 'lab.db'), 'utf8'),
+        'CUSTOMER_SENTINEL_DB_UNTOUCHED',
+        'Live patch MUST NEVER touch customer/seed data/lab.db'
+      );
+      assert.ok(
+        fs.existsSync(path.join(mockResDir, 'engine', 'standalone', 'node_modules', 'next', 'package.json')),
+        'Live patch MUST preserve immutable node_modules'
+      );
+
+      // Verify wrong baseRuntimeHash is rejected with exit code 10 BEFORE touching any file
+      fs.writeFileSync(path.join(mockResDir, 'engine', 'base-runtime.json'), JSON.stringify({ baseRuntimeHash: '0'.repeat(64) }));
+      const mismatchRun = spawnSync(liveOutExe, ['/S', '/NORUN', '/TESTMODE', `/D=${mockInstallDir}`], {
+        env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' },
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        timeout: 30000,
+      });
+      assert.equal(mismatchRun.status, 10, `Mismatched baseRuntimeHash must abort with exit code 10 (got ${mismatchRun.status})`);
+
+      console.log(
+        `  ✓ 8/8 Live NSIS compile (/WX, 0 warnings, intact UTF-16LE Arabic) + real E2E apply on Arabic path succeeded (${patchSizeMb.toFixed(2)} MB)`
+      );
     } else {
       console.log('  ✓ 8/8 Skipped live makensis compile (no local win-unpacked/makensis in clean CI environment)');
     }

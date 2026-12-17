@@ -104,30 +104,95 @@ export function buildUnifiedTemplateThemeCss(params: UnifiedShellCssParams): str
 
   const isArch = isArchitecturalTemplate(template) || isArchitecturalTemplate(settings?.headerStyle);
   const fullGrid = settings?.tableFullGrid === true || settings?.tableStyle === 'grid';
+  const isBwArrows = settings?.printColorMode === 'BW_ARROWS';
+  const rawSpecialFs = Number(settings?.specialFormFontSize ?? settings?.print_special_form_font_size ?? 14);
+  const specialFormFontSizePx = Number.isFinite(rawSpecialFs) ? Math.min(18, Math.max(10, rawSpecialFs)) : 14;
+
+  const bwArrowsCss = isBwArrows
+    ? `
+      /* Item 4: Pure Black-and-White with Arrows (independent of template/colors) */
+      .report-card,
+      .report-card * {
+        color: #000000 !important;
+        border-color: #000000 !important;
+        box-shadow: none !important;
+        text-shadow: none !important;
+      }
+      .report-card,
+      .report-card table,
+      .report-card thead,
+      .report-card tbody,
+      .report-card tr,
+      .report-card td,
+      .report-card div,
+      .report-card section,
+      .report-card header,
+      .report-card footer {
+        background-image: none !important;
+      }
+      .report-card {
+        background-color: #ffffff !important;
+      }
+      .report-card .table-header,
+      .report-card .table-header th,
+      .report-card thead th {
+        background-color: #ffffff !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        border-top: 1.5px solid #000000 !important;
+        border-bottom: 1.5px solid #000000 !important;
+      }
+      .report-card tr[style*="background"],
+      .report-card td[style*="background"],
+      .report-card div[style*="background"],
+      .report-card span[style*="background"] {
+        background-color: #ffffff !important;
+        background: #ffffff !important;
+      }
+      .report-card img {
+        filter: grayscale(100%) contrast(1.25) !important;
+      }
+      .report-card svg path,
+      .report-card svg rect,
+      .report-card svg circle,
+      .report-card svg line,
+      .report-card svg polyline,
+      .report-card svg polygon {
+        stroke: #000000 !important;
+      }
+      .report-card .bw-abnormal-emphasis {
+        font-weight: 900 !important;
+        text-decoration: underline !important;
+        text-underline-offset: 2px !important;
+        color: #000000 !important;
+      }
+    `
+    : '';
 
   return `
     ${baseCss}
     :root, .report-card {
-      --print-header-bg: ${hBg};
-      --print-header-text: ${hTxt};
-      --print-primary: ${p};
-      --print-border: ${bdr};
+      --print-header-bg: ${isBwArrows ? '#000000' : hBg};
+      --print-header-text: ${isBwArrows ? '#000000' : hTxt};
+      --print-primary: ${isBwArrows ? '#000000' : p};
+      --print-border: ${isBwArrows ? '#000000' : bdr};
+      --special-form-font-size: ${specialFormFontSizePx}px;
     }
     .report-card {
-      background-color: ${bg} !important;
-      color: ${txt} !important;
-      ${showReportBorder ? `border: 1.5px solid ${bdr} !important;` : 'border: none !important;'}
+      background-color: ${isBwArrows ? '#ffffff' : bg} !important;
+      color: ${isBwArrows ? '#000000' : txt} !important;
+      ${showReportBorder ? `border: 1.5px solid ${isBwArrows ? '#000000' : bdr} !important;` : 'border: none !important;'}
     }
     ${!isArch ? `
       .table-header {
-        background: ${hBg} !important;
-        color: ${hTxt} !important;
+        background: ${isBwArrows ? '#ffffff' : hBg} !important;
+        color: ${isBwArrows ? '#000000' : hTxt} !important;
       }
       .header-border {
-        border-bottom: 2.5px solid ${bdr} !important;
+        border-bottom: 2.5px solid ${isBwArrows ? '#000000' : bdr} !important;
       }
     ` : ''}
-    ${fullGrid ? `table td, table th { border: 1px solid ${bdr} !important; }` : ''}
+    ${fullGrid ? `table td, table th { border: 1px solid ${isBwArrows ? '#000000' : bdr} !important; }` : ''}
     .report-edge-art-layer {
       position: absolute;
       inset: 0;
@@ -136,7 +201,9 @@ export function buildUnifiedTemplateThemeCss(params: UnifiedShellCssParams): str
       z-index: 0;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
+      ${isBwArrows ? 'opacity: 0.12 !important; filter: grayscale(100%) !important;' : ''}
     }
+    ${bwArrowsCss}
   `;
 }
 

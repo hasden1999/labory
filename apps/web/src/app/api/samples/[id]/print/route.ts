@@ -1516,11 +1516,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     ${templateCss}
     ${getA5CompactHeaderCss()}
     .report-card.paper-a5 .cbc-a5-sheet > div {
-      margin-bottom: 4px !important;
-    }
-    .report-card.paper-a5 .cbc-a5-sheet table td,
-    .report-card.paper-a5 .cbc-a5-sheet table th {
-      padding: 2px 5px !important;
+      margin-bottom: 3px;
     }
     .report-card .report-main-content:has(.hvs-compact-sheet) .patient-meta-box {
       margin-bottom: ${isA5 ? '5px' : '8px'} !important;

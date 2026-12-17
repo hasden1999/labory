@@ -65,6 +65,35 @@ function buildSampleFixture(mode: PreviewSimulationMode) {
     referringDoctorName: 'Dr. Firas Al-Nuaimi',
   };
 
+  if (mode === 'urinalysis') {
+    const sampleGueValue = [
+      '[G.U.E - GENERAL URINE EXAMINATION]',
+      'PHYSICAL: Color: Yellow | Appearance: Slightly Turbid | Specific Gravity: 1.020 | Volume: 20 mL',
+      'CHEMICAL: pH: 6.0 | Protein: Trace | Glucose: Nil | Ketones: Nil | Bilirubin: Nil | Urobilinogen: Normal | Nitrite: Negative | Leukocytes: +',
+      'MICROSCOPIC: Pus Cells: 8-10 /HPF | RBCs: 2-4 /HPF | Epithelial Cells: + | Crystals: Few Calcium Oxalate | Bacteria: Few',
+      'NOTES: Clinical correlation advised.',
+    ].join('\n');
+    return {
+      ...baseSample,
+      tests: [
+        {
+          id: 'pt-gue',
+          testId: 't-gue',
+          resultValue: sampleGueValue,
+          isAbnormal: true,
+          status: 'VERIFIED',
+          test: {
+            id: 't-gue',
+            code: 'GUE',
+            name: 'General Urine Examination (G.U.E)',
+            unit: '',
+            category: 'Urine & Body Fluids',
+          },
+        },
+      ],
+    };
+  }
+
   if (mode === 'cbc') {
     const sampleCbcValue = [
       '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
@@ -567,7 +596,7 @@ export async function POST(request: NextRequest) {
     const merged = { ...saved, ...incomingSettings };
     const modeRaw = String(body?.simulationMode || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
-      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc'
+      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc' || modeRaw === 'urinalysis'
         ? (modeRaw as PreviewSimulationMode)
         : 'normal';
 
@@ -594,7 +623,7 @@ export async function GET(request: NextRequest) {
     const mergedGet = cbcLayoutOverride ? { ...saved, cbcLayoutTemplate: cbcLayoutOverride } : saved;
     const modeRaw = String(searchParams.get('simulationMode') || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
-      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc'
+      modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc' || modeRaw === 'urinalysis'
         ? (modeRaw as PreviewSimulationMode)
         : 'normal';
     const result = buildPreviewHtmlDocument(mergedGet, simulationMode);

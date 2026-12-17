@@ -1,3 +1,4 @@
+import { prepareSqliteFixture } from '../helpers/prepareSqliteFixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -313,7 +314,7 @@ async function runTests() {
   // 3. Isolated SQLite Integration: SampleTube persistence, lifecycle, recollection, aliquot, lookup, & ASTM/HL7 ingest
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'labryo-tube-barcode-test-'));
   const dbPath = path.join(tmpDir, 'test_tubes.db');
-  const dbUrl = `file:${dbPath.replace(/\\/g, '/')}?connection_limit=1&busy_timeout=15000`;
+  const dbUrl = prepareSqliteFixture(dbPath);
   const prevDbUrl = process.env.DATABASE_URL;
   const prevDataDir = process.env.LABRYO_DATA_DIR;
 

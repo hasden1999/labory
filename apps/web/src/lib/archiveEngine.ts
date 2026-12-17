@@ -142,12 +142,15 @@ function fsyncFileBestEffort(filePath: string): void {
   }
 }
 
-function copyFileDurableSync(srcPath: string, destPath: string): void {
+async function copyVerifiedArchive(srcPath: string, destPath: string, expectedHash: string): Promise<void> {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.copyFileSync(srcPath, tmpPath);
+    await fs.promises.copyFile(srcPath, tmpPath);
     fsyncFileBestEffort(tmpPath);
+    if (await computeStreamingSha256(tmpPath) !== expectedHash) {
+      throw new Error('تعذّر التحقق من تطابق الأرشيف');
+    }
     fs.renameSync(tmpPath, destPath);
   } catch (err) {
     try {
@@ -1093,8 +1096,7 @@ export async function archiveYearData(options: ArchiveYearOptions): Promise<Arch
   // 6. Streaming SHA-256 + fsync + atomic rename
   fsyncFileBestEffort(tmpPath);
   const sha256 = await computeStreamingSha256(tmpPath);
-  fs.renameSync(tmpPath, archivePath);
-  const archiveSizeBytes = fs.statSync(archivePath).size;
+  const archiveSizeBytes = fs.statSync(tmpPath).size;
 
   const manifestObj = {
     year,
@@ -1104,22 +1106,30 @@ export async function archiveYearData(options: ArchiveYearOptions): Promise<Arch
     archivedSamplesInRun: eligibleIds.length,
     updatedAt: new Date().toISOString(),
   };
-  writeFileAtomicDurable(manifestPath, JSON.stringify(manifestObj, null, 2));
+  const manifestText = JSON.stringify(manifestObj, null, 2);
 
-  // Optional secondary backup directory mirror
+  // When a mirror is configured, verify it before publishing or removing live rows.
   let secondaryArchivePath: string | null = null;
   try {
     const settings = await getSettingsSql();
-    const secDir = String((settings as any)?.secondaryBackupDir || '').trim();
+    const secDir = process.env.LABRYO_SECONDARY_BACKUP_DIR?.trim() ||
+      String((settings as any)?.secondaryBackupDir || '').trim();
     if (secDir) {
       const targetSecArchive = path.join(secDir, 'archives', path.basename(archivePath));
-      copyFileDurableSync(archivePath, targetSecArchive);
-      copyFileDurableSync(manifestPath, `${targetSecArchive}.sha256.json`);
+      if (path.resolve(targetSecArchive).toLowerCase() === path.resolve(archivePath).toLowerCase()) {
+        throw new Error('تطابق مسار الأرشيف مع المسار المحلي');
+      }
+      await copyVerifiedArchive(tmpPath, targetSecArchive, sha256);
+      writeFileAtomicDurable(`${targetSecArchive}.sha256.json`, manifestText);
       secondaryArchivePath = targetSecArchive;
     }
   } catch (secErr: any) {
-    console.warn('[ArchiveEngine] Secondary archive copy warning:', secErr?.message || secErr);
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    console.warn('[ArchiveEngine] Secondary archive copy failed:', secErr?.message || secErr);
+    throw new Error('تعذّر تأكيد نسخة الأرشيف الثانوية. لم تُحذف الزيارات الأصلية. تحقق من الوجهة وأعد المحاولة.');
   }
+  fs.renameSync(tmpPath, archivePath);
+  writeFileAtomicDurable(manifestPath, manifestText);
 
   // 7. ONLY NOW populate PatientArchiveIndex & delete archived rows from live lab.db in bounded batches
   const nowMs = Date.now();

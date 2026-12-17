@@ -14,6 +14,13 @@ import {
   normalizeSupervisorsList,
   resolveLabSupervisors,
 } from '../../../lib/supervisors';
+import {
+  readPrintColorMode,
+  readReceiptDisplayMode,
+  readRefRangeFontWeight,
+  readSpecialFormLineSpacingPct,
+  readUnitFontWeight,
+} from '../../../lib/printDesignExtensions';
 
 export const CBC_LAYOUT_TEMPLATES_LIST = [
   {
@@ -191,10 +198,15 @@ export interface DesignerSnapshot {
   unitFontSize: number;
   refRangeFontSize: number;
   specialFormFontSize: number;
+  specialFormLineSpacingPct: number;
   patientNameFontSize: number;
   patientInfoFontSize: number;
   testNameFontWeight: 'normal' | 'bold';
   resultValueFontWeight: 'normal' | 'bold';
+  unitFontWeight: 'normal' | 'bold';
+  refRangeFontWeight: 'normal' | 'bold';
+  printColorMode: 'COLOR' | 'BW_ARROWS';
+  receiptDisplayMode: 'DETAILED' | 'TOTAL_ONLY';
 
   // Patient Box & Results Table
   patientLayout: 'grid' | 'cards' | 'compact' | 'classic_box' | 'editorial_ribbon';
@@ -337,10 +349,15 @@ export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot 
     unitFontSize: labProfile.unitFontSize ?? 12,
     refRangeFontSize: labProfile.refRangeFontSize ?? 12,
     specialFormFontSize: labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 14,
+    specialFormLineSpacingPct: readSpecialFormLineSpacingPct(labProfile),
     patientNameFontSize: labProfile.patientNameFontSize ?? 14.5,
     patientInfoFontSize: labProfile.patientInfoFontSize ?? 12,
     testNameFontWeight: labProfile.testNameFontWeight || 'bold',
     resultValueFontWeight: labProfile.resultValueFontWeight || 'bold',
+    unitFontWeight: readUnitFontWeight(labProfile),
+    refRangeFontWeight: readRefRangeFontWeight(labProfile),
+    printColorMode: readPrintColorMode(labProfile),
+    receiptDisplayMode: readReceiptDisplayMode(labProfile),
 
     patientLayout: (labProfile.patientLayout as DesignerSnapshot['patientLayout']) || 'cards',
     tableStyle: ((labProfile as any).tableStyle as DesignerSnapshot['tableStyle']) || 'clean_lines',
@@ -509,10 +526,30 @@ export function hydrateSnapshotFromServerProfile(
     unitFontSize: labProfile.unitFontSize ?? 11,
     refRangeFontSize: labProfile.refRangeFontSize ?? 11,
     specialFormFontSize: labProfile.specialFormFontSize ?? labProfile.print_special_form_font_size ?? 13,
+    specialFormLineSpacingPct:
+      (labProfile as Record<string, any>).specialFormLineSpacingPct !== undefined
+        ? readSpecialFormLineSpacingPct(labProfile)
+        : prev.specialFormLineSpacingPct,
     patientNameFontSize: labProfile.patientNameFontSize ?? 13,
     patientInfoFontSize: labProfile.patientInfoFontSize ?? 11,
     testNameFontWeight: labProfile.testNameFontWeight || prev.testNameFontWeight,
     resultValueFontWeight: labProfile.resultValueFontWeight || prev.resultValueFontWeight,
+    unitFontWeight:
+      (labProfile as Record<string, any>).unitFontWeight !== undefined
+        ? readUnitFontWeight(labProfile)
+        : prev.unitFontWeight,
+    refRangeFontWeight:
+      (labProfile as Record<string, any>).refRangeFontWeight !== undefined
+        ? readRefRangeFontWeight(labProfile)
+        : prev.refRangeFontWeight,
+    printColorMode:
+      (labProfile as Record<string, any>).printColorMode !== undefined
+        ? readPrintColorMode(labProfile)
+        : prev.printColorMode,
+    receiptDisplayMode:
+      (labProfile as Record<string, any>).receiptDisplayMode !== undefined
+        ? readReceiptDisplayMode(labProfile)
+        : prev.receiptDisplayMode,
 
     patientLayout: (labProfile.patientLayout as DesignerSnapshot['patientLayout']) || prev.patientLayout,
     tableStyle: (labProfile as any).tableStyle
@@ -636,10 +673,15 @@ export function snapshotToSettingsPayload(s: DesignerSnapshot): Record<string, a
     refRangeFontSize: Number(s.refRangeFontSize),
     specialFormFontSize: Number(s.specialFormFontSize),
     print_special_form_font_size: Number(s.specialFormFontSize),
+    specialFormLineSpacingPct: Math.min(150, Math.max(80, Math.round(Number(s.specialFormLineSpacingPct) || 100))),
     patientNameFontSize: Number(s.patientNameFontSize),
     patientInfoFontSize: Number(s.patientInfoFontSize),
     testNameFontWeight: s.testNameFontWeight,
     resultValueFontWeight: s.resultValueFontWeight,
+    unitFontWeight: s.unitFontWeight,
+    refRangeFontWeight: s.refRangeFontWeight,
+    printColorMode: s.printColorMode,
+    receiptDisplayMode: s.receiptDisplayMode,
 
     // Results & Columns Layout
     tableColumns: s.tableColumns,
@@ -766,12 +808,215 @@ export function buildResetDesignSnapshot(current: DesignerSnapshot): DesignerSna
     unitFontSize: 11,
     refRangeFontSize: 11,
     specialFormFontSize: 13,
+    specialFormLineSpacingPct: 100,
     patientNameFontSize: 13,
     patientInfoFontSize: 11,
     reportTitleFontSize: 20,
     testNameFontWeight: 'bold',
     resultValueFontWeight: 'bold',
+    unitFontWeight: 'normal',
+    refRangeFontWeight: 'normal',
+    printColorMode: 'COLOR',
+    receiptDisplayMode: 'DETAILED',
   };
+}
+
+export const SECURITY_CLINICAL_SETTING_KEYS = new Set<string>([
+  'enableWatermark',
+  'watermarkType',
+  'watermarkImage',
+  'watermarkText',
+  'watermarkOpacity',
+  'watermarkAngle',
+  'watermarkSize',
+  'watermarkColor',
+  'enableQrCode',
+  'qrCodePosition',
+  'qrCodeMode',
+  'showBarcode',
+  'barcodePosition',
+  'cbcLayoutTemplate',
+  'showManualCbcHistograms',
+  'showPreviousResults',
+  'enableCbcDiagnosticReport',
+  'enableSfaDiagnosticReport',
+  'sfaReportTemplate',
+  'currency',
+]);
+
+const SETTING_FIELD_LABELS_AR: Record<string, string> = {
+  labName: 'اسم المختبر',
+  labNameEn: 'اسم المختبر (إنكليزي)',
+  labSubtitle: 'الوصف الفرعي',
+  labTagline: 'الشعار اللفظي',
+  supervisors: 'المشرفون والأطباء',
+  doctorName: 'اسم المشرف الرئيسي',
+  doctorTitle: 'اللقب العلمي',
+  labLicense: 'رقم الإجازة',
+  accreditationBadge: 'شارة الاعتماد',
+  phone: 'رقم الهاتف',
+  whatsappNumber: 'رقم الواتساب',
+  address: 'العنوان',
+  workingHours: 'ساعات العمل',
+  currency: 'العملة',
+  reportFooter: 'تذييل التقرير',
+  headerStyle: 'نمط القالب',
+  reportTemplate: 'القالب المعتمد',
+  headerMode: 'نوع الترويسة',
+  customLetterheadUrl: 'صورة الورق المروّس',
+  useLetterheadBackground: 'خلفية الورق المروّس',
+  letterheadMode: 'وضع الورق المروّس',
+  headerPaddingY: 'حشوة الترويسة',
+  primaryColor: 'اللون الأساسي',
+  secondaryColor: 'اللون الثانوي',
+  formBgColor: 'خلفية الورقة',
+  headerBgColor: 'خلفية الترويسة',
+  headerTextColor: 'لون نص الترويسة',
+  textColor: 'لون النص',
+  borderColor: 'لون الحدود',
+  logoUrl: 'الشعار',
+  logoSource: 'مصدر الشعار',
+  paperSize: 'حجم الورقة',
+  topMarginMm: 'الهامش العلوي',
+  bottomMarginMm: 'الهامش السفلي',
+  leftMarginMm: 'الهامش الأيسر',
+  rightMarginMm: 'الهامش الأيمن',
+  fontFamily: 'الخط العربي',
+  headerFontFamily: 'خط الترويسة',
+  fontSize: 'مقياس الخط',
+  testNameFontSize: 'حجم خط اسم الفحص',
+  resultValueFontSize: 'حجم خط النتيجة',
+  unitFontSize: 'حجم خط الوحدة',
+  refRangeFontSize: 'حجم خط المدى الطبيعي',
+  specialFormFontSize: 'حجم خط الفورمات الجاهزة',
+  specialFormLineSpacingPct: 'تباعد أسطر الفورمات الجاهزة',
+  testNameFontWeight: 'سُمك اسم الفحص',
+  resultValueFontWeight: 'سُمك النتيجة',
+  unitFontWeight: 'سُمك عمود الوحدة',
+  refRangeFontWeight: 'سُمك عمود المدى الطبيعي',
+  printColorMode: 'نمط لون الطباعة',
+  receiptDisplayMode: 'تفاصيل وصل الضمان',
+  groupByCategory: 'تجميع الفحوصات',
+  groupingStyle: 'نمط التجميع',
+  tableRowSpacing: 'كثافة الصفوف',
+  tableStyle: 'نمط الجدول',
+  tableHeadStyle: 'ترويسة الجدول',
+  tableColumns: 'أعمدة الجدول',
+  patientLayout: 'شكل بطاقة المريض',
+  printRangeScope: 'نطاق المديات المرجعية',
+  enableWatermark: 'العلامة المائية',
+  enableQrCode: 'رمز QR',
+  showBarcode: 'الباركود',
+  cbcLayoutTemplate: 'تصميم CBC',
+  showPreviousResults: 'النتائج السابقة',
+  enableCbcDiagnosticReport: 'التقرير التشخيصي لـ CBC',
+  enableSfaDiagnosticReport: 'التقرير التشخيصي لـ S.F.A',
+  sfaReportTemplate: 'قالب S.F.A',
+};
+
+function formatDiffValueAr(key: string, val: unknown): string {
+  if (val === undefined || val === null || val === '') return 'فارغ';
+  if (typeof val === 'boolean') return val ? 'مفعّل' : 'معطّل';
+  if (key === 'printColorMode') return val === 'BW_ARROWS' ? 'أسود مع أسهم' : 'ملوّن';
+  if (key === 'receiptDisplayMode') return val === 'TOTAL_ONLY' ? 'المجموع فقط' : 'تفصيلي';
+  if (key === 'unitFontWeight' || key === 'refRangeFontWeight' || key === 'testNameFontWeight' || key === 'resultValueFontWeight') {
+    return val === 'bold' ? 'عريض' : 'عادي';
+  }
+  if (key === 'specialFormLineSpacingPct') return `${val}%`;
+  if (key === 'specialFormFontSize' || key === 'testNameFontSize' || key === 'resultValueFontSize' || key === 'unitFontSize' || key === 'refRangeFontSize') {
+    return `${val}px`;
+  }
+  if (Array.isArray(val)) return `${val.length} عنصر`;
+  if (typeof val === 'string' && val.startsWith('data:image/')) return 'صورة مرفوعة';
+  return String(val).slice(0, 40);
+}
+
+export interface SettingsDiffResult {
+  changedKeys: string[];
+  patch: Record<string, any>;
+  summaryItems: Array<{ key: string; labelAr: string; from: string; to: string }>;
+}
+
+/**
+ * Computes a minimal patch containing ONLY fields modified between baseline and draft.
+ * Scope 'appearance' excludes security/clinical settings; scope 'security' includes only security/clinical settings.
+ */
+export function computeDesignerSettingsDiff(
+  baseline: DesignerSnapshot,
+  draft: DesignerSnapshot,
+  scope: 'appearance' | 'security' | 'all' = 'all'
+): SettingsDiffResult {
+  const basePayload = snapshotToSettingsPayload(baseline);
+  const draftPayload = snapshotToSettingsPayload(draft);
+  const allKeys = new Set([...Object.keys(basePayload), ...Object.keys(draftPayload)]);
+  const changedKeys: string[] = [];
+  const patch: Record<string, any> = {};
+  const summaryItems: Array<{ key: string; labelAr: string; from: string; to: string }> = [];
+
+  for (const key of Array.from(allKeys)) {
+    const isSecurityKey = SECURITY_CLINICAL_SETTING_KEYS.has(key);
+    if (scope === 'appearance' && isSecurityKey) continue;
+    if (scope === 'security' && !isSecurityKey) continue;
+
+    const a = basePayload[key];
+    const b = draftPayload[key];
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+
+    changedKeys.push(key);
+    patch[key] = b;
+
+    if (key === 'print_special_form_font_size') continue; // alias of specialFormFontSize
+    summaryItems.push({
+      key,
+      labelAr: SETTING_FIELD_LABELS_AR[key] || key,
+      from: formatDiffValueAr(key, a),
+      to: formatDiffValueAr(key, b),
+    });
+  }
+
+  return { changedKeys, patch, summaryItems };
+}
+
+export interface SpecialFormOverflowRisk {
+  level: 'ok' | 'warn' | 'block';
+  message: string | null;
+}
+
+/**
+ * Evaluates whether the current specialized form font size + line spacing
+ * risks overflowing or splitting single-page forms on the selected paper size.
+ */
+export function assessSpecialFormOverflowRisk(params: {
+  paperSize: 'A4' | 'A5';
+  specialFormFontSize: number;
+  specialFormLineSpacingPct: number;
+  previewPageCount?: number;
+  simulationMode?: string;
+}): SpecialFormOverflowRisk {
+  const { paperSize, specialFormFontSize, specialFormLineSpacingPct, previewPageCount = 1, simulationMode } = params;
+  const fs = Number(specialFormFontSize) || 14;
+  const ls = Number(specialFormLineSpacingPct) || 100;
+  const isSpecialSim = simulationMode === 'urinalysis' || simulationMode === 'cbc';
+
+  if (paperSize === 'A5' && ((fs >= 16 && ls >= 125) || fs >= 17.5 || ls >= 145)) {
+    return {
+      level: 'block',
+      message: `تنبيه امتداد الورقة (A5): الحجم ${fs}px مع التباعد ${ls}% يتجاوز سعة الصفحة الواحدة للفورمات الجاهزة (مثل CBC وS.F.A وG.U.E) وسيقسمها إلى ${Math.max(2, previewPageCount)} صفحات أو أكثر.`,
+    };
+  }
+  if (paperSize === 'A4' && fs >= 17 && ls >= 135) {
+    return {
+      level: 'block',
+      message: `تنبيه امتداد الورقة (A4): الحجم ${fs}px مع التباعد ${ls}% يؤدي إلى زيادة عدد صفحات الفورمات الجاهزة إلى ${Math.max(2, previewPageCount)} صفحات.`,
+    };
+  }
+  if (isSpecialSim && previewPageCount > 1) {
+    return {
+      level: 'warn',
+      message: `تنبيه: الإعداد الحالي (${fs}px / ${ls}%) قسّم الفورمة الجاهزة إلى ${previewPageCount} صفحات على ورق ${paperSize}.`,
+    };
+  }
+  return { level: 'ok', message: null };
 }
 
 export function mergeImportedSnapshot(raw: unknown, current: DesignerSnapshot): DesignerSnapshot | null {

@@ -1243,7 +1243,6 @@ export default function ResultsGridPanel({
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>🏥</span>
                     <span>{sec.nameEn}</span>
                   </div>
                 </div>
@@ -1267,20 +1266,7 @@ export default function ResultsGridPanel({
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>📁</span>
                         <span>{grp.nameEn}</span>
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            padding: '1px 6px',
-                            borderRadius: '999px',
-                            backgroundColor: 'rgba(20, 184, 166, 0.16)',
-                            color: 'var(--accent-teal)',
-                            fontWeight: 800,
-                          }}
-                        >
-                          {grp.tests.length}
-                        </span>
                       </div>
                     </div>
                     {grp.tests.map((test) => renderTestRow(test))}

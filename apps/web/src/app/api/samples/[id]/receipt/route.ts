@@ -12,6 +12,7 @@ import { safeApiErrorResponse } from '../../../../../lib/safeApiError';
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, toLocalDayString, parseReportDateOverride, toDateTimeLocalInputValue } from '../../../../../lib/formatters';
 import { formatClinicalAge } from '@lab-manager/domain';
 import { renderEmblemSvg, generateQrSvg, escapeHtml } from '../print/PrintHeader';
+import { readReceiptDisplayMode } from '../../../../../lib/printDesignExtensions';
 
 export const dynamic = 'force-dynamic';
 
@@ -164,8 +165,11 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const paidAmount = Number(rawSample.paidAmount ?? netPayable);
   const tafqeetText = escapeHtml(formatIraqiDinarTafqeet(netPayable));
 
-  // Map tests for receipt table
-  const testsList = (rawSample.tests || []).map((st: any, idx: number) => {
+  const receiptDisplayMode = readReceiptDisplayMode(settings);
+  const isTotalOnlyReceipt = receiptDisplayMode === 'TOTAL_ONLY';
+
+  // Map tests for receipt table (only needed in DETAILED mode)
+  const testsList = isTotalOnlyReceipt ? [] : (rawSample.tests || []).map((st: any, idx: number) => {
     const tid = st.testId || st.test?.id;
     const tcode = String(st.test?.code || st.code || '').toUpperCase().trim();
     const tname = String(st.test?.name || st.name || '').toLowerCase().trim();
@@ -547,6 +551,16 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         </tbody>
       </table>
 
+      ${isTotalOnlyReceipt ? `
+      <!-- 3. Total-Only Summary Box (No test details rendered in HTML) -->
+      <div class="total-only-box" style="margin: 18px 0 14px 0; padding: 14px 16px; border: 1.5px solid #0f172a; border-radius: 8px; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+        <div>
+          <div style="font-size: ${isA5 ? '12px' : '13.5px'}; font-weight: 900; color: #0f172a;">أجور الفحوصات المختبرية (صافي الكلفة)</div>
+          <div style="font-size: ${isA5 ? '10px' : '11px'}; font-weight: 600; color: #475569;">Laboratory Tests Net Total</div>
+        </div>
+        <div class="net-pill-badge" style="font-size: ${isA5 ? '14px' : '16px'}; padding: 5px 14px;">${netPayable.toLocaleString('en-US')} ${currency}</div>
+      </div>
+      ` : `
       <!-- 3. Tests & Price Table -->
       <table class="analysis-table">
         <thead>
@@ -564,6 +578,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           `).join('')}
         </tbody>
       </table>
+      `}
 
       <!-- 4. Addressed to Company (إلى / شركة ...) -->
       <div class="company-callout-row">
@@ -576,6 +591,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       <div class="summary-section">
         <!-- Summary Numbers -->
         <div class="summary-left-nums">
+          ${!isTotalOnlyReceipt ? `
           <div class="sum-row">
             <span class="sum-label">المجموع الكلي:</span>
             <span class="sum-val">${totalGross.toLocaleString('en-US')} ${currency}</span>
@@ -584,8 +600,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
             <span class="sum-label">الخصم:</span>
             <span class="sum-val">${discount.toLocaleString('en-US')} ${currency}</span>
           </div>
+          ` : ''}
           <div class="sum-row" style="margin-top: 4px;">
-            <span class="sum-label">المبلغ بعد الخصم:</span>
+            <span class="sum-label">${isTotalOnlyReceipt ? 'المجموع الصافي:' : 'المبلغ بعد الخصم:'}</span>
             <span class="net-pill-badge">${netPayable.toLocaleString('en-US')} ${currency}</span>
           </div>
           <div style="margin-top: 6px; padding: 5px 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 800; color: #1e293b;">

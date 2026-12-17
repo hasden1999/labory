@@ -1,5 +1,6 @@
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import path from 'path';
+import { getIsolatedE2eEnv } from '../e2e/harness/isolatedSqlite';
 
 async function runAllGoldenTests() {
   console.log('======================================================');
@@ -16,11 +17,28 @@ async function runAllGoldenTests() {
   ];
 
   const repoRoot = path.resolve(__dirname, '../..');
+  const { repos, dbPath, tmpDir } = await getIsolatedE2eEnv();
+  const { shutdownDbCleanly } = await import('../../apps/web/src/lib/prisma');
+  try {
+    await repos.updateSettingsSql({ labName: 'مختبر الاختبار', isConfigured: true });
+    const patient = await repos.createPatientSql({ name: 'مريض تجريبي', age: 30, gender: 'MALE' });
+    await repos.createSampleSql({ patientId: patient.id, testIds: ['t-fbs'] });
+  } finally {
+    await shutdownDbCleanly();
+  }
+  const env = {
+    ...process.env,
+    LABRYO_DATA_DIR: tmpDir,
+    DATABASE_URL: `file:${dbPath.replace(/\\/g, '/')}`,
+    LABRYO_GOLDEN_DIR: tmpDir,
+  };
   let passed = 0;
   for (const t of tests) {
     console.log(`\n▶️ Running: ${t}...`);
     try {
-      execSync(`npx tsx ${t}`, { cwd: repoRoot, stdio: 'inherit' });
+      execFileSync(process.execPath, [require.resolve('tsx/cli'), t], {
+        cwd: repoRoot, env, stdio: 'inherit', windowsHide: true,
+      });
       passed++;
       console.log(`✅ ${t} PASSED`);
     } catch (err: any) {
@@ -34,4 +52,7 @@ async function runAllGoldenTests() {
   console.log('======================================================');
 }
 
-runAllGoldenTests().catch(console.error);
+runAllGoldenTests().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

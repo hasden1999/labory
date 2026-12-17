@@ -13,6 +13,7 @@ import {
   mergeSpecializedFormRangesPatch,
   sanitizeSpecializedFormRanges,
 } from '../specializedFormRanges';
+import { sanitizePrintDesignExtensionsInPlace } from '../printDesignExtensions';
 import {
   type LabSupervisor,
   normalizeSupervisorsList,
@@ -387,6 +388,7 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.enableSfaDiagnosticReport = base.enableSfaDiagnosticReport === true;
   base.sfaReportTemplate =
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
+  sanitizePrintDesignExtensionsInPlace(base);
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
   base.specializedFormRanges = sanitizeSpecializedFormRanges(base.specializedFormRanges);
   base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
@@ -822,6 +824,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         merged.cbcConfig = isPlainRecord(merged.cbcConfig) ? merged.cbcConfig : undefined;
         merged.specializedFormRanges = sanitizeSpecializedFormRanges(merged.specializedFormRanges);
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
+        sanitizePrintDesignExtensionsInPlace(merged);
         if (Object.prototype.hasOwnProperty.call(sanitizedPatch, 'tubeSectionRules')) {
           merged.tubeSectionRules = sanitizeTubeSectionRules(sanitizedPatch.tubeSectionRules);
         } else if (merged.tubeSectionRules !== undefined) {

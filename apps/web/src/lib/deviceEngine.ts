@@ -1608,3 +1608,141 @@ export function generateAnalyzerSimulation(params: {
     parsed,
   };
 }
+
+export interface SmartAnalyzerValueFormatOptions {
+  /** Optional unit-conversion multiplier (default 1). */
+  multiplier?: number;
+  /** Maximum decimal places for standard values >= smallValueThreshold (default 2). */
+  maxDecimals?: number;
+  /** Positive magnitude below which significant-digit protection kicks in (default 0.1). */
+  smallValueThreshold?: number;
+  /** Minimum significant digits preserved for non-zero values < smallValueThreshold (default 2). */
+  minSignificantDigitsForSmall?: number;
+}
+
+const ANALYZER_NUMERIC_RESULT_RE = /^([<>]=?\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+))$/;
+const MAX_SMALL_ANALYZER_DECIMALS = 8;
+
+function trimTrailingDecimalZeros(numStr: string): string {
+  if (!numStr.includes('.')) return numStr;
+  return numStr.replace(/\.?0+$/, '') || '0';
+}
+
+function roundPositiveNumberToDecimalString(absNum: number, decimals: number): string {
+  const safeDecimals = Math.max(0, Math.min(MAX_SMALL_ANALYZER_DECIMALS, Math.trunc(decimals)));
+  if (absNum === 0) return '0';
+
+  const expStr = absNum.toExponential();
+  const [mantissa, expPart] = expStr.split('e');
+  const exp = parseInt(expPart || '0', 10);
+  if (!Number.isFinite(exp)) return String(absNum);
+
+  const shiftedExp = exp + safeDecimals;
+  if (shiftedExp < -1) return '0';
+
+  const shifted = Number(`${mantissa}e${shiftedExp}`);
+  if (!Number.isFinite(shifted) || shifted >= 1e15) {
+    return trimTrailingDecimalZeros(absNum.toFixed(safeDecimals));
+  }
+
+  const roundedInt = Math.round(shifted);
+  if (roundedInt === 0) return '0';
+
+  const digits = roundedInt.toFixed(0);
+  if (safeDecimals === 0) return digits;
+
+  const padded = digits.padStart(safeDecimals + 1, '0');
+  const intPart = padded.slice(0, padded.length - safeDecimals);
+  const fracPart = padded.slice(padded.length - safeDecimals);
+  return trimTrailingDecimalZeros(`${intPart}.${fracPart}`);
+}
+
+/**
+ * Smart Clinical Protected Rounding (max 2 decimals) for automated analyzer results:
+ * - Preserves non-numeric strings (e.g. "Negative", "Non-Reactive (0.12)", "1:160") untouched.
+ * - Preserves comparison prefixes ("<", "<=", ">", ">=") alongside the numeric portion.
+ * - Preserves values that already have <= maxDecimals (<= 2) decimal places when multiplier === 1
+ *   (e.g. "65.0", "3.10", "8.0", "4.90", "0.08") for full CBC / CLIA display compatibility.
+ * - For values with > maxDecimals (e.g. chemistry analyzers sending 4 decimal places like
+ *   "112.0000" or "34.6789") or after applying a non-unit multiplier:
+ *   * Values with |n| >= smallValueThreshold (default 0.1) are rounded half-away-from-zero to at
+ *     most maxDecimals (2) and stripped of trailing zeros ("112.0000" -> "112", "34.6789" -> "34.68",
+ *     "0.8421" -> "0.84", "0.1560" -> "0.16").
+ *   * Small non-zero values with 0 < |n| < smallValueThreshold (e.g. TSH "0.0048", Troponin "0.0184",
+ *     PSA "0.0032") are automatically protected by preserving at least minSignificantDigitsForSmall
+ *     (default 2) significant digits so they NEVER collapse to "0" or "0.00".
+ */
+export function formatSmartAnalyzerResultValue(
+  rawValue: string,
+  options: SmartAnalyzerValueFormatOptions = {}
+): string {
+  const trimmed = String(rawValue ?? '').trim();
+  if (!trimmed) return '';
+
+  const match = trimmed.match(ANALYZER_NUMERIC_RESULT_RE);
+  if (!match) return trimmed;
+
+  const prefix = match[1] || '';
+  const numToken = match[2];
+  const rawMultiplier = options.multiplier;
+  const hasMultiplier =
+    typeof rawMultiplier === 'number' &&
+    Number.isFinite(rawMultiplier) &&
+    rawMultiplier !== 1;
+  const maxDecimals =
+    typeof options.maxDecimals === 'number' && Number.isFinite(options.maxDecimals) && options.maxDecimals >= 0
+      ? Math.trunc(options.maxDecimals)
+      : 2;
+  const smallValueThreshold =
+    typeof options.smallValueThreshold === 'number' &&
+    Number.isFinite(options.smallValueThreshold) &&
+    options.smallValueThreshold > 0
+      ? options.smallValueThreshold
+      : 0.1;
+  const minSigForSmall =
+    typeof options.minSignificantDigitsForSmall === 'number' &&
+    Number.isFinite(options.minSignificantDigitsForSmall) &&
+    options.minSignificantDigitsForSmall >= 1
+      ? Math.trunc(options.minSignificantDigitsForSmall)
+      : 2;
+
+  const dotIdx = numToken.indexOf('.');
+  const originalDecimals = dotIdx >= 0 ? numToken.length - dotIdx - 1 : 0;
+
+  // Preserve analyzer-formatted values that already comply with <= maxDecimals when multiplier is 1
+  if (!hasMultiplier && originalDecimals <= maxDecimals) {
+    return trimmed;
+  }
+
+  const baseNum = Number(numToken);
+  if (!Number.isFinite(baseNum)) return trimmed;
+
+  const finalNum = hasMultiplier ? baseNum * rawMultiplier! : baseNum;
+  if (!Number.isFinite(finalNum)) return trimmed;
+
+  if (finalNum === 0) {
+    return `${prefix}0`;
+  }
+
+  const isNegative = finalNum < 0;
+  const absNum = Math.abs(finalNum);
+
+  let targetDecimals = maxDecimals;
+  if (absNum < smallValueThreshold) {
+    const [, expPart] = absNum.toExponential().split('e');
+    const exp = parseInt(expPart || '0', 10);
+    if (Number.isFinite(exp) && exp < 0) {
+      const leadingZerosAfterDecimal = Math.max(0, -exp - 1);
+      targetDecimals = Math.min(
+        MAX_SMALL_ANALYZER_DECIMALS,
+        Math.max(maxDecimals, leadingZerosAfterDecimal + minSigForSmall)
+      );
+    }
+  }
+
+  const formattedAbs = roundPositiveNumberToDecimalString(absNum, targetDecimals);
+  if (formattedAbs === '0') {
+    return `${prefix}0`;
+  }
+  return `${prefix}${isNegative ? '-' : ''}${formattedAbs}`;
+}

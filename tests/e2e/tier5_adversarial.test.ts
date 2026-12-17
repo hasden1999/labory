@@ -529,10 +529,16 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
   // Domain 6: Corruption Resilience in /api/samples/[id]/results
   // ==========================================================================
 
+  // Earlier print cases lock their samples. Each results case needs a fresh draft.
+  async function newDraft(caseId: number) {
+    const { repos } = await getIsolatedE2eEnv();
+    const patient = await repos.createPatientSql({ name: `اختبار النتائج ${caseId}`, age: 30, gender: 'MALE' });
+    return repos.createSampleSql({ patientId: patient.id, testIds: ['t-fbs'] });
+  }
+
   test('T5.6.1: Empty JSON object ({}) payload completes successfully without crashing or corrupting sample', async () => {
     const { repos, putResultsRoute } = await getIsolatedE2eEnv();
-    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
-    const targetSample = listRes.samples[0];
+    const targetSample = await newDraft(1);
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
       method: 'PUT',
@@ -549,8 +555,7 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
 
   test('T5.6.2: Payload with missing test IDs and orphan items is handled safely without throwing or mutating tests', async () => {
     const { repos, putResultsRoute } = await getIsolatedE2eEnv();
-    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
-    const targetSample = listRes.samples[0];
+    const targetSample = await newDraft(2);
     const firstTest = targetSample.tests[0];
     const initialVal = firstTest.resultValue;
 
@@ -579,8 +584,7 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
 
   test('T5.6.3: Malformed serialized string (invalid JSON syntax) returns HTTP 400 with clean error response', async () => {
     const { repos, putResultsRoute } = await getIsolatedE2eEnv();
-    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
-    const targetSample = listRes.samples[0];
+    const targetSample = await newDraft(3);
 
     const req = makeRequest(`http://localhost:3000/api/samples/${targetSample.id}/results`, {
       method: 'PUT',
@@ -596,8 +600,7 @@ describe('Tier 5: Adversarial & Stress Testing', () => {
 
   test('T5.6.4: Heterogeneous payload with null/corrupt entries updates valid test while discarding invalid ones', async () => {
     const { repos, putResultsRoute } = await getIsolatedE2eEnv();
-    const listRes = await repos.listSamplesSql({ limit: 1, includeDeltaCheck: false });
-    const targetSample = listRes.samples[0];
+    const targetSample = await newDraft(4);
     const validTest = targetSample.tests[0];
 
     const mixedPayload = {
