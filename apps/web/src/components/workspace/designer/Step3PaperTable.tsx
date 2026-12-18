@@ -13,6 +13,7 @@ import {
   Sliders,
   Type,
 } from 'lucide-react';
+import { isArchitecturalTemplate } from '@lab/domain';
 import { DEFAULT_TABLE_COLUMNS, type FormTableColumn } from '../../LabContext';
 import FontFamilyPicker from './FontFamilyPicker';
 import FooterContactOwnerPanel from './FooterContactOwnerPanel';
@@ -449,7 +450,7 @@ export default function Step3PaperTable({
           }}
         >
           <ShieldCheck size={16} style={{ flexShrink: 0 }} />
-          <span>معيار سريري معتمد: تبقى خانة النتيجة صافية 100% دون أسهم أو ألوان تحذيرية.</span>
+          <span>معيار سريري معتمد: تُبرز النتائج غير الطبيعية بوضوح (ألوان + أسهم في الوضع الملون، أو أسهم وتسطير عالي التباين في الوضع الليزري).</span>
         </div>
 
         {/* Table Style */}
@@ -473,6 +474,11 @@ export default function Step3PaperTable({
                     tableStyle: id,
                     tableZebraStriping: id === 'zebra',
                     tableFullGrid: id === 'grid',
+                    ...(id === 'compact'
+                      ? { tableRowSpacing: 'COMPACT' }
+                      : state.tableRowSpacing === 'COMPACT'
+                        ? { tableRowSpacing: 'COMFORTABLE' }
+                        : {}),
                   });
                   onEnsureNormalPreview();
                 }}
@@ -484,7 +490,7 @@ export default function Step3PaperTable({
         {/* Table Header Style */}
         <div>
           <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-            ترويسة الجدول (للتصاميم المعمارية):
+            ترويسة الجدول (لجميع القوالب الـ 39):
           </span>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px' }}>
             {([
@@ -1019,7 +1025,12 @@ export default function Step3PaperTable({
           searchQuery={searchQuery}
         >
           <FooterContactOwnerPanel
-            contactPlacement={state.contactPlacement || 'header'}
+            contactPlacement={
+              state.contactPlacement ||
+              (isArchitecturalTemplate(state.headerStyle) || isArchitecturalTemplate(state.reportTemplate)
+                ? 'footer'
+                : 'header')
+            }
             footerContactStyle={state.footerContactStyle}
             contactFontSize={state.contactFontSize}
             workingHours={state.workingHours}

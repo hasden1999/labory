@@ -3104,7 +3104,14 @@ export default function DoctorCommissionsPanel({
                     }}
                   >
                     {waPreviewPages.map((p) => (
-                      <div key={p.pageIndex} style={{ flexShrink: 0, width: '240px' }}>
+                      <div
+                        key={p.pageIndex}
+                        style={{
+                          flexShrink: 0,
+                          width: waPreviewPages.length === 1 ? 'min(100%, 480px)' : '340px',
+                          margin: waPreviewPages.length === 1 ? '0 auto' : undefined,
+                        }}
+                      >
                         <img
                           src={p.dataUrl}
                           alt={`صفحة ${p.pageNumber}`}

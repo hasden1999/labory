@@ -219,6 +219,20 @@ function isAllowedRenderRequestUrl(rawUrl, allowedOrigins = []) {
   }
 }
 
+function resolveDisplayScaleFactor() {
+  try {
+    const electron = require('electron');
+    if (electron && electron.screen && typeof electron.screen.getPrimaryDisplay === 'function') {
+      const disp = electron.screen.getPrimaryDisplay();
+      const sf = Number(disp?.scaleFactor);
+      if (Number.isFinite(sf) && sf >= 0.5 && sf <= 4) {
+        return sf;
+      }
+    }
+  } catch {}
+  return 1;
+}
+
 class ElectronPdfRenderer {
   constructor(options = {}) {
     this._BrowserWindowCtor = options.BrowserWindow || null;
@@ -646,6 +660,7 @@ class ElectronPdfRenderer {
   async renderImages(options = {}) {
     const width = Math.max(320, Math.min(Number(options.width) || 840, 2400));
     const initialHeight = Math.max(400, Math.min(Number(options.height) || 1122, 2400));
+    const deviceScaleFactor = Math.max(1, Math.min(Number(options.deviceScaleFactor) || 2, 3));
     const isPng = String(options.format || 'png').toLowerCase() === 'png';
     const mime = isPng ? 'image/png' : 'image/jpeg';
     const quality = Math.max(50, Math.min(Number(options.quality) || 92, 100));
@@ -653,15 +668,34 @@ class ElectronPdfRenderer {
       typeof options.pageIndex === 'number' && Number.isInteger(options.pageIndex) ? options.pageIndex : undefined;
 
     return await this.enqueue(async (win) => {
+      const canZoomHiDpi = Boolean(
+        win.webContents &&
+        typeof win.webContents.setZoomFactor === 'function' &&
+        typeof win.setContentSize === 'function' &&
+        typeof win.getContentSize === 'function'
+      );
+      const displayScale = canZoomHiDpi ? resolveDisplayScaleFactor() : 1;
+      let effectiveZoom = canZoomHiDpi
+        ? Math.max(1, Math.min(deviceScaleFactor / displayScale, 2))
+        : 1;
+
       if (typeof win.setContentSize === 'function') {
         try {
-          win.setContentSize(width, initialHeight);
+          win.setContentSize(
+            Math.ceil(width * effectiveZoom),
+            Math.ceil(initialHeight * effectiveZoom)
+          );
         } catch {}
       }
       if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
         try {
-          win.webContents.setZoomFactor(1);
-        } catch {}
+          win.webContents.setZoomFactor(effectiveZoom);
+        } catch {
+          effectiveZoom = 1;
+          try {
+            win.webContents.setZoomFactor(1);
+          } catch {}
+        }
       }
 
       await this._loadTargetIntoWindow(win, {
@@ -677,12 +711,43 @@ class ElectronPdfRenderer {
       }
 
       const wc = win.webContents;
+      // Re-apply zoom after navigation (Chromium per-origin zoom map resets on first load of a new origin)
+      // and wait until Blink's layout viewport (`window.innerWidth`) matches target CSS `width`.
+      if (effectiveZoom > 1) {
+        try {
+          wc.setZoomFactor(effectiveZoom);
+          if (typeof wc.executeJavaScript === 'function') {
+            await wc
+              .executeJavaScript(`
+                new Promise(function(resolve) {
+                  var deadline = Date.now() + 600;
+                  function check() {
+                    if (Math.abs(window.innerWidth - ${width}) <= 4 || Date.now() >= deadline) {
+                      requestAnimationFrame(function() { requestAnimationFrame(resolve); });
+                      return;
+                    }
+                    setTimeout(check, 20);
+                  }
+                  check();
+                })
+              `)
+              .catch(() => {});
+          }
+        } catch {
+          effectiveZoom = 1;
+          try {
+            wc.setZoomFactor(1);
+            win.setContentSize(width, initialHeight);
+          } catch {}
+        }
+      }
+
       const cardCount =
         typeof wc.executeJavaScript === 'function'
           ? await wc.executeJavaScript('document.querySelectorAll(".report-card").length').catch(() => 0)
           : 0;
 
-      const encodeImage = (nativeImg) => {
+      const encodeNativeImage = (nativeImg) => {
         const rawBuf = isPng ? nativeImg.toPNG() : nativeImg.toJPEG(quality);
         const buf = Buffer.from(rawBuf);
         const base64 = buf.toString('base64');
@@ -694,70 +759,185 @@ class ElectronPdfRenderer {
         };
       };
 
-      const pages = [];
-      if (cardCount > 0) {
-        const indices =
-          requestedPageIndex !== undefined && requestedPageIndex >= 0 && requestedPageIndex < cardCount
-            ? [requestedPageIndex]
-            : Array.from({ length: cardCount }, (_, idx) => idx);
+      const normalizeCardRect = (rawRect) => {
+        if (rawRect && typeof rawRect === 'object') {
+          const rx = Math.max(0, Math.floor(Number(rawRect.x) || 0));
+          const ry = Math.max(0, Math.floor(Number(rawRect.y) || 0));
+          const rw = Math.max(1, Math.min(Math.ceil(Number(rawRect.width) || width), width));
+          const rh = Math.max(1, Math.min(Math.ceil(Number(rawRect.height) || initialHeight), 4000));
+          const rBottom = Math.max(ry + rh, Math.ceil(Number(rawRect.bottom) || ry + rh));
+          return { x: rx, y: ry, width: rw, height: rh, bottom: rBottom };
+        }
+        const numericH = Math.max(Math.min(Number(rawRect) || initialHeight, 3200), 200);
+        return { x: 0, y: 0, width, height: numericH, bottom: numericH };
+      };
 
-        for (const i of indices) {
-          const cardH =
+      const captureRect = async (rect) => {
+        let reqW = Math.ceil(width * effectiveZoom);
+        let reqH = Math.max(200, Math.min(Math.ceil(rect.bottom * effectiveZoom), 6400));
+
+        if (typeof win.setContentSize === 'function') {
+          try {
+            win.setContentSize(reqW, reqH);
+          } catch {}
+        }
+
+        let actualW = reqW;
+        let actualH = reqH;
+        if (typeof win.getContentSize === 'function') {
+          try {
+            const sz = win.getContentSize();
+            if (Array.isArray(sz) && sz.length >= 2) {
+              actualW = Number(sz[0]) || reqW;
+              actualH = Number(sz[1]) || reqH;
+            }
+          } catch {}
+        }
+
+        // If the OS window manager clamped the enlarged window below target dimensions, fall back safely to 1x
+        if (effectiveZoom > 1 && (actualW < reqW - 2 || actualH < reqH - 2)) {
+          effectiveZoom = 1;
+          reqW = width;
+          reqH = Math.max(200, Math.min(Math.ceil(rect.bottom), 3200));
+          try {
+            wc.setZoomFactor(1);
+            win.setContentSize(reqW, reqH);
+            const sz = win.getContentSize();
+            if (Array.isArray(sz) && sz.length >= 2) {
+              actualW = Number(sz[0]) || reqW;
+              actualH = Number(sz[1]) || reqH;
+            }
+          } catch {}
+        }
+
+        if (typeof wc.executeJavaScript === 'function') {
+          await wc
+            .executeJavaScript(
+              'new Promise(function(r){ requestAnimationFrame(function(){ requestAnimationFrame(r); }); })'
+            )
+            .catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 50));
+
+        const capX = Math.max(0, Math.floor(rect.x * effectiveZoom));
+        const capY = Math.max(0, Math.floor(rect.y * effectiveZoom));
+        const capRight = Math.ceil((rect.x + rect.width) * effectiveZoom);
+        const capBottom = Math.ceil((rect.y + rect.height) * effectiveZoom);
+        const capW = Math.max(1, Math.min(capRight - capX, actualW - capX));
+        const capH = Math.max(1, Math.min(capBottom - capY, actualH - capY));
+
+        const img = await wc.capturePage({ x: capX, y: capY, width: capW, height: capH });
+        return encodeNativeImage(img);
+      };
+
+      const pages = [];
+      try {
+        if (cardCount > 0) {
+          const indices =
+            requestedPageIndex !== undefined && requestedPageIndex >= 0 && requestedPageIndex < cardCount
+              ? [requestedPageIndex]
+              : Array.from({ length: cardCount }, (_, idx) => idx);
+
+          for (const i of indices) {
+            const rawRect =
+              typeof wc.executeJavaScript === 'function'
+                ? await wc
+                    .executeJavaScript(`
+                      (function() {
+                        if (!document.getElementById('__labryo_img_capture_css')) {
+                          var st = document.createElement('style');
+                          st.id = '__labryo_img_capture_css';
+                          st.textContent = 'html,body{overflow:hidden!important;scrollbar-width:none!important;}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}';
+                          (document.head || document.documentElement).appendChild(st);
+                        }
+                        var cards = document.querySelectorAll('.report-card');
+                        for (var k = 0; k < cards.length; k++) {
+                          if (!cards[k].hasAttribute('data-labryo-orig-display')) {
+                            cards[k].setAttribute('data-labryo-orig-display', cards[k].style.display || '');
+                          }
+                          if (k === ${i}) {
+                            cards[k].style.display = cards[k].getAttribute('data-labryo-orig-display') || '';
+                            cards[k].style.margin = '0 auto';
+                          } else {
+                            cards[k].style.display = 'none';
+                          }
+                        }
+                        var container = document.querySelector('.pages-container');
+                        if (container) {
+                          container.style.padding = '0';
+                          container.style.margin = '0';
+                          container.style.background = '#ffffff';
+                        }
+                        if (document.body) {
+                          document.body.style.background = '#ffffff';
+                        }
+                        window.scrollTo(0, 0);
+                        var target = cards[${i}];
+                        if (!target) return null;
+                        var r = target.getBoundingClientRect();
+                        var left = Math.max(0, Math.floor(r.left + window.scrollX));
+                        var top = Math.max(0, Math.floor(r.top + window.scrollY));
+                        var right = Math.ceil(r.right + window.scrollX);
+                        var bottom = Math.ceil(r.bottom + window.scrollY);
+                        return {
+                          x: left,
+                          y: top,
+                          width: Math.max(1, right - left),
+                          height: Math.max(1, bottom - top),
+                          bottom: Math.max(1, bottom)
+                        };
+                      })()
+                    `)
+                    .catch(() => initialHeight)
+                : initialHeight;
+
+            const rect = normalizeCardRect(rawRect);
+            const encoded = await captureRect(rect);
+            pages.push({
+              ...encoded,
+              pageIndex: i,
+              totalPages: cardCount,
+            });
+          }
+        } else {
+          const scrollH =
             typeof wc.executeJavaScript === 'function'
               ? await wc
                   .executeJavaScript(`
                     (function() {
-                      var cards = document.querySelectorAll('.report-card');
-                      for (var k = 0; k < cards.length; k++) {
-                        cards[k].style.display = (k === ${i}) ? 'flex' : 'none';
-                        cards[k].style.margin = '0 auto';
+                      if (!document.getElementById('__labryo_img_capture_css')) {
+                        var st = document.createElement('style');
+                        st.id = '__labryo_img_capture_css';
+                        st.textContent = 'html,body{overflow:hidden!important;scrollbar-width:none!important;}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}';
+                        (document.head || document.documentElement).appendChild(st);
                       }
                       window.scrollTo(0, 0);
-                      var target = cards[${i}];
-                      return target ? Math.ceil(target.getBoundingClientRect().height) : ${initialHeight};
+                      return Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0, 1100);
                     })()
                   `)
                   .catch(() => initialHeight)
               : initialHeight;
-
-          const targetH = Math.max(Math.min(Number(cardH) || initialHeight, 2200), 600);
-          if (typeof win.setContentSize === 'function') {
-            try {
-              win.setContentSize(width, targetH);
-            } catch {}
-          }
-          await new Promise((r) => setTimeout(r, 45));
-          const img = await wc.capturePage({ x: 0, y: 0, width, height: targetH });
-          const encoded = encodeImage(img);
+          const targetH = Math.max(Math.min((Number(scrollH) || initialHeight) + 20, 3200), 400);
+          const encoded = await captureRect({ x: 0, y: 0, width, height: targetH, bottom: targetH });
           pages.push({
             ...encoded,
-            pageIndex: i,
-            totalPages: cardCount,
+            pageIndex: 0,
+            totalPages: 1,
           });
         }
-      } else {
-        const scrollH =
-          typeof wc.executeJavaScript === 'function'
-            ? await wc
-                .executeJavaScript(
-                  'Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0, 1100)'
-                )
-                .catch(() => initialHeight)
-            : initialHeight;
-        const targetH = Math.max(Math.min((Number(scrollH) || initialHeight) + 20, 2200), 600);
-        if (typeof win.setContentSize === 'function') {
-          try {
-            win.setContentSize(width, targetH);
-          } catch {}
+      } finally {
+        if (!this._isWindowDestroyed(win)) {
+          if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
+            try {
+              win.webContents.setZoomFactor(1);
+            } catch {}
+          }
+          if (typeof win.setContentSize === 'function') {
+            try {
+              win.setContentSize(840, 1122);
+            } catch {}
+          }
         }
-        await new Promise((r) => setTimeout(r, 40));
-        const img = await wc.capturePage({ x: 0, y: 0, width, height: targetH });
-        const encoded = encodeImage(img);
-        pages.push({
-          ...encoded,
-          pageIndex: 0,
-          totalPages: 1,
-        });
       }
 
       return pages;
@@ -901,6 +1081,7 @@ class ElectronPdfRenderer {
           pageIndex: body.pageIndex,
           width: body.width,
           height: body.height,
+          deviceScaleFactor: body.deviceScaleFactor,
           timeoutMs: body.timeoutMs,
         });
         sendJson(res, 200, {

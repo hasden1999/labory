@@ -12,6 +12,7 @@ export interface RenderHtmlToImagesOptions {
   format?: 'png' | 'jpeg';
   quality?: number;
   width?: number;
+  deviceScaleFactor?: number;
   requestUrl?: string | URL;
   baseUrl?: string;
   timeoutMs?: number;
@@ -46,6 +47,7 @@ export async function renderHtmlToImages(
     String(options.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
   const quality = options.quality ?? 92;
   const width = options.width ?? 840;
+  const deviceScaleFactor = Math.max(1, Math.min(Number(options.deviceScaleFactor) || 2, 3));
   const timeoutMs = options.timeoutMs ?? 25000;
 
   const electronCfg = resolveElectronRenderConfig();
@@ -57,6 +59,7 @@ export async function renderHtmlToImages(
           format,
           quality,
           width,
+          deviceScaleFactor,
           timeoutMs,
           config: electronCfg,
         });
@@ -78,17 +81,38 @@ export async function renderHtmlToImages(
 
   // AUD-67 / AUD-44: Strictly enforce bounded concurrency, timeout & SSRF request allowlist
   return await withPooledPage(async (page) => {
-    await attachStrictPrintSsrfGuard(page, options?.baseUrl ? [options.baseUrl] : []);
+    await attachStrictPrintSsrfGuard(page, safeBaseUrl ? [safeBaseUrl] : []);
     await page.setViewport({
       width,
       height: 1120,
-      deviceScaleFactor: 2,
+      deviceScaleFactor,
     });
     await page.setContent(html, {
       waitUntil: 'domcontentloaded',
       timeout: Math.min(timeoutMs, 20000),
     });
-    await page.evaluateHandle('document.fonts.ready').catch(() => {});
+    await page
+      .evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const done = () => resolve();
+            const timer = setTimeout(done, 2000);
+            const fontsP = document.fonts?.ready?.catch(() => {}) ?? Promise.resolve();
+            const imgs = Array.from(document.images || []).map((img) =>
+              img.complete
+                ? Promise.resolve()
+                : new Promise<void>((res) => {
+                    img.addEventListener('load', () => res(), { once: true });
+                    img.addEventListener('error', () => res(), { once: true });
+                  })
+            );
+            Promise.all([fontsP, ...imgs]).finally(() => {
+              clearTimeout(timer);
+              done();
+            });
+          })
+      )
+      .catch(() => {});
 
     const cards = await page.$$('.report-card');
     const isPng = format === 'png';

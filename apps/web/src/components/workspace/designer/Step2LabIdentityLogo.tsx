@@ -213,14 +213,14 @@ export default function Step2LabIdentityLogo({
                 <input
                   type="color"
                   value={state.labNameColor}
-                  onChange={(e) => update({ labNameColor: e.target.value }, { coalesceKey: 'labNameColor' })}
+                  onChange={(e) => update({ labNameColor: e.target.value, printColorMode: 'COLOR' }, { coalesceKey: 'labNameColor' })}
                   style={{ width: '34px', height: '30px', borderRadius: '6px', border: '1px solid var(--border-color)', cursor: 'pointer', background: 'transparent' }}
                 />
                 <input
                   type="text"
                   dir="ltr"
                   value={state.labNameColor}
-                  onChange={(e) => update({ labNameColor: e.target.value }, { coalesceKey: 'labNameColor' })}
+                  onChange={(e) => update({ labNameColor: e.target.value, printColorMode: 'COLOR' }, { coalesceKey: 'labNameColor' })}
                   className="input-control"
                   style={{ height: '30px', fontSize: '11px', textAlign: 'center', fontWeight: 800, flex: 1 }}
                 />

@@ -655,7 +655,7 @@ export default function UnifiedActionBar({
               ...(entered?.technicianNotes !== undefined ? { technicianNotes: entered.technicianNotes } : {}),
               previousValue: prevVal,
               previousDate: prevDate,
-              includePrevious: Boolean(prevVal),
+              ...(prevVal ? { includePrevious: true } : {}),
             };
           });
 

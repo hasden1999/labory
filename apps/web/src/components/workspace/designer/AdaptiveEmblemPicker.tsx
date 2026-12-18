@@ -254,7 +254,7 @@ export default function AdaptiveEmblemPicker({
               <input
                 type="range"
                 min={8}
-                max={42}
+                max={50}
                 value={logoWidthMm ?? 17}
                 onChange={(e) => onChange({ logoWidthMm: Number(e.target.value) })}
                 style={{ width: '100%' }}

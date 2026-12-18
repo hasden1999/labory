@@ -126,11 +126,11 @@ function buildSampleFixture(mode: PreviewSimulationMode) {
   }
 
   const normalTests = [
-    { id: 'pt-fbs', testId: 't-fbs', resultValue: '96', isAbnormal: false, test: { id: 't-fbs', code: 'FBS', name: 'Fasting Blood Glucose (FBS)', unit: 'mg/dL', refRangeText: '70 - 110', refRangeLow: 70, refRangeHigh: 110, category: 'Clinical Chemistry' } },
-    { id: 'pt-hba1c', testId: 't-hba1c', resultValue: '5.6', isAbnormal: false, test: { id: 't-hba1c', code: 'HBA1C', name: 'Glycated Hemoglobin (HbA1c)', unit: '%', refRangeText: '4.5 - 5.7', refRangeLow: 4.5, refRangeHigh: 5.7, category: 'Clinical Chemistry' } },
-    { id: 'pt-creat', testId: 't-creat', resultValue: '0.92', isAbnormal: false, test: { id: 't-creat', code: 'CREAT', name: 'Serum Creatinine', unit: 'mg/dL', refRangeText: '0.6 - 1.2', refRangeLow: 0.6, refRangeHigh: 1.2, category: 'Renal Function Tests' } },
-    { id: 'pt-chol', testId: 't-chol', resultValue: '178', isAbnormal: false, test: { id: 't-chol', code: 'CHOL', name: 'Total Cholesterol', unit: 'mg/dL', refRangeText: '< 200', refRangeHigh: 200, category: 'Lipid Profile' } },
-    { id: 'pt-tg', testId: 't-tg', resultValue: '132', isAbnormal: false, test: { id: 't-tg', code: 'TG', name: 'Triglycerides (TG)', unit: 'mg/dL', refRangeText: '< 150', refRangeHigh: 150, category: 'Lipid Profile' } },
+    { id: 'pt-fbs', testId: 't-fbs', resultValue: '96', isAbnormal: false, method: 'Enzymatic (GOD-PAP)', test: { id: 't-fbs', code: 'FBS', name: 'Fasting Blood Glucose (FBS)', unit: 'mg/dL', refRangeText: '70 - 110', refRangeLow: 70, refRangeHigh: 110, category: 'Clinical Chemistry', method: 'Enzymatic (GOD-PAP)' } },
+    { id: 'pt-hba1c', testId: 't-hba1c', resultValue: '5.6', isAbnormal: false, method: 'HPLC', test: { id: 't-hba1c', code: 'HBA1C', name: 'Glycated Hemoglobin (HbA1c)', unit: '%', refRangeText: '4.5 - 5.7', refRangeLow: 4.5, refRangeHigh: 5.7, category: 'Clinical Chemistry', method: 'HPLC' } },
+    { id: 'pt-creat', testId: 't-creat', resultValue: '0.92', isAbnormal: false, method: 'Jaffe Kinetic', test: { id: 't-creat', code: 'CREAT', name: 'Serum Creatinine', unit: 'mg/dL', refRangeText: '0.6 - 1.2', refRangeLow: 0.6, refRangeHigh: 1.2, category: 'Renal Function Tests', method: 'Jaffe Kinetic' } },
+    { id: 'pt-chol', testId: 't-chol', resultValue: '178', isAbnormal: false, method: 'Photometric', test: { id: 't-chol', code: 'CHOL', name: 'Total Cholesterol', unit: 'mg/dL', refRangeText: '< 200', refRangeHigh: 200, category: 'Lipid Profile', method: 'Photometric' } },
+    { id: 'pt-tg', testId: 't-tg', resultValue: '132', isAbnormal: false, method: 'GPO-PAP', test: { id: 't-tg', code: 'TG', name: 'Triglycerides (TG)', unit: 'mg/dL', refRangeText: '< 150', refRangeHigh: 150, category: 'Lipid Profile', method: 'GPO-PAP' } },
   ];
 
   if (mode !== 'dense') {
@@ -292,7 +292,10 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const groupByCategory = settings.groupByCategory !== false;
   const tableRowBorders = settings.tableRowBorders !== false;
   const tableZebraStriping = settings.tableZebraStriping === true || settings.tableStyle === 'zebra';
-  const tableRowSpacing = settings.tableRowSpacing || (settings.tableStyle === 'compact' ? 'COMPACT' : 'COMFORTABLE');
+  const tableRowSpacing =
+    settings.tableStyle === 'compact'
+      ? 'COMPACT'
+      : (settings.tableRowSpacing || 'COMFORTABLE');
   let customCellPadding = tableCellPadding;
   if (tableRowSpacing === 'COMPACT') customCellPadding = '4px 8px';
   else if (tableRowSpacing === 'RELAXED') customCellPadding = '11px 14px';
@@ -308,7 +311,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     baseUrl: cleanBase,
     isBlank: simulationMode === 'blank' || simulationMode === 'unlined' || simulationMode === 'letterhead',
   });
-  const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
+  const qrSvg = generateRealQrSvg(verifyUrl, 64, settings.printColorMode === 'BW_ARROWS' ? '#000000' : primaryCol);
 
   const safeLabName = escapeHtml(settings.labName ?? '');
   const safeLabSubtitle = escapeHtml(settings.labSubtitle ?? '');
@@ -480,9 +483,56 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
       </div>
     `];
   } else {
+    const previewPriorSamples =
+      simulationMode === 'cbc' && settings.showPreviousResults !== false
+        ? [
+            {
+              id: 'preview-prior-cbc-1',
+              sampleNumber: 1982,
+              patientId: sample.patientId,
+              createdAt: '2026-10-26T10:15:00.000Z',
+              tests: [
+                {
+                  id: 'pt-cbc-prior-1',
+                  testId: 't-cbc',
+                  resultValue: [
+                    '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
+                    'ERYTHROID: RBC: 4.78 10^6/uL | HGB: 14.1 g/dL | HCT: 42.4 % | MCV: 88.7 fL | MCH: 29.5 pg | MCHC: 33.2 g/dL | RDW: 13.3 %',
+                    'PLATELETS: PLT: 254 10^3/uL | MPV: 9.0 fL | PDW: 12.6 % | PCT: 0.23 %',
+                    'LEUKOCYTES: Total WBC: 6.9 10^3/uL',
+                    'DIFFERENTIAL_3PART: GRA%: 59.5 % | GRA#: 4.11 10^3/uL | LYM%: 33.8 % | LYM#: 2.33 10^3/uL | MID%: 6.7 % | MID#: 0.46 10^3/uL',
+                    'DIFFERENTIAL: Neut: 59.5% | Lymph: 33.8% | Mono: 4.4% | Eos: 1.8% | Baso: 0.5% (Sum: 100%)',
+                  ].join('\n'),
+                  test: { id: 't-cbc', code: 'CBC', name: 'Complete Blood Count (CBC)' },
+                },
+              ],
+            },
+            {
+              id: 'preview-prior-cbc-2',
+              sampleNumber: 1715,
+              patientId: sample.patientId,
+              createdAt: '2026-06-08T09:05:00.000Z',
+              tests: [
+                {
+                  id: 'pt-cbc-prior-2',
+                  testId: 't-cbc',
+                  resultValue: [
+                    '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
+                    'ERYTHROID: RBC: 4.65 10^6/uL | HGB: 13.8 g/dL | HCT: 41.2 % | MCV: 88.6 fL | MCH: 29.7 pg | MCHC: 33.5 g/dL | RDW: 13.5 %',
+                    'PLATELETS: PLT: 242 10^3/uL | MPV: 8.9 fL | PDW: 12.9 % | PCT: 0.22 %',
+                    'LEUKOCYTES: Total WBC: 7.1 10^3/uL',
+                    'DIFFERENTIAL_3PART: GRA%: 57.2 % | GRA#: 4.06 10^3/uL | LYM%: 35.1 % | LYM#: 2.49 10^3/uL | MID%: 7.7 % | MID#: 0.55 10^3/uL',
+                    'DIFFERENTIAL: Neut: 57.2% | Lymph: 35.1% | Mono: 5.1% | Eos: 2.1% | Baso: 0.5% (Sum: 100%)',
+                  ].join('\n'),
+                  test: { id: 't-cbc', code: 'CBC', name: 'Complete Blood Count (CBC)' },
+                },
+              ],
+            },
+          ]
+        : [];
     renderedPages = renderPrintBodyPages({
       sample,
-      store: { samples: [], specialties: [], testGroups: [] },
+      store: { samples: previewPriorSamples, specialties: [], testGroups: [] },
       settings: { ...settings, topMarginMm: topMm, bottomMarginMm: bottomMm, leftMarginMm: leftMm, rightMarginMm: rightMm },
       paperSize,
       sectionParam: simulationMode === 'cbc' ? 'cbc' : 'all',
@@ -497,6 +547,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
       resultValueFontSize,
       unitFontSize,
       refRangeFontSize,
+      reportTitleFontSize: Number(settings.reportTitleFontSize) || undefined,
       specialFormFontSize,
       testNameFontWeight,
       resultValueFontWeight,
@@ -594,6 +645,13 @@ export async function POST(request: NextRequest) {
     const saved = (await getSettingsSql()) || {};
     const incomingSettings = body?.settings && typeof body.settings === 'object' ? body.settings : body || {};
     const merged = { ...saved, ...incomingSettings };
+    if (
+      typeof incomingSettings.logoUrl === 'string' &&
+      incomingSettings.logoUrl.trim().length > 0 &&
+      !Object.prototype.hasOwnProperty.call(incomingSettings, 'logoSource')
+    ) {
+      merged.logoSource = 'upload';
+    }
     const modeRaw = String(body?.simulationMode || 'normal').toLowerCase();
     const simulationMode: PreviewSimulationMode =
       modeRaw === 'dense' || modeRaw === 'blank' || modeRaw === 'unlined' || modeRaw === 'letterhead' || modeRaw === 'cbc' || modeRaw === 'urinalysis'

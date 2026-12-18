@@ -831,7 +831,9 @@ export default function CbcModal({
     const profile = CBC_DEVICE_PROFILES[newDev];
     setDiffMode(profile?.is3Part ? '3PART' : '5PART');
     try {
-      const saved = await saveLastSelectedCbcDevice(newDev);
+      const saved = await saveLastSelectedCbcDevice(newDev, {
+        preserveUnifiedLayout: (labProfile as any)?.cbcLayoutTemplate === 'CLINICAL_UNIFIED',
+      });
       if (saved) applyServerSettingsSnapshot(saved);
       toast.success(`تم تبديل ملف الجهاز إلى: ${profile?.name || newDev}`, 'تم تغيير الجهاز');
     } catch (err: any) {

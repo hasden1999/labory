@@ -586,11 +586,11 @@ export function buildDoctorCommissionReportHtml(
         <colgroup>
           <col style="width: 5%;" />
           <col style="width: 9%;" />
-          <col style="width: 12%;" />
+          <col style="width: 13%;" />
           <col style="width: 20%;" />
-          <col style="width: 28%;" />
-          <col style="width: 13%;" />
-          <col style="width: 13%;" />
+          <col style="width: 25%;" />
+          <col style="width: 14%;" />
+          <col style="width: 14%;" />
         </colgroup>
         <thead>
           <tr>
@@ -690,13 +690,20 @@ export function buildDoctorCommissionReportHtml(
       <section class="table-section payouts-section">
         <h2 class="section-title">سندات صرف النسبة خلال الفترة (${report.payouts.length})</h2>
         <table class="data-table compact">
+          <colgroup>
+            <col style="width: 12%;" />
+            <col style="width: 16%;" />
+            <col style="width: 14%;" />
+            <col style="width: 38%;" />
+            <col style="width: 20%;" />
+          </colgroup>
           <thead>
             <tr>
-              <th style="width: 78px; text-align: center;">رقم السند</th>
-              <th style="width: 115px; text-align: center;">التاريخ</th>
-              <th style="width: 90px; text-align: center;">طريقة الدفع</th>
+              <th class="center">رقم السند</th>
+              <th class="center">التاريخ</th>
+              <th class="center">طريقة الدفع</th>
               <th>البيان / الملاحظات</th>
-              <th style="width: 110px; text-align: left;">المبلغ المصروف</th>
+              <th style="text-align: left;">المبلغ المصروف</th>
             </tr>
           </thead>
           <tbody>
@@ -774,30 +781,66 @@ export function buildDoctorCommissionReportHtml(
     @font-face {
       font-family: 'Cairo';
       font-style: normal;
-      font-weight: 400;
+      font-weight: 400 500;
       font-display: swap;
-      src: url('/fonts/cairo-arabic-400.woff2') format('woff2'), url('/fonts/cairo-latin-400.woff2') format('woff2');
+      src: url('/fonts/cairo-arabic-400.woff2') format('woff2');
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
     }
     @font-face {
       font-family: 'Cairo';
       font-style: normal;
-      font-weight: 700;
+      font-weight: 400 500;
       font-display: swap;
-      src: url('/fonts/cairo-arabic-700.woff2') format('woff2'), url('/fonts/cairo-latin-700.woff2') format('woff2');
+      src: url('/fonts/cairo-latin-400.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: 'Cairo';
+      font-style: normal;
+      font-weight: 600 900;
+      font-display: swap;
+      src: url('/fonts/cairo-arabic-700.woff2') format('woff2');
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+    }
+    @font-face {
+      font-family: 'Cairo';
+      font-style: normal;
+      font-weight: 600 900;
+      font-display: swap;
+      src: url('/fonts/cairo-latin-700.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     @font-face {
       font-family: 'Tajawal';
       font-style: normal;
-      font-weight: 400;
+      font-weight: 400 500;
       font-display: swap;
-      src: url('/fonts/tajawal-arabic-400.woff2') format('woff2'), url('/fonts/tajawal-latin-400.woff2') format('woff2');
+      src: url('/fonts/tajawal-arabic-400.woff2') format('woff2');
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
     }
     @font-face {
       font-family: 'Tajawal';
       font-style: normal;
-      font-weight: 700;
+      font-weight: 400 500;
       font-display: swap;
-      src: url('/fonts/tajawal-arabic-700.woff2') format('woff2'), url('/fonts/tajawal-latin-700.woff2') format('woff2');
+      src: url('/fonts/tajawal-latin-400.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: 'Tajawal';
+      font-style: normal;
+      font-weight: 600 900;
+      font-display: swap;
+      src: url('/fonts/tajawal-arabic-700.woff2') format('woff2');
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+    }
+    @font-face {
+      font-family: 'Tajawal';
+      font-style: normal;
+      font-weight: 600 900;
+      font-display: swap;
+      src: url('/fonts/tajawal-latin-700.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     html, body {
@@ -808,6 +851,8 @@ export function buildDoctorCommissionReportHtml(
       font-family: 'Cairo', 'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif;
       direction: rtl;
       text-align: right;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
@@ -819,6 +864,8 @@ export function buildDoctorCommissionReportHtml(
       align-items: center;
     }
     .report-card {
+      display: flex;
+      flex-direction: column;
       width: 100%;
       max-width: ${isA5 ? '560px' : '794px'};
       background: #ffffff;
@@ -876,14 +923,15 @@ export function buildDoctorCommissionReportHtml(
     }
     .lab-sub {
       margin: 3px 0 0 0;
-      font-size: 11.5px;
-      color: #475569;
-      font-weight: 600;
+      font-size: 12px;
+      color: #334155;
+      font-weight: 700;
     }
     .lab-contact {
       margin: 2px 0 0 0;
-      font-size: 10.5px;
-      color: #64748b;
+      font-size: 11px;
+      color: #475569;
+      font-weight: 600;
     }
     .header-badges {
       display: flex;
@@ -927,18 +975,18 @@ export function buildDoctorCommissionReportHtml(
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 7px 16px;
       background: #f8fafc;
-      border: 1px solid #e2e8f0;
+      border: 1px solid #cbd5e1;
       border-radius: 9px;
       padding: 10px 14px;
       margin-bottom: 12px;
-      font-size: 12px;
+      font-size: 12.5px;
     }
     .meta-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      border-bottom: 1px dashed #e2e8f0;
+      border-bottom: 1px dashed #cbd5e1;
       padding-bottom: 4px;
     }
     .meta-item.span-2 {
@@ -946,7 +994,7 @@ export function buildDoctorCommissionReportHtml(
       border-bottom: none;
       padding-bottom: 0;
     }
-    .meta-label { color: #64748b; font-weight: 700; }
+    .meta-label { color: #475569; font-weight: 700; }
     .meta-value { color: #0f172a; font-weight: 700; }
     .meta-value.strong { font-weight: 900; font-size: 13px; }
     .meta-value.accent { color: ${accent}; font-weight: 900; font-size: 13.5px; }
@@ -975,25 +1023,25 @@ export function buildDoctorCommissionReportHtml(
       background: #f0fdf4;
     }
     .kpi-label {
-      font-size: 10.5px;
+      font-size: 11px;
       font-weight: 800;
-      color: #475569;
+      color: #334155;
       margin-bottom: 4px;
     }
     .kpi-value {
-      font-size: 15px;
+      font-size: 15.5px;
       font-weight: 900;
       color: #0f172a;
-      line-height: 1.2;
+      line-height: 1.25;
     }
     .kpi-value.accent { color: ${accent}; }
     .kpi-value.warn-text { color: #c2410c; }
     .kpi-value.ok-text { color: #15803d; }
     .kpi-sub {
       margin-top: 3px;
-      font-size: 10px;
-      color: #64748b;
-      font-weight: 600;
+      font-size: 10.5px;
+      color: #475569;
+      font-weight: 700;
     }
     .table-section { margin-bottom: 14px; }
     .section-head {
@@ -1018,7 +1066,7 @@ export function buildDoctorCommissionReportHtml(
       width: 100%;
       table-layout: fixed;
       border-collapse: collapse;
-      font-size: ${isA5 ? '9.8px' : '11.2px'};
+      font-size: ${isA5 ? '10.2px' : '11.8px'};
       border: 1px solid #cbd5e1;
     }
     table.data-table thead {
@@ -1026,18 +1074,18 @@ export function buildDoctorCommissionReportHtml(
     }
     table.data-table thead th {
       background: #f1f5f9;
-      color: #334155;
+      color: #1e293b;
       font-weight: 800;
-      padding: ${isA5 ? '5px 4px' : '7px 6px'};
+      padding: ${isA5 ? '5.5px 4px' : '7.5px 6px'};
       text-align: right;
       border-bottom: 1.5px solid #cbd5e1;
-      border-left: 1px solid #e2e8f0;
+      border-left: 1px solid #cbd5e1;
       overflow-wrap: break-word;
     }
     table.data-table tbody td {
-      padding: ${isA5 ? '4.5px 4px' : '6px 6px'};
+      padding: ${isA5 ? '5px 4px' : '6.5px 6px'};
       border-bottom: 1px solid #e2e8f0;
-      border-left: 1px solid #f1f5f9;
+      border-left: 1px solid #e2e8f0;
       vertical-align: middle;
       overflow-wrap: break-word;
       word-break: break-word;
@@ -1053,13 +1101,13 @@ export function buildDoctorCommissionReportHtml(
       background: #f0fdfa;
       border-top: 2px solid ${accent};
       font-weight: 900;
-      padding: ${isA5 ? '6px 4px' : '8px 6px'};
-      font-size: ${isA5 ? '10.2px' : '11.5px'};
+      padding: ${isA5 ? '6.5px 4px' : '8.5px 6px'};
+      font-size: ${isA5 ? '10.6px' : '12px'};
     }
     .center { text-align: center !important; }
-    .num { font-variant-numeric: tabular-nums; font-weight: 700; color: #334155; }
-    .patient-cell { font-weight: 800; color: #0f172a; line-height: 1.3; }
-    .tests-cell { color: #475569; font-size: ${isA5 ? '9px' : '10.5px'}; line-height: 1.35; overflow-wrap: break-word; word-break: break-word; }
+    .num { font-variant-numeric: tabular-nums; font-weight: 700; color: #1e293b; }
+    .patient-cell { font-weight: 800; color: #0f172a; line-height: 1.35; }
+    .tests-cell { color: #334155; font-size: ${isA5 ? '9.5px' : '11px'}; font-weight: 600; line-height: 1.4; overflow-wrap: break-word; word-break: break-word; }
     .money {
       text-align: left !important;
       font-weight: 800;

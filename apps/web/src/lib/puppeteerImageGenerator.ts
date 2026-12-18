@@ -34,6 +34,7 @@ export async function renderImagesViaElectron(
     pageIndex?: number;
     quality?: number;
     width?: number;
+    deviceScaleFactor?: number;
     timeoutMs?: number;
     config?: ElectronRenderConfig | null;
   } = {}
@@ -54,6 +55,7 @@ export async function renderImagesViaElectron(
       quality: options.quality ?? 92,
       pageIndex: options.pageIndex,
       width: options.width ?? 840,
+      deviceScaleFactor: options.deviceScaleFactor ?? 2,
       timeoutMs: options.timeoutMs || 25000,
     },
     (options.timeoutMs || 25000) + 2000
@@ -196,7 +198,28 @@ export async function generateReportImages(
     });
 
     await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await page.evaluateHandle('document.fonts.ready').catch(() => {});
+    await page
+      .evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const done = () => resolve();
+            const timer = setTimeout(done, 2000);
+            const fontsP = document.fonts?.ready?.catch(() => {}) ?? Promise.resolve();
+            const imgs = Array.from(document.images || []).map((img) =>
+              img.complete
+                ? Promise.resolve()
+                : new Promise<void>((res) => {
+                    img.addEventListener('load', () => res(), { once: true });
+                    img.addEventListener('error', () => res(), { once: true });
+                  })
+            );
+            Promise.all([fontsP, ...imgs]).finally(() => {
+              clearTimeout(timer);
+              done();
+            });
+          })
+      )
+      .catch(() => {});
 
     const cards = await page.$$('.report-card');
     const isPng = (options?.format || 'png').toLowerCase() === 'png';

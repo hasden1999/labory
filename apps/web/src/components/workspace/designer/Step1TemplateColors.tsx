@@ -41,6 +41,56 @@ interface Step1Props {
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', msg: string, title?: string) => void;
 }
 
+const DARK_BG_MODERN_HEADER_STYLES = new Set<string>([
+  'prism_wave',
+  'diagonal_studio',
+  'split_capsules',
+  'navy_gold_prestige',
+  'luminous_rings',
+  'compact_colorful_a5',
+  'bauhaus_mosaic_tiles',
+  'smart_pass_ticket',
+  'pill_stadium_banner',
+  'intertwined_s_ribbons',
+  'sculpted_notch_pocket',
+  'crown_bridge_medallion',
+  'aurora_floating_dock_pro',
+]);
+
+function buildLegacyTemplatePatch(hs: ReportHeaderOption): Partial<DesignerSnapshot> {
+  const isMono = hs.id === 'minimal_pure';
+  const isDark = DARK_BG_MODERN_HEADER_STYLES.has(hs.id);
+  const p = hs.recommendedPrimary;
+  const s = hs.recommendedSecondary;
+  return {
+    headerStyle: hs.id,
+    reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[hs.id] || hs.template,
+    headerMode: 'DIGITAL',
+    letterheadMode: 'DIGITAL_BACKGROUND',
+    useLetterheadBackground: false,
+    printColorMode: isMono ? 'BW_ARROWS' : 'COLOR',
+    contactPlacement: 'header',
+    ownerPlacement: 'header',
+    showContactInfo: true,
+    showDoctorInfo: true,
+    ...(p
+      ? {
+          primaryColor: p,
+          headerBgColor: p,
+          labNameColor:
+            hs.id === 'navy_gold_prestige'
+              ? '#fbbf24'
+              : isDark
+                ? '#ffffff'
+                : p,
+        }
+      : {}),
+    ...(s ? { secondaryColor: s } : {}),
+    ...(hs.recommendedTableHead ? { tableHeadStyle: hs.recommendedTableHead } : {}),
+    headerTextColor: hs.id === 'navy_gold_prestige' ? '#fde68a' : '#ffffff',
+  };
+}
+
 const CURATED_SIX_PRESETS: Array<{
   id: string;
   labelAr: string;
@@ -57,6 +107,15 @@ const CURATED_SIX_PRESETS: Array<{
       headerMode: 'DIGITAL',
       useLetterheadBackground: false,
       letterheadMode: 'DIGITAL_BACKGROUND',
+      printColorMode: 'COLOR',
+      contactPlacement: 'header',
+      ownerPlacement: 'header',
+      primaryColor: '#1e3a8a',
+      headerBgColor: '#1e3a8a',
+      secondaryColor: '#3b82f6',
+      labNameColor: '#1e3a8a',
+      headerTextColor: '#ffffff',
+      tableHeadStyle: 'solid_dark',
     }),
   },
   {
@@ -69,6 +128,15 @@ const CURATED_SIX_PRESETS: Array<{
       headerMode: 'DIGITAL',
       useLetterheadBackground: false,
       letterheadMode: 'DIGITAL_BACKGROUND',
+      printColorMode: 'COLOR',
+      contactPlacement: 'header',
+      ownerPlacement: 'header',
+      primaryColor: '#0284c7',
+      headerBgColor: '#0284c7',
+      secondaryColor: '#06b6d4',
+      labNameColor: '#0284c7',
+      headerTextColor: '#ffffff',
+      tableHeadStyle: 'gradient',
     }),
   },
   {
@@ -76,11 +144,20 @@ const CURATED_SIX_PRESETS: Array<{
     labelAr: 'رسمي',
     descAr: 'إطار ملكي معتمد',
     apply: () => ({
-      headerStyle: 'regal_box',
-      reportTemplate: 'ROYAL_CLASSIC',
+      headerStyle: 'navy_gold_prestige',
+      reportTemplate: 'NAVY_GOLD_PRESTIGE',
       headerMode: 'DIGITAL',
       useLetterheadBackground: false,
       letterheadMode: 'DIGITAL_BACKGROUND',
+      printColorMode: 'COLOR',
+      contactPlacement: 'header',
+      ownerPlacement: 'header',
+      primaryColor: '#0f172a',
+      headerBgColor: '#0f172a',
+      secondaryColor: '#d97706',
+      labNameColor: '#fbbf24',
+      headerTextColor: '#fde68a',
+      tableHeadStyle: 'solid_dark',
     }),
   },
   {
@@ -88,12 +165,21 @@ const CURATED_SIX_PRESETS: Array<{
     labelAr: 'اقتصادي',
     descAr: 'مضغوط يوفر المساحة والحبر',
     apply: () => ({
-      headerStyle: 'compact_strip',
-      reportTemplate: 'COMPACT_GRID',
+      headerStyle: 'compact_colorful_a5',
+      reportTemplate: 'COMPACT_COLORFUL_A5',
       headerMode: 'DIGITAL',
       useLetterheadBackground: false,
       letterheadMode: 'DIGITAL_BACKGROUND',
+      printColorMode: 'COLOR',
+      contactPlacement: 'header',
+      ownerPlacement: 'header',
+      primaryColor: '#0284c7',
+      headerBgColor: '#0284c7',
+      secondaryColor: '#0d9488',
+      labNameColor: '#ffffff',
+      headerTextColor: '#ffffff',
       tableRowSpacing: 'COMPACT',
+      tableHeadStyle: 'gradient',
     }),
   },
   {
@@ -102,7 +188,7 @@ const CURATED_SIX_PRESETS: Array<{
     descAr: 'أحادي اللون للطباعة الليزرية',
     apply: () => ({
       headerStyle: 'minimal_pure',
-      reportTemplate: 'BLACK_WHITE',
+      reportTemplate: 'MINIMAL_PURE_LINE',
       headerMode: 'DIGITAL',
       useLetterheadBackground: false,
       letterheadMode: 'DIGITAL_BACKGROUND',
@@ -185,7 +271,7 @@ export default function Step1TemplateColors({
             className="btn-secondary"
             style={{ fontSize: '11px', padding: '5px 10px', fontWeight: 800 }}
           >
-            {showAllTemplates || showAdvanced ? 'إخفاء كل القوالب' : `كل القوالب (${REPORT_HEADER_OPTIONS.length})`}
+            {showAllTemplates ? 'إخفاء كل القوالب' : `كل القوالب (${REPORT_HEADER_OPTIONS.length})`}
           </button>
         </div>
 
@@ -194,10 +280,10 @@ export default function Step1TemplateColors({
             const isSelected =
               (preset.id === 'preprinted' && state.headerMode === 'PREPRINTED') ||
               (preset.id === 'laser' && state.printColorMode === 'BW_ARROWS' && state.headerStyle === 'minimal_pure') ||
-              (preset.id === 'classic' && state.headerStyle === 'default' && state.headerMode === 'DIGITAL') ||
-              (preset.id === 'modern' && state.headerStyle === 'suspended_wave_orb' && state.headerMode === 'DIGITAL') ||
-              (preset.id === 'official' && state.headerStyle === 'regal_box' && state.headerMode === 'DIGITAL') ||
-              (preset.id === 'economic' && state.headerStyle === 'compact_strip' && state.headerMode === 'DIGITAL');
+              (preset.id === 'classic' && state.headerStyle === 'default' && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
+              (preset.id === 'modern' && state.headerStyle === 'suspended_wave_orb' && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
+              (preset.id === 'official' && (state.headerStyle === 'navy_gold_prestige' || state.headerStyle === 'regal_box') && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
+              (preset.id === 'economic' && (state.headerStyle === 'compact_colorful_a5' || state.headerStyle === 'compact_strip') && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS');
             return (
               <SegmentedOption
                 key={preset.id}
@@ -213,20 +299,13 @@ export default function Step1TemplateColors({
           })}
         </div>
 
-        {(showAllTemplates || showAdvanced) && (
+        {(showAllTemplates || searchQuery.trim().length > 0) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--border-color)' }}>
             <ArchitecturalPresetsGallery
               activeHeaderStyle={state.headerStyle}
               onSelectArchitectural={onSelectArchitectural}
               onSelectLegacy={(hs) => {
-                update({
-                  headerStyle: hs.id,
-                  ...(HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]
-                    ? { reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[hs.id] }
-                    : {}),
-                  ...(state.headerMode === 'PREPRINTED' ? { headerMode: 'DIGITAL' } : {}),
-                  ...(state.letterheadMode === 'PREPRINTED' ? { letterheadMode: 'DIGITAL_BACKGROUND' } : {}),
-                });
+                update(buildLegacyTemplatePatch(hs));
                 onNotify('info', `تم اختيار القالب: ${hs.titleAr} (في المسودة فقط)`);
               }}
             />
@@ -466,6 +545,11 @@ export default function Step1TemplateColors({
                   headerStyle: 'default',
                   primaryColor: '#0284c7',
                   headerBgColor: '#0284c7',
+                  labNameColor: '#0284c7',
+                  headerTextColor: '#ffffff',
+                  printColorMode: 'COLOR',
+                  contactPlacement: 'header',
+                  ownerPlacement: 'header',
                 });
                 onNotify('success', 'تم استعادة التصميم الكامل الملون لورقة التقرير!', 'التصميم الكامل');
               }}
@@ -528,21 +612,16 @@ export default function Step1TemplateColors({
         keywords="قالب ترويسة معماري كلاسيكي template header style architectural presets legacy gallery سنا البرق سويسري ملكي"
         searchQuery={searchQuery}
       >
-        <ArchitecturalPresetsGallery
-          activeHeaderStyle={state.headerStyle}
-          onSelectArchitectural={onSelectArchitectural}
-          onSelectLegacy={(hs) => {
-            update({
-              headerStyle: hs.id,
-              ...(HEADER_STYLE_TO_TEMPLATE_MAP[hs.id]
-                ? { reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[hs.id] }
-                : {}),
-              ...(state.headerMode === 'PREPRINTED' ? { headerMode: 'DIGITAL' } : {}),
-              ...(state.letterheadMode === 'PREPRINTED' ? { letterheadMode: 'DIGITAL_BACKGROUND' } : {}),
-            });
-            onNotify('success', `تم اختيار نمط الترويسة: ${hs.titleAr}`, 'تحديث الترويسة');
-          }}
-        />
+        {!showAllTemplates && searchQuery.trim().length === 0 && (
+          <ArchitecturalPresetsGallery
+            activeHeaderStyle={state.headerStyle}
+            onSelectArchitectural={onSelectArchitectural}
+            onSelectLegacy={(hs) => {
+              update(buildLegacyTemplatePatch(hs));
+              onNotify('success', `تم اختيار نمط الترويسة: ${hs.titleAr}`, 'تحديث الترويسة');
+            }}
+          />
+        )}
 
         <DesignerDisclosure
           title="اختيار سريع بالقائمة المنسدلة (جميع القوالب الـ 39)"
@@ -553,13 +632,25 @@ export default function Step1TemplateColors({
             value={state.headerStyle}
             onChange={(e) => {
               const val = e.target.value;
+              const matchedOpt = REPORT_HEADER_OPTIONS.find((o) => o.id === val);
+              if (matchedOpt?.group === 'architectural') {
+                onSelectArchitectural(matchedOpt);
+                return;
+              }
+              if (matchedOpt) {
+                update(buildLegacyTemplatePatch(matchedOpt));
+                onNotify('success', `تم تطبيق القالب: ${matchedOpt.titleAr}`, 'نمط الترويسة');
+                return;
+              }
               update({
                 headerStyle: val,
                 ...(HEADER_STYLE_TO_TEMPLATE_MAP[val]
                   ? { reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[val] }
                   : {}),
-                ...(state.headerMode === 'PREPRINTED' ? { headerMode: 'DIGITAL' } : {}),
-                ...(state.letterheadMode === 'PREPRINTED' ? { letterheadMode: 'DIGITAL_BACKGROUND' } : {}),
+                headerMode: 'DIGITAL',
+                letterheadMode: 'DIGITAL_BACKGROUND',
+                useLetterheadBackground: false,
+                printColorMode: val === 'minimal_pure' ? 'BW_ARROWS' : 'COLOR',
               });
               onNotify('success', 'تم تحديث نمط الترويسة في المعاينة والطباعة', 'نمط الترويسة');
             }}
@@ -609,7 +700,13 @@ export default function Step1TemplateColors({
                   key={hex}
                   type="button"
                   onClick={() => {
-                    update({ primaryColor: hex, headerBgColor: hex, labNameColor: hex });
+                    const isDarkStyle = DARK_BG_MODERN_HEADER_STYLES.has(state.headerStyle) || state.headerStyle === 'architect_diagonal_fold';
+                    update({
+                      primaryColor: hex,
+                      headerBgColor: hex,
+                      ...(!isDarkStyle ? { labNameColor: hex } : {}),
+                      printColorMode: 'COLOR',
+                    });
                     onNotify('success', `تم اعتماد لون الشعار (${hex})`, 'تناغم الهوية');
                   }}
                   style={{
@@ -636,11 +733,13 @@ export default function Step1TemplateColors({
                 key={pal.name}
                 type="button"
                 onClick={() => {
+                  const isDarkStyle = DARK_BG_MODERN_HEADER_STYLES.has(state.headerStyle) || state.headerStyle === 'architect_diagonal_fold';
                   update({
                     primaryColor: pal.primary,
                     headerBgColor: pal.primary,
                     secondaryColor: pal.secondary,
-                    labNameColor: pal.primary,
+                    ...(!isDarkStyle ? { labNameColor: pal.primary } : {}),
+                    printColorMode: 'COLOR',
                   });
                   onNotify('success', `تم تطبيق لوحة: ${pal.name}`, 'تناغم الألوان');
                 }}
@@ -679,8 +778,8 @@ export default function Step1TemplateColors({
 
         <DesignerDisclosure
           title="تخصيص الألوان اليدوي الدقيق (7 ألوان)"
-          hint="الأساسي، الثانوي، الترويسة، نص الترويسة، خلفية الورقة، النص، الحدود"
-          keywords="لون أساسي ثانوي ترويسة خلفية الورقة نص الترويسة نص الجدول الحدود الفواصل hex color picker"
+          hint="الأساسي، الثانوي، اسم المختبر، نص الترويسة، خلفية الورقة، النص، الحدود"
+          keywords="لون أساسي ثانوي ترويسة اسم المختبر خلفية الورقة نص الترويسة نص الجدول الحدود الفواصل labNameColor hex color picker"
           searchQuery={searchQuery}
         >
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
@@ -692,7 +791,25 @@ export default function Step1TemplateColors({
                   value: state.primaryColor,
                   reset: '#1d4b8f',
                   resetLabel: 'أزرق',
-                  onChange: (v: string) => update({ primaryColor: v, headerBgColor: v }, { coalesceKey: 'color-primary' }),
+                  onChange: (v: string) =>
+                    update(
+                      (prev) => {
+                        const isDarkStyle =
+                          DARK_BG_MODERN_HEADER_STYLES.has(prev.headerStyle) ||
+                          prev.headerStyle === 'architect_diagonal_fold';
+                        const shouldSyncName =
+                          !isDarkStyle &&
+                          prev.labNameColor.toLowerCase() === prev.primaryColor.toLowerCase();
+                        return {
+                          ...prev,
+                          primaryColor: v,
+                          headerBgColor: v,
+                          ...(shouldSyncName ? { labNameColor: v } : {}),
+                          printColorMode: 'COLOR',
+                        };
+                      },
+                      { coalesceKey: 'color-primary' }
+                    ),
                 },
                 {
                   key: 'secondaryColor',
@@ -700,7 +817,17 @@ export default function Step1TemplateColors({
                   value: state.secondaryColor,
                   reset: '#3b82f6',
                   resetLabel: 'سماوي',
-                  onChange: (v: string) => update({ secondaryColor: v }, { coalesceKey: 'color-secondary' }),
+                  onChange: (v: string) =>
+                    update({ secondaryColor: v, printColorMode: 'COLOR' }, { coalesceKey: 'color-secondary' }),
+                },
+                {
+                  key: 'labNameColor',
+                  label: 'لون اسم المختبر (Lab Name)',
+                  value: state.labNameColor,
+                  reset: '#1d4b8f',
+                  resetLabel: 'افتراضي',
+                  onChange: (v: string) =>
+                    update({ labNameColor: v, printColorMode: 'COLOR' }, { coalesceKey: 'labNameColor' }),
                 },
                 {
                   key: 'headerTextColor',
@@ -708,7 +835,8 @@ export default function Step1TemplateColors({
                   value: state.headerTextColor,
                   reset: '#ffffff',
                   resetLabel: 'أبيض',
-                  onChange: (v: string) => update({ headerTextColor: v }, { coalesceKey: 'color-header-text' }),
+                  onChange: (v: string) =>
+                    update({ headerTextColor: v, printColorMode: 'COLOR' }, { coalesceKey: 'color-header-text' }),
                 },
                 {
                   key: 'formBgColor',

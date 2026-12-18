@@ -779,8 +779,10 @@ export default function PaperDesignerV2() {
       ...prev,
       headerStyle: opt.id,
       reportTemplate: HEADER_STYLE_TO_TEMPLATE_MAP[opt.id] || prev.reportTemplate,
-      headerMode: prev.headerMode === 'PREPRINTED' ? 'DIGITAL' : prev.headerMode,
-      letterheadMode: prev.letterheadMode === 'PREPRINTED' ? 'DIGITAL_BACKGROUND' : prev.letterheadMode,
+      headerMode: 'DIGITAL',
+      letterheadMode: 'DIGITAL_BACKGROUND',
+      useLetterheadBackground: false,
+      printColorMode: opt.id === 'monochrome_print_master' ? 'BW_ARROWS' : 'COLOR',
       ...(opt.recommendedPrimary
         ? {
             primaryColor: opt.recommendedPrimary,
@@ -959,6 +961,16 @@ export default function PaperDesignerV2() {
           stateRef.current = nextBaseline;
           setState(nextBaseline);
           setHistory({ past: [], future: [] });
+        } else {
+          // Both scopes had edits: sync committed scope keys from normalized server snapshot while keeping the other scope dirty
+          const mergedState: DesignerSnapshot = { ...stateRef.current };
+          for (const k of diff.changedKeys) {
+            if (k in nextBaseline) {
+              (mergedState as any)[k] = (nextBaseline as any)[k];
+            }
+          }
+          stateRef.current = mergedState;
+          setState(mergedState);
         }
       }
       setCommitModalScope(null);
@@ -1046,9 +1058,57 @@ export default function PaperDesignerV2() {
     );
   };
 
+  const printLiveDraftHtmlDirectly = (htmlDoc: string): boolean => {
+    if (typeof document === 'undefined' || !htmlDoc || htmlDoc.trim().length < 50) return false;
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.visibility = 'hidden';
+      document.body.appendChild(iframe);
+      const win = iframe.contentWindow;
+      const doc = win?.document;
+      if (!win || !doc) {
+        iframe.remove();
+        return false;
+      }
+      doc.open();
+      doc.write(htmlDoc);
+      doc.close();
+      const cleanup = () => {
+        setTimeout(() => {
+          try {
+            iframe.remove();
+          } catch {}
+        }, 1200);
+      };
+      win.onafterprint = cleanup;
+      setTimeout(() => {
+        try {
+          win.focus();
+          win.print();
+        } catch {}
+        cleanup();
+      }, 350);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleTriggerCurrentPrint = () => {
     const cur = stateRef.current;
     const tpl = HEADER_STYLE_TO_TEMPLATE_MAP[cur.headerStyle] || cur.reportTemplate;
+    if (isAppearanceDirty && livePreviewHtml) {
+      if (printLiveDraftHtmlDirectly(livePreviewHtml)) {
+        toast.info('جاري طباعة المسودة الحية بألوانها وتفاصيلها الحالية (1:1).');
+        return;
+      }
+    }
     if (previewSimulationMode === 'letterhead') {
       void openLivePrintPreview(
         `/api/templates/blank/print?mode=letterhead&template=${tpl}&headerStyle=${cur.headerStyle}&paperSize=${cur.paperSize}&_t=${Date.now()}`

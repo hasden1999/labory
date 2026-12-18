@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../lib/supervisors';
 import { readPrintColorMode } from '../lib/printDesignExtensions';
-import { TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
+import { REPORT_HEADER_OPTIONS, TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
 
 type WizardStep = 0 | 1 | 2 | 3;
 
@@ -280,10 +280,19 @@ export default function LabOnboardingModal() {
       setCurrency(labProfile.currency || 'د.ع');
       const isPreprinted = labProfile.headerMode === 'PREPRINTED' || labProfile.reportTemplate === 'PREPRINTED';
       setHeaderMode(isPreprinted ? 'PREPRINTED' : 'DIGITAL');
+      const storedTpl = String(labProfile.reportTemplate || '').trim();
+      const validTemplates = new Set([
+        'SUSPENDED_WAVE_ORB',
+        'CLASSIC',
+        'MODERN',
+        'EXECUTIVE',
+        'COMPACT',
+        ...REPORT_HEADER_OPTIONS.map((o) => o.template),
+      ]);
       setReportTemplate(
         isPreprinted
           ? 'SUSPENDED_WAVE_ORB'
-          : (['SUSPENDED_WAVE_ORB', 'CLASSIC', 'MODERN', 'EXECUTIVE', 'COMPACT'].includes(String(labProfile.reportTemplate))
+          : (validTemplates.has(storedTpl)
               ? labProfile.reportTemplate
               : 'SUSPENDED_WAVE_ORB')
       );

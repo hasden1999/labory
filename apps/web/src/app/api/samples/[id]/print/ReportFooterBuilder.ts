@@ -180,8 +180,8 @@ export function renderUnifiedReportFooter(params: UnifiedFooterParams): string {
     const justify =
       align === 'center' ? 'center' : align === 'left' ? 'flex-end' : 'flex-start';
     const cardStyle = String(settings?.ownerCardStyle || 'editorial_clean');
-    const showSignLine = settings?.showSignLine !== false;
-    const showStamp = settings?.showStamp !== false;
+    const showSignLine = showFooterSignature && settings?.showSignLine !== false;
+    const showStamp = showFooterSignature && settings?.showStamp !== false;
 
     const cards = ownersList
       .map((o) => {

@@ -1,11 +1,11 @@
 {
-  "timestamp": "2026-12-10T21:26:04.464Z",
+  "timestamp": "2026-12-18T20:13:50.639Z",
   "engine": {
     "path": "apps/desktop/engine",
     "exists": true,
-    "sizeBytes": 111462727,
-    "sizeFormatted": "106.30 MB",
-    "fileCount": 6093
+    "sizeBytes": 111923606,
+    "sizeFormatted": "106.74 MB",
+    "fileCount": 6103
   },
   "standaloneNodeModules": {
     "path": "apps/desktop/engine/standalone/node_modules",
@@ -15,11 +15,11 @@
     "fileCount": 5120
   },
   "latestSetupExe": {
-    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.7.exe",
-    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.5.7.exe",
-    "sizeBytes": 138115869,
-    "sizeFormatted": "131.72 MB",
-    "modifiedTime": "2026-12-10T21:25:30.413Z"
+    "fileName": "Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.6.2.exe",
+    "filePath": "apps/desktop/dist/Labryo LIMS - نظام لابريو لإدارة المختبرات الطبية Setup 2.6.2.exe",
+    "sizeBytes": 138213786,
+    "sizeFormatted": "131.81 MB",
+    "modifiedTime": "2026-12-18T20:12:19.942Z"
   },
   "topNodeModulesFolders": [
     {

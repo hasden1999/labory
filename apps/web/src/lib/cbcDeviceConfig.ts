@@ -1075,10 +1075,11 @@ const DEVICE_TO_CBC_LAYOUT_MAP: Partial<Record<CbcDeviceId, string>> = {
 };
 
 export async function saveLastSelectedCbcDevice(
-  deviceId: CbcDeviceId
+  deviceId: CbcDeviceId,
+  options?: { preserveUnifiedLayout?: boolean }
 ): Promise<Record<string, any> | null> {
   if (typeof window === 'undefined') return null;
-  const syncedLayout = DEVICE_TO_CBC_LAYOUT_MAP[deviceId];
+  const syncedLayout = options?.preserveUnifiedLayout ? undefined : DEVICE_TO_CBC_LAYOUT_MAP[deviceId];
   const res = await patchCbcSettingsOnServer({
     cbcConfig: {
       lastDevice: deviceId,

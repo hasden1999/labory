@@ -174,8 +174,8 @@ export async function GET(request: NextRequest) {
     const rightMm = clampMargin(settings.rightMarginMm, 0, 50, 12);
 
     const formBgColor = sanitizeCssColor(settings.formBgColor, '#ffffff');
-    const primaryCol = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, '#0284c7');
-    const headerBgColor = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, '#0284c7');
+    const primaryCol = sanitizeCssColor(settings.primaryColor || settings.headerBgColor, '#0284c7');
+    const headerBgColor = sanitizeCssColor(settings.headerBgColor || settings.primaryColor, primaryCol);
     const headerTextColor = sanitizeCssColor(settings.headerTextColor, '#ffffff');
     const textColor = sanitizeCssColor(settings.textColor, '#0f172a');
     const borderColor = sanitizeCssColor(settings.borderColor, '#cbd5e1');
@@ -202,6 +202,10 @@ export async function GET(request: NextRequest) {
     const refRangeFontSize = Number(settings.refRangeFontSize) || (fontSize === 'SMALL' ? 9.5 : fontSize === 'LARGE' ? 12 : 11);
     const testNameFontWeight = settings.testNameFontWeight || 'bold';
     const resultValueFontWeight = settings.resultValueFontWeight || 'normal';
+    const unitFontWeight = (settings as any).unitFontWeight === 'bold' ? 'bold' : 'normal';
+    const refRangeFontWeight = (settings as any).refRangeFontWeight === 'bold' ? 'bold' : 'normal';
+    const bodyFontSizeCss = fontSize === 'SMALL' ? '11px' : fontSize === 'LARGE' ? '14px' : '12.5px';
+    const tableFontSizeCss = fontSize === 'SMALL' ? '10.5px' : fontSize === 'LARGE' ? '13.5px' : '12px';
     const rawTableColumns = (settings.tableColumns && Array.isArray(settings.tableColumns) && settings.tableColumns.length > 0)
       ? settings.tableColumns
       : [
@@ -221,7 +225,10 @@ export async function GET(request: NextRequest) {
       }));
     const tableRowBorders = settings.tableRowBorders !== false;
     const tableZebraStriping = settings.tableZebraStriping === true || (settings as any).tableStyle === 'zebra';
-    const tableRowSpacing = settings.tableRowSpacing || ((settings as any).tableStyle === 'compact' ? 'COMPACT' : 'COMFORTABLE');
+    const tableRowSpacing =
+      (settings as any).tableStyle === 'compact'
+        ? 'COMPACT'
+        : (settings.tableRowSpacing || 'COMFORTABLE');
     let customCellPadding = isA5 ? '4px 6px' : (fontSize === 'SMALL' ? '5px 8px' : fontSize === 'LARGE' ? '9px 12px' : '7px 10px');
     if (!isA5 && tableRowSpacing === 'COMPACT') {
       customCellPadding = '4px 8px';
@@ -248,7 +255,7 @@ export async function GET(request: NextRequest) {
           ]
         : [],
     });
-    const qrSvg = generateQrSvg(verifyUrl, 56, primaryCol);
+    const qrSvg = generateQrSvg(verifyUrl, 56, (settings as any).printColorMode === 'BW_ARROWS' ? '#000000' : primaryCol);
     const qrEnabled = settings.enableQrCode ?? true;
     const qrPosition = settings.qrCodePosition || 'HEADER';
 
@@ -477,8 +484,8 @@ export async function GET(request: NextRequest) {
       showReportBorder,
       hasLetterheadBg,
       safeLetterheadUrl: String(settings.customLetterheadUrl || ''),
-      bodyFontSize: '12px',
-      tableFontSize: '12px',
+      bodyFontSize: bodyFontSizeCss,
+      tableFontSize: tableFontSizeCss,
       tableCellPadding: customCellPadding,
     });
 
@@ -494,18 +501,18 @@ export async function GET(request: NextRequest) {
     let tableContentHtml = '';
     if (isSampleMode) {
       const sampleTests = [
-        { name: 'Fasting Blood Glucose (FBG)', result: '94.0', unit: 'mg / dL', ref: '70.0 - 110.0', notes: '' },
-        { name: 'Blood Urea', result: '28.5', unit: 'mg / dL', ref: '15.0 - 45.0', notes: '' },
-        { name: 'Serum Creatinine', result: '0.85', unit: 'mg / dL', ref: '0.60 - 1.20', notes: '' },
-        { name: 'Uric Acid', result: '5.2', unit: 'mg / dL', ref: '3.5 - 7.2', notes: '' },
-        { name: 'Serum Cholesterol (Total)', result: '178.0', unit: 'mg / dL', ref: '130.0 - 200.0', notes: '' },
-        { name: 'Triglycerides (TG)', result: '132.0', unit: 'mg / dL', ref: '40.0 - 160.0', notes: '' },
-        { name: 'HDL Cholesterol', result: '48.0', unit: 'mg / dL', ref: '35.0 - 65.0', notes: '' },
-        { name: 'LDL Cholesterol (Calculated)', result: '103.6', unit: 'mg / dL', ref: '70.0 - 130.0', notes: '' },
-        { name: 'SGOT / AST', result: '22.0', unit: 'U / L', ref: '5.0 - 40.0', notes: '' },
-        { name: 'SGPT / ALT', result: '24.0', unit: 'U / L', ref: '5.0 - 41.0', notes: '' },
-        { name: 'Alkaline Phosphatase (ALP)', result: '78.0', unit: 'U / L', ref: '40.0 - 130.0', notes: '' },
-        { name: 'Hemoglobin (Hb)', result: '14.6', unit: 'g / dL', ref: '13.0 - 17.5', notes: '' },
+        { name: 'Fasting Blood Glucose (FBG)', result: '94.0', unit: 'mg / dL', ref: '70.0 - 110.0', method: 'Enzymatic (GOD-PAP)', notes: '' },
+        { name: 'Blood Urea', result: '28.5', unit: 'mg / dL', ref: '15.0 - 45.0', method: 'Urease-GLDH', notes: '' },
+        { name: 'Serum Creatinine', result: '0.85', unit: 'mg / dL', ref: '0.60 - 1.20', method: 'Jaffe Kinetic', notes: '' },
+        { name: 'Uric Acid', result: '5.2', unit: 'mg / dL', ref: '3.5 - 7.2', method: 'Uricase-PAP', notes: '' },
+        { name: 'Serum Cholesterol (Total)', result: '178.0', unit: 'mg / dL', ref: '130.0 - 200.0', method: 'CHOD-PAP', notes: '' },
+        { name: 'Triglycerides (TG)', result: '132.0', unit: 'mg / dL', ref: '40.0 - 160.0', method: 'GPO-PAP', notes: '' },
+        { name: 'HDL Cholesterol', result: '48.0', unit: 'mg / dL', ref: '35.0 - 65.0', method: 'Direct Homogeneous', notes: '' },
+        { name: 'LDL Cholesterol (Calculated)', result: '103.6', unit: 'mg / dL', ref: '70.0 - 130.0', method: 'Calculated Formula', notes: '' },
+        { name: 'SGOT / AST', result: '22.0', unit: 'U / L', ref: '5.0 - 40.0', method: 'IFCC Kinetic', notes: '' },
+        { name: 'SGPT / ALT', result: '24.0', unit: 'U / L', ref: '5.0 - 41.0', method: 'IFCC Kinetic', notes: '' },
+        { name: 'Alkaline Phosphatase (ALP)', result: '78.0', unit: 'U / L', ref: '40.0 - 130.0', method: 'DGKC Kinetic', notes: '' },
+        { name: 'Hemoglobin (Hb)', result: '14.6', unit: 'g / dL', ref: '13.0 - 17.5', method: 'Colorimetric', notes: '' },
       ];
 
       tableContentHtml = `
@@ -527,13 +534,16 @@ export async function GET(request: NextRequest) {
                       return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${testNameFontWeight}; font-size: ${effTestNameSz}px; color: ${textColor};">${test.name}</td>`;
                     }
                     if (col.id === 'result') {
-                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${resultValueFontWeight}; font-size: ${effResultSz}px; color: ${primaryCol};">${test.result}</td>`;
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${resultValueFontWeight}; font-size: ${effResultSz}px; color: ${textColor};">${test.result}</td>`;
                     }
                     if (col.id === 'unit') {
-                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effUnitSz}px; color: #475569;">${test.unit}</td>`;
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${unitFontWeight}; font-size: ${effUnitSz}px; color: #475569;">${test.unit}</td>`;
                     }
                     if (col.id === 'refRange') {
-                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effRefSz}px; color: #475569;">${test.ref}</td>`;
+                      return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-weight: ${refRangeFontWeight}; font-size: ${effRefSz}px; color: #475569;">${test.ref}</td>`;
+                    }
+                    if (col.id === 'method') {
+                      return `<td class="method-col-cell" style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effUnitSz}px; color: #475569;">${test.method || '—'}</td>`;
                     }
                     return `<td style="text-align: ${align}; padding: ${customCellPadding}; font-size: ${effUnitSz}px; color: #64748b;">${test.notes || '—'}</td>`;
                   }).join('')}
@@ -791,7 +801,7 @@ export async function GET(request: NextRequest) {
         height: auto !important;
         overflow: visible !important;
         padding: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm !important;
-        ${showReportBorder && !hasLetterheadBg ? `border: 1.5px solid ${borderColor} !important; border-radius: 6px !important;` : 'border: none !important; border-radius: 0 !important;'}
+        ${!showReportBorder || hasLetterheadBg ? 'border: none !important; border-radius: 0 !important;' : ((settings as any).printColorMode === 'BW_ARROWS' ? 'border: 1.5px solid #000000 !important; border-radius: 0 !important;' : '')}
       }
       .report-footer-pinned {
         break-inside: avoid !important;

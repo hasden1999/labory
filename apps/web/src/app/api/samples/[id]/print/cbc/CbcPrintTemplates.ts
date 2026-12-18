@@ -6,7 +6,10 @@ import {
   type CbcParamRangeOverride,
 } from '@lab-manager/domain';
 import { escapeHtml, sanitizeCssColor, toEnglishDigits } from '../PrintHeader';
-import { readSpecialFormLineSpacingPct } from '../../../../../../lib/printDesignExtensions';
+import {
+  readPrintColorMode,
+  readSpecialFormLineSpacingPct,
+} from '../../../../../../lib/printDesignExtensions';
 import {
   renderCbcHistogramsSvg,
   sanitizeHistograms,
@@ -22,6 +25,7 @@ export {
 };
 
 export type CbcLayoutTemplateId =
+  | 'CLINICAL_UNIFIED'
   | 'SWELAB_3PART'
   | 'MINDRAY_3PART'
   | 'MINDRAY_5PART'
@@ -48,43 +52,51 @@ export interface CbcLayoutTemplateMeta {
 
 export const CBC_LAYOUT_TEMPLATES: CbcLayoutTemplateMeta[] = [
   {
+    id: 'CLINICAL_UNIFIED',
+    nameAr: '1. التصميم السريري الموحّد المتناغم (Unified Clinical + History)',
+    nameEn: 'Unified Clinical CBC Report (Form-Harmonized)',
+    badge: 'موصى به • متناغم مع الفورمة',
+    descriptionAr: 'تصميم سريري أنيق يرث لون وخط فورمة المختبر تلقائياً مع المنحنيات الجانبية ومؤشر Mentzer وHb% وجدول الزيارات السابقة.',
+    accentColor: '#005691',
+  },
+  {
     id: 'SWELAB_3PART',
-    nameAr: '1. تصميم جهاز سوي لاب (Swelab / Boule 3-Part)',
+    nameAr: '2. تصميم جهاز سوي لاب (Swelab / Boule 3-Part)',
     nameEn: 'Swelab Alfa / Lumi Analyzer Report',
     badge: 'مطابق لجهاز سوي لاب 100%',
-    descriptionAr: 'مطابق تماماً لورقة جهاز سوي لاب مع ترويسة التشغيل (Seq/Asp/Prof) والتفريق الثلاثي ومنحنيات 450/250/30 fL والأسهم ▼/▲.',
+    descriptionAr: 'مطابق تماماً لورقة جهاز سوي لاب مع ترويسة التشغيل (Seq/Asp/Prof) والتفريق الثلاثي ومنحنيات 450/250/30 fL وسجل الزيارات السابقة.',
     accentColor: '#0284c7',
   },
   {
     id: 'MINDRAY_3PART',
-    nameAr: '2. تصميم جهاز ميندراي ثلاثي الفئات (Mindray BC 3-Part)',
+    nameAr: '3. تصميم جهاز ميندراي ثلاثي الفئات (Mindray BC 3-Part)',
     nameEn: 'Mindray BC-Series 3-Part Analyzer Report',
     badge: 'مطابق لميندراي 3-Part',
-    descriptionAr: 'تصميم أجهزة ميندراي BC-3000 Plus / BC-20s مع عمود التنبيه Flag (H/L) والمنحنيات البيانية.',
+    descriptionAr: 'تصميم أجهزة ميندراي BC-3000 Plus / BC-20s متناغم مع لون الفورمة وعمود التنبيه Flag (H/L) والمنحنيات وسجل الزيارات السابقة.',
     accentColor: '#0f766e',
   },
   {
     id: 'MINDRAY_5PART',
-    nameAr: '3. تصميم جهاز ميندراي خماسي الفئات (Mindray BC 5-Part & Scattergram)',
+    nameAr: '4. تصميم جهاز ميندراي خماسي الفئات (Mindray BC 5-Part & Scattergram)',
     nameEn: 'Mindray 5-Part Laser Scattergram Report',
     badge: 'خماسي الفئات + ليزر',
-    descriptionAr: 'تفريق خماسي كامل مع مخطط التشتت الليزري DIFF Scattergram ومنحنيات التوزيع.',
+    descriptionAr: 'تفريق خماسي كامل متناغم مع لون الفورمة ومنحنيات التوزيع وجدول السجل السابق للمريض.',
     accentColor: '#7c3aed',
   },
   {
     id: 'SYSMEX_3PART',
-    nameAr: '4. تصميم جهاز سيسمكس (Sysmex XP-300 / 3-Part)',
+    nameAr: '5. تصميم جهاز سيسمكس (Sysmex XP-300 / 3-Part)',
     nameEn: 'Sysmex Automated Hematology Report',
     badge: 'مطابق لسيسمكس',
-    descriptionAr: 'مطابق لتسلسل معاملات ورسوم أجهزة Sysmex XP-300 / KX-21N.',
+    descriptionAr: 'مطابق لتسلسل معاملات ورسوم أجهزة Sysmex XP-300 / KX-21N مع تناغم الألوان وجدول السجل السابق.',
     accentColor: '#1e3a8a',
   },
   {
     id: 'CLASSIC_5PART',
-    nameAr: '5. التصميم الكلاسيكي المعتمد (Classic 5-Part)',
+    nameAr: '6. التصميم الكلاسيكي المعتمد (Classic 5-Part)',
     nameEn: 'Classic 5-Part Clinical Grid',
-    badge: 'الافتراضي المعتمد',
-    descriptionAr: 'تخطيط ثنائي الأعمدة مع التفريق الخماسي ومنحنيات التوزيع ومؤشرات الدم المعتمدة.',
+    badge: 'الكلاسيكي المعتمد',
+    descriptionAr: 'تخطيط ثنائي الأعمدة متناغم مع لون الفورمة والتفريق الخماسي والمنحنيات وشريط السجل السابق أسفل التقرير.',
     accentColor: '#be123c',
   },
 ];
@@ -131,6 +143,9 @@ export interface ParsedCbc {
 
   morphology: string;
   comments: string;
+
+  // True 5-Part differential indicator (set before 3-Part->5-Part fallback copying)
+  hasTrue5PartDiff?: boolean;
 
   // Toggleable Evidence-Based Diagnostic Report (OFF by default)
   diagnosticReportEnabled?: boolean;
@@ -331,6 +346,12 @@ export function parseCbcData(rawVal: string): ParsedCbc {
   const eosN = parseFloat(res.eosinophils);
   const basoN = parseFloat(res.basophils);
 
+  res.hasTrue5PartDiff = Boolean(
+    (res.eosinophils && res.eosinophils !== '-') ||
+    (res.basophils && res.basophils !== '-') ||
+    (res.monocytes && res.monocytes !== '-' && res.midPct === '-')
+  );
+
   if (res.graPct === '-' && !isNaN(neutN)) {
     const g = neutN + (isNaN(eosN) ? 0 : eosN) + (isNaN(basoN) ? 0 : basoN);
     res.graPct = g.toFixed(1);
@@ -372,12 +393,19 @@ export function parseCbcData(rawVal: string): ParsedCbc {
   return res;
 }
 
+export interface PriorCbcVisit {
+  parsed: ParsedCbc;
+  date: string;
+  sampleId?: string;
+}
+
 export interface RenderCbcTemplateContext {
   layout: CbcLayoutTemplateId | string;
   cbc: any;
   parsed: ParsedCbc;
   priorCbcParsed: ParsedCbc | null;
   priorCbcDate: string;
+  priorCbcHistory?: PriorCbcVisit[];
   isFemale: boolean;
   specialFormFontSize: number;
   customCellPadding: string;
@@ -391,6 +419,121 @@ export interface RenderCbcTemplateContext {
   paperSize?: 'A4' | 'A5';
   histograms?: CbcHistogramData | null;
   displayReportDate?: string;
+}
+
+function isMonochromeCbcSettings(settings: any): boolean {
+  if (readPrintColorMode(settings) === 'BW_ARROWS') return true;
+  const tmplUpper = String(settings?.reportTemplate || '').toUpperCase();
+  return (
+    tmplUpper === 'BLACK_WHITE' ||
+    tmplUpper === 'MONOCHROME_LASER' ||
+    tmplUpper === 'MINIMAL_PURE_LINE'
+  );
+}
+
+function resolveHarmonizedCbcAccent(settings: any, headerBgColor: string | undefined, fallback: string): string {
+  if (isMonochromeCbcSettings(settings)) return '#0f172a';
+  const rawPrimary = typeof settings?.primaryColor === 'string' && settings.primaryColor.trim()
+    ? settings.primaryColor
+    : headerBgColor;
+  return sanitizeCssColor(rawPrimary, fallback);
+}
+
+function resolvePriorCbcHistoryList(ctx: RenderCbcTemplateContext): PriorCbcVisit[] {
+  if (Array.isArray(ctx.priorCbcHistory) && ctx.priorCbcHistory.length > 0) {
+    return ctx.priorCbcHistory.filter((entry) => entry && entry.parsed);
+  }
+  if (ctx.priorCbcParsed) {
+    return [{ parsed: ctx.priorCbcParsed, date: ctx.priorCbcDate || '' }];
+  }
+  return [];
+}
+
+function formatCompactHistoryDate(rawDate: string): string {
+  const trimmed = String(rawDate || '').trim();
+  if (!trimmed) return '-';
+  const isoPrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoPrefix) return toEnglishDigits(isoPrefix[1]);
+  return toEnglishDigits(trimmed);
+}
+
+export function buildCbcPatientHistoryHtml(
+  history: PriorCbcVisit[],
+  opts: {
+    settings?: any;
+    headerBgColor?: string;
+    isA5?: boolean;
+  } = {}
+): string {
+  if (!Array.isArray(history) || history.length === 0) return '';
+
+  const isA5 = Boolean(opts.isA5);
+  const isMono = isMonochromeCbcSettings(opts.settings);
+  const accent = resolveHarmonizedCbcAccent(opts.settings, opts.headerBgColor, '#0f172a');
+  const maxRows = isA5 ? 1 : 2;
+  const visibleHistory = history.slice(0, maxRows);
+
+  const cellVal = (v?: string): string => {
+    const clean = String(v ?? '').trim();
+    if (!clean || clean === '-') return '';
+    return escapeHtml(toEnglishDigits(clean));
+  };
+
+  const cols: Array<{ label: string; get: (p: ParsedCbc) => string }> = [
+    { label: 'WBCs', get: (p) => p.wbc },
+    { label: 'Neut', get: (p) => (p.neutrophils && p.neutrophils !== '-' ? p.neutrophils : p.graPct) },
+    { label: 'Lymp', get: (p) => (p.lymphocytes && p.lymphocytes !== '-' ? p.lymphocytes : p.lymPct) },
+    { label: 'Mono', get: (p) => (p.hasTrue5PartDiff === false ? '' : p.monocytes) },
+    { label: 'Eosin', get: (p) => (p.hasTrue5PartDiff === false ? '' : p.eosinophils) },
+    { label: 'Baso', get: (p) => (p.hasTrue5PartDiff === false ? '' : p.basophils) },
+    { label: 'RBCs', get: (p) => p.rbc },
+    { label: 'Hgb', get: (p) => p.hgb },
+    { label: 'Hct', get: (p) => p.hct },
+    { label: 'MCV', get: (p) => p.mcv },
+    { label: 'MCH', get: (p) => p.mch },
+    { label: 'MCHC', get: (p) => p.mchc },
+    { label: 'PLT', get: (p) => p.plt },
+  ];
+
+  const borderCol = isMono ? '#000000' : '#94a3b8';
+  const headBg = isMono ? '#ffffff' : `${accent}14`;
+  const titleColor = isMono ? '#000000' : accent;
+  const zebraBg = isMono ? '#ffffff' : '#f8fafc';
+  const dateBg = isMono ? '#ffffff' : '#f8fafc';
+  const printExact = '-webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;';
+
+  const tableFontPx = isA5 ? '8px' : '10px';
+  const headerFontPx = isA5 ? '7.5px' : '9.5px';
+  const titleFontPx = isA5 ? '7.5px' : '9.5px';
+  const cellPad = isA5 ? '1.5px 1px' : '2.5px 2px';
+  const datePad = isA5 ? '1.5px 2px' : '2.5px 4px';
+  const dateColWidth = isA5 ? '17%' : '18.5%';
+  const headerLabel = isA5 ? 'History' : 'Patient History In Our Lab';
+
+  return `
+    <div data-cbc-patient-history="true" style="margin-top: ${isA5 ? '4px' : '6px'}; padding-top: ${isA5 ? '3px' : '4px'}; border-top: 1.5px solid ${titleColor}; page-break-inside: avoid; break-inside: avoid;" dir="ltr">
+      <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${tableFontPx}; text-align: center; border: 1px solid ${borderCol};">
+        <thead>
+          <tr style="background: ${headBg}; ${printExact} color: #0f172a; font-weight: 800;">
+            <th style="width: ${dateColWidth}; padding: ${datePad}; border: 1px solid ${borderCol}; text-align: center; color: ${titleColor}; font-size: ${titleFontPx}; white-space: nowrap; overflow: hidden;">${headerLabel}</th>
+            ${cols.map((c) => `<th style="padding: ${cellPad}; border: 1px solid ${borderCol}; font-weight: 800; font-size: ${headerFontPx}; color: ${isMono ? '#000000' : '#1e293b'};">${c.label}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleHistory
+            .map(
+              (visit, idx) => `
+            <tr style="background: ${idx % 2 === 1 ? zebraBg : '#ffffff'}; ${printExact} font-weight: 700; color: ${isMono ? '#000000' : '#0f172a'};">
+              <td style="padding: ${datePad}; border: 1px solid ${borderCol}; font-weight: 800; color: ${isMono ? '#000000' : '#1e293b'}; background: ${dateBg}; ${printExact} white-space: nowrap;">${escapeHtml(formatCompactHistoryDate(visit.date))}</td>
+              ${cols.map((c) => `<td style="padding: ${cellPad}; border: 1px solid ${borderCol}; font-weight: 700;">${cellVal(c.get(visit.parsed))}</td>`).join('')}
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function evalFlag(val: string, low: number, high: number) {
@@ -568,7 +711,11 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
   const resolvedFontSize = isA5
     ? Math.max(8.5, ctx.specialFormFontSize - 2.5)
     : ctx.specialFormFontSize;
-  const layoutHtml = renderCbcLayoutBody(ctx);
+  const resolvedHistory = resolvePriorCbcHistoryList(ctx);
+  const layoutHtml = renderCbcLayoutBody({
+    ...ctx,
+    priorCbcHistory: resolvedHistory,
+  });
   const diagHtml = buildMorphologyAndCommentsHtml(
     ctx.parsed,
     ctx.settings,
@@ -578,7 +725,12 @@ export function renderCbcTemplate(ctx: RenderCbcTemplateContext): string {
     ctx.sample,
     ctx.layout
   );
-  return `${layoutHtml}${diagHtml}`;
+  const historyHtml = buildCbcPatientHistoryHtml(resolvedHistory, {
+    settings: ctx.settings,
+    headerBgColor: ctx.headerBgColor,
+    isA5,
+  });
+  return `${layoutHtml}${diagHtml}${historyHtml}`;
 }
 
 export function buildIllustrativeCbcHistograms(parsed: ParsedCbc): CbcHistogramData | null {
@@ -700,7 +852,13 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
   const textColor = sanitizeCssColor(rawTextColor, '#0f172a');
   const headerBgColor = sanitizeCssColor(rawHeaderBgColor, '#0f172a');
-  const safePriorCbcDate = escapeHtml(priorCbcDate);
+  const isMono = isMonochromeCbcSettings(settings);
+  const formAccent = resolveHarmonizedCbcAccent(settings, headerBgColor, '#005691');
+  const hasPriorHistory = resolvePriorCbcHistoryList(ctx).length > 0;
+  const totalVerticalMarginsMm =
+    (Number(settings?.topMarginMm) || 0) + (Number(settings?.bottomMarginMm) || 0);
+  const isTightVerticalSpace =
+    (paperSize || settings?.paperSize) === 'A5' || totalVerticalMarginsMm >= 48;
 
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
   const cbcLineSpacingPct = readSpecialFormLineSpacingPct(settings);
@@ -964,54 +1122,38 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     (parsed.pct && parsed.pct !== '-')
   );
 
-  const renderCbcRow = (name: string, val: string, unit: string, ref: string, _low: number, _high: number, priorVal?: string) => {
+  const renderCbcRow = (name: string, val: string, unit: string, ref: string, _low: number, _high: number, _priorVal?: string) => {
     const idx = cbcRowCounter++;
     const rowBg = isZebra && idx % 2 === 1 ? zebraColor : 'transparent';
     const hasVal = val && val !== '-';
-    const hasPrior = priorVal && priorVal !== '-';
     const evalResult = hasVal ? classifyResultRange(val, { low: _low, high: _high }) : null;
     const isAbnormal = evalResult?.isAbnormal || false;
-    const rowColor = isAbnormal ? evalResult!.color : textColor;
+    const rowColor = isAbnormal ? (isMono ? '#000000' : evalResult!.color) : textColor;
     const arrowHtml = isAbnormal
-      ? ` <strong style="color: ${evalResult!.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalResult!.arrow}</strong>`
+      ? ` <strong style="color: ${isMono ? '#000000' : evalResult!.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalResult!.arrow}</strong>`
       : '';
-
-    let priorHtml = '-';
-    if (hasPrior) {
-      const priorEval = classifyResultRange(priorVal!, { low: _low, high: _high });
-      const priorColor = priorEval.isAbnormal ? priorEval.color : '#475569';
-      const priorArrow = priorEval.isAbnormal
-        ? ` <strong style="color: ${priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
-        : '';
-      priorHtml = `<span style="color: ${priorColor}; font-weight: ${priorEval.isAbnormal ? 800 : 600};">${escapeHtml(priorVal!)}${priorArrow}</span>`;
-    }
 
     return `
       <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px;">
         <td style="padding: ${customCellPadding}; font-weight: 700; color: #1e293b; text-align: left;">${escapeHtml(name)}</td>
-        <td style="padding: ${customCellPadding}; font-weight: ${isAbnormal ? 900 : 800}; color: ${rowColor}; text-align: left;">
+        <td style="padding: ${customCellPadding}; font-weight: ${isAbnormal ? 900 : 800}; color: ${rowColor}; text-align: left; white-space: nowrap;">
           ${hasVal ? `${escapeHtml(val)}${arrowHtml}` : '<span style="color:#94a3b8;">Pending</span>'}
         </td>
-        ${priorCbcParsed ? `
-          <td style="padding: ${customCellPadding}; font-weight: 700; color: #475569; text-align: left;">
-            ${priorHtml}
-          </td>
-        ` : ''}
         <td style="padding: ${customCellPadding}; color: #64748b; font-weight: 600; text-align: left;">${escapeHtml(unit)}</td>
         <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(ref)}</span></td>
       </tr>`;
   };
 
-  const renderDiffRow = (name: string, pctStr: string, refPct: string, _low: number, _high: number, wbcVal: number, priorPct?: string, explicitAbs?: string) => {
+  const renderDiffRow = (name: string, pctStr: string, refPct: string, _low: number, _high: number, wbcVal: number, _priorPct?: string, explicitAbs?: string) => {
     const idx = diffRowCounter++;
     const rowBg = isZebra && idx % 2 === 1 ? zebraColor : 'transparent';
     const num = parseFloat(pctStr);
     const hasVal = pctStr && pctStr !== '-';
     const evalResult = hasVal ? classifyResultRange(pctStr, { low: _low, high: _high }) : null;
     const isAbnormal = evalResult?.isAbnormal || false;
-    const diffColor = isAbnormal ? evalResult!.color : textColor;
+    const diffColor = isAbnormal ? (isMono ? '#000000' : evalResult!.color) : textColor;
     const arrowHtml = isAbnormal
-      ? ` <strong style="color: ${evalResult!.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalResult!.arrow}</strong>`
+      ? ` <strong style="color: ${isMono ? '#000000' : evalResult!.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalResult!.arrow}</strong>`
       : '';
 
     const absVal = explicitAbs && explicitAbs !== '-'
@@ -1019,16 +1161,6 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       : hasVal && !isNaN(num) && wbcVal > 0
         ? ((wbcVal * num) / 100).toFixed(2)
         : '-';
-    const hasPrior = priorPct && priorPct !== '-';
-    let priorHtml = '-';
-    if (hasPrior) {
-      const priorEval = classifyResultRange(priorPct!, { low: _low, high: _high });
-      const priorColor = priorEval.isAbnormal ? priorEval.color : '#475569';
-      const priorArrow = priorEval.isAbnormal
-        ? ` <strong style="color: ${priorEval.color}; font-weight: 900; margin-left: 2px; font-family: Arial, sans-serif;">${priorEval.arrow}</strong>`
-        : '';
-      priorHtml = `<span style="color: ${priorColor}; font-weight: ${priorEval.isAbnormal ? 800 : 600};">${escapeHtml(priorPct!)} %${priorArrow}</span>`;
-    }
 
     return `
       <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px;">
@@ -1036,17 +1168,293 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         <td style="padding: ${customCellPadding}; font-weight: ${isAbnormal ? 900 : 800}; color: ${diffColor}; text-align: left;">
           ${hasVal ? `${escapeHtml(pctStr)} %${arrowHtml}` : '<span style="color:#94a3b8;">Pending</span>'}
         </td>
-        ${priorCbcParsed ? `
-          <td style="padding: ${customCellPadding}; font-weight: 700; color: #475569; text-align: left;">
-            ${priorHtml}
-          </td>
-        ` : ''}
-        <td style="padding: ${customCellPadding}; font-weight: 700; color: ${headerBgColor}; text-align: left;">
+        <td style="padding: ${customCellPadding}; font-weight: 700; color: ${formAccent}; text-align: left;">
           ${absVal !== '-' ? `${escapeHtml(absVal)} <span style="font-size: ${Math.max(9, specialFormFontSize - 2.5)}px; color: #64748b; font-weight: 600;">10^3/uL</span>` : '-'}
         </td>
         <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(refPct)}</span></td>
       </tr>`;
   };
+
+  // =========================================================================
+  // 0. CLINICAL_UNIFIED (Form-Harmonized Modern Clinical CBC + Side Curves)
+  // =========================================================================
+  if (layout === 'CLINICAL_UNIFIED') {
+    let cuRowIdx = 0;
+    const cuAccent = formAccent;
+    const cuTintBg = isMono ? '#ffffff' : `${cuAccent}0f`;
+    const cuTintBorder = isMono ? '#000000' : `${cuAccent}55`;
+    const cuRuleColor = isMono ? '#000000' : `${cuAccent}35`;
+    const cuPad = scaleCbcPad(isA5 ? 1.4 : 2.3, isA5 ? 3 : 4);
+    const cuFont = isA5 ? Math.max(9.5, specialFormFontSize - 1.5) : Math.max(10.5, specialFormFontSize - 0.8);
+    const cuSubFont = Math.max(8.5, cuFont - 1.3);
+
+    const renderCuRow = (
+      label: string,
+      val: string,
+      unit: string,
+      low: number,
+      high: number,
+      refStr: string,
+      boxed = false
+    ) => {
+      const idx = cuRowIdx++;
+      const rowBg = isZebra && idx % 2 === 1 ? zebraColor : 'transparent';
+      const f = evalFlag(val, low, high);
+      const valCol = f.isAbnormal ? (isMono ? '#000000' : f.color) : textColor;
+      const flagHtml = f.isHigh
+        ? `<span style="color:${isMono ? '#000000' : '#dc2626'}; font-weight:900;">H &#9650;</span>`
+        : f.isLow
+          ? `<span style="color:${isMono ? '#000000' : '#2563eb'}; font-weight:900;">L &#9660;</span>`
+          : '';
+      const labelHtml = boxed
+        ? `<span style="display:inline-block; min-width: ${isA5 ? '88px' : '114px'}; padding: 1px 6px; border: 1px solid ${cuTintBorder}; background: ${cuTintBg}; ${printExactCss} border-radius: 3px; color: ${cuAccent}; font-weight: 800;">${escapeHtml(label)}</span>`
+        : `<span style="padding-left: 4px; font-weight: 700; color: #0f172a;">${escapeHtml(label)}</span>`;
+      return `
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0; font-size: ${cuFont}px;${cbcRowLhCss} line-height: ${isA5 ? '1.16' : '1.28'};">
+          <td style="padding: ${cuPad}; width: 34%;">${labelHtml}</td>
+          <td style="padding: ${cuPad}; width: 4%; color: #64748b; font-weight: 800; text-align: center;">:</td>
+          <td style="padding: ${cuPad}; width: 15%; font-weight: 900; color: ${valCol};">${f.hasVal ? escapeHtml(val) : '<span style="color:#94a3b8;">-</span>'}</td>
+          <td style="padding: ${cuPad}; width: 9%; font-size: ${cuSubFont}px; white-space: nowrap;">${flagHtml}</td>
+          <td style="padding: ${cuPad}; width: 17%; color: #334155; font-weight: 700; font-size: ${cuSubFont}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${cuPad}; width: 21%; color: #1e293b; font-weight: 700; font-size: ${cuSubFont}px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(refStr)}</span></td>
+        </tr>
+      `;
+    };
+
+    const has5PartSpecific =
+      parsed.hasTrue5PartDiff !== undefined
+        ? parsed.hasTrue5PartDiff
+        : Boolean(
+            (parsed.eosinophils && parsed.eosinophils !== '-') ||
+            (parsed.basophils && parsed.basophils !== '-')
+          );
+    const has3PartOnly =
+      !has5PartSpecific &&
+      Boolean(
+        (parsed.graPct && parsed.graPct !== '-') ||
+        (parsed.lymPct && parsed.lymPct !== '-') ||
+        (parsed.midPct && parsed.midPct !== '-')
+      );
+
+    const resolveAbsDisplay = (pctStr: string, explicitAbs?: string): string => {
+      if (explicitAbs && explicitAbs !== '-') return explicitAbs;
+      const pctNum = parseFloat(pctStr);
+      if (!isNaN(pctNum) && wbcNum > 0) return ((wbcNum * pctNum) / 100).toFixed(2);
+      return '-';
+    };
+
+    const cuDiffRows = has3PartOnly
+      ? [
+          {
+            name: 'Neutrophil',
+            rel: parsed.graPct !== '-' ? parsed.graPct : parsed.neutrophils,
+            relMin: graPctR.min ?? 35.0,
+            relMax: graPctR.max ?? 80.0,
+            relRange: graPctR.formatted || '35.0 - 80.0',
+            abs: resolveAbsDisplay(parsed.graPct !== '-' ? parsed.graPct : parsed.neutrophils, parsed.graAbs),
+            absRange: graAbsR.formatted || '1.2 - 8.0',
+          },
+          {
+            name: 'Lymphocytes',
+            rel: parsed.lymPct !== '-' ? parsed.lymPct : parsed.lymphocytes,
+            relMin: lymPctR.min ?? 15.0,
+            relMax: lymPctR.max ?? 50.0,
+            relRange: lymPctR.formatted || '15.0 - 50.0',
+            abs: resolveAbsDisplay(parsed.lymPct !== '-' ? parsed.lymPct : parsed.lymphocytes, parsed.lymAbs),
+            absRange: lymAbsR.formatted || '0.9 - 5.0',
+          },
+          {
+            name: 'MID',
+            rel: parsed.midPct,
+            relMin: midPctR.min ?? 2.0,
+            relMax: midPctR.max ?? 15.0,
+            relRange: midPctR.formatted || '2.0 - 15.0',
+            abs: resolveAbsDisplay(parsed.midPct, parsed.midAbs),
+            absRange: midAbsR.formatted || '0.1 - 1.5',
+          },
+        ]
+      : [
+          {
+            name: 'Neutrophils',
+            rel: parsed.neutrophils !== '-' ? parsed.neutrophils : parsed.graPct,
+            relMin: neutR.min ?? 40.0,
+            relMax: neutR.max ?? 75.0,
+            relRange: neutR.formatted || '40.0 - 75.0',
+            abs: resolveAbsDisplay(parsed.neutrophils !== '-' ? parsed.neutrophils : parsed.graPct, parsed.neutrophilsAbs),
+            absRange: neutAbsR.formatted || '2.0 - 7.0',
+          },
+          {
+            name: 'Lymphocytes',
+            rel: parsed.lymphocytes !== '-' ? parsed.lymphocytes : parsed.lymPct,
+            relMin: lymphR.min ?? 20.0,
+            relMax: lymphR.max ?? 45.0,
+            relRange: lymphR.formatted || '20.0 - 45.0',
+            abs: resolveAbsDisplay(parsed.lymphocytes !== '-' ? parsed.lymphocytes : parsed.lymPct, parsed.lymphocytesAbs),
+            absRange: lymphAbsR.formatted || '0.8 - 4.0',
+          },
+          {
+            name: 'Monocytes',
+            rel: parsed.monocytes,
+            relMin: monoR.min ?? 2.0,
+            relMax: monoR.max ?? 10.0,
+            relRange: monoR.formatted || '2.0 - 10.0',
+            abs: resolveAbsDisplay(parsed.monocytes, parsed.monocytesAbs),
+            absRange: monoAbsR.formatted || '0.12 - 1.2',
+          },
+          {
+            name: 'Eosinophils',
+            rel: parsed.eosinophils,
+            relMin: eosR.min ?? 0.5,
+            relMax: eosR.max ?? 6.0,
+            relRange: eosR.formatted || '0.5 - 6.0',
+            abs: resolveAbsDisplay(parsed.eosinophils, parsed.eosinophilsAbs),
+            absRange: eosAbsR.formatted || '0.02 - 0.5',
+          },
+          {
+            name: 'Basophils',
+            rel: parsed.basophils,
+            relMin: basoR.min ?? 0.0,
+            relMax: basoR.max ?? 1.0,
+            relRange: basoR.formatted || '0.0 - 1.0',
+            abs: resolveAbsDisplay(parsed.basophils, parsed.basophilsAbs),
+            absRange: basoAbsR.formatted || '0.00 - 0.1',
+          },
+        ];
+
+    const hgbNum = parseClinicalNumericValue(parsed.hgb).value;
+    const hbPctDisplay = hgbNum !== null && hgbNum > 0 ? `${((hgbNum / 14.5) * 100).toFixed(1)} %` : '';
+    const rbcNumVal = parseClinicalNumericValue(parsed.rbc).value;
+    const mcvNumVal = parseClinicalNumericValue(parsed.mcv).value;
+    const mentzerDisplay =
+      rbcNumVal !== null && rbcNumVal > 0 && mcvNumVal !== null && mcvNumVal > 0
+        ? (mcvNumVal / rbcNumVal).toFixed(1)
+        : '';
+
+    const cuCurveHeight = isA5 ? 40 : (hasPriorHistory ? (isTightVerticalSpace ? 54 : 62) : 68);
+    const cuRbcSvg = hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 235, cuCurveHeight) : '';
+    const cuPltSvg = hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 235, cuCurveHeight) : '';
+    const cuWbcSvg = hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 235, cuCurveHeight) : '';
+    const hasSideCurves = Boolean(cuRbcSvg || cuPltSvg || cuWbcSvg);
+
+    const kpiBadge = (title: string, value: string) =>
+      value
+        ? `<div style="display: flex; justify-content: space-between; align-items: center; padding: ${isA5 ? '1.5px 6px' : '2.5px 8px'}; border: 1px solid ${cuTintBorder}; background: ${cuTintBg}; ${printExactCss} border-radius: 4px; font-size: ${cuSubFont}px;">
+             <span style="font-weight: 800; color: ${cuAccent};">${escapeHtml(title)}</span>
+             <strong style="font-weight: 900; color: #0f172a; font-size: ${cuFont}px;">${escapeHtml(value)}</strong>
+           </div>`
+        : '';
+
+    const cuRightPanelHtml = !isA5 && hasSideCurves
+      ? `
+        <div style="display: flex; flex-direction: column; gap: ${hasPriorHistory ? '5px' : '6px'}; padding-top: 2px;">
+          ${kpiBadge('Hemoglobin %', hbPctDisplay)}
+          ${cuRbcSvg ? `<div>${cuRbcSvg}</div>` : ''}
+          ${kpiBadge('Mentzer Index', mentzerDisplay)}
+          ${cuPltSvg ? `<div>${cuPltSvg}</div>` : ''}
+          ${cuWbcSvg ? `<div>${cuWbcSvg}</div>` : ''}
+        </div>
+      `
+      : '';
+
+    const cuBottomKpiRow = (!hasSideCurves || isA5) && (hbPctDisplay || mentzerDisplay)
+      ? `<div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 4px;">
+           ${kpiBadge('Hemoglobin %', hbPctDisplay)}
+           ${kpiBadge('Mentzer Index', mentzerDisplay)}
+         </div>`
+      : '';
+
+    const cuA5CurvesStrip = isA5 && hasSideCurves
+      ? `<div style="margin-top: 3px; display: flex; gap: 5px;" dir="ltr">${[cuWbcSvg, cuRbcSvg, cuPltSvg].filter(Boolean).join('')}</div>`
+      : '';
+
+    return `
+      <div data-cbc-layout="CLINICAL_UNIFIED" dir="ltr" style="display: flex; flex-direction: column; gap: ${isA5 ? '3px' : '4px'};">
+        <div style="background: ${isMono ? '#000000' : cuAccent}; ${printExactCss} color: #ffffff; padding: ${isA5 ? '2.5px 8px' : '4.5px 12px'}; border-radius: 5px; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+          <span style="font-weight: 900; font-size: ${isA5 ? Math.max(10.5, specialFormFontSize - 2) : specialFormFontSize + 0.5}px; letter-spacing: 0.35px;">COMPLETE BLOOD COUNT (CBC)</span>
+          <span style="font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; background: rgba(255,255,255,0.18); padding: 1.5px 7px; border-radius: 4px; white-space: nowrap;">REF: ${escapeHtml(demographicBracket.labelEn.toUpperCase())}</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: ${cuRightPanelHtml ? '1.68fr 1fr' : '1fr'}; gap: ${isA5 ? '6px' : '12px'}; align-items: start;">
+          <div style="display: flex; flex-direction: column; gap: ${isA5 ? '3px' : '5px'};">
+            ${hasRbc ? `
+            <table style="width: 100%; border-collapse: collapse;">
+              <tbody>
+                ${isFieldVisible('hgb') ? renderCuRow(fieldLabel('hgb', 'Haemoglobin'), parsed.hgb, fieldUnit('hgb', 'g/dL'), hgbLow, hgbHigh, hgbRef, true) : ''}
+                ${isFieldVisible('rbc') ? renderCuRow(fieldLabel('rbc', 'RBCs Count'), parsed.rbc, fieldUnit('rbc', '10^6/uL'), rbcLow, rbcHigh, rbcRef, true) : ''}
+                ${isFieldVisible('hct') ? renderCuRow(fieldLabel('hct', 'HCT (PCV)'), parsed.hct, fieldUnit('hct', '%'), hctLow, hctHigh, hctRef) : ''}
+                ${isFieldVisible('mcv') ? renderCuRow(fieldLabel('mcv', 'MCV'), parsed.mcv, fieldUnit('mcv', 'fL'), mcvLow, mcvHigh, mcvRef) : ''}
+                ${isFieldVisible('mch') ? renderCuRow(fieldLabel('mch', 'MCH'), parsed.mch, fieldUnit('mch', 'pg'), mchLow, mchHigh, mchRef) : ''}
+                ${isFieldVisible('mchc') ? renderCuRow(fieldLabel('mchc', 'MCHC'), parsed.mchc, fieldUnit('mchc', 'g/dL'), mchcLow, mchcHigh, mchcRef) : ''}
+                ${isFieldVisible('rdw') ? renderCuRow(fieldLabel('rdw', 'RDW-CV'), parsed.rdw, fieldUnit('rdw', '%'), rdwLow, rdwHigh, rdwRef) : ''}
+                ${isFieldVisible('rdwSd') && parsed.rdwSd !== '-' ? renderCuRow(fieldLabel('rdwSd', 'RDW-SD'), parsed.rdwSd, fieldUnit('rdwSd', 'fL'), rdwSdR.min, rdwSdR.max, rdwSdR.formatted) : ''}
+              </tbody>
+            </table>
+            ` : ''}
+
+            ${hasPlt ? `
+            <div style="border-top: 1.5px solid ${cuRuleColor}; padding-top: ${isA5 ? '2px' : '3px'};">
+              <table style="width: 100%; border-collapse: collapse;">
+                <tbody>
+                  ${isFieldVisible('plt') ? renderCuRow(fieldLabel('plt', 'Platelet Count'), parsed.plt, fieldUnit('plt', '10^3/uL'), pltLow, pltHigh, pltRef, true) : ''}
+                  ${isFieldVisible('pct') ? renderCuRow(fieldLabel('pct', 'PCT'), parsed.pct, fieldUnit('pct', '%'), pctLow, pctHigh, pctRef) : ''}
+                  ${isFieldVisible('mpv') ? renderCuRow(fieldLabel('mpv', 'MPV'), parsed.mpv, fieldUnit('mpv', 'fL'), mpvLow, mpvHigh, mpvRef) : ''}
+                  ${isFieldVisible('pdw') ? renderCuRow(fieldLabel('pdw', 'PDW'), parsed.pdw, fieldUnit('pdw', '%'), pdwLow, pdwHigh, pdwRef) : ''}
+                  ${isFieldVisible('pdwSd') && parsed.pdwSd !== '-' ? renderCuRow(fieldLabel('pdwSd', 'PDW-SD'), parsed.pdwSd, fieldUnit('pdwSd', 'fL'), pdwSdR.min, pdwSdR.max, pdwSdR.formatted) : ''}
+                  ${isFieldVisible('plcr') && parsed.plcr !== '-' ? renderCuRow(fieldLabel('plcr', 'P-LCR'), parsed.plcr, fieldUnit('plcr', '%'), plcrR.min, plcrR.max, plcrR.formatted) : ''}
+                  ${isFieldVisible('plcc') && parsed.plcc !== '-' ? renderCuRow(fieldLabel('plcc', 'P-LCC'), parsed.plcc, fieldUnit('plcc', '10^9/L'), plccR.min, plccR.max, plccR.formatted) : ''}
+                </tbody>
+              </table>
+            </div>
+            ` : ''}
+
+            ${hasWbc ? `
+            <div style="border-top: 1.5px solid ${cuRuleColor}; padding-top: ${isA5 ? '2px' : '3px'};">
+              <table style="width: 100%; border-collapse: collapse;">
+                <tbody>
+                  ${isFieldVisible('wbc') ? renderCuRow(fieldLabel('wbc', 'WBCs - Total'), parsed.wbc, fieldUnit('wbc', '10^3/uL'), wbcLow, wbcHigh, wbcRef, true) : ''}
+                </tbody>
+              </table>
+
+              <table style="width: 100%; border-collapse: collapse; margin-top: ${isA5 ? '2px' : '4px'}; font-size: ${Math.max(9.5, cuFont - 0.6)}px;">
+                <thead>
+                  <tr>
+                    <th style="text-align: left; padding: 2px 4px; width: 28%;">
+                      <span style="display:inline-block; padding: 1px 6px; border: 1px solid ${cuTintBorder}; background: ${cuTintBg}; ${printExactCss} border-radius: 3px; color: ${cuAccent}; font-weight: 800; font-size: ${cuSubFont}px;">WBCs - Diff</span>
+                    </th>
+                    <th colspan="2" style="text-align: center; padding: 2px 4px; border: 1px solid #cbd5e1; background: ${isMono ? '#ffffff' : '#f8fafc'}; ${printExactCss} color: ${cuAccent}; font-size: ${Math.max(8.5, cuSubFont - 0.5)}px; font-weight: 800;">Relative Count %</th>
+                    <th colspan="2" style="text-align: center; padding: 2px 4px; border: 1px solid #cbd5e1; background: ${isMono ? '#ffffff' : '#f8fafc'}; ${printExactCss} color: ${cuAccent}; font-size: ${Math.max(8.5, cuSubFont - 0.5)}px; font-weight: 800;">Absolute Count (10^3/uL)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${cuDiffRows
+                    .map((d, dIdx) => {
+                      const f = evalFlag(d.rel, d.relMin, d.relMax);
+                      const relCol = f.isAbnormal ? (isMono ? '#000000' : f.color) : '#0f172a';
+                      const relArrow = f.isHigh ? ' &#9650;' : f.isLow ? ' &#9660;' : '';
+                      const dBg = isZebra && dIdx % 2 === 1 ? zebraColor : 'transparent';
+                      return `
+                        <tr style="background-color: ${dBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0;${cbcRowLhCss} line-height: ${isA5 ? '1.14' : '1.25'};">
+                          <td style="padding: ${cuPad}; padding-left: 6px; font-weight: 700; color: #0f172a;">${escapeHtml(d.name)}</td>
+                          <td style="padding: ${cuPad}; font-weight: 800; color: ${relCol}; text-align: center; width: 15%;">${f.hasVal ? `${escapeHtml(d.rel)}${relArrow}` : '-'}</td>
+                          <td style="padding: ${cuPad}; font-weight: 600; color: #475569; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.relRange)}</span></td>
+                          <td style="padding: ${cuPad}; font-weight: 800; color: ${cuAccent}; text-align: center; width: 15%;">${escapeHtml(d.abs)}</td>
+                          <td style="padding: ${cuPad}; font-weight: 600; color: #475569; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.absRange)}</span></td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+            ` : ''}
+          </div>
+          ${cuRightPanelHtml}
+        </div>
+        ${cuBottomKpiRow}
+        ${cuA5CurvesStrip}
+      </div>
+    `;
+  }
 
   // =========================================================================
   // 1. SWELAB_3PART / ANALYZER_3PART_HISTOGRAM (Exact Match to Swelab Paper)
@@ -1101,19 +1509,27 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       ? sampleDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
       : '-';
 
-    const swelabWbcSvg = hasWbc ? renderSwelabCurveSvg('WBC', 250, 86) : '';
-    const swelabRbcSvg = hasRbc ? renderSwelabCurveSvg('RBC', 250, 86) : '';
-    const swelabPltSvg = hasPlt ? renderSwelabCurveSvg('PLT', 250, 86) : '';
+    const swelabCurveH = hasPriorHistory ? (isTightVerticalSpace ? 54 : 62) : 86;
+    const swelabMetaPad = hasPriorHistory ? '3.5px 10px' : '6px 12px';
+    const swelabMetaGap = hasPriorHistory ? '2px 10px' : '4px 12px';
+    const swelabBodyPad = hasPriorHistory ? '4px 10px' : '8px 12px';
+    const swelabBodyGap = hasPriorHistory ? '3px' : '8px';
+    const swelabSecPadBottom = hasPriorHistory ? '3px' : '6px';
+    const swelabFootPad = hasPriorHistory ? '3px 10px' : '5px 12px';
+    const swelabRowLineHeight = hasPriorHistory && cbcLineSpacingPct === 100 ? ' line-height: 1.18;' : '';
+    const swelabWbcSvg = hasWbc ? renderSwelabCurveSvg('WBC', 250, swelabCurveH) : '';
+    const swelabRbcSvg = hasRbc ? renderSwelabCurveSvg('RBC', 250, swelabCurveH) : '';
+    const swelabPltSvg = hasPlt ? renderSwelabCurveSvg('PLT', 250, swelabCurveH) : '';
 
     return `
-      <div style="border: 2px solid #0f172a; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff; font-family: 'Consolas', 'Courier New', monospace;" dir="ltr">
-        <div style="background: ${headerBgColor || '#0f172a'}; color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div style="border: 2px solid ${formAccent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff; font-family: 'Consolas', 'Courier New', monospace;${swelabRowLineHeight}" dir="ltr">
+        <div style="background: ${formAccent}; color: #ffffff; padding: ${hasPriorHistory ? '4.5px 12px' : '6px 12px'}; display: flex; justify-content: space-between; align-items: center; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px; letter-spacing: 0.4px;">SWELAB ALFA / LUMI 3-PART HEMATOLOGY ANALYZER REPORT</span>
           <span style="font-size: 9.5px; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Boule Diagnostics Format</span>
         </div>
 
         <!-- Analyzer Header Metadata (Matching Swelab Slip) -->
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 12px; padding: 6px 12px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; font-size: 11px;">
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: ${swelabMetaGap}; padding: ${swelabMetaPad}; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; font-size: ${hasPriorHistory ? '10px' : '11px'};">
           <div><strong style="color:#64748b;">ID 1:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(sample?.barcode || sample?.sampleNumber || '1')}</span></div>
           <div><strong style="color:#64748b;">Seq:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(String(seqVal))}</span></div>
           <div><strong style="color:#64748b;">Date:</strong> <span style="color:#0f172a; font-weight:800;">${dateFormatted}</span></div>
@@ -1124,10 +1540,10 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <div><strong style="color:#64748b;">Notes:</strong> <span style="color:#0f172a; font-weight:800;">-</span></div>
         </div>
 
-        <div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;" dir="ltr">
+        <div style="padding: ${swelabBodyPad}; display: flex; flex-direction: column; gap: ${swelabBodyGap};" dir="ltr">
           ${hasWbc ? `
           <!-- 1. WBC Section with Horizontal Alignment to Histogram -->
-          <div style="display: grid; grid-template-columns: ${swelabWbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasRbc || hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
+          <div style="display: grid; grid-template-columns: ${swelabWbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasRbc || hasPlt ? `border-bottom: 1px dashed #cbd5e1; padding-bottom: ${swelabSecPadBottom};` : ''}">
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
@@ -1155,7 +1571,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
           ${hasRbc ? `
           <!-- 2. RBC Section with Horizontal Alignment to Histogram -->
-          <div style="display: grid; grid-template-columns: ${swelabRbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasPlt ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 6px;' : ''}">
+          <div style="display: grid; grid-template-columns: ${swelabRbcSvg ? '1.35fr 1fr' : '1fr'}; gap: 12px; align-items: center; ${hasPlt ? `border-bottom: 1px dashed #cbd5e1; padding-bottom: ${swelabSecPadBottom};` : ''}">
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
@@ -1211,7 +1627,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           ` : ''}
         </div>
 
-        <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 5px 12px; font-size: 10px; color: #475569; display: flex; justify-content: space-between;">
+        <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: ${swelabFootPad}; font-size: 10px; color: #475569; display: flex; justify-content: space-between;">
           <span><strong>Flags:</strong> <strong style="color:#dc2626;">▲ High</strong> &bull; <strong style="color:#2563eb;">▼ Low</strong> &bull; <strong>*</strong> Research parameter</span>
           <span><strong>Swelab / Boule Diagnostics Compatible</strong></span>
         </div>
@@ -1242,18 +1658,20 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const m3CurveH = hasPriorHistory ? (isTightVerticalSpace ? 56 : 64) : 80;
     const m3HistHtml = [
-      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : '',
-      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : '',
-      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : '',
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, m3CurveH) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, m3CurveH) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, m3CurveH) : '',
       mentzerHtml,
     ]
       .filter(Boolean)
       .join('');
 
+    const m3Accent = formAccent;
     return `
-      <div style="border: 2px solid #0284c7; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
-        <div style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div style="border: 2px solid ${m3Accent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
+        <div style="background: ${m3Accent}; ${printExactCss} color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">MINDRAY AUTO HEMATOLOGY ANALYZER REPORT (BC-30 / BC-30S / BC-20S)</span>
           <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Mindray 3-Part (21 Params)</span>
         </div>
@@ -1262,7 +1680,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: #e0f2fe; color: #0369a1; font-size: 10px; font-weight: 800; border-bottom: 1px solid #bae6fd;">
+                <tr style="background: ${isMono ? '#ffffff' : `${m3Accent}16`}; ${printExactCss} color: ${m3Accent}; font-size: 10px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${m3Accent}45`};">
                   <th style="padding: 3px 6px; text-align: left;">Parameter</th>
                   <th style="padding: 3px 6px; text-align: right;">Result</th>
                   <th style="padding: 3px 4px; text-align: center;">Flag</th>
@@ -1336,18 +1754,20 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const m5CurveH = hasPriorHistory ? (isTightVerticalSpace ? 52 : 58) : 72;
     const m5HistHtml = [
-      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 72) : '',
-      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 72) : '',
-      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 72) : '',
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, m5CurveH) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, m5CurveH) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, m5CurveH) : '',
       mentzerHtml,
     ]
       .filter(Boolean)
       .join('');
 
+    const m5Accent = formAccent;
     return `
-      <div style="border: 2px solid #7c3aed; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
-        <div style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div style="border: 2px solid ${m5Accent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
+        <div style="background: ${m5Accent}; ${printExactCss} color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">MINDRAY 5-PART AUTO HEMATOLOGY ANALYZER REPORT (BC-5000 / BC-5150)</span>
           <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">5-Part Differential</span>
         </div>
@@ -1356,7 +1776,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: #f5f3ff; color: #6d28d9; font-size: 9.5px; font-weight: 800; border-bottom: 1px solid #ddd6fe;">
+                <tr style="background: ${isMono ? '#ffffff' : `${m5Accent}16`}; ${printExactCss} color: ${m5Accent}; font-size: 9.5px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${m5Accent}45`};">
                   <th style="padding: 2.5px 6px; text-align: left;">Parameter</th>
                   <th style="padding: 2.5px 6px; text-align: right;">Result</th>
                   <th style="padding: 2.5px 2px; text-align: center;">Flag</th>
@@ -1427,17 +1847,19 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       `;
     };
 
+    const sysmexCurveH = hasPriorHistory ? (isTightVerticalSpace ? 56 : 64) : 80;
     const sysmexHistHtml = [
-      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, 80) : '',
-      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, 80) : '',
-      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, 80) : '',
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, sysmexCurveH) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, sysmexCurveH) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, sysmexCurveH) : '',
     ]
       .filter(Boolean)
       .join('');
 
+    const sysAccent = formAccent;
     return `
-      <div style="border: 2px solid #1e3a8a; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
-        <div style="background: linear-gradient(135deg, #1e3a8a 0%, #172554 100%); color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div style="border: 2px solid ${sysAccent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
+        <div style="background: ${sysAccent}; ${printExactCss} color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">SYSMEX AUTOMATED HEMATOLOGY ANALYZER REPORT (XP-300 / KX-21N)</span>
           <span style="font-size: 9.5px; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Sysmex Corporation</span>
         </div>
@@ -1446,7 +1868,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: #eff6ff; color: #1e3a8a; font-size: 10px; font-weight: 800; border-bottom: 1px solid #bfdbfe;">
+                <tr style="background: ${isMono ? '#ffffff' : `${sysAccent}16`}; ${printExactCss} color: ${sysAccent}; font-size: 10px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${sysAccent}45`};">
                   <th style="padding: 3px 6px; text-align: left;">Item</th>
                   <th style="padding: 3px 6px; text-align: right;">Result</th>
                   <th style="padding: 3px 4px; text-align: center;">Flag</th>
@@ -2111,7 +2533,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         : cbcLineSpacingPct > 100
           ? 1.2
           : 1.14;
-    const a5ColSpan = priorCbcParsed ? 5 : 4;
+    const a5ColSpan = 4;
     const a5SecBarStyle = `padding: 1px 5px; font-weight: 800; font-size: ${Math.max(10, specialFormFontSize - 3)}px; background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; text-align: left; line-height: 1.1;`;
     const a5HeadPad = '1.5px 5px';
     const a5HistStrip =
@@ -2131,7 +2553,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
     return `
       <!-- CBC Header Banner (A5 Single-Column Layout) -->
-      <div style="background: linear-gradient(90deg, #be123c 0%, #e11d48 100%); color: #ffffff; padding: 2px 6px; border-radius: 5px; font-weight: 800; font-size: ${Math.max(10.5, specialFormFontSize - 2.5)}px; margin-bottom: 2px; display: flex; justify-content: space-between; align-items: center; gap: 4px; line-height: 1.15;" dir="ltr">
+      <div style="background: ${formAccent}; ${printExactCss} color: #ffffff; padding: 2px 6px; border-radius: 5px; font-weight: 800; font-size: ${Math.max(10.5, specialFormFontSize - 2.5)}px; margin-bottom: 2px; display: flex; justify-content: space-between; align-items: center; gap: 4px; line-height: 1.15;" dir="ltr">
         <span style="min-width: 0;">COMPLETE BLOOD COUNT (CBC) &amp; 5-PART DIFFERENTIAL</span>
         <span style="font-size: ${Math.max(8.5, specialFormFontSize - 4.5)}px; font-weight: 700; letter-spacing: 0.1px; opacity: 0.95; background: rgba(0,0,0,0.2); padding: 1px 5px; border-radius: 3px; white-space: nowrap; flex-shrink: 0;">REF: ${escapeHtml(demographicBracket.labelEn.toUpperCase())}</span>
       </div>
@@ -2141,59 +2563,57 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; line-height: ${a5CbcLineHeight}; text-align: left;">
           <thead>
             <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9, specialFormFontSize - 3.5)}px; border-bottom: 1px solid #cbd5e1;">
-              <th style="padding: ${a5HeadPad}; text-align: left; width: ${priorCbcParsed ? '42%' : '51%'};">INVESTIGATION</th>
-              <th style="padding: ${a5HeadPad}; text-align: left; width: ${priorCbcParsed ? '12%' : '12%'};">RESULT</th>
-              ${priorCbcParsed ? `<th style="padding: ${a5HeadPad}; text-align: left; width: 13%;">PREV (${safePriorCbcDate})</th>` : ''}
-              <th style="padding: ${a5HeadPad}; text-align: left; width: ${priorCbcParsed ? '13%' : '14%'};">UNIT</th>
-              <th style="padding: ${a5HeadPad}; text-align: left; width: ${priorCbcParsed ? '20%' : '23%'};">REFERENCE RANGE</th>
+              <th style="padding: ${a5HeadPad}; text-align: left; width: 51%;">INVESTIGATION</th>
+              <th style="padding: ${a5HeadPad}; text-align: left; width: 12%;">RESULT</th>
+              <th style="padding: ${a5HeadPad}; text-align: left; width: 14%;">UNIT</th>
+              <th style="padding: ${a5HeadPad}; text-align: left; width: 23%;">REFERENCE RANGE</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: #be123c; border-top: none;">1. ERYTHROID SERIES &amp; RED CELL INDICES</td>
+              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: ${formAccent}; border-top: none;">1. ERYTHROID SERIES &amp; RED CELL INDICES</td>
             </tr>
-            ${renderCbcRow('R.B.C (Red Blood Cells)', parsed.rbc, '10^6/uL', rbcRef, rbcLow, rbcHigh, priorCbcParsed?.rbc)}
-            ${renderCbcRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh, priorCbcParsed?.hgb)}
-            ${renderCbcRow('HCT / PCV (Hematocrit)', parsed.hct, '%', hctRef, hctLow, hctHigh, priorCbcParsed?.hct)}
-            ${renderCbcRow('MCV (Mean Corpuscular Vol)', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh, priorCbcParsed?.mcv)}
-            ${renderCbcRow('MCH (Mean Corpuscular Hb)', parsed.mch, 'pg', mchRef, mchLow, mchHigh, priorCbcParsed?.mch)}
-            ${renderCbcRow('MCHC (Mean Corpuscular Conc)', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh, priorCbcParsed?.mchc)}
-            ${renderCbcRow('RDW-CV (Red Cell Distribution)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh, priorCbcParsed?.rdw)}
-            ${parsed.rdwSd !== '-' ? renderCbcRow('RDWa / RDW-SD', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max, priorCbcParsed?.rdwSd) : ''}
+            ${renderCbcRow('R.B.C (Red Blood Cells)', parsed.rbc, '10^6/uL', rbcRef, rbcLow, rbcHigh)}
+            ${renderCbcRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh)}
+            ${renderCbcRow('HCT / PCV (Hematocrit)', parsed.hct, '%', hctRef, hctLow, hctHigh)}
+            ${renderCbcRow('MCV (Mean Corpuscular Vol)', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh)}
+            ${renderCbcRow('MCH (Mean Corpuscular Hb)', parsed.mch, 'pg', mchRef, mchLow, mchHigh)}
+            ${renderCbcRow('MCHC (Mean Corpuscular Conc)', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh)}
+            ${renderCbcRow('RDW-CV (Red Cell Distribution)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh)}
+            ${parsed.rdwSd !== '-' ? renderCbcRow('RDWa / RDW-SD', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max) : ''}
             ${mentzerHtml ? `<tr><td colspan="${a5ColSpan}" style="padding: 2px 6px;">${mentzerHtml}</td></tr>` : ''}
 
             <tr>
-              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: #b45309;">2. PLATELET INDICES (THROMBOCYTES)</td>
+              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: ${formAccent};">2. PLATELET INDICES (THROMBOCYTES)</td>
             </tr>
-            ${renderCbcRow('PLT (Platelet Count)', parsed.plt, '10^3/uL', pltRef, pltLow, pltHigh, priorCbcParsed?.plt)}
-            ${renderCbcRow('MPV (Mean Platelet Volume)', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh, priorCbcParsed?.mpv)}
-            ${renderCbcRow('PDW (Platelet Dist. Width)', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh, priorCbcParsed?.pdw)}
-            ${renderCbcRow('PCT (Plateletcrit)', parsed.pct, '%', pctRef, pctLow, pctHigh, priorCbcParsed?.pct)}
-            ${parsed.pdwSd !== '-' ? renderCbcRow('PDWa (PDW-SD)', parsed.pdwSd, 'fL', pdwSdR.formatted, pdwSdR.min, pdwSdR.max, priorCbcParsed?.pdwSd) : ''}
-            ${parsed.plcr !== '-' ? renderCbcRow('P-LCR (Large Platelet Ratio)', parsed.plcr, '%', plcrR.formatted, plcrR.min, plcrR.max, priorCbcParsed?.plcr) : ''}
-            ${parsed.plcc !== '-' ? renderCbcRow('P-LCC (Large Platelet Count)', parsed.plcc, '10^9/L', plccR.formatted, plccR.min, plccR.max, priorCbcParsed?.plcc) : ''}
+            ${renderCbcRow('PLT (Platelet Count)', parsed.plt, '10^3/uL', pltRef, pltLow, pltHigh)}
+            ${renderCbcRow('MPV (Mean Platelet Volume)', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh)}
+            ${renderCbcRow('PDW (Platelet Dist. Width)', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh)}
+            ${renderCbcRow('PCT (Plateletcrit)', parsed.pct, '%', pctRef, pctLow, pctHigh)}
+            ${parsed.pdwSd !== '-' ? renderCbcRow('PDWa (PDW-SD)', parsed.pdwSd, 'fL', pdwSdR.formatted, pdwSdR.min, pdwSdR.max) : ''}
+            ${parsed.plcr !== '-' ? renderCbcRow('P-LCR (Large Platelet Ratio)', parsed.plcr, '%', plcrR.formatted, plcrR.min, plcrR.max) : ''}
+            ${parsed.plcc !== '-' ? renderCbcRow('P-LCC (Large Platelet Count)', parsed.plcc, '10^9/L', plccR.formatted, plccR.min, plccR.max) : ''}
 
             <tr>
-              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: #166534;">
+              <td colspan="${a5ColSpan}" style="${a5SecBarStyle} color: ${formAccent};">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                   <span>3. TOTAL LEUKOCYTES &amp; 5-PART DIFFERENTIAL</span>
                   ${hasDiffData ? `<span style="font-size: ${Math.max(9.5, specialFormFontSize - 3.5)}px; color: ${Math.abs(diffSum - 100) < 1 ? '#166534' : '#b91c1c'}; font-weight: 800;">5-Part Diff Sum: ${diffSum}%</span>` : ''}
                 </div>
               </td>
             </tr>
-            ${renderCbcRow('W.B.C (Total Leukocytes)', parsed.wbc, '10^3/uL', wbcRef, wbcLow, wbcHigh, priorCbcParsed?.wbc)}
+            ${renderCbcRow('W.B.C (Total Leukocytes)', parsed.wbc, '10^3/uL', wbcRef, wbcLow, wbcHigh)}
             <tr style="background: #f8fafc; color: #64748b; font-size: ${Math.max(9, specialFormFontSize - 3.5)}px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;">
               <th style="padding: 1.5px 5px; text-align: left;">DIFFERENTIAL PARAMETER</th>
               <th style="padding: 1.5px 5px; text-align: left;">RELATIVE (%)</th>
-              ${priorCbcParsed ? `<th style="padding: 1.5px 5px; text-align: left;">PREV (%)</th>` : ''}
               <th style="padding: 1.5px 5px; text-align: left;">ABSOLUTE</th>
               <th style="padding: 1.5px 5px; text-align: left;">REF. RANGE (%)</th>
             </tr>
-            ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted || '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, priorCbcParsed?.neutrophils, parsed.neutrophilsAbs)}
-            ${renderDiffRow('Lymphocytes', parsed.lymphocytes, lymphR.formatted || '20.0 - 45.0 %', lymphR.min ?? 20.0, lymphR.max ?? 45.0, wbcNum, priorCbcParsed?.lymphocytes, parsed.lymphocytesAbs)}
-            ${renderDiffRow('Monocytes', parsed.monocytes, monoR.formatted || '2.0 - 10.0 %', monoR.min ?? 2.0, monoR.max ?? 10.0, wbcNum, priorCbcParsed?.monocytes, parsed.monocytesAbs)}
-            ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted || '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, priorCbcParsed?.eosinophils, parsed.eosinophilsAbs)}
-            ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted || '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, priorCbcParsed?.basophils, parsed.basophilsAbs)}
+            ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted || '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, undefined, parsed.neutrophilsAbs)}
+            ${renderDiffRow('Lymphocytes', parsed.lymphocytes, lymphR.formatted || '20.0 - 45.0 %', lymphR.min ?? 20.0, lymphR.max ?? 45.0, wbcNum, undefined, parsed.lymphocytesAbs)}
+            ${renderDiffRow('Monocytes', parsed.monocytes, monoR.formatted || '2.0 - 10.0 %', monoR.min ?? 2.0, monoR.max ?? 10.0, wbcNum, undefined, parsed.monocytesAbs)}
+            ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted || '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, undefined, parsed.eosinophilsAbs)}
+            ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted || '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, undefined, parsed.basophilsAbs)}
           </tbody>
         </table>
       </div>
@@ -2202,41 +2622,69 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     `;
   }
 
+  const classicHistStripHtml =
+    compactAttachedHistogramStrip ||
+    (() => {
+      const histStrip = [
+        generateHistogramSvg('WBC', (cbc as any).wbcCurve),
+        generateHistogramSvg('RBC', (cbc as any).rbcCurve),
+        generateHistogramSvg('PLT', (cbc as any).pltCurve),
+      ]
+        .filter(Boolean)
+        .join('');
+      return histStrip
+        ? `<div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">${histStrip}</div>`
+        : '';
+    })();
+  const classicCol2HistHtml =
+    hasPriorHistory && attachedHistograms
+      ? (() => {
+          const curves = [
+            hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 260, 48) : '',
+            hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 260, 48) : '',
+            hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 260, 48) : '',
+          ].filter(Boolean);
+          return curves.length > 0
+            ? `<div style="margin-top: 6px; display: flex; flex-direction: column; gap: 4px;" dir="ltr">${curves.join('')}</div>`
+            : '';
+        })()
+      : '';
+  const classicCompactStyle = hasPriorHistory ? ' line-height: 1.12;' : '';
+
   return `
-    <!-- CBC Header Banner -->
-    <div style="background: linear-gradient(90deg, #be123c 0%, #e11d48 100%); color: #ffffff; padding: 6px 12px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 0.5}px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+    <!-- CBC Header Banner (Form-Harmonized Accent) -->
+    <div style="background: ${formAccent}; ${printExactCss} color: #ffffff; padding: ${hasPriorHistory ? '4.5px 12px' : '6px 12px'}; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 0.5}px; margin-bottom: ${hasPriorHistory ? '6px' : '8px'}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
       <span>COMPLETE BLOOD COUNT (CBC) &amp; 5-PART DIFFERENTIAL</span>
       <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 700; letter-spacing: 0.3px; opacity: 0.95; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px;">REF: ${escapeHtml(demographicBracket.labelEn.toUpperCase())}</span>
     </div>
 
     <!-- 2-Column Clinical Grid -->
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 8px;" dir="ltr">
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: ${hasPriorHistory ? '10px' : '12px'}; margin-bottom: ${hasPriorHistory ? '4px' : '8px'};${classicCompactStyle}" dir="ltr">
       <!-- Column 1: Erythroid Series & Platelet Indices -->
       <div>
         <!-- Erythroid Series -->
-        <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: 8px;">
-          <div style="background: #f8fafc; padding: 5px 10px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #be123c; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+        <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${hasPriorHistory ? '6px' : '8px'};">
+          <div style="background: #f8fafc; padding: ${hasPriorHistory ? '3.5px 10px' : '5px 10px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${formAccent}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
             <span>1. ERYTHROID SERIES &amp; RED CELL INDICES</span>
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
               <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
-                <th style="padding: 4px 8px; text-align: left;">INVESTIGATION</th>
-                <th style="padding: 4px 8px; text-align: left;">RESULT</th>
-                ${priorCbcParsed ? `<th style="padding: 4px 8px; text-align: left;">PREVIOUS (${safePriorCbcDate})</th>` : ''}
-                <th style="padding: 4px 8px; text-align: left;">UNIT</th>
-                <th style="padding: 4px 8px; text-align: left;">REFERENCE RANGE</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">REFERENCE RANGE</th>
               </tr>
             </thead>
             <tbody>
-              ${renderCbcRow('R.B.C (Red Blood Cells)', parsed.rbc, '10^6/uL', rbcRef, rbcLow, rbcHigh, priorCbcParsed?.rbc)}
-              ${renderCbcRow('HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh, priorCbcParsed?.hgb)}
-              ${renderCbcRow('HCT / PCV (Hematocrit)', parsed.hct, '%', hctRef, hctLow, hctHigh, priorCbcParsed?.hct)}
-              ${renderCbcRow('MCV (Mean Corpuscular Vol)', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh, priorCbcParsed?.mcv)}
-              ${renderCbcRow('MCH (Mean Corpuscular Hb)', parsed.mch, 'pg', mchRef, mchLow, mchHigh, priorCbcParsed?.mch)}
-              ${renderCbcRow('MCHC (Mean Corpuscular Conc)', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh, priorCbcParsed?.mchc)}
-              ${renderCbcRow('RDW-CV (Red Cell Distribution)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh, priorCbcParsed?.rdw)}
-              ${parsed.rdwSd !== '-' ? renderCbcRow('RDWa / RDW-SD', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max, priorCbcParsed?.rdwSd) : ''}
+              ${renderCbcRow(hasPriorHistory ? 'R.B.C Count' : 'R.B.C (Red Blood Cells)', parsed.rbc, '10^6/uL', rbcRef, rbcLow, rbcHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'HGB (Hemoglobin)' : 'HGB (Hemoglobin)', parsed.hgb, 'g/dL', hgbRef, hgbLow, hgbHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'HCT / PCV' : 'HCT / PCV (Hematocrit)', parsed.hct, '%', hctRef, hctLow, hctHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'MCV' : 'MCV (Mean Corpuscular Vol)', parsed.mcv, 'fL', mcvRef, mcvLow, mcvHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'MCH' : 'MCH (Mean Corpuscular Hb)', parsed.mch, 'pg', mchRef, mchLow, mchHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'MCHC' : 'MCHC (Mean Corpuscular Conc)', parsed.mchc, 'g/dL', mchcRef, mchcLow, mchcHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'RDW-CV' : 'RDW-CV (Red Cell Distribution)', parsed.rdw, '%', rdwRef, rdwLow, rdwHigh)}
+              ${parsed.rdwSd !== '-' ? renderCbcRow('RDWa / RDW-SD', parsed.rdwSd, 'fL', rdwSdR.formatted, rdwSdR.min, rdwSdR.max) : ''}
             </tbody>
           </table>
           ${mentzerHtml ? `<div style="padding: 0 8px 6px 8px;">${mentzerHtml}</div>` : ''}
@@ -2244,27 +2692,26 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
         <!-- Platelet Indices -->
         <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-          <div style="background: #f8fafc; padding: 5px 10px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #b45309; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+          <div style="background: #f8fafc; padding: ${hasPriorHistory ? '3.5px 10px' : '5px 10px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${formAccent}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
             <span>2. PLATELET INDICES (THROMBOCYTES)</span>
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
               <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
-                <th style="padding: 4px 8px; text-align: left;">INVESTIGATION</th>
-                <th style="padding: 4px 8px; text-align: left;">RESULT</th>
-                ${priorCbcParsed ? `<th style="padding: 4px 8px; text-align: left;">PREVIOUS (${safePriorCbcDate})</th>` : ''}
-                <th style="padding: 4px 8px; text-align: left;">UNIT</th>
-                <th style="padding: 4px 8px; text-align: left;">REFERENCE RANGE</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">REFERENCE RANGE</th>
               </tr>
             </thead>
             <tbody>
-              ${renderCbcRow('PLT (Platelet Count)', parsed.plt, '10^3/uL', pltRef, pltLow, pltHigh, priorCbcParsed?.plt)}
-              ${renderCbcRow('MPV (Mean Platelet Volume)', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh, priorCbcParsed?.mpv)}
-              ${renderCbcRow('PDW (Platelet Dist. Width)', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh, priorCbcParsed?.pdw)}
-              ${renderCbcRow('PCT (Plateletcrit)', parsed.pct, '%', pctRef, pctLow, pctHigh, priorCbcParsed?.pct)}
-              ${parsed.pdwSd !== '-' ? renderCbcRow('PDWa (PDW-SD)', parsed.pdwSd, 'fL', pdwSdR.formatted, pdwSdR.min, pdwSdR.max, priorCbcParsed?.pdwSd) : ''}
-              ${parsed.plcr !== '-' ? renderCbcRow('P-LCR (Large Platelet Ratio)', parsed.plcr, '%', plcrR.formatted, plcrR.min, plcrR.max, priorCbcParsed?.plcr) : ''}
-              ${parsed.plcc !== '-' ? renderCbcRow('P-LCC (Large Platelet Count)', parsed.plcc, '10^9/L', plccR.formatted, plccR.min, plccR.max, priorCbcParsed?.plcc) : ''}
+              ${renderCbcRow(hasPriorHistory ? 'PLT (Platelets)' : 'PLT (Platelet Count)', parsed.plt, '10^3/uL', pltRef, pltLow, pltHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'MPV' : 'MPV (Mean Platelet Volume)', parsed.mpv, 'fL', mpvRef, mpvLow, mpvHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'PDW' : 'PDW (Platelet Dist. Width)', parsed.pdw, '%', pdwRef, pdwLow, pdwHigh)}
+              ${renderCbcRow(hasPriorHistory ? 'PCT (Plateletcrit)' : 'PCT (Plateletcrit)', parsed.pct, '%', pctRef, pctLow, pctHigh)}
+              ${parsed.pdwSd !== '-' ? renderCbcRow('PDWa (PDW-SD)', parsed.pdwSd, 'fL', pdwSdR.formatted, pdwSdR.min, pdwSdR.max) : ''}
+              ${parsed.plcr !== '-' ? renderCbcRow('P-LCR (Large Platelet Ratio)', parsed.plcr, '%', plcrR.formatted, plcrR.min, plcrR.max) : ''}
+              ${parsed.plcc !== '-' ? renderCbcRow('P-LCC (Large Platelet Count)', parsed.plcc, '10^9/L', plccR.formatted, plccR.min, plccR.max) : ''}
             </tbody>
           </table>
         </div>
@@ -2274,66 +2721,51 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       <div>
         <!-- Total WBC & Differential -->
         <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
-          <div style="background: #f8fafc; padding: 5px 10px; font-weight: 800; font-size: ${specialFormFontSize}px; color: #166534; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+          <div style="background: #f8fafc; padding: ${hasPriorHistory ? '3.5px 10px' : '5px 10px'}; font-weight: 800; font-size: ${specialFormFontSize}px; color: ${formAccent}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
             <span>3. TOTAL LEUKOCYTES &amp; 5-PART DIFFERENTIAL</span>
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
               <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
-                <th style="padding: 4px 8px; text-align: left;">INVESTIGATION</th>
-                <th style="padding: 4px 8px; text-align: left;">RESULT</th>
-                ${priorCbcParsed ? `<th style="padding: 4px 8px; text-align: left;">PREVIOUS (${safePriorCbcDate})</th>` : ''}
-                <th style="padding: 4px 8px; text-align: left;">UNIT</th>
-                <th style="padding: 4px 8px; text-align: left;">REFERENCE RANGE</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">REFERENCE RANGE</th>
               </tr>
             </thead>
             <tbody>
-              ${renderCbcRow('W.B.C (Total Leukocytes)', parsed.wbc, '10^3/uL', wbcRef, wbcLow, wbcHigh, priorCbcParsed?.wbc)}
+              ${renderCbcRow(hasPriorHistory ? 'W.B.C Total' : 'W.B.C (Total Leukocytes)', parsed.wbc, '10^3/uL', wbcRef, wbcLow, wbcHigh)}
             </tbody>
           </table>
 
           <!-- Differential Sub-table -->
-          <div style="background: #f8fafc; padding: 4px 10px; font-weight: 700; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; color: #475569; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between;">
+          <div style="background: #f8fafc; padding: ${hasPriorHistory ? '3px 10px' : '4px 10px'}; font-weight: 700; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; color: #475569; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between;">
             <span>5-PART DIFFERENTIAL COUNT</span>
             ${hasDiffData ? `<span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; color: ${Math.abs(diffSum - 100) < 1 ? '#166534' : '#b91c1c'}; font-weight: 800;">Sum: ${diffSum}%</span>` : ''}
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
               <tr style="background: #ffffff; color: #64748b; font-size: ${Math.max(9, specialFormFontSize - 2)}px; border-bottom: 1px solid #f1f5f9;">
-                <th style="padding: 4px 8px; text-align: left;">PARAMETER</th>
-                <th style="padding: 4px 8px; text-align: left;">RELATIVE (%)</th>
-                ${priorCbcParsed ? `<th style="padding: 4px 8px; text-align: left;">PREV (%)</th>` : ''}
-                <th style="padding: 4px 8px; text-align: left;">ABSOLUTE</th>
-                <th style="padding: 4px 8px; text-align: left;">REF. RANGE (%)</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">PARAMETER</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RELATIVE (%)</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">ABSOLUTE</th>
+                <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">REF. RANGE (%)</th>
               </tr>
             </thead>
             <tbody>
-              ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted || '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, priorCbcParsed?.neutrophils, parsed.neutrophilsAbs)}
-              ${renderDiffRow('Lymphocytes', parsed.lymphocytes, lymphR.formatted || '20.0 - 45.0 %', lymphR.min ?? 20.0, lymphR.max ?? 45.0, wbcNum, priorCbcParsed?.lymphocytes, parsed.lymphocytesAbs)}
-              ${renderDiffRow('Monocytes', parsed.monocytes, monoR.formatted || '2.0 - 10.0 %', monoR.min ?? 2.0, monoR.max ?? 10.0, wbcNum, priorCbcParsed?.monocytes, parsed.monocytesAbs)}
-              ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted || '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, priorCbcParsed?.eosinophils, parsed.eosinophilsAbs)}
-              ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted || '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, priorCbcParsed?.basophils, parsed.basophilsAbs)}
+              ${renderDiffRow('Neutrophils', parsed.neutrophils, neutR.formatted || '40.0 - 75.0 %', neutR.min ?? 40.0, neutR.max ?? 75.0, wbcNum, undefined, parsed.neutrophilsAbs)}
+              ${renderDiffRow('Lymphocytes', parsed.lymphocytes, lymphR.formatted || '20.0 - 45.0 %', lymphR.min ?? 20.0, lymphR.max ?? 45.0, wbcNum, undefined, parsed.lymphocytesAbs)}
+              ${renderDiffRow('Monocytes', parsed.monocytes, monoR.formatted || '2.0 - 10.0 %', monoR.min ?? 2.0, monoR.max ?? 10.0, wbcNum, undefined, parsed.monocytesAbs)}
+              ${renderDiffRow('Eosinophils', parsed.eosinophils, eosR.formatted || '1.0 - 6.0 %', eosR.min ?? 1.0, eosR.max ?? 6.0, wbcNum, undefined, parsed.eosinophilsAbs)}
+              ${renderDiffRow('Basophils', parsed.basophils, basoR.formatted || '0.0 - 1.0 %', basoR.min ?? 0.0, basoR.max ?? 1.0, wbcNum, undefined, parsed.basophilsAbs)}
             </tbody>
           </table>
         </div>
+        ${classicCol2HistHtml}
       </div>
     </div>
 
     <!-- Graphical RBC, PLT & WBC Histograms -->
-    ${
-      compactAttachedHistogramStrip ||
-      (() => {
-        const histStrip = [
-          generateHistogramSvg('WBC', (cbc as any).wbcCurve),
-          generateHistogramSvg('RBC', (cbc as any).rbcCurve),
-          generateHistogramSvg('PLT', (cbc as any).pltCurve),
-        ]
-          .filter(Boolean)
-          .join('');
-        return histStrip
-          ? `<div style="margin-bottom: 4px; display: flex; gap: 10px;" dir="ltr">${histStrip}</div>`
-          : '';
-      })()
-    }
+    ${classicCol2HistHtml ? '' : classicHistStripHtml}
   `;
 }

@@ -293,9 +293,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const currentSampleTestIds = Array.isArray(rawSample.tests)
     ? rawSample.tests.map((t: any) => String(t.testId || t.test?.id || '')).filter(Boolean)
     : [];
-  const currentSampleTestCodes = Array.isArray(rawSample.tests)
+  const rawCurrentSampleTestCodes = Array.isArray(rawSample.tests)
     ? rawSample.tests.map((t: any) => String(t.test?.code || t.code || '')).filter(Boolean)
     : [];
+  const hasCbcInCurrentSample =
+    Array.isArray(rawSample.tests) && rawSample.tests.some((t: any) => isCbcTest(t));
+  const currentSampleTestCodes = hasCbcInCurrentSample
+    ? Array.from(new Set([...rawCurrentSampleTestCodes, 'CBC', 'FBC', 'CBC-DIFF', 'CBC-5']))
+    : rawCurrentSampleTestCodes;
 
   const [settingsSql, catalogTests, specialties, testGroups, priorResult] = await Promise.all([
     getSettingsSql(),
@@ -913,7 +918,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const template = templateParam
     ? (remappedStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle] ? HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle] : rawTemplate)
     : (activeHeaderStyle && HEADER_STYLE_TO_TEMPLATE_MAP[activeHeaderStyle]) || (remappedStyle && HEADER_STYLE_TO_TEMPLATE_MAP[remappedStyle]) || rawTemplate;
-  if (activeHeaderStyle && !settings.headerStyle) {
+  if (activeHeaderStyle) {
     settings.headerStyle = activeHeaderStyle;
   }
 
@@ -1016,7 +1021,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const groupByCategory = settings.groupByCategory !== false;
   const tableRowBorders = settings.tableRowBorders !== false;
   const tableZebraStriping = settings.tableZebraStriping === true || (settings as any).tableStyle === 'zebra';
-  const tableRowSpacing = settings.tableRowSpacing || ((settings as any).tableStyle === 'compact' ? 'COMPACT' : 'COMFORTABLE');
+  const tableRowSpacing =
+    (settings as any).tableStyle === 'compact'
+      ? 'COMPACT'
+      : (settings.tableRowSpacing || 'COMFORTABLE');
 
   let customCellPadding = tableCellPadding;
   if (tableRowSpacing === 'COMPACT') {
@@ -1038,7 +1046,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     baseUrl: cleanBase,
     verifyToken,
   });
-  const qrSvg = generateRealQrSvg(verifyUrl, 64, primaryCol);
+  const qrSvg = generateRealQrSvg(verifyUrl, 64, (settings as any).printColorMode === 'BW_ARROWS' ? '#000000' : primaryCol);
 
   // Unified Watermark + Architectural Edge-Art Layer Helper (shared with preview and blank print)
   const renderWatermark = () =>
@@ -1328,6 +1336,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     resultValueFontSize,
     unitFontSize,
     refRangeFontSize,
+    reportTitleFontSize: Number(settings.reportTitleFontSize) || undefined,
     specialFormFontSize,
     testNameFontWeight,
     resultValueFontWeight,
@@ -1556,7 +1565,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         color-adjust: exact !important; 
       }
       .report-card { 
-        ${showReportBorder && !hasLetterheadBg ? `border: 1.5px solid ${borderColor} !important; border-radius: 6px !important;` : 'border: none !important; border-radius: 0 !important;'}
+        ${!showReportBorder || hasLetterheadBg ? 'border: none !important; border-radius: 0 !important;' : (settings.printColorMode === 'BW_ARROWS' ? 'border: 1.5px solid #000000 !important; border-radius: 0 !important;' : '')}
         box-shadow: none !important; 
         padding: ${effectiveTopMm}mm ${effectiveRightMm}mm ${effectiveBottomMm}mm ${effectiveLeftMm}mm !important; 
         width: ${isA5 ? '148mm' : '210mm'} !important; 
@@ -1565,8 +1574,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         max-height: none !important;
         height: auto !important;
         margin: 0 !important; 
-        background-color: ${formBgColor} !important;
-        color: ${textColor} !important;
+        background-color: ${settings.printColorMode === 'BW_ARROWS' ? '#ffffff' : formBgColor} !important;
+        color: ${settings.printColorMode === 'BW_ARROWS' ? '#000000' : textColor} !important;
         display: flex !important;
         flex-direction: column !important;
         justify-content: space-between !important;

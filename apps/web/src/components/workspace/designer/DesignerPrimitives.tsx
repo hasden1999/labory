@@ -115,6 +115,8 @@ export function DesignerCard({
 export function DesignerDisclosure({
   title,
   hint,
+  keywords,
+  searchQuery,
   children,
 }: {
   title: string;
@@ -124,6 +126,14 @@ export function DesignerDisclosure({
   defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
+  const q = String(searchQuery || '').trim().toLowerCase();
+  if (q && keywords) {
+    const hay = `${title} ${hint || ''} ${keywords}`.toLowerCase();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    if (tokens.length > 0 && !tokens.every((t) => hay.includes(t))) {
+      return null;
+    }
+  }
   return (
     <div
       className="designer-disclosure"

@@ -216,6 +216,12 @@ async function runTests() {
     assert.ok(!detailedHtml.includes('background:url(evil)'), 'Unsafe CSS primaryColor must fall back safely');
     assert.ok(detailedHtml.includes('صفحة 1 من 2') && detailedHtml.includes('صفحة 2 من 2'));
     assert.ok(detailedHtml.includes('/fonts/cairo-arabic-400.woff2'), 'Doctor report must embed bundled offline Arabic font');
+    assert.ok(detailedHtml.includes('unicode-range:'), 'Doctor report @font-face must split Arabic and Latin subsets via unicode-range');
+    assert.ok(detailedHtml.includes('font-weight: 600 900;'), 'Doctor report @font-face must cover bold 600..900 range without faux bolding');
+    assert.ok(
+      /\.report-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s.test(detailedHtml),
+      '.report-card must explicitly declare display: flex; flex-direction: column; so it can never collapse horizontally'
+    );
     assert.ok(detailedHtml.includes('table-layout: fixed;'), 'Doctor report table must use fixed layout to prevent print distortion');
     assert.ok(detailedHtml.includes('display: block !important;'), '@media print must switch pages-container from flex to block');
     assert.ok(detailedHtml.includes('class="money-wrap"'), 'Money cells must isolate RTL currency from LTR digits');
@@ -568,6 +574,100 @@ async function runTests() {
     assert.ok(panelSrc.includes('PrintPreviewModal'), 'Doctor report printing must route through unified PrintPreviewModal');
 
     pass('financials/page.tsx and DoctorCommissionsPanel.tsx satisfy lazy-loading, /doctors routing, and WhatsApp UI contracts');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Regression Guard: ElectronPdfRenderer Preserves .report-card Layout & Captures 2x Retina Bounds
+  // ---------------------------------------------------------------------------
+  {
+    const rendererSrc = readSource('apps/desktop/services/electronPdfRenderer.js');
+    assert.ok(
+      !rendererSrc.includes("? 'flex' : 'none'"),
+      'electronPdfRenderer.js must NEVER blindly force display:flex on .report-card (collapses block cards into horizontal strips)'
+    );
+    assert.ok(
+      rendererSrc.includes('data-labryo-orig-display') && rendererSrc.includes('__labryo_img_capture_css'),
+      'electronPdfRenderer.js must preserve original card display and hide scrollbars during image capture'
+    );
+
+    const { ElectronPdfRenderer } = require(path.join(ROOT, 'apps', 'desktop', 'services', 'electronPdfRenderer.js'));
+    const zoomHistory: number[] = [];
+    const capturedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    const executedScripts: string[] = [];
+
+    class HiDpiMockWindow {
+      contentSize: [number, number] = [840, 1122];
+      destroyed = false;
+      webContents: any;
+      constructor() {
+        this.webContents = {
+          isDestroyed: () => this.destroyed,
+          setWindowOpenHandler: () => {},
+          on: () => {},
+          setZoomFactor: (z: number) => {
+            zoomHistory.push(z);
+          },
+          executeJavaScript: async (code: string) => {
+            executedScripts.push(String(code));
+            if (code.includes('querySelectorAll(".report-card").length')) return 1;
+            if (code.includes('getBoundingClientRect')) {
+              return { x: 23, y: 0, width: 794, height: 948, bottom: 948 };
+            }
+            return true;
+          },
+          capturePage: async (rect: { x: number; y: number; width: number; height: number }) => {
+            capturedRects.push(rect);
+            return {
+              toPNG: () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+              toJPEG: () => Buffer.from([0xff, 0xd8, 0xff]),
+            };
+          },
+        };
+      }
+      isDestroyed() {
+        return this.destroyed;
+      }
+      on() {}
+      setContentSize(w: number, h: number) {
+        this.contentSize = [w, h];
+      }
+      getContentSize() {
+        return [...this.contentSize];
+      }
+      async loadURL() {}
+      destroy() {
+        this.destroyed = true;
+      }
+    }
+
+    const mockRenderer = new ElectronPdfRenderer({
+      BrowserWindow: HiDpiMockWindow,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+    try {
+      const rendered = await mockRenderer.renderImages({
+        html: '<html><head></head><body><section class="report-card">OK</section></body></html>',
+        format: 'png',
+        width: 840,
+        deviceScaleFactor: 2,
+      });
+      assert.equal(rendered.length, 1);
+      assert.ok(zoomHistory.includes(2), 'ElectronPdfRenderer must zoom to 2x on 1x host for crisp Retina capture');
+      assert.equal(zoomHistory[zoomHistory.length - 1], 1, 'ElectronPdfRenderer must reset zoom back to 1 in finally');
+      assert.deepEqual(
+        capturedRects[0],
+        { x: 46, y: 0, width: 1588, height: 1896 },
+        'capturePage must crop to exact 2x-scaled .report-card bounding rect without gray margins or clipping'
+      );
+      assert.ok(
+        executedScripts.every((s) => !s.includes("? 'flex' : 'none'")),
+        'DOM isolation script must never overwrite card display with horizontal flex'
+      );
+    } finally {
+      await mockRenderer.destroy();
+    }
+
+    pass('ElectronPdfRenderer preserves .report-card layout, hides scrollbars, captures exact 2x Retina bounds, and resets zoom');
   }
 
   console.log(`\n✅ ALL ${passed}/${passed} Doctor Commissions System tests passed!`);

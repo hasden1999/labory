@@ -649,6 +649,16 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
           }
         }
 
+        // If a caller uploads/updates a non-empty logoUrl without explicitly specifying logoSource,
+        // promote logoSource to 'upload' so a stale default 'library' never hides the uploaded logo.
+        if (
+          typeof sanitizedPatch.logoUrl === 'string' &&
+          sanitizedPatch.logoUrl.trim().length > 0 &&
+          !Object.prototype.hasOwnProperty.call(rawPatch, 'logoSource')
+        ) {
+          sanitizedPatch.logoSource = 'upload';
+        }
+
         if (sanitizedPatch.topMarginMm !== undefined) {
           sanitizedPatch.topMarginMm = clampMarginValue(sanitizedPatch.topMarginMm, 0, 100, 15);
         }

@@ -532,14 +532,14 @@ export default function Step4SecurityReports({
         </div>
       </DesignerCard>
 
-      {/* 4. CBC Analyzer Formats (5 Certified Devices) */}
+      {/* 4. CBC Analyzer Formats (6 Certified Layouts with Patient History Strip) */}
       <DesignerCard
-        title="فورمات أجهزة صورة الدم الشامل (CBC)"
-        subtitle="اختر التصميم المطابق لجهاز الدم في مختبرك (صفحة A4 واحدة مع المنحنيات)"
-        badge="5 أجهزة معتمدة"
+        title="فورمات وتصاميم صورة الدم الشامل (CBC)"
+        subtitle="اختر التصميم السريري الموحّد المتناغم أو تصميم جهاز الدم في مختبرك (صفحة A4 واحدة مع المنحنيات وسجل الزيارات السابقة)"
+        badge="6 تصاميم معتمدة"
         accent="#e11d48"
         icon={<Microscope size={17} />}
-        keywords="صورة الدم CBC Swelab سوي لاب Mindray ميندراي Sysmex سيسمكس Classic 5-Part جهاز الدم منحنيات دايكرام histogram"
+        keywords="صورة الدم CBC التصميم السريري الموحد CLINICAL_UNIFIED السجل السابق Swelab سوي لاب Mindray ميندراي Sysmex سيسمكس Classic 5-Part جهاز الدم منحنيات دايكرام histogram"
         searchQuery={searchQuery}
       >
         <ToggleRow

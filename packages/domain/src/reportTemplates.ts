@@ -250,6 +250,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '1. الموجة الانسيابية الحديثة',
     titleEn: 'Layered Modern Wave',
     badge: 'ملون متدرج',
+    recommendedPrimary: '#0369a1',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'diagonal_studio',
@@ -257,6 +260,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '2. القصّة الهندسية المائلة',
     titleEn: 'Diagonal Studio Banner',
     badge: 'ديناميكي عصري',
+    recommendedPrimary: '#4f46e5',
+    recommendedSecondary: '#7c3aed',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'split_capsules',
@@ -264,6 +270,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '3. الكبسولتان المتكاملتان',
     titleEn: 'Dual Bento Capsules',
     badge: 'تصميم حديث',
+    recommendedPrimary: '#0f766e',
+    recommendedSecondary: '#14b8a6',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'navy_gold_prestige',
@@ -271,6 +280,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '4. الكحلي الملكي والذهبي المعدني',
     titleEn: 'Prestige Navy & Gold',
     badge: 'فخامة عصرية',
+    recommendedPrimary: '#0f172a',
+    recommendedSecondary: '#d97706',
+    recommendedTableHead: 'solid_dark',
   },
   {
     id: 'ribbon_side_crest',
@@ -278,6 +290,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '5. الشعار الجانبي والشريط المتدرج',
     titleEn: 'Color Crest & Top Ribbon',
     badge: 'اقتصادي بالحبر',
+    recommendedPrimary: '#0284c7',
+    recommendedSecondary: '#38bdf8',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'bilingual_modern_banner',
@@ -285,6 +300,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '6. البانر الحديث ثنائي اللغة',
     titleEn: 'Bilingual Modern Gradient',
     badge: 'عربي + إنجليزي',
+    recommendedPrimary: '#1d4ed8',
+    recommendedSecondary: '#0ea5e9',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'luminous_rings',
@@ -292,6 +310,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '7. الحلقات المضيئة',
     titleEn: 'Luminous Clinical Tech',
     badge: 'أسلوب تقني',
+    recommendedPrimary: '#0c4a6e',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'compact_colorful_a5',
@@ -299,6 +320,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '8. الشريط الملون الأنيق لـ A5',
     titleEn: 'Sleek Colorful A5 Strip',
     badge: 'مضغوط لـ A5',
+    recommendedPrimary: '#0284c7',
+    recommendedSecondary: '#0d9488',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'default',
@@ -306,6 +330,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '9. الكلاسيكي الطبي المتوازن',
     titleEn: 'Classic Medical Split',
     badge: 'كلاسيكي',
+    recommendedPrimary: '#1e3a8a',
+    recommendedSecondary: '#3b82f6',
+    recommendedTableHead: 'solid_dark',
   },
   {
     id: 'minimal_pure',
@@ -313,6 +340,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '10. البسيط النقي',
     titleEn: 'Minimal Pure Clean',
     badge: 'ليزر / أبيض وأسود',
+    recommendedPrimary: '#0f172a',
+    recommendedSecondary: '#475569',
+    recommendedTableHead: 'solid_dark',
   },
   {
     id: 'vertical_bookmark_tab',
@@ -320,6 +350,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '11. علامة التبويب المعلقة عمودياً',
     titleEn: 'Vertical Hanging Bookmark',
     badge: 'معماري مفتوح',
+    recommendedPrimary: '#0369a1',
+    recommendedSecondary: '#0ea5e9',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'bauhaus_mosaic_tiles',
@@ -327,6 +360,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '12. بلاطات الموزاييك غير المتماثلة',
     titleEn: 'Asymmetric Bauhaus Mosaic',
     badge: 'جريء وعصري',
+    recommendedPrimary: '#1e3a8a',
+    recommendedSecondary: '#0284c7',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'pulse_wave_diagnostic',
@@ -334,6 +370,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '13. خط النبض المخبري المتصل',
     titleEn: 'Diagnostic Pulse Waveform',
     badge: 'هوية طبية',
+    recommendedPrimary: '#be123c',
+    recommendedSecondary: '#f43f5e',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'smart_pass_ticket',
@@ -341,6 +380,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '14. التذكرة الصحية الذكية',
     titleEn: 'Smart Health Pass Ticket',
     badge: 'تفاعلي رقمي',
+    recommendedPrimary: '#0f766e',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'cover_overlap_stage',
@@ -348,6 +390,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '15. الغلاف المتدرج والبطاقة الطافية',
     titleEn: 'Layered Cover & Floating Card',
     badge: 'ثنائي الطبقات',
+    recommendedPrimary: '#1d4b8f',
+    recommendedSecondary: '#38bdf8',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'corner_quadrant_arch',
@@ -355,6 +400,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '16. الربع الدائري المحتضن للشعار',
     titleEn: 'Corner Quadrant Cradle',
     badge: 'انسيابي مرن',
+    recommendedPrimary: '#047857',
+    recommendedSecondary: '#10b981',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'pill_stadium_banner',
@@ -362,6 +410,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '17. الكبسولتان المتداخلتان',
     titleEn: 'Interlocking Stadium Pills',
     badge: 'تداخل كبسولي',
+    recommendedPrimary: '#0284c7',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'shield_bridge_dock',
@@ -369,6 +420,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '18. الدرع الطبي والجسر العائم',
     titleEn: 'Shield Crest & Bridged Dock',
     badge: 'درع + جسر سفلي',
+    recommendedPrimary: '#1e40af',
+    recommendedSecondary: '#3b82f6',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'suspended_wave_orb',
@@ -376,6 +430,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '19. الموجة العلوية والمدار الطافي',
     titleEn: 'Top Wave & Floating Orb',
     badge: 'انسياب علوي',
+    recommendedPrimary: '#0284c7',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'intertwined_s_ribbons',
@@ -383,6 +440,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '20. الورقتان المتعانقتان',
     titleEn: 'Twin Leaf Petals',
     badge: 'عضوي عصري',
+    recommendedPrimary: '#0d9488',
+    recommendedSecondary: '#10b981',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'orbital_ring_capsule',
@@ -390,6 +450,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '21. المدار الحلقي والشريط المخترق',
     titleEn: 'Orbital Rings & Piercing Bar',
     badge: 'تقني فريد',
+    recommendedPrimary: '#0369a1',
+    recommendedSecondary: '#22d3ee',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'sculpted_notch_pocket',
@@ -397,6 +460,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '22. الجزيرة المنحوتة السفلية',
     titleEn: 'Sculpted Island Cutout',
     badge: 'نحت عصري',
+    recommendedPrimary: '#1e293b',
+    recommendedSecondary: '#0ea5e9',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'layered_fan_cards',
@@ -404,6 +470,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '23. البطاقات المروحية المتراكبة',
     titleEn: 'Fanned Layered Deck',
     badge: 'عمق ثلاثي',
+    recommendedPrimary: '#4338ca',
+    recommendedSecondary: '#6366f1',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'wraparound_corner_pill',
@@ -411,6 +480,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '24. الإطار الملتف بزاوية مقعرة',
     titleEn: 'Concave L-Frame Sweep',
     badge: 'إطار L حديث',
+    recommendedPrimary: '#0e7490',
+    recommendedSecondary: '#06b6d4',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'crown_bridge_medallion',
@@ -418,6 +490,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '25. الجناحان ودرع الجسر المركزي',
     titleEn: 'Bridged Wings & Center Shield',
     badge: 'أيقوني مهيب',
+    recommendedPrimary: '#1e3a8a',
+    recommendedSecondary: '#d97706',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'teardrop_flow_header',
@@ -425,6 +500,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '26. القطرة السريرية والأفق المنحني',
     titleEn: 'Lab Drop & Curved Horizon',
     badge: 'ناعم وأنيق',
+    recommendedPrimary: '#0284c7',
+    recommendedSecondary: '#38bdf8',
+    recommendedTableHead: 'gradient',
   },
   {
     id: 'aurora_floating_dock_pro',
@@ -432,6 +510,9 @@ export const REPORT_HEADER_OPTIONS: ReportHeaderOption[] = [
     titleAr: '27. المنصة العائمة مزدوجة الجسور',
     titleEn: 'Dual-Bridge Floating Stage',
     badge: 'جسران عائمان',
+    recommendedPrimary: '#0369a1',
+    recommendedSecondary: '#14b8a6',
+    recommendedTableHead: 'gradient',
   },
 ];
 

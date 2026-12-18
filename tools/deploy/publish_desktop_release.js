@@ -1525,11 +1525,13 @@ async function runCli() {
   if (!release || releaseRes.status === 404) {
     const allReleasesRes = await apiRequest(`/repos/${OWNER}/${REPO}/releases`);
     if (Array.isArray(allReleasesRes.data)) {
+      const escapedVer = releaseVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const exactVerTokenRegex = new RegExp(`(?:^|\\s|v)${escapedVer}(?=$|\\s)`, 'i');
       release = allReleasesRes.data.find(
         (r) =>
           r.tag_name === releaseTag ||
           r.name === releaseVersion ||
-          (r.name && r.name.includes(releaseVersion))
+          (r.name && exactVerTokenRegex.test(r.name))
       );
     }
   }

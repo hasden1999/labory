@@ -56,22 +56,53 @@ export default function FooterContactOwnerPanel({
     cursor: 'pointer',
   });
 
-  const handleStampFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleStampFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result || '');
-      if (url) {
-        onChange({
-          customStampUrl: url,
-          showStamp: true,
-          ownerPlacement:
-            ownerPlacement === 'header' || ownerPlacement === 'none' ? 'footer' : ownerPlacement,
-        });
-      }
-    };
-    reader.readAsDataURL(file);
+    if (!file.type.startsWith('image/')) return;
+    const compressStamp = (rawFile: File): Promise<string> =>
+      new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          if (!dataUrl) {
+            resolve('');
+            return;
+          }
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 512;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(dataUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/png'));
+          };
+          img.onerror = () => resolve(dataUrl);
+          img.src = dataUrl;
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(rawFile);
+      });
+
+    const url = await compressStamp(file);
+    if (url) {
+      onChange({
+        customStampUrl: url,
+        showStamp: true,
+        ownerPlacement:
+          ownerPlacement === 'header' || ownerPlacement === 'none' ? 'footer' : ownerPlacement,
+      });
+    }
   };
 
   return (
@@ -431,7 +462,7 @@ export default function FooterContactOwnerPanel({
             {customStampUrl && (
               <button
                 type="button"
-                onClick={() => onChange({ customStampUrl: '', clearCustomStampUrl: true })}
+                onClick={() => onChange({ customStampUrl: '' })}
                 style={{
                   padding: '5px 9px',
                   borderRadius: '7px',

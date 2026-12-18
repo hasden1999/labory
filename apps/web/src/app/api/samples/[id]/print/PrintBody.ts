@@ -37,6 +37,7 @@ import {
   renderCbcTemplate,
   parseCbcData as parseCbcDataFromTemplates,
   ParsedCbc as ParsedCbcFromTemplates,
+  type PriorCbcVisit,
 } from './cbc/CbcPrintTemplates';
 import { renderSfaReportPages } from './sfa/SfaPrintTemplate';
 import {
@@ -1363,6 +1364,7 @@ export interface PrintBodyParams {
   resultValueFontSize: number;
   unitFontSize: number;
   refRangeFontSize: number;
+  reportTitleFontSize?: number;
   specialFormFontSize?: number;
   testNameFontWeight?: string;
   resultValueFontWeight: string;
@@ -1436,6 +1438,15 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
   const resultValueFontSize = isA5 ? Math.max(9.5, Math.round(rawResultValueFontSize * 0.85)) : rawResultValueFontSize;
   const unitFontSize = isA5 ? Math.max(8.5, Math.round(rawUnitFontSize * 0.85)) : rawUnitFontSize;
   const refRangeFontSize = isA5 ? Math.max(8.5, Math.round(rawRefRangeFontSize * 0.85)) : rawRefRangeFontSize;
+  const rawReportTitleFs = Number(params.reportTitleFontSize ?? settings?.reportTitleFontSize);
+  const hasExplicitReportTitleFs = Number.isFinite(rawReportTitleFs) && rawReportTitleFs >= 10;
+  const sectionTitleFontSize = hasExplicitReportTitleFs
+    ? (isA5 ? Math.max(10, Math.round(rawReportTitleFs * 0.82)) : Math.min(24, Math.max(11, rawReportTitleFs)))
+    : testNameFontSize + 1;
+  const subGroupTitleFontSize = hasExplicitReportTitleFs
+    ? Math.max(10, sectionTitleFontSize - 1)
+    : testNameFontSize;
+  const showRangeBarEnabled = settings?.showRangeBar === true;
   const customCellPadding = isA5 ? '4px 6px' : rawCustomCellPadding;
   const rawBaseSpecialFs =
     Number(rawSpecialFormFontSize) ||
@@ -2074,6 +2085,65 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }
       }
 
+      const renderClinicalRangeBarHtml = (): string => {
+        if (!showRangeBarEnabled) return '';
+        const numStr = toEnglishDigits(String(effectiveValue ?? '')).trim();
+        const numVal = parseFloat(numStr.replace(/^[<>≤≥]\s*/, ''));
+        if (!Number.isFinite(numVal)) return '';
+        const lowRaw = resolved.matchedRange?.low ?? resolved.low ?? t.test?.refRangeLow ?? t.refRangeLow;
+        const highRaw = resolved.matchedRange?.high ?? resolved.high ?? t.test?.refRangeHigh ?? t.refRangeHigh;
+        const low = lowRaw !== null && lowRaw !== undefined && Number.isFinite(Number(lowRaw)) ? Number(lowRaw) : null;
+        const high = highRaw !== null && highRaw !== undefined && Number.isFinite(Number(highRaw)) ? Number(highRaw) : null;
+        if (low === null && high === null) return '';
+
+        let pct = 50;
+        let normalLeftPct = 22;
+        let normalWidthPct = 56;
+        if (low !== null && high !== null && high > low) {
+          const span = high - low;
+          if (numVal < low) {
+            pct = Math.max(4, Math.min(20, 22 - ((low - numVal) / span) * 28));
+          } else if (numVal > high) {
+            pct = Math.max(80, Math.min(96, 78 + ((numVal - high) / span) * 28));
+          } else {
+            pct = 22 + ((numVal - low) / span) * 56;
+          }
+        } else if (high !== null && low === null && high > 0) {
+          normalLeftPct = 0;
+          normalWidthPct = 72;
+          pct = numVal <= high
+            ? Math.max(4, Math.min(70, (numVal / high) * 72))
+            : Math.max(76, Math.min(96, 72 + ((numVal - high) / high) * 35));
+        } else if (low !== null && high === null && low > 0) {
+          normalLeftPct = 28;
+          normalWidthPct = 72;
+          pct = numVal >= low
+            ? Math.max(30, Math.min(96, 28 + Math.min(1, (numVal - low) / low) * 68))
+            : Math.max(4, Math.min(24, (numVal / low) * 26));
+        } else {
+          return '';
+        }
+
+        const markerColor = isBwArrowsMode
+          ? '#000000'
+          : isAbnormal
+            ? (clinicalEval.color || '#dc2626')
+            : '#10b981';
+        const bandBg = isBwArrowsMode ? 'rgba(0,0,0,0.16)' : `${primaryCol}26`;
+        const trackBg = isBwArrowsMode ? '#ffffff' : '#e2e8f0';
+        const trackBorder = isBwArrowsMode ? '1px solid #000000' : '1px solid #cbd5e1';
+        const barW = isA5 ? 68 : 92;
+
+        return `
+          <div class="clinical-range-bar" data-range-pct="${pct.toFixed(1)}" style="position:relative; width:${barW}px; height:6px; border-radius:999px; background:${trackBg}; border:${trackBorder}; margin-top:4px; overflow:visible; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+            <span style="position:absolute; top:0; bottom:0; left:${normalLeftPct}%; width:${normalWidthPct}%; background:${bandBg}; border-radius:999px;"></span>
+            <span class="clinical-range-bar-marker" style="position:absolute; top:50%; left:${pct.toFixed(1)}%; width:8px; height:8px; border-radius:50%; background:${markerColor}; border:1.5px solid #ffffff; transform:translate(-50%,-50%); box-shadow:0 0 0 1px ${markerColor};"></span>
+          </div>`;
+      };
+
+      const rangeBarHtml = renderClinicalRangeBarHtml();
+      const hasRefRangeCol = effectiveColumns.some((c: any) => c.id === 'refRange');
+
       return `
         <tr style="background-color: ${rowBg}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; ${borderStyle} page-break-inside: avoid;">
           ${effectiveColumns.map((col: any) => {
@@ -2083,7 +2153,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             }
             if (col.id === 'result') {
               const formattedDisplayVal = displayValue.includes("\n") ? displayValue.replace(/\n/g, "<br/>") : displayValue;
-              return `<td style="padding: ${customCellPadding}; font-size: ${resultValueFontSize}px; overflow-wrap: break-word; word-break: normal; min-width: ${isA5 ? '58px' : '76px'}; vertical-align: top; ${alignStyle}">${formattedDisplayVal}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${resultValueFontSize}px; overflow-wrap: break-word; word-break: normal; min-width: ${isA5 ? '58px' : '76px'}; vertical-align: top; ${alignStyle}">${formattedDisplayVal}${!hasRefRangeCol ? rangeBarHtml : ''}</td>`;
             }
             if (col.id === 'previous') {
               return `<td style="padding: ${customCellPadding}; ${alignStyle}">${priorHtml}</td>`;
@@ -2092,12 +2162,24 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${unitFontWeight === 'bold' ? 1 : 0.85}; ${alignStyle}">${testUnit}</td>`;
             }
             if (col.id === 'refRange') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${refRangeFontWeight === 'bold' ? 1 : 0.85}; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${refRangeFontWeight === 'bold' ? 1 : 0.85}; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}${rangeBarHtml}</td>`;
+            }
+            if (col.id === 'method') {
+              const resolvedMethod =
+                String(
+                  t.method ||
+                  t.test?.method ||
+                  t.importedFrom ||
+                  (t.isCalculated ? 'Calculated Formula' : '') ||
+                  t.test?.sampleType ||
+                  '—'
+                ).trim() || '—';
+              return `<td class="method-col-cell" style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; color: ${textColor}; opacity: 0.85; ${alignStyle}">${escapeHtml(resolvedMethod)}</td>`;
             }
             if (col.id === 'notes') {
               return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; color: ${textColor}; opacity: 0.85; ${alignStyle}">${escapeHtml(t.notes || '-')}</td>`;
             }
-            return '';
+            return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; color: ${textColor}; opacity: 0.85; ${alignStyle}">-</td>`;
           }).join('')}
         </tr>`;
     };
@@ -2248,7 +2330,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         });
         renderItems.push({
           type: 'row',
-          weight: w,
+          weight: showRangeBarEnabled ? Number((w + 0.32).toFixed(2)) : w,
           ...(categoryName ? { categoryName } : {}),
           html: renderGeneralTestRow(subT, globalRowIdx++),
         });
@@ -2367,7 +2449,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             categoryName: secTitle,
             html: `
               <tr style="background: ${headerBgColor}15; page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 7px 12px; font-weight: 900; font-size: ${testNameFontSize + 1}px; color: ${headerBgColor}; border-top: 2px solid ${headerBgColor}; border-bottom: 1.5px solid ${borderColor}; text-transform: uppercase; letter-spacing: 0.5px;">
+                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 7px 12px; font-weight: 900; font-size: ${sectionTitleFontSize}px; color: ${headerBgColor}; border-top: 2px solid ${headerBgColor}; border-bottom: 1.5px solid ${borderColor}; text-transform: uppercase; letter-spacing: 0.5px;">
                   ${escapeHtml(secTitle)}
                 </td>
               </tr>
@@ -2382,7 +2464,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               categoryName: grpTitle,
               html: `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 5px 16px; font-weight: 800; font-size: ${testNameFontSize}px; color: #334155; border-bottom: 1px solid ${borderColor};">
+                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 5px 16px; font-weight: 800; font-size: ${subGroupTitleFontSize}px; color: #334155; border-bottom: 1px solid ${borderColor};">
                     ${escapeHtml(grpTitle)}
                   </td>
                 </tr>
@@ -2408,7 +2490,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             categoryName: catName,
             html: `
               <tr style="background: rgba(0,0,0,0.04); page-break-inside: avoid; break-inside: avoid; page-break-after: avoid; break-after: avoid;">
-                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 6px 12px; font-weight: 800; font-size: ${testNameFontSize}px; color: ${headerBgColor}; border-bottom: 2px solid ${borderColor};">
+                <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 6px 12px; font-weight: 800; font-size: ${sectionTitleFontSize}px; color: ${headerBgColor}; border-bottom: 2px solid ${borderColor};">
                   ${escapeHtml(catName)}
                 </td>
               </tr>
@@ -2470,7 +2552,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             if (item.type === 'row' && activeCategoryName && groupByCategory) {
               const contHeader = `
                 <tr style="background: rgba(0,0,0,0.03); page-break-inside: avoid; break-inside: avoid;">
-                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${testNameFontSize - 1}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
+                  <td data-section-header="true" colspan="${effectiveColumns.length}" style="padding: 4px 12px; font-weight: 700; font-size: ${Math.max(10, sectionTitleFontSize - 2)}px; color: ${headerBgColor}; border-bottom: 1px dashed ${borderColor};">
                     ${escapeHtml(activeCategoryName)}
                   </td>
                 </tr>
@@ -2496,7 +2578,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     const totalGeneralPages = generalPages.length;
     generalPages.forEach((pageRowsHtml, pageIdx) => {
       const pageBadge = totalGeneralPages > 1
-        ? `<div style="display: flex; justify-content: space-between; align-items: center; font-size: 10px; font-weight: 700; color: #475569; margin-bottom: 6px; padding: 0 4px;" dir="ltr">
+        ? `<div style="display: flex; justify-content: space-between; align-items: center; font-size: ${Math.max(10, Math.round(sectionTitleFontSize * 0.72))}px; font-weight: 700; color: #475569; margin-bottom: 6px; padding: 0 4px;" dir="ltr">
              <span>LABORATORY DIAGNOSTIC REPORT</span>
              <span>Page ${pageIdx + 1} of ${totalGeneralPages}</span>
            </div>`
@@ -2545,46 +2627,90 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
   let priorCbcParsed: ParsedCbcFromTemplates | null = null;
   let priorCbcDate = '';
+  const priorCbcHistory: PriorCbcVisit[] = [];
+  const formatPriorCbcIsoDate = (rawDate: any): string => {
+    if (!rawDate) return '';
+    const d = new Date(rawDate);
+    if (!isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    return formatEnglishDate(rawDate);
+  };
+  const pushPriorCbcVisit = (rawResultValue: string, rawDate: any, sampleId?: string) => {
+    const trimmed = String(rawResultValue || '').trim();
+    if (!trimmed) return;
+    if (sampleId && priorCbcHistory.some((h) => h.sampleId && h.sampleId === sampleId)) return;
+    const parsedPrior = parseCbcDataFromTemplates(trimmed);
+    const hasAnyCoreValue = Boolean(
+      (parsedPrior.wbc && parsedPrior.wbc !== '-') ||
+      (parsedPrior.rbc && parsedPrior.rbc !== '-') ||
+      (parsedPrior.hgb && parsedPrior.hgb !== '-') ||
+      (parsedPrior.plt && parsedPrior.plt !== '-')
+    );
+    if (!hasAnyCoreValue) return;
+    const dateStr = formatPriorCbcIsoDate(rawDate);
+    // Avoid duplicating identical explicit previousValue + matching priorSamples entry
+    if (
+      priorCbcHistory.some(
+        (h) =>
+          h.date === dateStr &&
+          h.parsed.wbc === parsedPrior.wbc &&
+          h.parsed.rbc === parsedPrior.rbc &&
+          h.parsed.hgb === parsedPrior.hgb &&
+          h.parsed.plt === parsedPrior.plt
+      )
+    ) {
+      return;
+    }
+    priorCbcHistory.push({ parsed: parsedPrior, date: dateStr, sampleId });
+  };
+
+  const cbcExplicitlyDisabled =
+    (settings as any)?.showPreviousResults === false ||
+    cbcTests.some((t: any) => (t as any).includePrevious === false);
   const cbcToggle = cbcTests.find((t: any) => (t as any).includePrevious);
-  if (cbcToggle) {
-    if ((cbcToggle as any).previousValue && String((cbcToggle as any).previousValue).trim() !== '') {
-      priorCbcParsed = parseCbcDataFromTemplates(String((cbcToggle as any).previousValue));
-      priorCbcDate = (cbcToggle as any).previousDate ? formatEnglishDate((cbcToggle as any).previousDate) : '';
-    } else {
-      const tid = (cbcToggle as any).testId || (cbcToggle as any).test?.id;
-      const wantId = (cbcToggle as any).previousSampleId;
-      const ordered = [...priorSamples].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      const pick = wantId ? ordered.find((s) => s.id === wantId) : ordered.find((ps) => (ps.tests || []).some((x: any) => isCbcTest(x.test || x) && x.resultValue && String(x.resultValue).trim() !== ''));
-      if (pick) {
-        const pCbc: any = (pick.tests || []).find((x: any) => {
-          if (tid && (x.testId === tid || x.test?.id === tid)) return true;
-          return isCbcTest(x.test || x);
-        }) || (pick.tests || []).find((x: any) => isCbcTest(x.test || x));
+
+  if (!cbcExplicitlyDisabled) {
+    if (cbcToggle && (cbcToggle as any).previousValue && String((cbcToggle as any).previousValue).trim() !== '') {
+      pushPriorCbcVisit(
+        String((cbcToggle as any).previousValue),
+        (cbcToggle as any).previousDate,
+        (cbcToggle as any).previousSampleId ? String((cbcToggle as any).previousSampleId) : undefined
+      );
+    }
+
+    const orderedPriorSamples = [...priorSamples].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const preferredSampleId = cbcToggle ? (cbcToggle as any).previousSampleId : undefined;
+    const preferredTid = cbcToggle ? ((cbcToggle as any).testId || (cbcToggle as any).test?.id) : undefined;
+
+    if (preferredSampleId) {
+      const picked = orderedPriorSamples.find((s) => s.id === preferredSampleId);
+      if (picked) {
+        const pCbc: any =
+          (picked.tests || []).find((x: any) => preferredTid && (x.testId === preferredTid || x.test?.id === preferredTid)) ||
+          (picked.tests || []).find((x: any) => isCbcTest(x.test || x));
         if (pCbc && pCbc.resultValue && String(pCbc.resultValue).trim() !== '') {
-          priorCbcParsed = parseCbcDataFromTemplates(String(pCbc.resultValue));
-          priorCbcDate = formatEnglishDate(pick.createdAt);
-        }
-      }
-      if (!priorCbcParsed) {
-        for (const ps of priorSamples) {
-          const pCbc = (ps.tests || []).find((t: any) => isCbcTest(t.test || t));
-          if (pCbc && pCbc.resultValue && String(pCbc.resultValue).trim() !== '') {
-            priorCbcParsed = parseCbcDataFromTemplates(String(pCbc.resultValue));
-            priorCbcDate = formatEnglishDate(ps.createdAt);
-            break;
-          }
+          pushPriorCbcVisit(String(pCbc.resultValue), picked.createdAt, String(picked.id));
         }
       }
     }
-  } else if ((settings as any)?.showPreviousResults !== false && !cbcTests.some((t: any) => (t as any).includePrevious === false)) {
-    for (const ps of priorSamples) {
-      const pCbc = (ps.tests || []).find((t: any) => isCbcTest(t.test || t));
+
+    for (const ps of orderedPriorSamples) {
+      if (priorCbcHistory.length >= 2) break;
+      const pCbc =
+        (ps.tests || []).find((x: any) => preferredTid && (x.testId === preferredTid || x.test?.id === preferredTid)) ||
+        (ps.tests || []).find((t: any) => isCbcTest(t.test || t));
       if (pCbc && pCbc.resultValue && String(pCbc.resultValue).trim() !== '') {
-        priorCbcParsed = parseCbcDataFromTemplates(String(pCbc.resultValue));
-        priorCbcDate = formatEnglishDate(ps.createdAt);
-        break;
+        pushPriorCbcVisit(String(pCbc.resultValue), ps.createdAt, String(ps.id));
       }
     }
+  }
+
+  if (priorCbcHistory.length > 0) {
+    priorCbcParsed = priorCbcHistory[0].parsed;
+    priorCbcDate = priorCbcHistory[0].date;
   }
 
   const renderCbcRow = (name: string, val: string, unit: string, ref: string, _low: number, _high: number, priorVal?: string) => {
@@ -2669,7 +2795,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const parsed = parseCbcDataFromTemplates(rawVal);
       let activeCbcLayout = explicitCbcLayout || (settings as any)?.cbcLayoutTemplate || 'CLASSIC_5PART';
       const devName = String((cbc as any).importedFrom || (sample as any).importedFrom || (sample as any).deviceName || '').toLowerCase();
-      if (!explicitCbcLayout) {
+      // Preserve CLINICAL_UNIFIED when explicitly chosen as the lab's unified CBC design in Settings
+      if (!explicitCbcLayout && activeCbcLayout !== 'CLINICAL_UNIFIED') {
         if (rawVal.includes('DEVICE: SWELAB_3PART')) {
           activeCbcLayout = 'SWELAB_3PART';
         } else if (rawVal.includes('DEVICE: MINDRAY_3PART')) {
@@ -2695,6 +2822,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         parsed,
         priorCbcParsed,
         priorCbcDate,
+        priorCbcHistory,
         isFemale,
         specialFormFontSize: rawSpecialFormFontSize || Number(settings?.print_special_form_font_size) || Number(settings?.specialFormFontSize) || 13,
         customCellPadding: rawCustomCellPadding,

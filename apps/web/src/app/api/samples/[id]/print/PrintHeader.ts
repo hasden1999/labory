@@ -89,6 +89,7 @@ export function generateQrSvg(url: string, size = 64, fgColor = '#0f172a'): stri
 }
 
 export function renderEmblemSvg(type: string, color = 'currentColor', size = 28): string {
+  if (!type || type === 'none') return '';
   const safeColor = sanitizeCssColor(color, 'currentColor');
   if (type === 'tubes') {
     return `
@@ -301,7 +302,6 @@ export function renderReportWatermarkLayer(settings: any, paperSize: 'A4' | 'A5'
   } else if (
     s.labEmblem &&
     s.labEmblem !== 'none' &&
-    !s.watermarkText &&
     !cfg.enableWatermark &&
     (s.emblemPlacement === 'watermark' || s.emblemPlacement === 'both')
   ) {
@@ -388,7 +388,110 @@ export function getReportWatermarkCss(settings: any, paperSize: 'A4' | 'A5' = 'A
   `;
 }
 
+function parseHexColorRgb(hex: string): [number, number, number] | null {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3,4}$/i.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+function computeContrastAndDistance(
+  fgHex: string,
+  bgHex: string
+): { ratio: number; dist: number } | null {
+  const fg = parseHexColorRgb(fgHex);
+  const bg = parseHexColorRgb(bgHex);
+  if (!fg || !bg) return null;
+  const toLin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const lFg = 0.2126 * toLin(fg[0]) + 0.7152 * toLin(fg[1]) + 0.0722 * toLin(fg[2]);
+  const lBg = 0.2126 * toLin(bg[0]) + 0.7152 * toLin(bg[1]) + 0.0722 * toLin(bg[2]);
+  const ratio = (Math.max(lFg, lBg) + 0.05) / (Math.min(lFg, lBg) + 0.05);
+  const dist = Math.hypot(fg[0] - bg[0], fg[1] - bg[1], fg[2] - bg[2]);
+  return { ratio, dist };
+}
+
+function sanitizeHeaderHtmlForBwArrows(html: string): string {
+  return html.replace(/style="([^"]*)"/gi, (_full, styleBody: string) => {
+    const cleaned = styleBody.replace(
+      /(^|;)\s*(background(?:-color|-image)?|color|border(?:-(?:top|right|bottom|left))?(?:-color)?)\s*:([^;]*?)\s*!important/gi,
+      '$1 $2:$3'
+    );
+    return `style="${cleaned.trim()}"`;
+  });
+}
+
+function injectLegacyCornerEmblem(html: string, cornerSvgHtml: string): string {
+  if (!cornerSvgHtml || !html.trim()) return html;
+  let injected = false;
+  return html.replace(/<div\b([^>]*)>/i, (fullTag, attrs: string) => {
+    if (injected) return fullTag;
+    injected = true;
+    let nextAttrs = attrs;
+    if (/style="/i.test(nextAttrs)) {
+      if (!/position\s*:/i.test(nextAttrs)) {
+        nextAttrs = nextAttrs.replace(/style="/i, 'style="position:relative; ');
+      }
+    } else {
+      nextAttrs += ' style="position:relative;"';
+    }
+    return `<div${nextAttrs}>${cornerSvgHtml}`;
+  });
+}
+
 export function renderPrintHeader(params: PrintHeaderParams): string {
+  let html = renderPrintHeaderCore(params);
+  const rawSettings = params.settings || {};
+  const isPre = Boolean(
+    params.isPreprinted ||
+    (rawSettings.useLetterheadBackground && rawSettings.customLetterheadUrl)
+  );
+  const resolvedTpl =
+    (params.headerStyle && HEADER_STYLE_TO_TEMPLATE_MAP[String(params.headerStyle).toLowerCase()]) ||
+    params.template ||
+    rawSettings.reportTemplate ||
+    'CLASSIC';
+  const isArch =
+    isArchitecturalTemplate(resolvedTpl) ||
+    isArchitecturalTemplate(params.headerStyle || rawSettings.headerStyle);
+
+  if (
+    !isPre &&
+    !isArch &&
+    rawSettings.labEmblem &&
+    rawSettings.labEmblem !== 'none' &&
+    (rawSettings.emblemPlacement === 'header_corner' || rawSettings.emblemPlacement === 'both')
+  ) {
+    const isA5 = (params.paperSize || rawSettings.paperSize) === 'A5';
+    const isBw = rawSettings.printColorMode === 'BW_ARROWS';
+    const cornerCol = isBw
+      ? '#000000'
+      : sanitizeCssColor(rawSettings.headerBgColor || params.primaryCol || rawSettings.primaryColor, '#0284c7');
+    const cornerHtml = `<div class="legacy-emblem-corner" aria-hidden="true" style="position:absolute; top:4px; left:6px; opacity:0.15; pointer-events:none; z-index:0; line-height:0;">${renderEmblemSvg(String(rawSettings.labEmblem), cornerCol, isA5 ? 20 : 26)}</div>`;
+    html = injectLegacyCornerEmblem(html, cornerHtml);
+  }
+
+  if (rawSettings.printColorMode === 'BW_ARROWS') {
+    html = sanitizeHeaderHtmlForBwArrows(html);
+  }
+  return html;
+}
+
+function renderPrintHeaderCore(params: PrintHeaderParams): string {
   const {
     settings: rawSettings,
     safeLabName,
@@ -431,7 +534,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     labNameColor: sanitizeOptionalCssColor(rawSettings?.labNameColor),
   };
 
-  const safeLicense = sanitizeReportLicense(rawSafeLicense, true);
+  const safeLicense = settings?.showLabLicense === false ? '' : sanitizeReportLicense(rawSafeLicense, true);
 
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
   const effLabFontSize = isA5
@@ -640,7 +743,11 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
 
   const labNameAlignStyle = labNameAlignment === 'CENTER' ? 'text-align: center;' : labNameAlignment === 'LEFT' ? 'text-align: left;' : 'text-align: right;';
 
-  const hasCustomLogo = Boolean(
+  const isLogoNone = settings.logoSource === 'none';
+  const isLogoLibrary = settings.logoSource === 'library';
+  const hasUploadedCustomLogo = Boolean(
+    !isLogoNone &&
+    !isLogoLibrary &&
     settings.logoUrl && (
       (settings.logoWidthMm !== null && settings.logoWidthMm !== undefined) ||
       (settings.logoAlign !== null && settings.logoAlign !== undefined) ||
@@ -648,8 +755,9 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
       (settings.logoOffsetYMm !== null && settings.logoOffsetYMm !== undefined)
     )
   );
+  const hasCustomLogo = isLogoNone ? true : hasUploadedCustomLogo;
 
-  const rawWidthMm = Math.max(10, Math.min(80, Number(settings.logoWidthMm) || 25));
+  const rawWidthMm = Math.max(8, Math.min(80, Number(settings.logoWidthMm) || 25));
   const customWidthMm = isA5 ? Math.max(8, Math.round(rawWidthMm * 0.72)) : rawWidthMm;
   const maxSafeLogoMm = isA5 ? 44 : 80;
   const effectiveCustomWidthMm = Math.min(customWidthMm, maxSafeLogoMm);
@@ -657,16 +765,23 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     settings.logoAlign === 'left' || settings.logoAlign === 'center' || settings.logoAlign === 'right'
       ? settings.logoAlign
       : 'right';
-  const customOffX = Math.max(-20, Math.min(20, Number(settings.logoOffsetXMm) || 0));
-  const customOffY = Math.max(-20, Math.min(20, Number(settings.logoOffsetYMm) || 0));
+  const customOffX = Math.max(-25, Math.min(25, Number(settings.logoOffsetXMm) || 0));
+  const customOffY = Math.max(-25, Math.min(25, Number(settings.logoOffsetYMm) || 0));
 
-  const isCustomRight = hasCustomLogo && customAlign === 'right';
-  const isCustomCenter = hasCustomLogo && customAlign === 'center';
-  const isCustomLeft = hasCustomLogo && customAlign === 'left';
+  const isCustomRight = hasUploadedCustomLogo && customAlign === 'right';
+  const isCustomCenter = hasUploadedCustomLogo && customAlign === 'center';
+  const isCustomLeft = hasUploadedCustomLogo && customAlign === 'left';
+
+  const isBwArrows = rawSettings?.printColorMode === 'BW_ARROWS';
+  const withLogoEmblemInline =
+    settings.emblemPlacement === 'with_logo' && settings.labEmblem && settings.labEmblem !== 'none'
+      ? `<span class="legacy-emblem-with-logo" style="display:inline-flex; align-items:center; margin-inline-start:4px; flex-shrink:0;">${renderEmblemSvg(String(settings.labEmblem), isBwArrows ? '#000000' : (settings.headerBgColor || primaryCol || '#0284c7'), isA5 ? 16 : 20)}</span>`
+      : '';
 
   const renderCustomLogoBlock = () => `
     <div class="custom-logo-wrapper" data-logo-align="${customAlign}" style="display: inline-flex; align-items: center; justify-content: center; overflow: visible; vertical-align: middle; flex-shrink: 0; position: relative; z-index: 3;">
       <img class="custom-logo-img" src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="width: ${effectiveCustomWidthMm}mm; max-width: ${maxSafeLogoMm}mm; height: auto; object-fit: contain; display: block; transform: translate(${customOffX}mm, ${customOffY}mm); -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;" />
+      ${withLogoEmblemInline}
     </div>
   `;
 
@@ -680,14 +795,46 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     ? `<div class="custom-logo-left-slot" style="display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: visible;">${renderCustomLogoBlock()}</div>`
     : '';
 
+  const hasExplicitLabNameColor =
+    typeof rawSettings?.labNameColor === 'string' && Boolean(settings.labNameColor);
+  const hasCustomHeaderTextColor =
+    Boolean(settings.headerTextColor && settings.headerTextColor.toLowerCase() !== '#ffffff');
+  const darkBgGuess =
+    template === 'NAVY_GOLD_PRESTIGE' ||
+    template === 'REGAL_GOLD_FRAME' ||
+    template === 'EXECUTIVE' ||
+    template === 'EXECUTIVE_LUXURY' ||
+    template === 'SMART_DIGITAL'
+      ? sanitizeCssColor(settings.headerBgColor, '#0f172a')
+      : template === 'BLACK_WHITE' || template === 'MONOCHROME_LASER' || template === 'ECO_MONOCHROME'
+        ? '#000000'
+        : sanitizeCssColor(settings.headerBgColor || primaryCol, '#0369a1');
+  const lightPaperGuess = sanitizeCssColor(settings.formBgColor, '#ffffff');
+
   const getLabNameStyleCss = (isDarkBg = false, fallbackColor?: string) => {
     const safeFallback = sanitizeOptionalCssColor(fallbackColor);
-    const effectiveColor = isDarkBg
-      ? sanitizeCssColor(settings.headerTextColor, '#ffffff')
-      : sanitizeCssColor(labNameColor || safeFallback || settings.headerBgColor || primaryCol, '#0284c7');
+    let effectiveColor: string;
+    if (isBwArrows) {
+      effectiveColor = '#000000';
+    } else if (isDarkBg) {
+      const darkFallback = hasCustomHeaderTextColor
+        ? sanitizeCssColor(settings.headerTextColor, '#ffffff')
+        : sanitizeCssColor(safeFallback || settings.headerTextColor, '#ffffff');
+      if (hasExplicitLabNameColor && settings.labNameColor) {
+        const cd = computeContrastAndDistance(settings.labNameColor, darkBgGuess);
+        effectiveColor = cd && cd.ratio < 1.75 && cd.dist < 120 ? darkFallback : settings.labNameColor;
+      } else {
+        effectiveColor = darkFallback;
+      }
+    } else {
+      const lightFallback = sanitizeCssColor(safeFallback || settings.headerBgColor || primaryCol, '#0284c7');
+      const candidate = sanitizeCssColor(settings.labNameColor || labNameColor || lightFallback, '#0284c7');
+      const cd = computeContrastAndDistance(candidate, lightPaperGuess);
+      effectiveColor = cd && cd.ratio < 1.5 ? lightFallback : candidate;
+    }
     const safeSecColor = sanitizeCssColor(settings.secondaryColor, effectiveColor);
 
-    let css = `font-size: ${effLabFontSize}px; color: ${effectiveColor} !important; line-height: 1.25;`;
+    let css = `--lab-brand-heading: 1; font-size: ${effLabFontSize}px; color: ${effectiveColor} !important; line-height: 1.25;`;
     if (labNameStyle === 'BOLD') {
       css += ` font-weight: 950 !important; display: inline-block; letter-spacing: -0.3px; ${isDarkBg ? 'text-shadow: 0 2px 4px rgba(0,0,0,0.45); border-bottom: 2.5px solid rgba(255,255,255,0.85);' : `text-shadow: 0 1px 2px rgba(0,0,0,0.15); border-bottom: 2.5px solid ${safeSecColor};`} padding-bottom: 2px;`;
     } else if (labNameStyle === 'MODERN_BADGE') {
@@ -711,18 +858,75 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   const subSzModern = `${isA5 ? 9 : 10.5}px`;
   const metaSzModern = `${isA5 ? 8.5 : 9.5}px`;
 
-  const renderModernLogo = (strokeColor: string, sz = logoSzModern, bgFill = 'rgba(255,255,255,0.16)') => {
-    if (hasCustomLogo || settings.logoUrl) {
-      return `<img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="height:${sz}px; max-width:${Math.round(sz * 2.2)}px; object-fit:contain; display:block;" />`;
+  const safeLabNameEn =
+    settings?.showLabNameEn !== false ? escapeHtml(String(settings?.labNameEn || '').trim()) : '';
+  const safeTagline =
+    settings?.showTagline !== false ? escapeHtml(String(settings?.labTagline || '').trim()) : '';
+  const safeAccreditation = escapeHtml(String(settings?.accreditationBadge || '').trim());
+
+  const renderExtraIdentityLines = (isDark: boolean, accentCol = pCol) => {
+    if (!safeLabNameEn && !safeTagline && !safeAccreditation) return '';
+    const enHtml = safeLabNameEn
+      ? `<div class="lab-name-en-line" dir="ltr" style="font-size:${isA5 ? '8.8px' : '10.2px'}; font-weight:800; letter-spacing:0.7px; color:${isDark ? 'rgba(255,255,255,0.92)' : accentCol}; margin-top:1px; font-family:Arial,sans-serif;">${safeLabNameEn}</div>`
+      : '';
+    const chips: string[] = [];
+    if (safeTagline) {
+      chips.push(
+        `<span class="lab-tagline-chip" dir="auto" style="font-size:${isA5 ? '7.8px' : '8.8px'}; font-weight:700; color:${isDark ? 'rgba(255,255,255,0.9)' : '#475569'};">${safeTagline}</span>`
+      );
     }
-    return `
+    if (safeAccreditation) {
+      chips.push(
+        `<span class="lab-accreditation-badge" dir="auto" style="display:inline-block; font-size:${isA5 ? '7.4px' : '8.2px'}; font-weight:800; letter-spacing:0.35px; color:${isDark ? '#ffffff' : accentCol}; background:${isDark ? 'rgba(255,255,255,0.2)' : `${accentCol}14`}; border:1px solid ${isDark ? 'rgba(255,255,255,0.42)' : `${accentCol}38`}; padding:1px 6px; border-radius:999px;">${safeAccreditation}</span>`
+      );
+    }
+    const rowHtml =
+      chips.length > 0
+        ? `<div style="display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin-top:2px;">${chips.join('')}</div>`
+        : '';
+    return `${enHtml}${rowHtml}`;
+  };
+
+  const renderModernLogo = (strokeColor: string, sz = logoSzModern, bgFill = 'rgba(255,255,255,0.16)') => {
+    if (isLogoNone) return '';
+    if (!isLogoLibrary && (hasUploadedCustomLogo || settings.logoUrl)) {
+      return `<span style="display:inline-flex; align-items:center; gap:4px;"><img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="height:${sz}px; max-width:${Math.round(sz * 2.2)}px; object-fit:contain; display:block;" />${withLogoEmblemInline}</span>`;
+    }
+    const withLogoBadge =
+      settings.emblemPlacement === 'with_logo' && settings.labEmblem && settings.labEmblem !== 'none'
+        ? `<span class="legacy-emblem-with-logo" style="display:inline-flex; align-items:center; margin-inline-start:3px;">${renderEmblemSvg(String(settings.labEmblem), isBwArrows ? '#000000' : strokeColor, Math.max(12, Math.round(sz * 0.45)))}</span>`
+        : '';
+    if (isLogoLibrary || settings.emblemId) {
+      const isLightStroke = /^#f{3,6}$/i.test(String(strokeColor).trim()) || strokeColor.toLowerCase() === '#fbbf24';
+      const frame = settings.logoFrame && settings.logoFrame !== 'auto' ? settings.logoFrame : 'none';
+      const frameCss =
+        frame === 'white_badge'
+          ? `background:#ffffff; border:1px solid ${pCol}35; border-radius:8px; padding:2px;`
+          : frame === 'circle'
+            ? `background:#ffffff; border:1.5px solid ${pCol}; border-radius:50%; padding:2px;`
+            : frame === 'frosted'
+              ? `background:rgba(255,255,255,0.18); border:1px solid rgba(255,255,255,0.4); border-radius:8px; padding:2px;`
+              : bgFill && bgFill !== 'transparent'
+                ? `background:${bgFill}; border-radius:9px; padding:2px;`
+                : '';
+      const innerDark = frame === 'white_badge' || frame === 'circle' ? false : isLightStroke;
+      return `<span style="display:inline-flex; align-items:center; justify-content:center;"><span style="width:${sz}px; height:${sz}px; display:inline-flex; align-items:center; justify-content:center; ${frameCss}">${renderAdaptiveEmblemSvg({
+        emblemId: settings.emblemId || 'atomic_flask',
+        primaryColor: isBwArrows ? '#000000' : pCol,
+        secondaryColor: isBwArrows ? '#000000' : sCol,
+        emblemColorMode: isBwArrows ? 'mono' : (settings.emblemColorMode || 'auto'),
+        contextDark: innerDark,
+        monogramText: settings.monogramText || 'LB',
+      })}</span>${withLogoBadge}</span>`;
+    }
+    return `<span style="display:inline-flex; align-items:center;">
       <svg width="${sz}" height="${sz}" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
         <rect x="1" y="1" width="38" height="38" rx="9" fill="${bgFill}"/>
         <path d="M16 10.5h8M18 10.5v6.5l-5.5 9.2A2.2 2.2 0 0 0 14.4 29.5h11.2a2.2 2.2 0 0 0 1.9-3.3L22 17v-6.5" stroke="${strokeColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
         <path d="M14.8 24h10.4" stroke="${strokeColor}" stroke-width="1.6" stroke-linecap="round"/>
         <circle cx="19" cy="26.6" r="1.2" fill="${strokeColor}"/>
         <circle cx="22.6" cy="26.1" r="1" fill="${strokeColor}"/>
-      </svg>`;
+      </svg>${withLogoBadge}</span>`;
   };
 
   const renderModernSupervisorsBlock = (opts: { nameColor: string; titleColor: string; licenseColor: string; bgCss: string; borderCss: string }) => {
@@ -747,7 +951,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 1: Layered Modern Wave (prism_wave)
   if (template === 'PRISM_WAVE') {
     return `
-      <div dir="rtl" style="position:relative; border-radius:10px; overflow:visible; background:linear-gradient(125deg, ${pCol} 0%, ${sCol} 55%, #06b6d4 100%) !important; color:${tCol}; padding:${effPadY}px ${isA5 ? 14 : 18}px ${effPadY + (isA5 ? 8 : 10)}px; margin-bottom:${isA5 ? '10px' : '14px'}; box-shadow:0 6px 14px -6px ${pCol}55; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="position:relative; border-radius:10px; overflow:visible; background:linear-gradient(125deg, ${pCol} 0%, ${sCol} 55%, #06b6d4 100%) !important; color:${tCol}; padding:${effPadY}px ${isA5 ? 14 : 18}px ${effPadY + (isA5 ? 8 : 10)}px; margin-bottom:${isA5 ? '10px' : '14px'}; box-shadow:0 6px 14px -6px ${pCol}55; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none; z-index:0;">
           <svg viewBox="0 0 1200 100" preserveAspectRatio="none" style="position:absolute; bottom:-1px; left:0; width:100%; height:${isA5 ? '16px' : '22px'}; pointer-events:none;">
             <path d="M0,40 C260,95 480,-5 820,55 C1010,88 1120,25 1200,45 L1200,100 L0,100 Z" fill="rgba(255,255,255,0.22)"/>
@@ -760,6 +964,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${tCol}; opacity:0.92; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(true)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:${tCol}; opacity:0.85; margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -778,13 +983,14 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 2: Diagonal Studio Banner (diagonal_studio)
   if (template === 'DIAGONAL_STUDIO') {
     return `
-      <div dir="rtl" style="position:relative; border-radius:10px; overflow:visible; background:linear-gradient(135deg, ${pCol} 0%, ${sCol} 54%, #ffffff 54.3%, #f8fafc 100%) !important; border:1.5px solid ${sCol}44; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="position:relative; border-radius:10px; overflow:visible; background:linear-gradient(135deg, ${pCol} 0%, ${sCol} 54%, #ffffff 54.3%, #f8fafc 100%) !important; border:1.5px solid ${sCol}44; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; gap:12px;">
           <div style="display:flex; align-items:center; gap:10px; flex:${isCustomCenter ? '1' : '1.15'}; min-width:0; text-align:right; color:${tCol};">
             ${!hasCustomLogo ? `<div style="min-width:${logoSzModern + 4}px; min-height:${logoSzModern + 4}px; border-radius:10px; background:rgba(255,255,255,0.18); border:1.5px solid rgba(255,255,255,0.4); display:flex; align-items:center; justify-content:center; padding:3px; flex-shrink:0;">${renderModernLogo('#ffffff', logoSzModern, 'transparent')}</div>` : customRightInlineHtml}
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:#e9d5ff; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(true)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#ddd6fe; margin-top:2px;">${safeAddress} • <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -814,12 +1020,13 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 3: Dual Bento Capsules (split_capsules)
   if (template === 'SPLIT_CAPSULES') {
     return `
-      <div dir="rtl" style="display:flex; justify-content:space-between; align-items:stretch; gap:${isA5 ? '8px' : '10px'}; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="display:flex; justify-content:space-between; align-items:stretch; gap:${isA5 ? '8px' : '10px'}; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="flex:${isCustomCenter ? '1' : '1.7'}; min-width:0; background:linear-gradient(125deg, ${pCol} 0%, ${sCol} 100%) !important; color:${tCol}; border-radius:11px; padding:${effPadY}px ${isA5 ? 12 : 14}px; display:flex; align-items:center; gap:10px;">
           ${!hasCustomLogo ? `<div style="min-width:${logoSzModern}px; min-height:${logoSzModern}px; border-radius:9px; background:rgba(255,255,255,0.2); border:1px solid rgba(255,255,255,0.38); display:flex; align-items:center; justify-content:center; padding:3px; flex-shrink:0;">${renderModernLogo('#ffffff', logoSzModern - 2, 'transparent')}</div>` : customRightInlineHtml}
           <div style="${labNameAlignStyle} flex:1; min-width:0;">
             ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)}">${safeLabName}</h1>` : ''}
             ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${tCol}; opacity:0.92; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+            ${renderExtraIdentityLines(true)}
             ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:${tCol}; opacity:0.85; margin-top:2px;">${safeAddress} | <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
           </div>
         </div>
@@ -848,13 +1055,14 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     const navyBg = settings.headerBgColor || '#0f172a';
     const goldAccent = settings.secondaryColor || '#d97706';
     return `
-      <div dir="rtl" style="position:relative; border-radius:8px; overflow:visible; background:linear-gradient(135deg, ${navyBg} 0%, #1e293b 65%, ${navyBg} 100%) !important; color:#ffffff; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; border-top:3.5px solid ${goldAccent}; border-bottom:2px solid #f59e0b; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="position:relative; border-radius:8px; overflow:visible; background:linear-gradient(135deg, ${navyBg} 0%, #1e293b 65%, ${navyBg} 100%) !important; color:#ffffff; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; border-top:3.5px solid ${goldAccent}; border-bottom:2px solid #f59e0b; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; gap:12px;">
           <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; text-align:right;">
             ${!hasCustomLogo ? `<div style="min-width:${logoSzModern + 2}px; min-height:${logoSzModern + 2}px; background:rgba(245,158,11,0.16); border:1.5px solid #fbbf24; border-radius:9px; padding:3px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">${renderModernLogo('#fbbf24', logoSzModern, 'transparent')}</div>` : customRightInlineHtml}
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, '#fbbf24')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:#e2e8f0; font-weight:600; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(true, '#fbbf24')}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#94a3b8; margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -873,7 +1081,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 5: Ribbon Side Crest (ribbon_side_crest)
   if (template === 'RIBBON_SIDE_CREST') {
     return `
-      <div dir="rtl" style="display:flex; border:1.5px solid #e2e8f0; border-radius:10px; overflow:visible; background:linear-gradient(90deg, ${sCol}0b 0%, #ffffff 42%, ${pCol}0f 100%) !important; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="display:flex; border:1.5px solid #e2e8f0; border-radius:10px; overflow:visible; background:linear-gradient(90deg, ${sCol}0b 0%, #ffffff 42%, ${pCol}0f 100%) !important; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="width:9px; border-radius:0 8px 8px 0; background:linear-gradient(180deg, ${pCol} 0%, ${sCol} 100%) !important; flex-shrink:0;"></div>
         <div style="flex:1; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:${effPadY}px ${isA5 ? 12 : 14}px;">
           <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; text-align:right;">
@@ -881,6 +1089,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${pCol}; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#64748b; margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -910,7 +1119,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 6: Bilingual Modern Banner (bilingual_modern_banner)
   if (template === 'BILINGUAL_MODERN_BANNER') {
     return `
-      <div dir="rtl" style="border:1.5px solid ${sCol}44; border-radius:10px; overflow:visible; background:#ffffff; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="border:1.5px solid ${sCol}44; border-radius:10px; overflow:visible; background:#ffffff; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="height:5px; border-radius:8px 8px 0 0; background:linear-gradient(90deg, ${pCol} 0%, #0284c7 50%, ${sCol} 100%) !important;"></div>
         <div style="padding:${effPadY}px ${isA5 ? 12 : 14}px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
           <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; text-align:right;">
@@ -918,6 +1127,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, pCol)}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${sCol}; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#64748b; margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -947,13 +1157,14 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   // Design 7: Luminous Rings Mesh (luminous_rings)
   if (template === 'LUMINOUS_RINGS') {
     return `
-      <div dir="rtl" style="position:relative; border-radius:11px; overflow:visible; background:radial-gradient(circle at 86% 24%, ${sCol}55 0%, transparent 48%), radial-gradient(circle at 12% 84%, #0ea5e955 0%, transparent 45%), linear-gradient(135deg, ${pCol} 0%, #312e81 60%, #1e293b 100%) !important; color:#ffffff; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="position:relative; border-radius:11px; overflow:visible; background:radial-gradient(circle at 86% 24%, ${sCol}55 0%, transparent 48%), radial-gradient(circle at 12% 84%, #0ea5e955 0%, transparent 45%), linear-gradient(135deg, ${pCol} 0%, #312e81 60%, #1e293b 100%) !important; color:#ffffff; padding:${effPadY}px ${isA5 ? 14 : 18}px; margin-bottom:${isA5 ? '10px' : '14px'}; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; gap:10px;">
           <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; text-align:right;">
             ${!hasCustomLogo ? `<div style="min-width:${logoSzModern + 2}px; min-height:${logoSzModern + 2}px; border-radius:50%; background:rgba(255,255,255,0.16); border:1.5px solid rgba(255,255,255,0.4); display:flex; align-items:center; justify-content:center; padding:4px; flex-shrink:0;">${renderModernLogo('#ffffff', logoSzModern - 2, 'transparent')}</div>` : customRightInlineHtml}
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, '#ffffff')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:#fbcfe8; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(true)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#e2e8f0; margin-top:2px;">${safeAddress} • <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -973,11 +1184,12 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   if (template === 'COMPACT_COLORFUL_A5') {
     const compactFontSz = Math.max(13, Math.min(18, effLabFontSize - 2));
     return `
-      <div dir="rtl" style="border-radius:8px; background:linear-gradient(90deg, ${pCol} 0%, ${sCol} 100%) !important; color:${tCol}; padding:${Math.max(4, Math.round(effPadY * 0.6))}px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+      <div class="modern-header-banner" dir="rtl" style="border-radius:8px; background:linear-gradient(90deg, ${pCol} 0%, ${sCol} 100%) !important; color:${tCol}; padding:${Math.max(4, Math.round(effPadY * 0.6))}px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
         <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:0; text-align:right;">
           ${!hasCustomLogo ? `<div style="min-width:30px; min-height:30px; background:rgba(255,255,255,0.22); border:1px solid rgba(255,255,255,0.4); border-radius:7px; padding:2px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">${renderModernLogo('#ffffff', 22, 'transparent')}</div>` : customRightInlineHtml}
           <div style="display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; flex:1; min-width:0; ${labNameAlignStyle}">
             ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)} font-size:${compactFontSz}px !important;">${safeLabName}</h1>` : ''}
+            ${renderExtraIdentityLines(true)}
             ${showContactInfo ? `<span style="font-size:8.5px; color:${tCol}; opacity:0.9;">${safeAddress} | <span dir="ltr" style="display:inline-block;">${safePhone}</span></span>` : ''}
           </div>
         </div>
@@ -1011,7 +1223,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   const hasHeaderCodes = hasQrHeader || hasBarcodeHeader;
 
   const renderLogoSlot = (strokeCol: string, sz = logoSzModern, bgFill = 'transparent') =>
-    hasCustomLogo ? renderCustomLogoBlock() : renderModernLogo(strokeCol, sz, bgFill);
+    hasUploadedCustomLogo ? renderCustomLogoBlock() : renderModernLogo(strokeCol, sz, bgFill);
 
   const renderQrCard = (qrColor = pCol, sz = qrSzModern, borderCss = `1px solid ${sCol}55`, radius = '6px') =>
     hasQrHeader
@@ -1050,6 +1262,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     <div style="${labNameAlignStyle} flex:1; min-width:0;">
       ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(opts.isDarkBg, opts.titleFallback)}">${safeLabName}</h1>` : ''}
       ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${opts.subColor}; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+      ${renderExtraIdentityLines(opts.isDarkBg)}
       ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:${opts.metaColor}; ${opts.metaOpacity ? `opacity:${opts.metaOpacity};` : ''} margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block;">${safePhone}</span></div>` : ''}
     </div>
   `;
@@ -1070,6 +1283,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${pCol}; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false)}
             </div>
             ${customCenterInlineHtml}
             ${(hasBarcodeHeader || isCustomCenter) ? `<div style="display:flex; align-items:center; ${isCustomCenter ? 'flex:1; min-width:0; justify-content:flex-start;' : 'flex-shrink:0;'}" dir="ltr">${renderHeaderBarcodeBadge(isA5)}</div>` : ''}
@@ -1090,9 +1304,11 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
   if (template === 'BAUHAUS_MOSAIC_TILES') {
     const showRow1Name = (showLabName && safeLabName) || (showLabSubtitle && safeLabSubtitle);
     const showRow2Contact = (showLabSubtitle && safeLabSubtitle) || showContactInfo;
-    const bauhausLogoTile = hasCustomLogo
-      ? `<div style="background:${sCol}18 !important; border:1.5px solid ${sCol}44; border-radius:10px; padding:${isA5 ? '5px 8px' : '7px 11px'}; display:flex; align-items:center; justify-content:center; flex-shrink:0; overflow:visible;">${renderCustomLogoBlock()}</div>`
-      : `<div style="background:${sCol}18 !important; border:1.5px solid ${sCol}44; border-radius:10px; padding:${isA5 ? '5px 8px' : '7px 11px'}; display:flex; align-items:center; justify-content:center; flex-shrink:0; max-width:${isA5 ? '86px' : '115px'}; overflow:hidden;">${renderLogoSlot(pCol, logoSzModern - 4, 'transparent')}</div>`;
+    const bauhausLogoTile = isLogoNone
+      ? ''
+      : hasUploadedCustomLogo
+        ? `<div style="background:${sCol}18 !important; border:1.5px solid ${sCol}44; border-radius:10px; padding:${isA5 ? '5px 8px' : '7px 11px'}; display:flex; align-items:center; justify-content:center; flex-shrink:0; overflow:visible;">${renderCustomLogoBlock()}</div>`
+        : `<div style="background:${sCol}18 !important; border:1.5px solid ${sCol}44; border-radius:10px; padding:${isA5 ? '5px 8px' : '7px 11px'}; display:flex; align-items:center; justify-content:center; flex-shrink:0; max-width:${isA5 ? '86px' : '115px'}; overflow:hidden;">${renderLogoSlot(pCol, logoSzModern - 4, 'transparent')}</div>`;
     const contactTileHtml = showRow2Contact
       ? `<div style="flex:1; min-width:${hasCustomLogo ? '0' : '130px'}; background:#f8fafc !important; border:1px solid #e2e8f0; border-radius:10px; padding:6px 10px; display:flex; flex-direction:column; justify-content:center;">
           ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#334155; font-weight:700;">${safeAddress}</div><div style="font-size:${metaSzModern}; color:${pCol}; font-weight:800; margin-top:1px;" dir="ltr">${safePhone}</div>` : `<div style="font-size:${subSzModern}; font-weight:700; color:${pCol};">${safeLabSubtitle}</div>`}
@@ -1114,6 +1330,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
               <div style="flex:1.6; min-width:0; background:linear-gradient(125deg, ${pCol} 0%, ${sCol} 100%) !important; color:${tCol}; border-radius:10px; padding:${effPadY}px ${isA5 ? 12 : 16}px; display:flex; flex-direction:column; justify-content:center; ${labNameAlignStyle}">
                 ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)}">${safeLabName}</h1>` : ''}
                 ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${tCol}; opacity:0.9; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+                ${renderExtraIdentityLines(true)}
               </div>
             ` : ''}
             ${hasHeaderCodes ? `
@@ -1161,6 +1378,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
           <div style="${labNameAlignStyle} margin-bottom:${isA5 ? 2 : 4}px;">
             ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, pCol)}">${safeLabName}</h1>` : ''}
             ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; font-weight:700; color:#475569; margin-top:1px;">${safeLabSubtitle}</div>` : ''}
+            ${renderExtraIdentityLines(false)}
           </div>
         ` : ''}
         <div style="display:flex; align-items:center; gap:8px; margin:${isA5 ? '2px 0' : '4px 0'}; overflow:visible;">
@@ -1211,6 +1429,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(true, tCol)}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${tCol}; opacity:0.92; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(true)}
             </div>
           </div>
           ${customCenterInlineHtml}
@@ -1254,6 +1473,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             ${!hasCustomLogo ? `<div style="min-width:${logoSzModern}px; min-height:${logoSzModern}px; max-width:${isA5 ? 76 : 100}px; background:${pCol}12 !important; border:1.5px solid ${pCol}35; border-radius:9px; padding:3px; display:flex; align-items:center; justify-content:center; flex-shrink:0; overflow:hidden;">${renderLogoSlot(pCol, logoSzModern - 2, 'transparent')}</div>` : customRightInlineHtml}
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>` : ''}
+              ${renderExtraIdentityLines(false)}
               ${showContactInfo ? `<div style="font-size:${metaSzModern}; color:#475569; margin-top:2px;">${safeAddress} &nbsp;•&nbsp; <span dir="ltr" style="display:inline-block; font-weight:800; color:${pCol};">${safePhone}</span></div>` : ''}
             </div>
           </div>
@@ -1343,6 +1563,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; color:${pCol}; font-weight:700; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false)}
             </div>
           </div>
           ${customCenterInlineHtml}
@@ -1461,6 +1682,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
           ${showLabName && safeLabName ? `
             <div style="${!hasCustomLogo ? 'padding-right:24px;' : ''} ${labNameAlignStyle}">
               <h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>
+              ${renderExtraIdentityLines(false)}
             </div>
           ` : ''}
           <div style="background:linear-gradient(90deg, ${pCol} 0%, ${sCol} 100%) !important; color:${tCol}; border-radius:999px; ${hasMidBarText ? (!hasCustomLogo ? 'padding:4px 26px 4px 14px;' : 'padding:4px 14px;') : 'height:6px; padding:0;'} display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px 10px; font-size:${metaSzModern}; font-weight:700;">
@@ -1550,6 +1772,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="${labNameAlignStyle} flex:1; min-width:0;">
               ${showLabName && safeLabName ? `<h1 style="margin:0; ${getLabNameStyleCss(false, '#0f172a')}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; font-weight:700; color:${pCol}; margin-top:2px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false)}
             </div>
           </div>
           ${customCenterInlineHtml}
@@ -1578,7 +1801,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
           <svg viewBox="0 0 60 68" style="position:absolute; inset:0; width:100%; height:100%;">
             <path d="M30 2 L57 12 V33 C57 49 44 60 30 66 C16 60 3 49 3 33 V12 Z" fill="#ffffff" stroke="${pCol}" stroke-width="3.2"/>
           </svg>
-          <div style="position:relative; z-index:2; margin-top:-3px; max-width:${shieldW - 14}px; overflow:hidden; display:flex; align-items:center; justify-content:center;">${!hasCustomLogo ? renderLogoSlot(pCol, isA5 ? 24 : 30, `${pCol}12`) : renderEmblemSvg(settings.labEmblem || 'microscope', pCol, isA5 ? 20 : 24)}</div>
+          <div style="position:relative; z-index:2; margin-top:-3px; max-width:${shieldW - 14}px; overflow:hidden; display:flex; align-items:center; justify-content:center;">${!hasCustomLogo ? renderLogoSlot(pCol, isA5 ? 24 : 30, `${pCol}12`) : (isLogoNone ? '' : renderEmblemSvg(settings.labEmblem || 'microscope', pCol, isA5 ? 20 : 24))}</div>
         </div>`;
     return `
       <div class="modern-header-banner" dir="rtl" style="display:flex; align-items:center; ${isCustomCenter ? 'gap:8px;' : ''} margin-bottom:${isA5 ? '10px' : '14px'}; overflow:visible; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
@@ -1653,6 +1876,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
               ${customRightInlineHtml}
               <div style="${labNameAlignStyle} flex:1; min-width:0;">
                 ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size:${subSzModern}; font-weight:700; color:${pCol};">${safeLabSubtitle}</div>` : ''}
+                ${renderExtraIdentityLines(false)}
               </div>
             </div>
             ${customCenterInlineHtml}
@@ -1898,6 +2122,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
             <div style="flex: 1; min-width: 0; ${labNameAlignStyle}">
               ${showLabName && safeLabName ? `<h1 style="margin: 0; ${getLabNameStyleCss(false, lineColor)}">${safeLabName}</h1>` : ''}
               ${showLabSubtitle && safeLabSubtitle ? `<div style="font-size: 9.5px; color: #475569; margin-top: 1px;">${safeLabSubtitle}</div>` : ''}
+              ${renderExtraIdentityLines(false, lineColor)}
               ${showContactInfo ? `<div style="font-size: 8.5px; color: #64748b; margin-top: 1px;">${safeAddress} | ${safePhone}</div>` : ''}
             </div>
           </div>
@@ -2724,13 +2949,14 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
       <div style="flex: 1; ${labNameAlignStyle}">
         ${showLabName && safeLabName ? `
           <h1 style="margin: 0; ${getLabNameStyleCss(false)}">
-            ${settings.logoUrl ? `<img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="height: ${Math.min(36, labNameFontSize + 8)}px; max-width: 60px; object-fit: contain; margin-left: 8px; vertical-align: middle;" />` : ''}
+            ${!isLogoNone && !isLogoLibrary && settings.logoUrl ? `<img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="height: ${Math.min(36, labNameFontSize + 8)}px; max-width: 60px; object-fit: contain; margin-left: 8px; vertical-align: middle;" />` : (isLogoLibrary ? `<span style="display:inline-flex; vertical-align:middle; margin-left:8px;">${renderModernLogo(pCol, Math.min(34, labNameFontSize + 8), 'transparent')}</span>` : '')}
             <span style="vertical-align: middle;">${safeLabName}</span>
           </h1>
         ` : ''}
         ${showLabSubtitle && safeLabSubtitle ? `
           <p style="margin: 3px 0 0 0; font-size: 11.5px; color: #64748b; font-weight: 600;">${safeLabSubtitle}</p>
         ` : ''}
+        ${renderExtraIdentityLines(false)}
         ${showContactInfo ? `
           <p style="margin: 4px 0 0 0; font-size: 11px; color: #475569;">Address: ${safeAddress} | Tel: ${safePhone}</p>
         ` : ''}
@@ -2778,6 +3004,7 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
           ${showLabSubtitle && safeLabSubtitle ? `
             <p style="margin: 3px 0 0 0; font-size: 11.5px; color: #64748b; font-weight: 600;">${safeLabSubtitle}</p>
           ` : ''}
+          ${renderExtraIdentityLines(false)}
           ${showContactInfo ? `
             <p style="margin: 4px 0 0 0; font-size: 11px; color: #475569;">Address: ${safeAddress} | Tel: ${safePhone}</p>
           ` : ''}

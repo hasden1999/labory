@@ -29,6 +29,40 @@ function sanitizeColor(val: unknown, fallback = '#1d4b8f'): string {
   return fallback;
 }
 
+function parseHexToRgb(hex: string): [number, number, number] | null {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3,4}$/i.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+function isLowContrastOnDarkBg(fgColor: string, darkBgColor: string): boolean {
+  const fg = parseHexToRgb(fgColor);
+  const bg = parseHexToRgb(darkBgColor);
+  if (!fg || !bg) return false;
+  const toLin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const lFg = 0.2126 * toLin(fg[0]) + 0.7152 * toLin(fg[1]) + 0.0722 * toLin(fg[2]);
+  const lBg = 0.2126 * toLin(bg[0]) + 0.7152 * toLin(bg[1]) + 0.0722 * toLin(bg[2]);
+  const ratio = (Math.max(lFg, lBg) + 0.05) / (Math.min(lFg, lBg) + 0.05);
+  const dist = Math.hypot(fg[0] - bg[0], fg[1] - bg[1], fg[2] - bg[2]);
+  return ratio < 1.75 && dist < 120;
+}
+
 function sanitizeImgUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -318,10 +352,10 @@ function renderLogoVisualBlock(
 
   const isA5 = paperSize === 'A5';
   const rawMm = Number(settings?.logoWidthMm);
-  const baseMm = Number.isFinite(rawMm) && rawMm >= 8 && rawMm <= 50 ? rawMm : 17;
+  const baseMm = Number.isFinite(rawMm) && rawMm > 0 ? Math.max(8, Math.min(50, rawMm)) : 17;
   const wMm = isA5 ? Math.max(8, Math.round(baseMm * 0.78)) : baseMm;
-  const offX = Number(settings?.logoOffsetXMm) || 0;
-  const offY = Number(settings?.logoOffsetYMm) || 0;
+  const offX = Math.max(-25, Math.min(25, Number(settings?.logoOffsetXMm) || 0));
+  const offY = Math.max(-25, Math.min(25, Number(settings?.logoOffsetYMm) || 0));
   const frame =
     !settings?.logoFrame || settings.logoFrame === 'auto'
       ? defaultFrame
@@ -424,25 +458,33 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
   const safeTagline = escapeHtmlSafe(settings?.labTagline || '');
   const safeWhatsapp = escapeHtmlSafe(settings?.whatsappNumber || '');
   const safeHours = escapeHtmlSafe(settings?.workingHours || '');
+  const safeAccreditation = escapeHtmlSafe(String(settings?.accreditationBadge || '').trim());
 
   const showLabNameEn = settings?.showLabNameEn !== false && Boolean(safeLabNameEn);
   const showTagline = settings?.showTagline !== false && Boolean(safeTagline);
   const showLicense = settings?.showLabLicense !== false && Boolean(safeLicense);
+  const isBwArrows = settings?.printColorMode === 'BW_ARROWS';
 
   const alignNorm = String(labNameAlignment || 'RIGHT').toLowerCase();
   const textAlign = alignNorm === 'center' ? 'center' : alignNorm === 'left' ? 'left' : 'right';
 
   const getLabNameCss = (isDarkBg: boolean) => {
     const sz = isA5 ? Math.max(14, Math.round((labNameFontSize || 23) * 0.78)) : labNameFontSize || 23;
-    const colRaw = sanitizeColor(labNameColor, p);
-    const col = isDarkBg && colRaw.toLowerCase() === p.toLowerCase() ? '#ffffff' : colRaw;
+    const hasExplicitLabColor = typeof settings?.labNameColor === 'string' && settings.labNameColor.trim() !== '';
+    const colRaw = sanitizeColor(hasExplicitLabColor ? settings.labNameColor : labNameColor, isDarkBg ? '#ffffff' : p);
+    const darkBgRef = sanitizeColor(settings?.headerBgColor || p, '#0c4a6e');
+    const col = isBwArrows
+      ? '#000000'
+      : isDarkBg && (!hasExplicitLabColor || isLowContrastOnDarkBg(colRaw, darkBgRef))
+        ? '#ffffff'
+        : colRaw;
     let css = `font-size:${sz}px; color:${col}; line-height:1.18; font-weight:900; display:inline-block;`;
     if (labNameStyle === 'BOLD') {
-      css += ` border-bottom:2.5px solid ${isDarkBg ? 'rgba(255,255,255,0.85)' : s}; padding-bottom:2px; letter-spacing:-0.3px;`;
+      css += ` border-bottom:2.5px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.85)' : s)}; padding-bottom:2px; letter-spacing:-0.3px;`;
     } else if (labNameStyle === 'MODERN_BADGE') {
-      css += ` background:${isDarkBg ? 'rgba(255,255,255,0.2)' : `${col}15`}; border:1.5px solid ${isDarkBg ? 'rgba(255,255,255,0.45)' : `${col}45`}; padding:2px 11px; border-radius:8px;`;
+      css += ` background:${isBwArrows ? '#ffffff' : (isDarkBg ? 'rgba(255,255,255,0.2)' : `${col}15`)}; border:1.5px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.45)' : `${col}45`)}; padding:2px 11px; border-radius:8px;`;
     } else if (labNameStyle === 'ELEGANT_BORDER') {
-      css += ` border:2px double ${isDarkBg ? '#ffffff' : col}; outline:1px solid ${isDarkBg ? 'rgba(255,255,255,0.45)' : s}; outline-offset:2px; padding:2px 11px; border-radius:4px;`;
+      css += ` border:2px double ${isBwArrows ? '#000000' : (isDarkBg ? '#ffffff' : col)}; outline:1px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.45)' : s)}; outline-offset:2px; padding:2px 11px; border-radius:4px;`;
     }
     return css;
   };
@@ -490,6 +532,11 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
         </div>`
       : '';
 
+  const renderArchAccreditationBadge = (isDarkBg: boolean) => {
+    if (!safeAccreditation || d === 'mayo_hospital_journal') return '';
+    return `<div style="margin-top:2px;"><span class="lab-accreditation-badge" dir="auto" style="display:inline-block; font-size:${isA5 ? 7.5 : 8.2}px; font-weight:800; letter-spacing:0.4px; color:${isDarkBg ? '#ffffff' : p}; background:${isDarkBg ? 'rgba(255,255,255,0.18)' : `${p}12`}; border:1px solid ${isDarkBg ? 'rgba(255,255,255,0.4)' : `${p}35`}; padding:1.5px 7px; border-radius:999px;">${safeAccreditation}</span></div>`;
+  };
+
   const nameBlock = (isDarkBg: boolean, subCol: string, mutedCol: string, forceSubRules = false) => `
     <div style="text-align:${textAlign};">
       ${showLabName ? `<div class="lab-header-brand-font" style="${getLabNameCss(isDarkBg)}">${safeLabName}</div>` : ''}
@@ -499,6 +546,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
           ? `<div style="display:flex; align-items:center; justify-content:${alignNorm === 'center' ? 'center' : alignNorm === 'left' ? 'flex-end' : 'flex-start'}; gap:8px; margin-top:2px;"><span style="width:24px; height:1px; background:${subCol}; opacity:0.55;"></span><span style="font-size:${isA5 ? 9 : 11}px; font-weight:700; color:${subCol};">${safeLabSubtitle}</span><span style="width:24px; height:1px; background:${subCol}; opacity:0.55;"></span></div>`
           : `<div style="font-size:${isA5 ? 8.8 : 10.6}px; font-weight:700; color:${mutedCol}; margin-top:2px;">${safeLabSubtitle}</div>`
       ) : ''}
+      ${renderArchAccreditationBadge(isDarkBg)}
       ${showLicense ? `<div style="font-size:8.4px; color:${mutedCol}; opacity:0.85; margin-top:1px;">${safeLicense}</div>` : ''}
       ${hdrOwnersHtml(isDarkBg ? '#ffffff' : p, mutedCol)}
       ${hdrContactLine(mutedCol)}
@@ -646,7 +694,8 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
 
   // 9. MAYO HOSPITAL JOURNAL
   if (d === 'mayo_hospital_journal') {
-    const side = `<div style="display:flex; align-items:center; gap:9px;"><div style="text-align:left;" dir="ltr"><div style="display:inline-block; font-size:7.8px; font-weight:900; letter-spacing:1px; color:${s}; border:1px solid ${s}; padding:2px 6px; border-radius:3px;">ACCREDITED CLINICAL LAB</div>${showTagline ? `<div dir="rtl" style="font-size:9px; color:#475569; margin-top:3px; font-weight:700;">${safeTagline}</div>` : ''}</div>${hdrCodesHtml()}</div>`;
+    const mayoBadgeLabel = safeAccreditation || 'ACCREDITED CLINICAL LAB';
+    const side = `<div style="display:flex; align-items:center; gap:9px;"><div style="text-align:left;" dir="ltr"><div class="lab-accreditation-badge" dir="auto" style="display:inline-block; font-size:7.8px; font-weight:900; letter-spacing:1px; color:${s}; border:1px solid ${s}; padding:2px 6px; border-radius:3px;">${mayoBadgeLabel}</div>${showTagline ? `<div dir="rtl" style="font-size:9px; color:#475569; margin-top:3px; font-weight:700;">${safeTagline}</div>` : ''}</div>${hdrCodesHtml()}</div>`;
     return `<div class="header-border" dir="rtl" style="padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px; border-bottom:3px double ${p};">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'none'), nameBlock(false, s, '#64748b'), side, 'right')}</div>`;
   }
 

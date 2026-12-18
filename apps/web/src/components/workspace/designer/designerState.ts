@@ -24,48 +24,57 @@ import {
 
 export const CBC_LAYOUT_TEMPLATES_LIST = [
   {
+    id: 'CLINICAL_UNIFIED',
+    nameAr: '1. التصميم السريري الموحّد المتناغم (Unified Clinical + History)',
+    nameEn: 'Unified Clinical CBC Report (Form-Harmonized)',
+    badge: 'موصى به • متناغم مع الفورمة',
+    descriptionAr:
+      'تصميم سريري أنيق يرث لون وخط الفورمة تلقائياً مع المنحنيات الجانبية ومؤشر Mentzer وHb% وجدول الزيارات السابقة في صفحة واحدة.',
+    accentColor: '#005691',
+  },
+  {
     id: 'SWELAB_3PART',
-    nameAr: '1. تصميم جهاز سوي لاب (Swelab / Boule 3-Part)',
+    nameAr: '2. تصميم جهاز سوي لاب (Swelab / Boule 3-Part)',
     nameEn: 'Swelab Alfa / Lumi Analyzer Report',
     badge: 'مطابق لجهاز سوي لاب 100%',
     descriptionAr:
-      'مطابق تماماً لورقة جهاز سوي لاب مع ترويسة التشغيل (Seq/Asp/Prof) والتفريق الثلاثي ومنحنيات 450/250/30 fL والأسهم ▼/▲.',
+      'مطابق تماماً لورقة جهاز سوي لاب مع ترويسة التشغيل (Seq/Asp/Prof) والتفريق الثلاثي ومنحنيات 450/250/30 fL وسجل الزيارات السابقة.',
     accentColor: '#0284c7',
   },
   {
     id: 'MINDRAY_3PART',
-    nameAr: '2. تصميم جهاز ميندراي ثلاثي الفئات (Mindray BC 3-Part)',
+    nameAr: '3. تصميم جهاز ميندراي ثلاثي الفئات (Mindray BC 3-Part)',
     nameEn: 'Mindray BC-Series 3-Part Analyzer Report',
     badge: 'مطابق لميندراي 3-Part',
     descriptionAr:
-      'تصميم أجهزة ميندراي BC-3000 Plus / BC-20s مع عمود التنبيه Flag (H/L) والمنحنيات البيانية.',
+      'تصميم أجهزة ميندراي BC-3000 Plus / BC-20s متناغم مع لون الفورمة وعمود التنبيه Flag (H/L) والمنحنيات وسجل الزيارات السابقة.',
     accentColor: '#0f766e',
   },
   {
     id: 'MINDRAY_5PART',
-    nameAr: '3. تصميم جهاز ميندراي خماسي الفئات (Mindray BC 5-Part & Scattergram)',
+    nameAr: '4. تصميم جهاز ميندراي خماسي الفئات (Mindray BC 5-Part & Scattergram)',
     nameEn: 'Mindray 5-Part Laser Scattergram Report',
     badge: 'خماسي الفئات + ليزر',
     descriptionAr:
-      'تفريق خماسي كامل مع مخطط التشتت الليزري DIFF Scattergram ومنحنيات التوزيع.',
+      'تفريق خماسي كامل متناغم مع لون الفورمة ومنحنيات التوزيع وجدول السجل السابق للمريض.',
     accentColor: '#7c3aed',
   },
   {
     id: 'SYSMEX_3PART',
-    nameAr: '4. تصميم جهاز سيسمكس (Sysmex XP-300 / 3-Part)',
+    nameAr: '5. تصميم جهاز سيسمكس (Sysmex XP-300 / 3-Part)',
     nameEn: 'Sysmex Automated Hematology Report',
     badge: 'مطابق لسيسمكس',
     descriptionAr:
-      'مطابق لتسلسل معاملات ورسوم أجهزة Sysmex XP-300 / KX-21N.',
+      'مطابق لتسلسل معاملات ورسوم أجهزة Sysmex XP-300 / KX-21N مع تناغم الألوان وجدول السجل السابق.',
     accentColor: '#1e3a8a',
   },
   {
     id: 'CLASSIC_5PART',
-    nameAr: '5. التصميم الكلاسيكي المعتمد (Classic 5-Part)',
+    nameAr: '6. التصميم الكلاسيكي المعتمد (Classic 5-Part)',
     nameEn: 'Classic 5-Part Clinical Grid',
-    badge: 'الافتراضي المعتمد',
+    badge: 'الكلاسيكي المعتمد',
     descriptionAr:
-      'تخطيط ثنائي الأعمدة مع التفريق الخماسي ومنحنيات التوزيع ومؤشرات الدم المعتمدة.',
+      'تخطيط ثنائي الأعمدة متناغم مع لون الفورمة والتفريق الخماسي والمنحنيات وشريط السجل السابق أسفل التقرير.',
     accentColor: '#be123c',
   },
 ];
@@ -872,10 +881,51 @@ const SETTING_FIELD_LABELS_AR: Record<string, string> = {
   formBgColor: 'خلفية الورقة',
   headerBgColor: 'خلفية الترويسة',
   headerTextColor: 'لون نص الترويسة',
+  labNameColor: 'لون اسم المختبر',
+  labNameFontSize: 'حجم خط اسم المختبر',
+  labNameAlignment: 'محاذاة اسم المختبر',
+  labNameStyle: 'نمط وتأطير اسم المختبر',
   textColor: 'لون النص',
   borderColor: 'لون الحدود',
   logoUrl: 'الشعار',
   logoSource: 'مصدر الشعار',
+  emblemId: 'الشعار المتجهي',
+  emblemColorMode: 'لون الشعار المتجهي',
+  monogramText: 'أحرف الشعار المختصر',
+  logoFrame: 'إطار الشعار',
+  logoWidthMm: 'عرض الشعار',
+  logoAlign: 'موضع الشعار',
+  logoOffsetXMm: 'إزاحة الشعار الأفقية',
+  logoOffsetYMm: 'إزاحة الشعار العمودية',
+  headerMotif: 'الزخرفة العلمية للترويسة',
+  motifOpacity: 'شفافية الزخرفة',
+  showEdgeArt: 'رسوم حواف الورقة',
+  labEmblem: 'رمز الزاوية الكلاسيكي',
+  emblemPlacement: 'موضع رمز الزاوية',
+  showLabName: 'إظهار اسم المختبر',
+  showLabNameEn: 'إظهار الاسم الإنكليزي',
+  showLabSubtitle: 'إظهار الوصف الفرعي',
+  showTagline: 'إظهار الشعار اللفظي',
+  showLabLicense: 'إظهار رقم الإجازة',
+  showContactInfo: 'إظهار معلومات التواصل',
+  showDoctorInfo: 'إظهار المشرفين والأطباء',
+  showPatientBox: 'إظهار بطاقة المريض',
+  showReportBorder: 'إطار الورقة',
+  showFooter: 'إظهار تذييل التقرير',
+  showFooterSignature: 'توقيع واعتماد التذييل',
+  contactPlacement: 'موضع بيانات التواصل',
+  footerContactStyle: 'نمط شريط التواصل السفلي',
+  contactFontSize: 'حجم خط التواصل',
+  showAddress: 'إظهار العنوان',
+  showPhone: 'إظهار الهاتف',
+  showWhatsapp: 'إظهار الواتساب',
+  showWorkingHours: 'إظهار ساعات العمل',
+  ownerPlacement: 'موضع بطاقة المشرف',
+  ownerAlign: 'محاذاة بطاقة المشرف',
+  ownerCardStyle: 'نمط بطاقة المشرف',
+  showSignLine: 'خط التوقيع',
+  showStamp: 'إظهار الختم',
+  customStampUrl: 'صورة الختم المخصص',
   paperSize: 'حجم الورقة',
   topMarginMm: 'الهامش العلوي',
   bottomMarginMm: 'الهامش السفلي',
@@ -884,10 +934,13 @@ const SETTING_FIELD_LABELS_AR: Record<string, string> = {
   fontFamily: 'الخط العربي',
   headerFontFamily: 'خط الترويسة',
   fontSize: 'مقياس الخط',
+  reportTitleFontSize: 'حجم خط عنوان التقرير',
   testNameFontSize: 'حجم خط اسم الفحص',
   resultValueFontSize: 'حجم خط النتيجة',
   unitFontSize: 'حجم خط الوحدة',
   refRangeFontSize: 'حجم خط المدى الطبيعي',
+  patientNameFontSize: 'حجم خط اسم المريض',
+  patientInfoFontSize: 'حجم خط بيانات المريض',
   specialFormFontSize: 'حجم خط الفورمات الجاهزة',
   specialFormLineSpacingPct: 'تباعد أسطر الفورمات الجاهزة',
   testNameFontWeight: 'سُمك اسم الفحص',
@@ -898,6 +951,10 @@ const SETTING_FIELD_LABELS_AR: Record<string, string> = {
   receiptDisplayMode: 'تفاصيل وصل الضمان',
   groupByCategory: 'تجميع الفحوصات',
   groupingStyle: 'نمط التجميع',
+  tableRowBorders: 'خطوط فواصل الصفوف',
+  tableZebraStriping: 'تقليم صفوف الجدول',
+  tableFullGrid: 'شبكة خلايا كاملة',
+  showRangeBar: 'شريط مؤشر المعدل البصري',
   tableRowSpacing: 'كثافة الصفوف',
   tableStyle: 'نمط الجدول',
   tableHeadStyle: 'ترويسة الجدول',
@@ -905,9 +962,20 @@ const SETTING_FIELD_LABELS_AR: Record<string, string> = {
   patientLayout: 'شكل بطاقة المريض',
   printRangeScope: 'نطاق المديات المرجعية',
   enableWatermark: 'العلامة المائية',
+  watermarkType: 'نوع العلامة المائية',
+  watermarkImage: 'صورة العلامة المائية',
+  watermarkText: 'نص العلامة المائية',
+  watermarkOpacity: 'شفافية العلامة المائية',
+  watermarkAngle: 'زاوية العلامة المائية',
+  watermarkSize: 'حجم العلامة المائية',
+  watermarkColor: 'لون العلامة المائية',
   enableQrCode: 'رمز QR',
+  qrCodePosition: 'موضع رمز QR',
+  qrCodeMode: 'محتوى رمز QR',
   showBarcode: 'الباركود',
+  barcodePosition: 'موضع الباركود',
   cbcLayoutTemplate: 'تصميم CBC',
+  showManualCbcHistograms: 'مخططات CBC اليدوية',
   showPreviousResults: 'النتائج السابقة',
   enableCbcDiagnosticReport: 'التقرير التشخيصي لـ CBC',
   enableSfaDiagnosticReport: 'التقرير التشخيصي لـ S.F.A',
@@ -923,7 +991,18 @@ function formatDiffValueAr(key: string, val: unknown): string {
     return val === 'bold' ? 'عريض' : 'عادي';
   }
   if (key === 'specialFormLineSpacingPct') return `${val}%`;
-  if (key === 'specialFormFontSize' || key === 'testNameFontSize' || key === 'resultValueFontSize' || key === 'unitFontSize' || key === 'refRangeFontSize') {
+  if (
+    key === 'specialFormFontSize' ||
+    key === 'testNameFontSize' ||
+    key === 'resultValueFontSize' ||
+    key === 'unitFontSize' ||
+    key === 'refRangeFontSize' ||
+    key === 'reportTitleFontSize' ||
+    key === 'labNameFontSize' ||
+    key === 'patientNameFontSize' ||
+    key === 'patientInfoFontSize' ||
+    key === 'contactFontSize'
+  ) {
     return `${val}px`;
   }
   if (Array.isArray(val)) return `${val.length} عنصر`;
