@@ -26,6 +26,8 @@ import { toEnglishDigits } from '../../lib/formatters';
 import {
   canonicalizeGseFlagKey,
   evaluateGseParameter,
+  formatGseMicroscopicHpf,
+  parseGseDisplayMeta,
   parseGseFlagOverrides,
   serializeGseFlagOverrides,
   type GseFieldFlagMap,
@@ -1778,123 +1780,145 @@ export default function GseModal({
               </div>
             </div>
 
-            {/* Preview Tables */}
-            <div dir="ltr" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '11px', direction: 'ltr', textAlign: 'left' }}>
-              {/* Section 1: Physical */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  {data.includeFobt ? 'PHYSICAL & OCCULT BLOOD' : 'PHYSICAL EXAMINATION'}
-                </div>
-                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
+            {/* Unified Tabular Preview (matching G.U.E printed format) */}
+            <div dir="ltr" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '11px', direction: 'ltr', textAlign: 'left' }}>
+              <div style={{ border: '1px solid #cbd5e1', borderRadius: '6px', overflow: 'hidden' }}>
+                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', direction: 'ltr', textAlign: 'left', fontSize: '11px' }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', color: '#0f172a', borderBottom: '1.5px solid #94a3b8' }}>
+                      <th style={{ padding: '5px 7px', textAlign: 'left', width: '38%', fontWeight: 800, fontSize: '10px', letterSpacing: '0.3px' }}>PARAMETER</th>
+                      <th style={{ padding: '5px 7px', textAlign: 'center', width: '34%', fontWeight: 800, fontSize: '10px', letterSpacing: '0.3px' }}>RESULT</th>
+                      <th style={{ padding: '5px 7px', textAlign: 'center', width: '28%', fontWeight: 800, fontSize: '10px', letterSpacing: '0.3px' }}>NORMAL RANGE</th>
+                    </tr>
+                  </thead>
                   <tbody>
+                    {/* 1. PHYSICAL EXAMINATION */}
                     <tr>
-                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Color:</td>
-                      <td style={{ width: '25%', textAlign: 'left' }}>{renderGsePreviewVal('color', data.color, isColorAbnormal)}</td>
-                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Consistency:</td>
-                      <td style={{ width: '25%', textAlign: 'left' }}>{renderGsePreviewVal('consistency', data.consistency, isConsistencyAbnormal)}</td>
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 7px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10.5px', textAlign: 'left' }}>
+                        1. PHYSICAL EXAMINATION
+                      </td>
+                    </tr>
+                    <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('color').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('color', data.color, isColorAbnormal)}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('color').normalRange}</td>
+                    </tr>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('consistency').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('consistency', data.consistency, isConsistencyAbnormal)}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('consistency').normalRange}</td>
+                    </tr>
+
+                    {/* 2. CHEMICAL EXAMINATION */}
+                    <tr>
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 7px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10.5px', textAlign: 'left' }}>
+                        2. CHEMICAL EXAMINATION
+                      </td>
+                    </tr>
+                    <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('ph').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('ph', data.ph || '6.5', isPhAbnormal)}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('ph').normalRange}</td>
                     </tr>
                     {data.includeFobt && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>FOBT:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>
-                          {renderGsePreviewVal('fobt', data.fobt, isFobtAbnormal)}
-                        </td>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('fobt').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('fobt', data.fobt, isFobtAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('fobt').normalRange}</td>
                       </tr>
                     )}
-                    {data.includeSensitivity && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Sensitivity:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>
-                          {renderGsePreviewVal('sensitivity', data.sensitivity, isSensitivityAbnormal)}
-                        </td>
+                    {(data.includeReducingSubstances || data.includePhAndReducing) && (
+                      <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('reducingSubstances').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('reducingSubstances', data.reducingSubstances, isReducingAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('reducingSubstances').normalRange}</td>
                       </tr>
                     )}
-                    <tr>
-                      <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>pH:</td>
-                      <td style={{ textAlign: 'left' }}>{renderGsePreviewVal('ph', data.ph || '6.5', isPhAbnormal)}</td>
-                      {(data.includeReducingSubstances || data.includePhAndReducing) ? (
-                        <>
-                          <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Reducing:</td>
-                          <td style={{ textAlign: 'left' }}>{renderGsePreviewVal('reducingSubstances', data.reducingSubstances, isReducingAbnormal)}</td>
-                        </>
-                      ) : (
-                        <td colSpan={2}></td>
-                      )}
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
 
-              {/* Section 2: Microscopic */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  MICROSCOPIC EXAMINATION (HPF)
-                </div>
-                <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse', direction: 'ltr', textAlign: 'left' }}>
-                  <tbody>
+                    {/* 3. MICROSCOPIC & PARASITOLOGY EXAMINATION */}
                     <tr>
-                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>Pus Cells:</td>
-                      <td style={{ width: '25%', textAlign: 'left' }}>
-                        {renderGsePreviewVal('pusCells', `${data.pusCells} /HPF`, isPusAbnormal)}
+                      <td colSpan={3} style={{ background: '#f1f5f9', color: '#0f172a', fontWeight: 800, padding: '4px 7px', borderTop: '1px solid #cbd5e1', borderBottom: '1px solid #cbd5e1', fontSize: '10.5px', textAlign: 'left' }}>
+                        3. MICROSCOPIC &amp; PARASITOLOGY EXAMINATION
                       </td>
-                      <td style={{ color: '#475569', padding: '3px 0', width: '25%', textAlign: 'left' }}>RBCs:</td>
-                      <td style={{ width: '25%', textAlign: 'left' }}>
-                        {renderGsePreviewVal('rbcs', `${data.rbcs} /HPF`, isRbcAbnormal)}
-                      </td>
+                    </tr>
+                    <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('pusCells').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('pusCells', formatGseMicroscopicHpf(data.pusCells), isPusAbnormal)}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('pusCells').normalRange}</td>
+                    </tr>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('rbcs').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('rbcs', formatGseMicroscopicHpf(data.rbcs), isRbcAbnormal)}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('rbcs').normalRange}</td>
                     </tr>
                     {data.muscleFibers && data.muscleFibers !== 'Nil' && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Muscle Fibers:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('muscleFibers', data.muscleFibers, isMuscleAbnormal)}</td>
+                      <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('muscleFibers').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('muscleFibers', data.muscleFibers, isMuscleAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('muscleFibers').normalRange}</td>
                       </tr>
                     )}
                     {data.starchGranules && data.starchGranules !== 'Nil' && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Starch Granules:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('starchGranules', data.starchGranules, isStarchAbnormal)}</td>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('starchGranules').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('starchGranules', data.starchGranules, isStarchAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('starchGranules').normalRange}</td>
                       </tr>
                     )}
                     {data.fatGlobules && data.fatGlobules !== 'Nil' && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Fat Globules:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('fatGlobules', data.fatGlobules, isFatAbnormal)}</td>
+                      <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('fatGlobules').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('fatGlobules', data.fatGlobules, isFatAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('fatGlobules').normalRange}</td>
                       </tr>
                     )}
                     {data.vegetableCells && data.vegetableCells !== 'Nil' && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Vegetable:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('vegetableCells', data.vegetableCells, isVegAbnormal)}</td>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('vegetableCells').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('vegetableCells', data.vegetableCells, isVegAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('vegetableCells').normalRange}</td>
                       </tr>
                     )}
                     {data.yeastMonilia && !['Not seen', 'Nil', ''].includes(data.yeastMonilia) && (
-                      <tr>
-                        <td style={{ color: '#475569', padding: '3px 0', textAlign: 'left' }}>Yeast / Monilia:</td>
-                        <td colSpan={3} style={{ textAlign: 'left' }}>{renderGsePreviewVal('yeastMonilia', data.yeastMonilia, isYeastAbnormal)}</td>
+                      <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('yeastMonilia').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('yeastMonilia', data.yeastMonilia, isYeastAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('yeastMonilia').normalRange}</td>
+                      </tr>
+                    )}
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('parasites').label}</td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center' }}>
+                        {data.parasites.length === 0 ? (
+                          <span style={{ color: '#0f172a', fontWeight: 700 }}>Nil (No ova, cysts, or parasites seen)</span>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'center' }}>
+                            {data.parasites.map((p, idx) => (
+                              <span key={p.id || idx} style={{ fontWeight: 800, color: '#dc2626' }}>
+                                {p.organism}{p.stage ? ` – ${p.stage}` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('parasites').normalRange}</td>
+                    </tr>
+                    {data.includeSensitivity && (
+                      <tr style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '4px 7px', fontWeight: 600, color: '#0f172a', textAlign: 'left' }}>{parseGseDisplayMeta('sensitivity').label}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center' }}>{renderGsePreviewVal('sensitivity', data.sensitivity, isSensitivityAbnormal)}</td>
+                        <td style={{ padding: '4px 7px', textAlign: 'center', color: '#0f172a', fontWeight: 700 }}>{parseGseDisplayMeta('sensitivity').normalRange}</td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
-
-              {/* Section 3: Parasitology */}
-              <div dir="ltr" style={{ direction: 'ltr', textAlign: 'left' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: '#0284c7', borderBottom: '1px solid #cbd5e1', paddingBottom: '3px', marginBottom: '4px', textAlign: 'left' }}>
-                  PARASITOLOGY
+              {data.notes && data.notes.trim() !== '' && (
+                <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderLeft: '3px solid #475569', borderRadius: '6px', padding: '5px 8px', fontSize: '10px', color: '#1e293b', textAlign: 'left' }}>
+                  <strong style={{ color: '#0f172a', display: 'block', marginBottom: '2px' }}>Laboratory Notes &amp; Remarks:</strong>
+                  <span>{data.notes}</span>
                 </div>
-                {data.parasites.length === 0 ? (
-                  <div style={{ color: '#0f172a', fontWeight: 700, padding: '2px 0', textAlign: 'left' }}>
-                    Nil (No ova, cysts, or parasites seen)
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', textAlign: 'left' }}>
-                    {data.parasites.map((p, idx) => (
-                      <div key={p.id || idx} style={{ fontWeight: 800, color: '#dc2626', textAlign: 'left' }}>
-                        • {p.organism} {p.stage ? `– ${p.stage}` : ''}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
 
             {/* Stamp / verification text */}

@@ -92,6 +92,7 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'OutboxJob',
     'DailyFinancialSummary',
     'DailyTestUsageSummary',
+    'TotalTestUsageSummary',
     'PatientArchiveIndex',
   ];
 

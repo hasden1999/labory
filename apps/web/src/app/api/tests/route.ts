@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import {
   createTestSql,
   ensureDbReady,
+  ensureReadOnlyDbReady,
   getCatalogRepoCacheVersion,
   isSqlitePrimaryEnabled,
   listCatalogTestsSql,
@@ -87,7 +88,7 @@ export async function GET(request: Request) {
       if (cached && cached.dbUrl === currentDbUrl && Date.now() < cached.expiresAt) {
         frequencies = cached.frequencies;
       } else {
-        const client = await ensureDbReady();
+        const client = await ensureReadOnlyDbReady();
         const rows = await withSqliteRetry(
           () =>
             client.$queryRawUnsafe<Array<{ testId: string; cnt: number | bigint }>>(

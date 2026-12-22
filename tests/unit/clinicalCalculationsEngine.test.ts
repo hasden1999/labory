@@ -4,6 +4,7 @@ import {
   identifyAnalyteSlot,
   getFormulaMetadataForTest,
   hasAnyFormulaSupport,
+  matchesClinicalFormulaSearch,
   listAllClinicalFormulas,
   calculateLdlSampson,
   calculateLdlMartinHopkins,
@@ -101,10 +102,41 @@ assert.deepEqual(missingFormulaNewTests, [], `New calculated tests missing formu
 const catalogWithFormulas = INITIAL_TESTS_CATALOG.filter((t) => hasAnyFormulaSupport(t));
 assert.ok(catalogWithFormulas.length >= 165, `Expected >= 165 catalog tests with active formula, got ${catalogWithFormulas.length}`);
 
-// Verify duplicate TC/HDL ratio (`t-cholratio`) is wired properly
+// Verify duplicate TC/HDL ratio (`t-cholratio`) and Risk aliases are wired properly
 const cholRatioTest = catalogById.get('t-cholratio');
 assert.ok(cholRatioTest, 't-cholratio must exist');
 assert.equal(identifyAnalyteSlot(cholRatioTest), 'TC_HDL');
+assert.ok(cholRatioTest.name.toLowerCase().includes('risk'), 't-cholratio name must include Risk');
+
+const tcHdlTest = catalogById.get('t-tc-hdl-ratio');
+const ldlHdlTest = catalogById.get('t-ldl-hdl-ratio');
+assert.ok(tcHdlTest && tcHdlTest.name.toLowerCase().includes('risk'), 't-tc-hdl-ratio name must include Risk');
+assert.ok(ldlHdlTest && ldlHdlTest.name.toLowerCase().includes('risk'), 't-ldl-hdl-ratio name must include Risk');
+
+// Verify Risk codes/names auto-map to TC_HDL / LDL_HDL without false-matching panels
+assert.equal(identifyAnalyteSlot({ code: 'RISK', name: 'Risk' }), 'TC_HDL');
+assert.equal(identifyAnalyteSlot({ code: 'RISK-RATIO', name: 'Risk Ratio' }), 'TC_HDL');
+assert.equal(identifyAnalyteSlot({ code: 'CRR', name: 'Cardiac Risk Ratio' }), 'TC_HDL');
+assert.equal(identifyAnalyteSlot({ code: 'CRI-I', name: 'Castelli Risk Index I' }), 'TC_HDL');
+assert.equal(identifyAnalyteSlot({ code: 'CRI-II', name: 'Castelli Risk Index II' }), 'LDL_HDL');
+const cardiacRiskPanel = catalogById.get('t-crp-card');
+assert.ok(cardiacRiskPanel, 't-crp-card must exist');
+assert.equal(identifyAnalyteSlot(cardiacRiskPanel), null, 'Cardiac Risk Panel must NOT match TC_HDL');
+const cardiacRiskProfile = catalogById.get('t-checkup-c2');
+assert.ok(cardiacRiskProfile, 't-checkup-c2 must exist');
+assert.equal(identifyAnalyteSlot(cardiacRiskProfile), null, 'Cardiac Risk Profile must NOT match TC_HDL');
+
+// Verify legacy DB rows (without "Risk" in stored name) still match "risk" & "خطورة" search
+assert.equal(
+  matchesClinicalFormulaSearch({ id: 't-tc-hdl-ratio', code: 'TC/HDL', name: 'TC/HDL Ratio (calculated)' }, 'risk'),
+  true,
+  'Legacy t-tc-hdl-ratio must match "risk" search via formula metadata'
+);
+assert.equal(
+  matchesClinicalFormulaSearch({ id: 't-ldl-hdl-ratio', code: 'LDL/HDL', name: 'LDL/HDL Ratio (calculated)' }, 'خطورة'),
+  true,
+  'Legacy t-ldl-hdl-ratio must match Arabic "خطورة" search via formula metadata'
+);
 
 // Verify Monospot Heterophile Antibody (`t-mono`) does NOT falsely match MONO_PCT
 const monospotTest = catalogById.get('t-mono');
@@ -159,6 +191,9 @@ const lipidEntries: DerivedTestEntryInput[] = [
   entryFromCatalog('tyg_t', 't-tyg-index', ''),
   entryFromCatalog('apob_a1', 't-apo-ratio', ''),
   entryFromCatalog('ckmb_ri', 't-ckmb-ri', ''),
+  entryFromCatalog('tc_hdl_risk', 't-tc-hdl-ratio', ''),
+  entryFromCatalog('ldl_hdl_risk', 't-ldl-hdl-ratio', ''),
+  { key: 'custom_risk', code: 'RISK', name: 'Risk', value: '' },
 ];
 const lipidDerived = computeAllDerivedTests(lipidEntries, { ageYears: 45, gender: 'MALE' });
 assertNear(lipidDerived.get('ldl')?.value, 145, 0.5, 'Friedewald LDL');
@@ -172,6 +207,9 @@ assertNear(lipidDerived.get('nhhr')?.value, 3.89, 0.05, 'NHHR');
 assertNear(lipidDerived.get('tyg_t')?.value, 8.92, 0.05, 'TyG derived');
 assertNear(lipidDerived.get('apob_a1')?.value, 0.88, 0.01, 'ApoB/ApoA1');
 assertNear(lipidDerived.get('ckmb_ri')?.value, 7.0, 0.1, 'CK-MB Relative Index');
+assertNear(lipidDerived.get('tc_hdl_risk')?.value, 4.9, 0.05, 'TC/HDL Risk Ratio (220/45)');
+assertNear(lipidDerived.get('ldl_hdl_risk')?.value, 3.2, 0.05, 'LDL/HDL Risk Ratio (145/45)');
+assertNear(lipidDerived.get('custom_risk')?.value, 4.9, 0.05, 'Custom Risk code auto-calculation (220/45)');
 
 // ============================================================================
 // 3. Specialty 2: Liver, Hepatic Fibrosis & Multi-Pass Globulin -> A/G

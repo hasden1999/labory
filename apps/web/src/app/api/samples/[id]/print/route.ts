@@ -26,7 +26,7 @@ function clampMargin(val: any, min = 0, max = 100, defaultVal = 10): number {
   return Math.min(max, Math.max(min, num));
 }
 import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroupTest, evaluateClinicalResult, parseReportDateOverride, toDateTimeLocalInputValue } from '../../../../../lib/formatters';
-import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, computeAllDerivedTests, isHomaIrTest, normalizeSectionToEnglish } from '@lab-manager/domain';
+import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, computeAllDerivedTests, isHomaIrTest, normalizeSectionToEnglish, parseSampleClinicalContext } from '@lab-manager/domain';
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
 import { renderPrintBodyPages } from './PrintBody';
@@ -231,9 +231,9 @@ function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: number[], wi
 
   return `
     <div style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 8px; background: #ffffff; text-align: center; flex: 1;">
-      <div style="font-size: 9.5px; font-weight: 800; color: #475569; margin-bottom: 2px; display: flex; justify-content: space-between;" dir="ltr">
+      <div style="font-size: 9.5px; font-weight: 800; color: #0f172a; margin-bottom: 2px; display: flex; justify-content: space-between;" dir="ltr">
         <span>${title}</span>
-        <span style="color: #94a3b8; font-size: 8px;">${unit}</span>
+        <span style="color: #1e293b; font-size: 9px; font-weight: 800;">${unit}</span>
       </div>
       <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="display: block; width: 100%; height: auto; max-height: ${height}px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px;">
         <line x1="0" y1="${height * 0.33}" x2="${width}" y2="${height * 0.33}" stroke="#e2e8f0" stroke-dasharray="2,2" />
@@ -298,9 +298,21 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     : [];
   const hasCbcInCurrentSample =
     Array.isArray(rawSample.tests) && rawSample.tests.some((t: any) => isCbcTest(t));
-  const currentSampleTestCodes = hasCbcInCurrentSample
-    ? Array.from(new Set([...rawCurrentSampleTestCodes, 'CBC', 'FBC', 'CBC-DIFF', 'CBC-5']))
-    : rawCurrentSampleTestCodes;
+  const hasGueInCurrentSample =
+    Array.isArray(rawSample.tests) && rawSample.tests.some((t: any) => isGueTest(t));
+  const hasGseInCurrentSample =
+    Array.isArray(rawSample.tests) && rawSample.tests.some((t: any) => isGseTest(t));
+  const hasSfaInCurrentSample =
+    Array.isArray(rawSample.tests) && rawSample.tests.some((t: any) => isSfaTest(t));
+  const currentSampleTestCodes = Array.from(
+    new Set([
+      ...rawCurrentSampleTestCodes,
+      ...(hasCbcInCurrentSample ? ['CBC', 'FBC', 'CBC-DIFF', 'CBC-5'] : []),
+      ...(hasGueInCurrentSample ? ['GUE', 'URINE-ROUTINE', 'URINE', 'CUE', 'URINE-RE'] : []),
+      ...(hasGseInCurrentSample ? ['GSE', 'STOOL-ROUTINE', 'STOOL', 'CSE', 'STOOL-RE'] : []),
+      ...(hasSfaInCurrentSample ? ['SFA', 'SEM-ANAL', 'SEMEN'] : []),
+    ])
+  );
 
   const [settingsSql, catalogTests, specialties, testGroups, priorResult] = await Promise.all([
     getSettingsSql(),
@@ -573,6 +585,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       }
     })();
 
+    const sampleClinicalCtxForPrint = parseSampleClinicalContext(
+      (sample as any).clinicalContextJson ?? (sample as any).clinicalContext
+    );
     const derivedPrintMap = computeAllDerivedTests(
       all.map((st: any, idx: number) => ({
         ...st,
@@ -589,6 +604,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
             birthDate: sample.patient.birthDate,
             gender: sample.patient.gender,
             targetDate: sample.createdAt,
+            clinicalContext: sampleClinicalCtxForPrint,
           }
         : undefined
     );
@@ -1619,7 +1635,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       tr { page-break-inside: avoid; }
     }
     ${isEmbedded && !isSingleMode ? `
-      body { padding-top: 12px !important; }
+      @media screen { body { padding-top: 12px !important; } }
       .print-btn-bar { display: none !important; }
     ` : ''}
     ${isSingleMode ? `

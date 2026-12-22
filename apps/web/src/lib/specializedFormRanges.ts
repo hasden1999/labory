@@ -251,7 +251,7 @@ export const DEFAULT_COAG_RANGE_ITEMS: CoagParamRangeMeta[] = [
 // ============================================================================
 
 export interface OgttPointRangeMeta {
-  key: '0' | '30' | '60' | '90' | '120' | '180';
+  key: '0' | '30' | '60' | '90' | '120' | '150' | '180';
   min: number;
   label: string;
   labelAr: string;
@@ -271,11 +271,12 @@ export type OgttRangesConfig = Record<string, OgttPointRangeOverride>;
 
 export const DEFAULT_OGTT_RANGE_ITEMS: OgttPointRangeMeta[] = [
   { key: '0', min: 0, label: 'Fasting (0 min - Basal)', labelAr: 'صائم (0 دقيقة)', lowCutoff: 70, highCutoff: 99, highExclusive: false, refText: '70 - 99 mg/dL (Normal Fasting)' },
-  { key: '30', min: 30, label: '30 Minutes Post-Glucose', labelAr: 'بعد 30 دقيقة', lowCutoff: 70, highCutoff: 180, highExclusive: true, refText: '< 180 mg/dL' },
-  { key: '60', min: 60, label: '60 Minutes (1 Hour) Post-Glucose', labelAr: 'بعد ساعة (60 دقيقة)', lowCutoff: 70, highCutoff: 180, highExclusive: true, refText: '< 180 mg/dL' },
-  { key: '90', min: 90, label: '90 Minutes (1.5 Hours) Post-Glucose', labelAr: 'بعد ساعة ونصف (90 دقيقة)', lowCutoff: 70, highCutoff: 160, highExclusive: true, refText: '< 160 mg/dL' },
-  { key: '120', min: 120, label: '120 Minutes (2 Hours) Post-Glucose', labelAr: 'بعد ساعتين (120 دقيقة)', lowCutoff: 70, highCutoff: 140, highExclusive: true, refText: '< 140 mg/dL (Normal) | 140-199 (IGT) | >= 200 (Diabetic)' },
-  { key: '180', min: 180, label: '180 Minutes (3 Hours) Post-Glucose', labelAr: 'بعد 3 ساعات (180 دقيقة)', lowCutoff: 70, highCutoff: 140, highExclusive: true, refText: '< 140 mg/dL' },
+  { key: '30', min: 30, label: '30 Minutes (0.5 hr) Post-Glucose', labelAr: 'بعد 30 دقيقة (0.5 ساعة)', lowCutoff: 70, highCutoff: 180, highExclusive: true, refText: '< 180 mg/dL' },
+  { key: '60', min: 60, label: '60 Minutes (1 hr) Post-Glucose', labelAr: 'بعد ساعة (60 دقيقة)', lowCutoff: 70, highCutoff: 180, highExclusive: true, refText: '< 180 mg/dL' },
+  { key: '90', min: 90, label: '90 Minutes (1.5 hr) Post-Glucose', labelAr: 'بعد ساعة ونصف (90 دقيقة)', lowCutoff: 70, highCutoff: 160, highExclusive: true, refText: '< 160 mg/dL' },
+  { key: '120', min: 120, label: '120 Minutes (2 hr) Post-Glucose', labelAr: 'بعد ساعتين (120 دقيقة)', lowCutoff: 70, highCutoff: 140, highExclusive: true, refText: '< 140 mg/dL (Normal) | 140-199 (IGT) | >= 200 (Diabetic)' },
+  { key: '150', min: 150, label: '150 Minutes (2.5 hr) Post-Glucose', labelAr: 'بعد ساعتين ونصف (150 دقيقة)', lowCutoff: 70, highCutoff: 120, highExclusive: false, refText: '70 - 120 mg/dL' },
+  { key: '180', min: 180, label: '180 Minutes (3 hr) Post-Glucose', labelAr: 'بعد 3 ساعات (180 دقيقة)', lowCutoff: 70, highCutoff: 110, highExclusive: false, refText: '70 - 110 mg/dL' },
 ];
 
 // ============================================================================

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { initDbWAL, prisma } from '@/lib/prisma';
+import { getReadOnlyPrisma, initDbWAL, prisma, type MigrationProgressState } from '@/lib/prisma';
 import { isSqlitePrimaryEnabled } from '@/lib/repos';
 
 export const dynamic = 'force-dynamic';
@@ -8,11 +8,19 @@ type PrismaGlobalState = {
   walInitialized?: boolean;
   walInitError?: string | null;
   walInitPromise?: Promise<void> | null;
+  migrationProgress?: MigrationProgressState | null;
 };
 
 type DbReadinessCheck =
   | { ok: true; status: 'READY' }
-  | { ok: false; status: 'DB_CORRUPT_OR_INIT_FAILED' | 'STARTING' | 'DB_UNAVAILABLE'; reason?: string };
+  | {
+      ok: false;
+      status: 'DB_CORRUPT_OR_INIT_FAILED' | 'STARTING' | 'MIGRATING' | 'DB_UNAVAILABLE';
+      reason?: string;
+      migrationStep?: string;
+      migrationStartedAt?: number;
+      migrationUpdatedAt?: number;
+    };
 
 async function verifySqliteResponsive(
   timeoutMs = 6000,
@@ -41,6 +49,15 @@ async function verifySqliteResponsive(
         new Promise<'TIMEOUT'>((resolve) => setTimeout(() => resolve('TIMEOUT'), timeoutMs)),
       ]);
       if (outcome === 'TIMEOUT') {
+        if (g.migrationProgress?.active) {
+          return {
+            ok: false,
+            status: 'MIGRATING',
+            migrationStep: g.migrationProgress.step,
+            migrationStartedAt: g.migrationProgress.startedAt,
+            migrationUpdatedAt: g.migrationProgress.updatedAt,
+          };
+        }
         return { ok: false, status: 'STARTING' };
       }
       if (outcome === 'ERR' || g.walInitError || !g.walInitialized) {
@@ -63,8 +80,9 @@ async function verifySqliteResponsive(
   }
 
   try {
+    const probeClient = await getReadOnlyPrisma().catch(() => prisma);
     const alive = await Promise.race([
-      prisma.$queryRawUnsafe('SELECT 1;').then(() => true),
+      probeClient.$queryRawUnsafe('SELECT 1;').then(() => true),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
     ]);
     if (!alive) {
@@ -83,7 +101,27 @@ export async function GET(request: Request) {
   } catch {}
 
   const g = globalThis as unknown as PrismaGlobalState;
-  if (checkDb || g.walInitError || g.walInitPromise || g.walInitialized) {
+  if (g.walInitError) {
+    return NextResponse.json(
+      {
+        ready: false,
+        status: 'DB_CORRUPT_OR_INIT_FAILED',
+        corrupt: true,
+        timestamp: Date.now(),
+      },
+      {
+        status: 503,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      }
+    );
+  }
+
+  // Plain `/ready` (without `?db=1`) verifies HTTP server responsiveness immediately without blocking 6s
+  // on an in-flight DB init/migration, preventing main.js recovery loop from killing an initializing backend.
+  if (checkDb || g.walInitialized) {
     const check = await verifySqliteResponsive(6000, checkDb);
     if (!check.ok) {
       return NextResponse.json(
@@ -91,6 +129,13 @@ export async function GET(request: Request) {
           ready: false,
           status: check.status,
           ...(check.status === 'DB_CORRUPT_OR_INIT_FAILED' ? { corrupt: true } : {}),
+          ...(check.status === 'MIGRATING'
+            ? {
+                migrationStep: check.migrationStep,
+                migrationStartedAt: check.migrationStartedAt,
+                migrationUpdatedAt: check.migrationUpdatedAt,
+              }
+            : {}),
           timestamp: Date.now(),
         },
         {
@@ -105,7 +150,12 @@ export async function GET(request: Request) {
   }
 
   return NextResponse.json(
-    { ready: true, status: 'READY', timestamp: Date.now() },
+    {
+      ready: true,
+      status: 'READY',
+      ...(g.walInitialized ? {} : { dbInitializing: Boolean(g.walInitPromise) }),
+      timestamp: Date.now(),
+    },
     {
       headers: {
         'Access-Control-Allow-Origin': '*',

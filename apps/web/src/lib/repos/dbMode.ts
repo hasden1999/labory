@@ -72,6 +72,21 @@ export function bumpFinancialCacheVersion(): number {
   return next;
 }
 
+export function getEntityCountCacheEpoch(): number {
+  const g = globalThis as any;
+  if (typeof g.__labryoEntityCountEpoch !== 'number') {
+    g.__labryoEntityCountEpoch = 1;
+  }
+  return g.__labryoEntityCountEpoch;
+}
+
+export function bumpEntityCountCacheEpoch(): number {
+  const g = globalThis as any;
+  const next = getEntityCountCacheEpoch() + 1;
+  g.__labryoEntityCountEpoch = next;
+  return next;
+}
+
 function getPatientFtsCacheMap(): Map<string, boolean> {
   if (!globalForFtsCache.__labryoPatientFtsCache) {
     globalForFtsCache.__labryoPatientFtsCache = new Map<string, boolean>();

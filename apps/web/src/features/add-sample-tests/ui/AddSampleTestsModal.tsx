@@ -26,6 +26,7 @@ import {
   isFastingInsulinTest,
   isHomaIrTest,
   normalizeSectionToEnglish,
+  matchesClinicalFormulaSearch,
 } from '@lab-manager/domain';
 
 export interface AddSampleTestsModalProps {
@@ -149,7 +150,7 @@ export function AddSampleTestsModal({
       const arMatch = (t.arabicName || '').toLowerCase().includes(q);
       const codeMatch = (t.code || '').toLowerCase().includes(q);
       const catMatch = engCat.toLowerCase().includes(q) || matchesLegacySectionSearch(groupable, q);
-      return nameMatch || arMatch || codeMatch || catMatch;
+      return nameMatch || arMatch || codeMatch || catMatch || matchesClinicalFormulaSearch(t, q);
     });
   }, [catalogTests, searchQuery, selectedCategory]);
 

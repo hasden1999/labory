@@ -61,6 +61,7 @@ import {
   isOrderComplete,
 } from '../../../lib/orderHelpers';
 import { toEnglishDigits } from '../../../lib/formatters';
+import { serializeSampleClinicalContext } from '@lab-manager/domain';
 
 export interface UnifiedActionBarProps {
   workspace: UnifiedWorkspaceReturn;
@@ -117,7 +118,7 @@ export default function UnifiedActionBar({
   const autoSentSampleKeyRef = useRef<string | null>(null);
   const isSendingWhatsAppRef = useRef(false);
 
-  const { patient, selectedTests, results, invoice, doctors } = workspace;
+  const { patient, selectedTests, results, invoice, doctors, clinicalContext } = workspace;
 
   const commitNetPriceInput = useCallback(
     (rawValue: string) => {
@@ -187,12 +188,12 @@ export default function UnifiedActionBar({
 
   const currentPatientFp = useMemo(() => computePatientProfileFingerprint(patient), [patient]);
   const currentResultsFp = useMemo(
-    () => computeResultsFingerprint(selectedTests, results),
-    [selectedTests, results]
+    () => computeResultsFingerprint(selectedTests, results, clinicalContext),
+    [selectedTests, results, clinicalContext]
   );
   const currentSampleFp = useMemo(
-    () => computeSampleSyncFingerprint({ patient, selectedTests, results, invoice }),
-    [patient, selectedTests, results, invoice]
+    () => computeSampleSyncFingerprint({ patient, selectedTests, results, invoice, clinicalContext }),
+    [patient, selectedTests, results, invoice, clinicalContext]
   );
 
   // Calculate completeness for WhatsApp
@@ -229,6 +230,7 @@ export default function UnifiedActionBar({
     results,
     invoice,
     doctors,
+    clinicalContext,
     savedSample,
     isComplete,
     hasPhone,
@@ -243,6 +245,7 @@ export default function UnifiedActionBar({
     results,
     invoice,
     doctors,
+    clinicalContext,
     savedSample,
     isComplete,
     hasPhone,
@@ -416,6 +419,10 @@ export default function UnifiedActionBar({
           const nextDiscountPct = Number(snap.invoice.discountPercent || 0);
           const nextPaid = Number(snap.invoice.paidAmount || 0);
           const nextMethod = snap.invoice.paymentMethod;
+          const nextClinicalContextJson = serializeSampleClinicalContext(snap.clinicalContext);
+          const currentClinicalContextJson = serializeSampleClinicalContext(
+            currentSample.clinicalContextJson ?? currentSample.clinicalContext
+          );
 
           const metaChanged =
             (currentSample.doctorId || null) !== nextDoctorId ||
@@ -424,7 +431,8 @@ export default function UnifiedActionBar({
             Number(currentSample.discount || 0) !== nextDiscount ||
             Number(currentSample.discountPercent || 0) !== nextDiscountPct ||
             Number(currentSample.paidAmount || 0) !== nextPaid ||
-            String(currentSample.paymentMethod || '') !== String(nextMethod);
+            String(currentSample.paymentMethod || '') !== String(nextMethod) ||
+            (currentClinicalContextJson || null) !== (nextClinicalContextJson || null);
 
           if (metaChanged) {
             try {
@@ -437,6 +445,7 @@ export default function UnifiedActionBar({
                 discountPercent: nextDiscountPct,
                 paidAmount: nextPaid,
                 paymentMethod: nextMethod,
+                clinicalContextJson: nextClinicalContextJson,
               });
               if (patched?.id) currentSample = patched;
             } catch (patchErr) {
@@ -476,10 +485,17 @@ export default function UnifiedActionBar({
           })
           .filter(Boolean);
 
-        if (resultsPayload.length > 0) {
+        const nextClinicalContextJson = serializeSampleClinicalContext(snap.clinicalContext);
+        const currentClinicalContextJson = serializeSampleClinicalContext(
+          currentSample.clinicalContextJson ?? currentSample.clinicalContext
+        );
+        const clinicalContextChanged = (currentClinicalContextJson || null) !== (nextClinicalContextJson || null);
+
+        if (resultsPayload.length > 0 || clinicalContextChanged) {
           const updated = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}/results`, 'PUT', {
             results: resultsPayload,
             tests: resultsPayload,
+            clinicalContextJson: nextClinicalContextJson,
             status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
             markReady: snap.isComplete,
           });
@@ -595,7 +611,8 @@ export default function UnifiedActionBar({
           currentPatient,
           snap.selectedTests,
           snap.invoice,
-          snap.doctors
+          snap.doctors,
+          snap.clinicalContext
         );
 
         let result: any;
@@ -668,6 +685,7 @@ export default function UnifiedActionBar({
               const updated = await apiRequest(`/samples/${result.id}/results`, 'PUT', {
                 results: resultsPayload,
                 tests: resultsPayload,
+                clinicalContextJson: serializeSampleClinicalContext(snap.clinicalContext),
                 status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
                 markReady: snap.isComplete,
               });
@@ -975,7 +993,7 @@ export default function UnifiedActionBar({
           });
         } else if (action === 'SAVE_SAMPLE_CREATE') {
           const body = JSON.stringify(
-            buildSampleCreatePayload(snap.patient, snap.selectedTests, snap.invoice, snap.doctors)
+            buildSampleCreatePayload(snap.patient, snap.selectedTests, snap.invoice, snap.doctors, snap.clinicalContext)
           );
           void fetch(`${baseUrl}/samples`, { method: 'POST', headers, body, keepalive: true });
         } else if (
@@ -1014,6 +1032,7 @@ export default function UnifiedActionBar({
               const rBody = JSON.stringify({
                 results: resultsPayload,
                 tests: resultsPayload,
+                clinicalContextJson: serializeSampleClinicalContext(snap.clinicalContext),
                 status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
                 markReady: snap.isComplete,
               });

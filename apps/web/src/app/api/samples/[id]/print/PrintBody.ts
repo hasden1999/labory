@@ -22,6 +22,9 @@ import {
   normalizeClinicalGender,
   parseClinicalNumericValue,
   parseManualFlagOverride,
+  parseSampleClinicalContext,
+  filterRangesForPatientDisplay,
+  formatClinicalContextForReport,
   isArchitecturalTemplate,
 } from '@lab-manager/domain';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
@@ -39,8 +42,9 @@ import {
   ParsedCbc as ParsedCbcFromTemplates,
   type PriorCbcVisit,
 } from './cbc/CbcPrintTemplates';
-import { renderSfaReportPages } from './sfa/SfaPrintTemplate';
+import { renderSfaReportPages, type PriorSfaVisit } from './sfa/SfaPrintTemplate';
 import {
+  canonicalizeGueFlagKey,
   evaluateGueEntry,
   formatGueMicroscopicHpf,
   parseGueDisplayMeta,
@@ -49,9 +53,14 @@ import {
   type GueSection,
 } from '../../../../../lib/gueEvaluation';
 import {
+  canonicalizeGseFlagKey,
   evaluateGseEntry,
   evaluateGseParameter,
+  formatGseMicroscopicHpf,
+  isDirectionalGseNumericEntry,
+  parseGseDisplayMeta,
   parseGseFlagOverrides,
+  type GseFieldFlagMap,
 } from '../../../../../lib/gseEvaluation';
 import {
   evaluateBloodFilmSection,
@@ -70,7 +79,14 @@ import {
   resolveGueEffectiveRanges,
   resolveHvsEffectiveRanges,
   resolveOgttEffectiveRanges,
+  hasSpecializedRangeCustomization,
 } from '../../../../../lib/specializedFormRanges';
+import {
+  evaluateOgttCurve,
+  isMeaningfulUrineEntry,
+  resolveOgttProtocolDefinition,
+  type OgttTimepointKey,
+} from '../../../../../lib/ogttProtocol';
 import {
   isCbcTest,
   isSfaTest,
@@ -376,9 +392,9 @@ export function generateHistogramSvg(type: 'WBC' | 'RBC' | 'PLT', points?: numbe
 
   return `
     <div style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 8px; background: #ffffff; text-align: center; flex: 1;">
-      <div style="font-size: 9.5px; font-weight: 800; color: #475569; margin-bottom: 2px; display: flex; justify-content: space-between;" dir="ltr">
+      <div style="font-size: 9.5px; font-weight: 800; color: #0f172a; margin-bottom: 2px; display: flex; justify-content: space-between;" dir="ltr">
         <span>${title}</span>
-        <span style="color: #94a3b8; font-size: 8px;">${unit}</span>
+        <span style="color: #1e293b; font-size: 9px; font-weight: 800;">${unit}</span>
       </div>
       <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="display: block; width: 100%; height: auto; max-height: ${height}px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px;">
         <line x1="0" y1="${height * 0.33}" x2="${width}" y2="${height * 0.33}" stroke="#e2e8f0" stroke-dasharray="2,2" />
@@ -402,7 +418,7 @@ function renderScaledClinicalFindingBadge(
   if (colonIdx > 0) {
     const key = p.substring(0, colonIdx).trim();
     const val = p.substring(colonIdx + 1).trim();
-    innerHtml = `<span style="color: #64748b; font-weight: 700; white-space: nowrap;">${escapeHtml(key)}:</span> <span${isPositive ? ' class="bw-abnormal-emphasis"' : ''} style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(val))}</span>`;
+    innerHtml = `<span style="color: #1e293b; font-weight: 800; white-space: nowrap;">${escapeHtml(key)}:</span> <span${isPositive ? ' class="bw-abnormal-emphasis"' : ''} style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate; margin-left: 4px;">${escapeHtml(toEnglishDigits(val))}</span>`;
   } else {
     innerHtml = `<span${isPositive ? ' class="bw-abnormal-emphasis"' : ''} style="color: ${isPositive ? '#dc2626' : textColor}; font-weight: 800; unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(p))}</span>`;
   }
@@ -668,11 +684,17 @@ export function computeGeneralTestRowWeight(
     hasPreviousColumn?: boolean;
     hasPriorDate?: boolean;
     template?: string;
+    renderedRangeRowsOverride?: any[];
+    extraHintLine?: boolean;
   } = {}
 ): number {
   const isA5 = Boolean(opts.isA5);
   const printScope = String(opts.printRangeScope || 'ALL').toUpperCase();
-  const rRanges: any[] = Array.isArray(subT?.test?.referenceRanges) ? subT.test.referenceRanges : [];
+  const rRanges: any[] = Array.isArray(opts.renderedRangeRowsOverride)
+    ? opts.renderedRangeRowsOverride
+    : Array.isArray(subT?.test?.referenceRanges)
+      ? subT.test.referenceRanges
+      : [];
 
   const m = computeGeneralRowMetricsPx({
     isA5,
@@ -691,7 +713,8 @@ export function computeGeneralTestRowWeight(
 
   let rangeLines = 1;
   let hasMultiBracketHighlight = false;
-  if (printScope !== 'APPLICABLE_ONLY') {
+  const forceMultiRowCount = Boolean(Array.isArray(opts.renderedRangeRowsOverride) && opts.renderedRangeRowsOverride.length > 1);
+  if (printScope !== 'APPLICABLE_ONLY' || forceMultiRowCount) {
     if (rRanges.length > 1) {
       hasMultiBracketHighlight = true;
       rangeLines = rRanges.reduce((acc, r) => {
@@ -723,6 +746,9 @@ export function computeGeneralTestRowWeight(
     if (rRanges.length === 0 && rawRef && !/\r?\n|\||;/.test(rawRef) && rawRef.length > refWrapChars) {
       rangeLines = Math.ceil(rawRef.length / refWrapChars);
     }
+  }
+  if (opts.extraHintLine) {
+    rangeLines += 1;
   }
 
   const nameWrapChars = isA5
@@ -1607,6 +1633,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       : null;
   })();
 
+  const sampleClinicalContext = parseSampleClinicalContext(
+    (sample as any)?.clinicalContextJson ?? (sample as any)?.clinicalContext
+  );
+  const sampleClinicalContextSummary = formatClinicalContextForReport(sampleClinicalContext);
+
   const homaPrintSummary = computeHomaIrFromTestEntries(allTests as any[]);
   const derivedPrintMap = computeAllDerivedTests(
     (allTests as any[]).map((st: any, idx: number) => ({
@@ -1624,6 +1655,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           birthDate: patient.birthDate,
           gender: patient.gender,
           targetDate: sample?.createdAt,
+          clinicalContext: sampleClinicalContext,
         }
       : undefined
   );
@@ -1707,6 +1739,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         ageDays: sample.patient?.ageDays,
         birthDate: sample.patient?.birthDate,
         targetDate: sample.createdAt,
+        clinicalContext: sampleClinicalContext,
       };
 
       const manualFlagOverride = parseManualFlagOverride(t.technicianNotes);
@@ -1785,20 +1818,22 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const isTestUserEdited = Boolean(t.test?.isUserEdited || t.isUserEdited);
       const hasArabicChars = (s: string) => /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s);
 
-      const formatSingleRangeRowHtml = (r: any, isMatchedRow = false): string => {
+      const formatSingleRangeRowHtml = (r: any, isMatchedRow = false, totalDisplayedRows = rRanges.length): string => {
         const isVerbatimRow = Boolean(r?.isUserEdited || isTestUserEdited);
         const effLow = r.low ?? r.min;
         const effHigh = r.high ?? r.max;
         const explicitText = r.text !== undefined && r.text !== null ? String(r.text).trim() : '';
 
-        const rowHighlight = isMatchedRow && rRanges.length > 1
-          ? 'background:rgba(2,132,199,0.08);border-radius:3px;padding:1px 4px;color:#0f172a;'
+        const rowHighlight = isMatchedRow && totalDisplayedRows > 1
+          ? (isBwArrowsMode
+              ? 'border-left:2px solid #000000;padding:1px 4px;color:#000000;'
+              : 'background:rgba(2,132,199,0.08);border-radius:3px;padding:1px 4px;color:#0f172a;')
           : '';
-        const matchDot = isMatchedRow && rRanges.length > 1
-          ? '<span style="color:#0284c7;font-weight:900;margin-right:3px;">&#9656;</span>'
+        const matchDot = isMatchedRow && totalDisplayedRows > 1
+          ? `<span style="color:${isBwArrowsMode ? '#000000' : '#0284c7'};font-weight:900;margin-right:3px;">&#9656;</span>`
           : '';
 
-        const refBaseWt = refRangeFontWeight === 'bold' ? 800 : 500;
+        const refBaseWt = refRangeFontWeight === 'bold' ? 800 : 600;
         const refLabelWt = refRangeFontWeight === 'bold' ? 800 : 700;
         const refMatchedWt = 900;
 
@@ -1820,11 +1855,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           const valDirCss = valDir === 'ltr' ? 'direction:ltr;' : '';
 
           if (isPlaceholderLbl) {
-            return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+            return `<div dir="${valDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${valDirCss}unicode-bidi:isolate;font-variant-numeric:tabular-nums;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
           }
           const rowDir = hasArabicChars(displayLbl) || hasArabicChars(verbatimVal) ? 'auto' : 'ltr';
           const rowDirCss = rowDir === 'ltr' ? 'direction:ltr;' : '';
-          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(displayLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
+          return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${rowDirCss}unicode-bidi:isolate;font-variant-numeric:tabular-nums;${rowHighlight}" dir="${rowDir}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(displayLbl)}:</span> <span dir="${valDir}" style="${valDirCss}unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(verbatimVal || '-')}</span></div>`;
         }
 
         const rawTxt =
@@ -1844,7 +1879,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           rawLbl.includes('عام');
 
         let engLbl = isGeneralRaw ? '' : translateRefRangeToEnglish(rawLbl);
-        if (!engLbl && rRanges.length > 1) {
+        if (!engLbl && totalDisplayedRows > 1) {
           const sx = String(r.sex || '').toUpperCase();
           if (sx === 'M' || sx === 'MALE') engLbl = 'Male';
           else if (sx === 'F' || sx === 'FEMALE') engLbl = 'Female';
@@ -1867,9 +1902,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }
 
         if (!engLbl) {
-          return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
+          return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;${rowHighlight}">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
         }
-        return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${rowHighlight}" dir="ltr">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(engLbl)}:</span> <span dir="ltr" style="unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
+        return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;${rowHighlight}" dir="ltr">${matchDot}<span style="font-weight:${isMatchedRow ? refMatchedWt : refLabelWt};">${escapeHtml(engLbl)}:</span> <span dir="ltr" style="unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedRow ? refMatchedWt : refBaseWt};">${escapeHtml(cleanVal || '-')}</span></div>`;
       };
 
       const resolved = resolveReferenceRange(
@@ -1883,10 +1918,31 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           ageYears: sample.patient?.ageYears,
           ageMonths: sample.patient?.ageMonths,
           ageDays: sample.patient?.ageDays,
+          clinicalContext: sampleClinicalContext,
         },
         sample.createdAt,
         effectiveValue
       );
+
+      const patientDisplayRanges = Array.isArray(rRanges) && rRanges.length > 0
+        ? filterRangesForPatientDisplay(rRanges, patientContext)
+        : [];
+      const hasEnteredValForRef = effectiveValue !== undefined && effectiveValue !== null && String(effectiveValue).trim() !== '';
+      const missingContextHintText = resolved.requiresClinicalContext
+        ? (resolved.missingConditionGroups?.includes('MENSTRUAL_PHASE')
+            ? 'Cycle phase not specified — correlate clinically'
+            : resolved.missingConditionGroups?.includes('SAMPLING_TIME')
+              ? 'Sampling time (AM/PM) not specified — correlate clinically'
+              : 'Clinical context not specified — correlate clinically')
+        : '';
+      const missingContextNoteHtml =
+        resolved.requiresClinicalContext && hasEnteredValForRef
+          ? `<div dir="ltr" style="margin-top:2px;font-size:${Math.max(8, refRangeFontSize - 1.5)}px;font-style:italic;font-weight:600;color:${isBwArrowsMode ? '#000000' : '#64748b'};">${escapeHtml(missingContextHintText)}</div>`
+          : '';
+      const appliedContextBadgeHtml =
+        resolved.appliedConditionLabel && sampleClinicalContextSummary
+          ? `<div dir="ltr" style="margin-top:2px;font-size:${Math.max(8, testNameFontSize - 2.5)}px;font-weight:700;color:${isBwArrowsMode ? '#000000' : '#0f766e'};">${escapeHtml(sampleClinicalContextSummary)}</div>`
+          : '';
 
       const formatFreeRangeLineHtml = (lineStr: string, isMatchedLine = false, verbatim = false): string => {
         const hl = isMatchedLine
@@ -1919,14 +1975,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               .map((part) => {
                 const pDir = hasArabicChars(part) ? 'auto' : 'ltr';
                 const pDirCss = pDir === 'ltr' ? 'direction:ltr;' : '';
-                return `<div dir="${pDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${pDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(part)}</span></div>`;
+                return `<div dir="${pDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${pDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 700};">${escapeHtml(part)}</span></div>`;
               })
               .join('');
           }
           const finalVerbatim = normalizedParts[0] || rawTrimmed;
           const lineDir = hasArabicChars(finalVerbatim) ? 'auto' : 'ltr';
           const lineDirCss = lineDir === 'ltr' ? 'direction:ltr;' : '';
-          return `<div dir="${lineDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${lineDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(finalVerbatim)}</span></div>`;
+          return `<div dir="${lineDir}" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;${lineDirCss}unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 700};">${escapeHtml(finalVerbatim)}</span></div>`;
         }
         const engLine = translateRefRangeToEnglish(lineStr);
         if (!engLine) return '';
@@ -1936,65 +1992,92 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           const val = engLine.substring(colonIdx + 1).trim();
           return `<div style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${hl}" dir="ltr">${dot}<span style="font-weight:${isMatchedLine ? 800 : 700};">${escapeHtml(lbl)}:</span> <span dir="ltr" style="unicode-bidi:isolate;display:inline-block;font-weight:${isMatchedLine ? 800 : 700};">${escapeHtml(val)}</span></div>`;
         }
-        return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 600};">${escapeHtml(engLine)}</span></div>`;
+        return `<div dir="ltr" style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;${hl}">${dot}<span style="font-weight:${isMatchedLine ? 800 : 700};">${escapeHtml(engLine)}</span></div>`;
       };
 
       if (printScope === 'APPLICABLE_ONLY') {
-        if (resolved.matchedRange) {
-          testRef = formatSingleRangeRowHtml(resolved.matchedRange, false);
+        if (resolved.matchedRange && !resolved.requiresClinicalContext) {
+          testRef = formatSingleRangeRowHtml(resolved.matchedRange, false, 1);
+        } else if (resolved.requiresClinicalContext && patientDisplayRanges.length > 0) {
+          testRef =
+            patientDisplayRanges
+              .map((r: any) => formatSingleRangeRowHtml(r, false, patientDisplayRanges.length))
+              .join('') + missingContextNoteHtml;
         } else {
-          const raw =
+          const rawCandidate =
             (isTestUserEdited && t.test?.refRangeText && String(t.test.refRangeText).trim() !== ''
               ? t.test.refRangeText
               : resolved.rangeText) || '-';
+          const raw = String(rawCandidate).replace(/^Context required\s*[—–-]\s*/i, '').trim() || '-';
           let segments = String(raw)
-            .split(/\r?\n|\||;/)
+            .split(/\r?\n|\||;|•/)
             .map((s) => s.trim())
             .filter(Boolean);
           if (segments.length < 2 && /\s+\/\s+/.test(String(raw))) {
             segments = String(raw).split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
           }
           if (segments.length > 1) {
-            const normG = normalizeClinicalGender(sample.patient?.gender);
-            const matchedSeg = segments.find((seg) => {
-              const segUpper = seg.toUpperCase();
-              if (normG === 'MALE') {
-                return segUpper.includes('MALE') || segUpper.startsWith('M:') || segUpper.includes('ذكر') || segUpper.includes('رجال');
-              }
-              if (normG === 'FEMALE') {
-                return segUpper.includes('FEMALE') || segUpper.startsWith('F:') || segUpper.includes('أنثى') || segUpper.includes('انثى') || segUpper.includes('انثي') || segUpper.includes('نساء');
-              }
-              return false;
-            });
-            testRef = formatFreeRangeLineHtml(
-              matchedSeg || (isTestUserEdited ? String(raw) : segments[0]),
-              false,
-              isTestUserEdited
-            );
+            if (resolved.requiresClinicalContext) {
+              testRef =
+                segments.map((seg) => formatFreeRangeLineHtml(seg, false, isTestUserEdited)).join('') +
+                missingContextNoteHtml;
+            } else {
+              const normG = normalizeClinicalGender(sample.patient?.gender);
+              const matchedSeg = segments.find((seg) => {
+                const segUpper = seg.toUpperCase();
+                if (normG === 'MALE') {
+                  return segUpper.includes('MALE') || segUpper.startsWith('M:') || segUpper.includes('ذكر') || segUpper.includes('رجال');
+                }
+                if (normG === 'FEMALE') {
+                  return segUpper.includes('FEMALE') || segUpper.startsWith('F:') || segUpper.includes('أنثى') || segUpper.includes('انثى') || segUpper.includes('انثي') || segUpper.includes('نساء');
+                }
+                return false;
+              });
+              testRef = formatFreeRangeLineHtml(
+                matchedSeg || (isTestUserEdited ? String(raw) : segments[0]),
+                false,
+                isTestUserEdited
+              );
+            }
           } else {
-            testRef = formatFreeRangeLineHtml(raw, false, isTestUserEdited) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`;
+            testRef =
+              (formatFreeRangeLineHtml(raw, false, isTestUserEdited) || `<span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">-</span>`) +
+              missingContextNoteHtml;
           }
         }
       } else {
-        // printScope === 'ALL': ALWAYS show ALL reference range categories/brackets (e.g. all 3 HbA1c brackets)
+        // printScope === 'ALL': Show reference range brackets; filter out opposite-sex / incompatible rows on conditional hormone tests
         if (rRanges.length > 0) {
-          if (rRanges.length === 1) {
-            testRef = formatSingleRangeRowHtml(rRanges[0], false);
+          const isPediatricConditionalOnly = Boolean(
+            patientDisplayRanges.length === 1 &&
+              patientDisplayRanges[0]?.ageMax != null &&
+              Number(patientDisplayRanges[0].ageMax) < 12 &&
+              rRanges.some((rr: any) => /follicular|luteal|midcycle|ovul|menopaus/i.test(String(rr?.label || '')))
+          );
+          const shouldFilterDisplay = Boolean(
+            rRanges.length > 1 &&
+              patientDisplayRanges.length > 0 &&
+              (resolved.requiresClinicalContext || Boolean(resolved.appliedConditionLabel) || isPediatricConditionalOnly)
+          );
+          const rowsToDisplay = shouldFilterDisplay ? patientDisplayRanges : rRanges;
+          if (rowsToDisplay.length === 1) {
+            testRef = formatSingleRangeRowHtml(rowsToDisplay[0], false, 1) + missingContextNoteHtml;
           } else {
-            const hasEnteredVal = effectiveValue !== undefined && effectiveValue !== null && String(effectiveValue).trim() !== '';
-            testRef = rRanges
-              .map((r: any) => {
-                const isMatched =
-                  hasEnteredVal &&
-                  resolved.matchedRange &&
-                  (resolved.matchedRange === r ||
-                    (resolved.matchedRange.label === r.label &&
-                      resolved.matchedRange.text === r.text &&
-                      resolved.matchedRange.low === r.low &&
-                      resolved.matchedRange.high === r.high));
-                return formatSingleRangeRowHtml(r, Boolean(isMatched));
-              })
-              .join('');
+            testRef =
+              rowsToDisplay
+                .map((r: any) => {
+                  const isMatched =
+                    hasEnteredValForRef &&
+                    !resolved.requiresClinicalContext &&
+                    resolved.matchedRange &&
+                    (resolved.matchedRange === r ||
+                      (resolved.matchedRange.label === r.label &&
+                        resolved.matchedRange.text === r.text &&
+                        resolved.matchedRange.low === r.low &&
+                        resolved.matchedRange.high === r.high));
+                  return formatSingleRangeRowHtml(r, Boolean(isMatched), rowsToDisplay.length);
+                })
+                .join('') + missingContextNoteHtml;
           }
         } else {
           const raw =
@@ -2086,7 +2169,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       }
 
       const renderClinicalRangeBarHtml = (): string => {
-        if (!showRangeBarEnabled) return '';
+        if (!showRangeBarEnabled || resolved.requiresClinicalContext) return '';
         const numStr = toEnglishDigits(String(effectiveValue ?? '')).trim();
         const numVal = parseFloat(numStr.replace(/^[<>≤≥]\s*/, ''));
         if (!Number.isFinite(numVal)) return '';
@@ -2149,7 +2232,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           ${effectiveColumns.map((col: any) => {
             const alignStyle = `text-align: ${col.align}; vertical-align: top; ${zebraCellCss}`;
             if (col.id === 'testName') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${testNameFontSize}px; font-weight: ${testNameFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; ${alignStyle}">${testName}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${testNameFontSize}px; font-weight: ${testNameFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; ${alignStyle}">${testName}${appliedContextBadgeHtml}</td>`;
             }
             if (col.id === 'result') {
               const formattedDisplayVal = displayValue.includes("\n") ? displayValue.replace(/\n/g, "<br/>") : displayValue;
@@ -2159,10 +2242,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               return `<td style="padding: ${customCellPadding}; ${alignStyle}">${priorHtml}</td>`;
             }
             if (col.id === 'unit') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${unitFontWeight === 'bold' ? 1 : 0.85}; ${alignStyle}">${testUnit}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${unitFontSize}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 600}; color: ${textColor}; ${alignStyle}">${testUnit}</td>`;
             }
             if (col.id === 'refRange') {
-              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 500}; color: ${textColor}; opacity: ${refRangeFontWeight === 'bold' ? 1 : 0.85}; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}${rangeBarHtml}</td>`;
+              return `<td style="padding: ${customCellPadding}; font-size: ${refRangeFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 600}; color: ${textColor}; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; ${alignStyle}">${testRef}${rangeBarHtml}</td>`;
             }
             if (col.id === 'method') {
               const resolvedMethod =
@@ -2312,8 +2395,54 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
     const pushTestToRenderItems = (t: any, categoryName?: string) => {
       const expanded = expandAntibodySubtestItems(t);
+      const effectivePrintScope = String((settings as any)?.printRangeScope || 'ALL').toUpperCase();
       expanded.forEach((subT) => {
         const priorForWeight = showPrevCol ? findPriorForTest(subT) : null;
+        const subRanges = Array.isArray(subT?.test?.referenceRanges) ? subT.test.referenceRanges : [];
+        let renderedRangeRowsOverride: any[] | undefined = undefined;
+        let extraHintLine = false;
+        if (subRanges.length > 1) {
+          const weightPatientCtx = {
+            gender: sample.patient?.gender,
+            age: sample.patient?.age,
+            ageYears: sample.patient?.ageYears,
+            ageMonths: sample.patient?.ageMonths,
+            ageDays: sample.patient?.ageDays,
+            birthDate: sample.patient?.birthDate,
+            targetDate: sample.createdAt,
+            clinicalContext: sampleClinicalContext,
+          };
+          const weightResolved = resolveReferenceRange(
+            subT.test || subT,
+            sample.patient?.gender,
+            sample.patient?.age,
+            {
+              ...weightPatientCtx,
+              resultValue: subT.resultValue,
+            },
+            sample.createdAt,
+            subT.resultValue
+          );
+          const filteredForPatient = filterRangesForPatientDisplay(subRanges, weightPatientCtx);
+          const isPedCond = Boolean(
+            filteredForPatient.length === 1 &&
+              filteredForPatient[0]?.ageMax != null &&
+              Number(filteredForPatient[0].ageMax) < 12 &&
+              subRanges.some((rr: any) => /follicular|luteal|midcycle|ovul|menopaus/i.test(String(rr?.label || '')))
+          );
+          if (effectivePrintScope === 'APPLICABLE_ONLY') {
+            if (weightResolved.requiresClinicalContext && filteredForPatient.length > 0) {
+              renderedRangeRowsOverride = filteredForPatient;
+              extraHintLine = String(subT.resultValue || '').trim() !== '';
+            }
+          } else if (
+            filteredForPatient.length > 0 &&
+            (weightResolved.requiresClinicalContext || Boolean(weightResolved.appliedConditionLabel) || isPedCond)
+          ) {
+            renderedRangeRowsOverride = filteredForPatient;
+            extraHintLine = Boolean(weightResolved.requiresClinicalContext) && String(subT.resultValue || '').trim() !== '';
+          }
+        }
         const w = computeGeneralTestRowWeight(subT, {
           printRangeScope: (settings as any)?.printRangeScope || 'ALL',
           testName: subT.__subtestName || getReportEnglishTestName(subT.test || subT),
@@ -2327,6 +2456,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           hasPreviousColumn: showPrevCol,
           hasPriorDate: Boolean(priorForWeight?.date),
           template: resolvedTemplateId,
+          renderedRangeRowsOverride,
+          extraHintLine,
         });
         renderItems.push({
           type: 'row',
@@ -2744,8 +2875,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${priorHtml}
           </td>
         ` : ''}
-        <td style="padding: ${customCellPadding}; color: #64748b; font-weight: 600; text-align: left;">${unit}</td>
-        <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${ref}</span></td>
+        <td style="padding: ${customCellPadding}; color: #0f172a; font-weight: ${unitFontWeight === 'bold' ? 800 : 700}; text-align: left;">${unit}</td>
+        <td style="padding: ${customCellPadding}; color: #0f172a; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${ref}</span></td>
       </tr>`;
   };
 
@@ -2782,10 +2913,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             ${priorHtml}
           </td>
         ` : ''}
-        <td style="padding: ${customCellPadding}; font-weight: 700; color: ${headerBgColor}; text-align: left;">
-          ${absVal !== '-' ? `${absVal} <span style="font-size: ${Math.max(9, specialFormFontSize - 2.5)}px; color: #64748b; font-weight: 600;">10^3/uL</span>` : '-'}
+        <td style="padding: ${customCellPadding}; font-weight: 800; color: ${headerBgColor}; text-align: left;">
+          ${absVal !== '-' ? `${absVal} <span style="font-size: ${Math.max(10, specialFormFontSize - 1.5)}px; color: #0f172a; font-weight: ${unitFontWeight === 'bold' ? 800 : 700};">10^3/uL</span>` : '-'}
         </td>
-        <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${refPct}</span></td>
+        <td style="padding: ${customCellPadding}; color: #0f172a; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${refPct}</span></td>
       </tr>`;
   };
 
@@ -2875,13 +3006,138 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     );
   };
 
+  const isNilOrAbsentClinicalValue = (rawVal?: string | null): boolean => {
+    const v = String(rawVal || '').trim().toLowerCase();
+    return (
+      !v ||
+      v === '-' ||
+      v === 'nil' ||
+      v === 'none' ||
+      v === 'not seen' ||
+      v === 'not detected' ||
+      v === 'absent' ||
+      v === 'negative' ||
+      v === 'neg' ||
+      v.startsWith('nil (')
+    );
+  };
+
+  const extractGueRawSections = (rawVal: string) => {
+    let physicalParts: string[] = [];
+    let chemicalParts: string[] = [];
+    let microParts: string[] = [];
+    let noteText = '';
+
+    if (rawVal.trim().startsWith('{')) {
+      try {
+        const obj = JSON.parse(rawVal);
+        if (obj.color) physicalParts.push(`Color: ${obj.color}`);
+        if (obj.appearance || obj.aspect || obj.clarity) physicalParts.push(`Clarity: ${obj.appearance || obj.aspect || obj.clarity}`);
+        if (obj.spGravity) physicalParts.push(`Sp.Gr: ${obj.spGravity}`);
+        if (obj.reactionPh || obj.reaction || obj.ph) physicalParts.push(`pH: ${obj.reactionPh || obj.reaction || obj.ph}`);
+        if (obj.volume) physicalParts.push(`Volume: ${obj.volume}`);
+        if (obj.odor) physicalParts.push(`Odor: ${obj.odor}`);
+        if (obj.protein) chemicalParts.push(`Protein: ${obj.protein}`);
+        if (obj.glucose || obj.sugar) chemicalParts.push(`Sugar: ${obj.glucose || obj.sugar}`);
+        if (obj.ketones) chemicalParts.push(`Ketones: ${obj.ketones}`);
+        if (obj.bilirubin) chemicalParts.push(`Bilirubin: ${obj.bilirubin}`);
+        if (obj.urobilinogen) chemicalParts.push(`Urob: ${obj.urobilinogen}`);
+        if (obj.blood) chemicalParts.push(`Blood: ${obj.blood}`);
+        if (obj.nitrite) chemicalParts.push(`Nitrite: ${obj.nitrite}`);
+        if (obj.leukocyteEsterase || obj.leukocytes) chemicalParts.push(`Leukocytes: ${obj.leukocyteEsterase || obj.leukocytes}`);
+        if (obj.pusCells || obj.pus) microParts.push(`Pus: ${obj.pusCells || obj.pus}`);
+        if (obj.rbcs || obj.rbc) microParts.push(`RBCs: ${obj.rbcs || obj.rbc}`);
+        if (obj.epithelialCells) microParts.push(`Epith: ${obj.epithelialCells}`);
+        if (obj.crystals) microParts.push(`Crystals: ${obj.crystals}`);
+        if (obj.casts) microParts.push(`Casts: ${obj.casts}`);
+        if (obj.bacteria) microParts.push(`Bacteria: ${obj.bacteria}`);
+        if (obj.yeast) microParts.push(`Yeast: ${obj.yeast}`);
+        if (obj.mucus) microParts.push(`Mucus: ${obj.mucus}`);
+        if (obj.otherNotes || obj.notes) noteText = String(obj.otherNotes || obj.notes).trim();
+      } catch {}
+    }
+
+    if (physicalParts.length === 0 && chemicalParts.length === 0 && microParts.length === 0) {
+      const clean = rawVal.replace(/\[.*?G\.?U\.?E.*?\]/gi, '').trim();
+      const lines = clean.split('\n').filter(Boolean);
+      lines.forEach((line) => {
+        const cleanLine = line.trim();
+        if (cleanLine.toUpperCase().startsWith('PHYSICAL:')) {
+          physicalParts = cleanLine.replace(/PHYSICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+        } else if (cleanLine.toUpperCase().startsWith('CHEMICAL:')) {
+          chemicalParts = cleanLine.replace(/CHEMICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+        } else if (cleanLine.toUpperCase().startsWith('MICROSCOPIC:')) {
+          microParts = cleanLine.replace(/MICROSCOPIC:/i, '').split('|').map(p => p.trim()).filter(Boolean);
+        } else if (cleanLine.toUpperCase().startsWith('NOTES:')) {
+          noteText = cleanLine.replace(/NOTES?:/i, '').trim();
+        }
+      });
+    }
+
+    return { physicalParts, chemicalParts, microParts, noteText };
+  };
+
+  const buildGuePriorValueMap = (rawVal: string): Map<string, string> => {
+    const map = new Map<string, string>();
+    const parsed = extractGueRawSections(rawVal);
+    const registerEntries = (entries: string[], section: GueSection) => {
+      for (const rawEntry of entries) {
+        let entry = rawEntry.trim();
+        if (!entry) continue;
+        if (section === 'microscopic' && /^trichomonas:/i.test(entry)) {
+          const tVal = entry.replace(/^trichomonas:\s*/i, '').trim();
+          if (!isNilOrAbsentClinicalValue(tVal)) {
+            entry = `Other: Trichomonas: ${tVal}`;
+          } else {
+            continue;
+          }
+        }
+        const colonIdx = entry.indexOf(':');
+        if (colonIdx <= 0) continue;
+        const rawKey = entry.substring(0, colonIdx).trim();
+        const rawV = entry.substring(colonIdx + 1).trim();
+        if (!rawV) continue;
+        const displayV = toEnglishDigits(translateQualitativeResult(rawV));
+        const kLower = rawKey.toLowerCase();
+        const cleanV =
+          section === 'microscopic' && (kLower.includes('pus') || kLower.includes('wbc') || kLower.includes('rbc'))
+            ? formatGueMicroscopicHpf(displayV)
+            : displayV;
+        const canonKey = canonicalizeGueFlagKey(rawKey);
+        if (canonKey && cleanV) {
+          map.set(canonKey, cleanV);
+        }
+      }
+    };
+    registerEntries(parsed.physicalParts, 'physical');
+    registerEntries(parsed.chemicalParts, 'chemical');
+    registerEntries(parsed.microParts, 'microscopic');
+    return map;
+  };
+
+  const estimateWrappedLineCount = (
+    text: string,
+    colWidthPx: number,
+    fontSizePx: number
+  ): number => {
+    const raw = String(text || '').trim();
+    if (!raw) return 1;
+    const avgCharPx = Math.max(4.5, fontSizePx * 0.56);
+    const charsPerLine = Math.max(8, Math.floor(colWidthPx / avgCharPx));
+    return raw.split('\n').reduce((sum, seg) => {
+      const len = seg.trim().length;
+      return sum + Math.max(1, Math.ceil(len / charsPerLine));
+    }, 0);
+  };
+
   const renderGueSingleRowHtml = (
     entry: string,
     idx: number,
     section: GueSection,
     cellPad: string,
     fontSizePx: number,
-    flagOverrides?: GueFieldFlagMap
+    flagOverrides?: GueFieldFlagMap,
+    priorValueMap?: Map<string, string> | null
   ): string => {
     const colonIdx = entry.indexOf(':');
     const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
@@ -2907,11 +3163,22 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       : '';
     const valueHtml = `<span${isBwNonDirectional ? ' class="bw-abnormal-emphasis"' : ''} style="font-weight: ${evalRes.isAbnormal ? 900 : 700}; color: ${resColor};${isBwNonDirectional ? ' text-decoration: underline; text-underline-offset: 2px;' : ''} unicode-bidi: isolate;">${escapeHtml(cleanVal)}${arrowHtml}</span>`;
 
+    const hasPrior = Boolean(priorValueMap && priorValueMap.size > 0);
+    let priorCellHtml = '';
+    if (hasPrior) {
+      const canonKey = canonicalizeGueFlagKey(rawKey);
+      const priorVal = priorValueMap?.get(canonKey);
+      const priorText = priorVal && priorVal.trim() !== '' ? priorVal : '-';
+      const priorColor = priorText === '-' ? '#475569' : (isBwArrowsMode ? '#000000' : '#0f172a');
+      priorCellHtml = `<td data-gue-prior-cell="true" style="padding: ${cellPad}; text-align: center; color: ${priorColor}; font-weight: ${priorText === '-' ? 600 : 700}; font-size: ${Math.max(9, fontSizePx - (isA5 ? 0.5 : 0))}px; overflow-wrap: break-word; word-break: normal; border-left: 1px solid #e2e8f0;"><span style="unicode-bidi: isolate;">${escapeHtml(priorText)}</span></td>`;
+    }
+
     return `
       <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0; page-break-inside: avoid; break-inside: avoid;">
-        <td style="padding: ${cellPad}; font-weight: 600; color: #1e293b; text-align: left; font-size: ${fontSizePx}px;">${escapeHtml(meta.label)}</td>
-        <td style="padding: ${cellPad}; text-align: center; font-size: ${fontSizePx}px;">${valueHtml}</td>
-        <td style="padding: ${cellPad}; text-align: center; color: #64748b; font-weight: 500; font-size: ${Math.max(9, fontSizePx - 1)}px;">${escapeHtml(meta.normalRange)}</td>
+        <td style="padding: ${cellPad}; font-weight: 600; color: #0f172a; text-align: left; font-size: ${fontSizePx}px; overflow-wrap: break-word; word-break: normal;">${escapeHtml(meta.label)}</td>
+        <td style="padding: ${cellPad}; text-align: center; font-size: ${fontSizePx}px; overflow-wrap: break-word; word-break: normal;">${valueHtml}</td>
+        <td style="padding: ${cellPad}; text-align: center; color: ${isBwArrowsMode ? '#000000' : '#0f172a'}; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; font-size: ${fontSizePx}px; overflow-wrap: break-word; word-break: normal;">${escapeHtml(meta.normalRange)}</td>
+        ${priorCellHtml}
       </tr>
     `;
   };
@@ -2921,77 +3188,91 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     section: GueSection,
     cellPad: string,
     fontSizePx: number,
-    flagOverrides?: GueFieldFlagMap
+    flagOverrides?: GueFieldFlagMap,
+    priorValueMap?: Map<string, string> | null
   ): string => {
+    const colSpan = priorValueMap && priorValueMap.size > 0 ? 4 : 3;
     if (entries.length === 0) {
-      return `<tr><td colspan="3" style="padding: ${cellPad}; color: #94a3b8; font-size: ${fontSizePx}px; text-align: left;">Pending</td></tr>`;
+      return `<tr><td colspan="${colSpan}" style="padding: ${cellPad}; color: #94a3b8; font-size: ${fontSizePx}px; text-align: left;">Pending</td></tr>`;
     }
     return entries
-      .map((entry, idx) => renderGueSingleRowHtml(entry, idx, section, cellPad, fontSizePx, flagOverrides))
+      .map((entry, idx) => renderGueSingleRowHtml(entry, idx, section, cellPad, fontSizePx, flagOverrides, priorValueMap))
       .join('');
   };
 
   // 3. Dedicated General Urine Examination (G.U.E) Page
   if (shouldRenderGue) {
+    const orderedPriorSamplesForSpecials = [...priorSamples].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
     for (const gue of gueTests) {
       const rawVal = gue.resultValue ? String(gue.resultValue) : '';
       const gueFlagOverrides = parseGueFlagOverrides(rawVal);
-      let physicalParts: string[] = [];
-      let chemicalParts: string[] = [];
-      let microParts: string[] = [];
-      let noteText = '';
+      const { physicalParts, chemicalParts, microParts, noteText } = extractGueRawSections(rawVal);
 
-      if (rawVal.trim().startsWith('{')) {
-        try {
-          const obj = JSON.parse(rawVal);
-          if (obj.color) physicalParts.push(`Color: ${obj.color}`);
-          if (obj.appearance || obj.aspect || obj.clarity) physicalParts.push(`Clarity: ${obj.appearance || obj.aspect || obj.clarity}`);
-          if (obj.spGravity) physicalParts.push(`Sp.Gr: ${obj.spGravity}`);
-          if (obj.reactionPh || obj.reaction || obj.ph) physicalParts.push(`pH: ${obj.reactionPh || obj.reaction || obj.ph}`);
-          if (obj.volume) physicalParts.push(`Volume: ${obj.volume}`);
-          if (obj.odor) physicalParts.push(`Odor: ${obj.odor}`);
-          if (obj.protein) chemicalParts.push(`Protein: ${obj.protein}`);
-          if (obj.glucose || obj.sugar) chemicalParts.push(`Sugar: ${obj.glucose || obj.sugar}`);
-          if (obj.ketones) chemicalParts.push(`Ketones: ${obj.ketones}`);
-          if (obj.bilirubin) chemicalParts.push(`Bilirubin: ${obj.bilirubin}`);
-          if (obj.urobilinogen) chemicalParts.push(`Urob: ${obj.urobilinogen}`);
-          if (obj.blood) chemicalParts.push(`Blood: ${obj.blood}`);
-          if (obj.nitrite) chemicalParts.push(`Nitrite: ${obj.nitrite}`);
-          if (obj.leukocyteEsterase || obj.leukocytes) chemicalParts.push(`Leukocytes: ${obj.leukocyteEsterase || obj.leukocytes}`);
-          if (obj.pusCells || obj.pus) microParts.push(`Pus: ${obj.pusCells || obj.pus}`);
-          if (obj.rbcs || obj.rbc) microParts.push(`RBCs: ${obj.rbcs || obj.rbc}`);
-          if (obj.epithelialCells) microParts.push(`Epith: ${obj.epithelialCells}`);
-          if (obj.crystals) microParts.push(`Crystals: ${obj.crystals}`);
-          if (obj.casts) microParts.push(`Casts: ${obj.casts}`);
-          if (obj.bacteria) microParts.push(`Bacteria: ${obj.bacteria}`);
-          if (obj.yeast) microParts.push(`Yeast: ${obj.yeast}`);
-          if (obj.mucus) microParts.push(`Mucus: ${obj.mucus}`);
-          if (obj.otherNotes || obj.notes) noteText = String(obj.otherNotes || obj.notes).trim();
-        } catch {}
-      }
+      // Resolve most recent prior G.U.E visit (honoring global showPreviousResults & per-test includePrevious opt-out)
+      let priorGueDate = '';
+      let priorGueValues: Map<string, string> | null = null;
+      const gueExplicitlyDisabled =
+        (settings as any)?.showPreviousResults === false ||
+        (gue as any).includePrevious === false;
 
-      if (physicalParts.length === 0 && chemicalParts.length === 0 && microParts.length === 0) {
-        const clean = rawVal.replace(/\[.*?G\.?U\.?E.*?\]/gi, '').trim();
-        const lines = clean.split('\n').filter(Boolean);
-        lines.forEach((line) => {
-          const cleanLine = line.trim();
-          if (cleanLine.toUpperCase().startsWith('PHYSICAL:')) {
-            physicalParts = cleanLine.replace(/PHYSICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-          } else if (cleanLine.toUpperCase().startsWith('CHEMICAL:')) {
-            chemicalParts = cleanLine.replace(/CHEMICAL:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-          } else if (cleanLine.toUpperCase().startsWith('MICROSCOPIC:')) {
-            microParts = cleanLine.replace(/MICROSCOPIC:/i, '').split('|').map(p => p.trim()).filter(Boolean);
-          } else if (cleanLine.toUpperCase().startsWith('NOTES:')) {
-            noteText = cleanLine.replace(/NOTES?:/i, '').trim();
+      if (!gueExplicitlyDisabled) {
+        const tryUsePriorGue = (candidateVal: string, candidateDate: any): boolean => {
+          const trimmed = String(candidateVal || '').trim();
+          if (!trimmed) return false;
+          const vMap = buildGuePriorValueMap(trimmed);
+          if (vMap.size === 0) return false;
+          priorGueValues = vMap;
+          priorGueDate = formatPriorCbcIsoDate(candidateDate) || 'Prev';
+          return true;
+        };
+
+        let resolvedPriorGue = false;
+        if ((gue as any).previousValue && String((gue as any).previousValue).trim() !== '') {
+          resolvedPriorGue = tryUsePriorGue(String((gue as any).previousValue), (gue as any).previousDate);
+        }
+
+        const gueTid = (gue as any).testId || (gue as any).test?.id;
+        const preferredSampleId = (gue as any).previousSampleId;
+        if (!resolvedPriorGue && preferredSampleId) {
+          const picked = orderedPriorSamplesForSpecials.find((s) => s.id === preferredSampleId);
+          if (picked) {
+            const pGue =
+              (picked.tests || []).find((x: any) => gueTid && (x.testId === gueTid || x.test?.id === gueTid)) ||
+              (picked.tests || []).find((x: any) => isGueTest(x.test || x));
+            if (pGue && pGue.resultValue) {
+              resolvedPriorGue = tryUsePriorGue(String(pGue.resultValue), picked.createdAt);
+            }
           }
-        });
+        }
+        if (!resolvedPriorGue) {
+          for (const ps of orderedPriorSamplesForSpecials) {
+            const pGue =
+              (ps.tests || []).find((x: any) => gueTid && (x.testId === gueTid || x.test?.id === gueTid)) ||
+              (ps.tests || []).find((x: any) => isGueTest(x.test || x));
+            if (pGue && pGue.resultValue && tryUsePriorGue(String(pGue.resultValue), ps.createdAt)) {
+              break;
+            }
+          }
+        }
       }
+
+      const hasPriorGue = Boolean(priorGueValues && (priorGueValues as Map<string, string>).size > 0);
+      const gueColSpan = hasPriorGue ? 4 : 3;
 
       const printablePhysical = physicalParts.filter((p) => {
         const idx = p.indexOf(':');
         if (idx < 0) return Boolean(p.trim());
         return p.substring(idx + 1).trim() !== '';
       });
+
+      const priorGueHasPositive = (canonKey: string): boolean => {
+        if (!priorGueValues) return false;
+        const pv = (priorGueValues as Map<string, string>).get(canonKey);
+        return Boolean(pv && !isNilOrAbsentClinicalValue(pv));
+      };
 
       const printableMicro = microParts
         .map(p => {
@@ -3008,10 +3289,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         .filter(p => {
           if (!p) return false;
           const up = p.toUpperCase().trim();
-          if (up === 'CRYSTALS: NIL' || up === 'CRYSTALS: NONE' || up === 'CRYSTALS: NOT SEEN' || up === 'CRYSTALS:') return false;
-          if (up === 'CASTS: NIL' || up === 'CASTS: NONE' || up === 'CASTS: NOT SEEN' || up === 'CASTS:') return false;
-          if (up === 'YEAST: NIL' || up === 'YEAST: NONE' || up === 'YEAST: NOT SEEN' || up === 'YEAST:') return false;
-          if (up === 'OTHER: NIL' || up === 'OTHER: NONE' || up === 'OTHER: NOT SEEN' || up === 'OTHER:') return false;
+          if ((up === 'CRYSTALS: NIL' || up === 'CRYSTALS: NONE' || up === 'CRYSTALS: NOT SEEN' || up === 'CRYSTALS:') && !priorGueHasPositive('crystals')) return false;
+          if ((up === 'CASTS: NIL' || up === 'CASTS: NONE' || up === 'CASTS: NOT SEEN' || up === 'CASTS:') && !priorGueHasPositive('casts')) return false;
+          if ((up === 'YEAST: NIL' || up === 'YEAST: NONE' || up === 'YEAST: NOT SEEN' || up === 'YEAST:') && !priorGueHasPositive('yeast')) return false;
+          if ((up === 'OTHER: NIL' || up === 'OTHER: NONE' || up === 'OTHER: NOT SEEN' || up === 'OTHER:') && !priorGueHasPositive('microscopicOther')) return false;
           if (up.startsWith('TRICHOMONAS:')) return false;
           return true;
         });
@@ -3020,13 +3301,26 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const totalGueRows = printablePhysical.length + chemicalParts.length + printableMicro.length;
       const isTightGue = !isA5 && (hasGueAmendedBanner || totalGueRows >= 18 || Boolean(noteText));
       const gueRowPadV = isA5 ? 2.5 : isTightGue ? 3 : 4.5;
-      const gueRowPadH = isA5 ? 8 : 10;
+      const gueRowPadH = hasPriorGue ? (isA5 ? 5 : 8) : (isA5 ? 8 : 10);
       const gueRowPad = `${scaleSpecialPx(gueRowPadV)} ${gueRowPadH}px`;
       // Item 6: Respect user's specialFormFontSize directly without silently capping or shrinking
       const gueFontSize = specialFormFontSize;
       const gueHeadPad = `${scaleSpecialPx(isA5 ? 4 : isTightGue ? 4.5 : 6)} ${gueRowPadH}px`;
       const gueSecPad = `${scaleSpecialPx(isA5 ? 3.5 : isTightGue ? 3.5 : 5)} ${gueRowPadH}px`;
       const accentColor = isBwArrowsMode ? '#000000' : (primaryCol || '#0284c7');
+
+      // Calibrated column widths (table-layout: fixed) for 3-col (no prior) vs 4-col (with LR : YYYY-MM-DD)
+      const gueColWidths = hasPriorGue
+        ? (isA5 ? ['29%', '27%', '21%', '23%'] : ['28%', '28%', '21%', '23%'])
+        : ['38%', '34%', '28%'];
+      const gueThFontSize = hasPriorGue && isA5
+        ? Math.min(11, Math.max(8.5, gueFontSize - 1.5))
+        : Math.max(9, gueFontSize - 1);
+      const gueTableInnerWidthPx = (isA5 ? 500 : 710) - gueRowPadH * 2 * gueColSpan;
+      const gueParamColPx = (gueTableInnerWidthPx * parseFloat(gueColWidths[0])) / 100;
+      const gueResColPx = (gueTableInnerWidthPx * parseFloat(gueColWidths[1])) / 100;
+      const gueRefColPx = (gueTableInnerWidthPx * parseFloat(gueColWidths[2])) / 100;
+      const guePriorColPx = hasPriorGue ? (gueTableInnerWidthPx * parseFloat(gueColWidths[3])) / 100 : 9999;
 
       // Calibrated G.U.E pagination budget so large specialFormFontSize (up to 18px) and
       // specialFormLineSpacingPct (up to 150%) split cleanly onto multiple pages on A4/A5
@@ -3041,9 +3335,25 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       );
       const gueSecPadV = (isA5 ? 3.5 : isTightGue ? 3.5 : 5) * specialFormLineScale;
       const gueScaledRowPadV = gueRowPadV * specialFormLineScale;
-      const gueEstRowPx = gueScaledRowPadV * 2 + gueFontSize * specialFormLineHeight + 2;
-      const gueEstSecPx = gueSecPadV * 2 + gueFontSize * specialFormLineHeight + 3;
-      const gueEstNotePx = noteText ? (isA5 ? 44 : 54) + gueFontSize * specialFormLineHeight : 0;
+      const gueLinePx = gueFontSize * specialFormLineHeight;
+      const gueEstRowPx = gueScaledRowPadV * 2 + gueLinePx + 2;
+      const gueEstSecPx = gueSecPadV * 2 + gueLinePx + 3;
+      const gueEstNotePx = noteText ? (isA5 ? 44 : 54) + gueLinePx * estimateWrappedLineCount(noteText, isA5 ? 470 : 680, gueFontSize) : 0;
+
+      const estimateGueEntryRowHeightPx = (entry: string, secType: GueSection): number => {
+        const colonIdx = entry.indexOf(':');
+        const rawKey = colonIdx > 0 ? entry.substring(0, colonIdx).trim() : entry.trim();
+        const rawV = colonIdx > 0 ? entry.substring(colonIdx + 1).trim() : '-';
+        const meta = parseGueDisplayMeta(rawKey, secType, gueCustomRanges);
+        const priorV = hasPriorGue && priorGueValues ? ((priorGueValues as Map<string, string>).get(canonicalizeGueFlagKey(rawKey)) || '-') : '';
+        const lines = Math.max(
+          estimateWrappedLineCount(meta.label, gueParamColPx, gueFontSize),
+          estimateWrappedLineCount(`${rawV} ↑`, gueResColPx, gueFontSize),
+          estimateWrappedLineCount(meta.normalRange, gueRefColPx, gueFontSize),
+          hasPriorGue ? estimateWrappedLineCount(priorV, guePriorColPx, gueFontSize) : 1
+        );
+        return gueScaledRowPadV * 2 + lines * gueLinePx + 2;
+      };
 
       interface GueRenderUnit {
         type: 'sec' | 'row';
@@ -3057,7 +3367,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           heightPx: gueEstSecPx,
           html: `
             <tr>
-              <td colspan="3" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
+              <td colspan="${gueColSpan}" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gueSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gueFontSize}px; text-align: left;">
                 ${title}
               </td>
             </tr>
@@ -3067,14 +3377,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           gueUnits.push({
             type: 'row',
             heightPx: gueEstRowPx,
-            html: renderGueTableRows([], secType, gueRowPad, gueFontSize, gueFlagOverrides),
+            html: renderGueTableRows([], secType, gueRowPad, gueFontSize, gueFlagOverrides, priorGueValues),
           });
         } else {
           entries.forEach((entry, idx) => {
             gueUnits.push({
               type: 'row',
-              heightPx: gueEstRowPx,
-              html: renderGueSingleRowHtml(entry, idx, secType, gueRowPad, gueFontSize, gueFlagOverrides),
+              heightPx: estimateGueEntryRowHeightPx(entry, secType),
+              html: renderGueSingleRowHtml(entry, idx, secType, gueRowPad, gueFontSize, gueFlagOverrides, priorGueValues),
             });
           });
         }
@@ -3086,7 +3396,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
       const totalGueUnitsHeightPx = gueUnits.reduce((sum, u) => sum + u.heightPx, 0) + gueEstNotePx;
       const guePageChunks: string[][] = [];
-      if (totalGueUnitsHeightPx <= gueAvailableTablePx || (gueFontSize <= 14 && specialFormLineSpacingPct <= 105 && !isA5)) {
+      if (
+        totalGueUnitsHeightPx <= gueAvailableTablePx ||
+        (gueFontSize <= 14 && specialFormLineSpacingPct <= 105 && !isA5 && totalGueUnitsHeightPx <= gueAvailableTablePx + 45)
+      ) {
         guePageChunks.push(gueUnits.map((u) => u.html));
       } else {
         let curChunk: string[] = [];
@@ -3125,12 +3438,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               </div>
 
               <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};" dir="ltr">
-                <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gueFontSize}px; line-height: ${specialFormLineHeight};" dir="ltr">
+                <table data-gue-table="true"${hasPriorGue ? ' data-gue-prior-col="true"' : ''} style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gueFontSize}px; line-height: ${specialFormLineHeight};" dir="ltr">
                   <thead>
                     <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
-                      <th style="padding: ${gueHeadPad}; text-align: left; width: 38%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">PARAMETER</th>
-                      <th style="padding: ${gueHeadPad}; text-align: center; width: 34%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">RESULT</th>
-                      <th style="padding: ${gueHeadPad}; text-align: center; width: 28%; font-weight: 800; font-size: ${Math.max(9, gueFontSize - 1)}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
+                      <th style="padding: ${gueHeadPad}; text-align: left; width: ${gueColWidths[0]}; font-weight: 800; font-size: ${gueThFontSize}px; letter-spacing: 0.3px;">PARAMETER</th>
+                      <th style="padding: ${gueHeadPad}; text-align: center; width: ${gueColWidths[1]}; font-weight: 800; font-size: ${gueThFontSize}px; letter-spacing: 0.3px;">RESULT</th>
+                      <th style="padding: ${gueHeadPad}; text-align: center; width: ${gueColWidths[2]}; font-weight: 800; font-size: ${gueThFontSize}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
+                      ${hasPriorGue ? `<th data-gue-prior-header="true" style="padding: ${gueHeadPad}; text-align: center; width: ${gueColWidths[3]}; font-weight: 800; font-size: ${gueThFontSize}px; letter-spacing: 0.2px; white-space: nowrap; border-left: 1px solid #cbd5e1; color: #0f172a;">LR : ${escapeHtml(priorGueDate)}</th>` : ''}
                     </tr>
                   </thead>
                   <tbody>
@@ -3156,11 +3470,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     }
   }
 
-  // 4. Dedicated General Stool Examination (G.S.E) Page
+  // 4. Dedicated General Stool Examination (G.S.E) Page — Unified Structured Table matching G.U.E (+ optional LR prior column)
   if (shouldRenderGse) {
-    for (const gse of gseTests) {
-      const rawVal = gse.resultValue ? String(gse.resultValue) : '';
-      const gseFlagOverrides = parseGseFlagOverrides(rawVal);
+    const orderedPriorSamplesForGse = [...priorSamples].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    const extractGseRawSections = (rawVal: string) => {
       const clean = rawVal.replace(/\[.*?G\.?S\.?E.*?\]/gi, '').trim();
       const lines = clean.split('\n').filter(Boolean);
       let physicalParts: string[] = [];
@@ -3217,198 +3533,480 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }
       });
 
-      const gseCardMb = scaleSpecialPx(isA5 ? 10 : 14);
-      const gseSecHeadPad = scaleSpecialPad(isA5 ? 5 : 7, isA5 ? 10 : 12);
-      const gseGridGap =
-        specialFormLineSpacingPct === 100
-          ? (isA5 ? '5px' : '8px')
-          : `${scaleSpecialPx(isA5 ? 5 : 8)} ${isA5 ? '5px' : '8px'}`;
-      const gseGridPad = scaleSpecialPad(isA5 ? 8 : 12, isA5 ? 8 : 12);
-      const gseFobtPad = scaleSpecialPad(isA5 ? 8 : 12, isA5 ? 10 : 12);
-      const gseNotePad = scaleSpecialPad(isA5 ? 5 : 7, isA5 ? 10 : 12);
-      const gseNoteMb = scaleSpecialPx(isA5 ? 6 : 10);
-      const gseEstBadgeRowPx =
-        12 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight + (isA5 ? 5 : 8) * specialFormLineScale + 4;
-      const gseEstCardOverheadPx =
-        ((isA5 ? 5 : 7) * 2 + (isA5 ? 8 : 12) * 2 + (isA5 ? 10 : 14)) * specialFormLineScale +
-        specialFormFontSize * specialFormBodyLineHeight +
-        6;
-      const printableGseMicro = microParts.filter(p => {
-        const colonIdx = p.indexOf(':');
-        const val = colonIdx >= 0 ? p.substring(colonIdx + 1).trim().toLowerCase() : '';
-        const key = colonIdx >= 0 ? p.substring(0, colonIdx).trim().toLowerCase() : p.toLowerCase();
-        if (key.includes('yeast') || key.includes('monilia')) {
-          return Boolean(val) && !['not seen', 'nil', 'none', '-', 'negative'].includes(val);
+      const chemicalEntries: Array<{ rawKey: string; value: string }> = [];
+      if (phVal) chemicalEntries.push({ rawKey: 'ph', value: phVal });
+      if (fobtVal) chemicalEntries.push({ rawKey: 'fobt', value: fobtVal });
+      if (reducingVal) chemicalEntries.push({ rawKey: 'reducingSubstances', value: reducingVal });
+      if (chemicalEntries.length === 0 && phReducingParts.length > 0) {
+        for (const p of phReducingParts) {
+          const idx = p.indexOf(':');
+          if (idx > 0) {
+            chemicalEntries.push({
+              rawKey: p.substring(0, idx).trim(),
+              value: p.substring(idx + 1).trim(),
+            });
+          }
         }
-        return true;
-      });
+      }
 
-      const gseBlocks: Array<{ html: string; estHeightPx: number }> = [];
-      gseBlocks.push({
-        estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(physicalParts.length / 2)) * gseEstBadgeRowPx,
-        html: `
-              <!-- Physical Examination Section -->
-              <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>PHYSICAL EXAMINATION</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
-                  ${physicalParts.length > 0 ? physicalParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>`,
-      });
+      return {
+        physicalParts,
+        chemicalEntries,
+        microParts,
+        paraParts,
+        sensitivityParts,
+        noteText,
+      };
+    };
 
-      if (phVal || reducingVal || phReducingParts.length > 0) {
-        const chemCount = (phVal ? 1 : 0) + (reducingVal ? 1 : 0) || phReducingParts.length;
-        gseBlocks.push({
-          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(chemCount / (reducingVal ? 2 : 1))) * gseEstBadgeRowPx,
-          html: `
-              <!-- Chemical Evaluation (pH & Reducing Substances) Section -->
-                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>CHEMICAL EVALUATION ${reducingVal ? '(pH &amp; REDUCING SUBSTANCES)' : '(STOOL pH)'}</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(${reducingVal ? '2' : '1'}, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
-                    ${phVal ? (() => {
-                      const isPhAbnormal = evaluateGseParameter('ph', phVal, gseFlagOverrides).isAbnormal;
-                      return renderScaledClinicalFindingBadge(`pH: ${phVal}`, isPhAbnormal, textColor, specialFormFontSize, specialFormLineScale);
-                    })() : ''}
-                    ${reducingVal ? (() => {
-                      const isRedAbnormal = evaluateGseParameter('reducingSubstances', reducingVal, gseFlagOverrides).isAbnormal;
-                      return renderScaledClinicalFindingBadge(`Reducing Substances: ${reducingVal}`, isRedAbnormal, textColor, specialFormFontSize, specialFormLineScale);
-                    })() : ''}
-                    ${(!phVal && !reducingVal && phReducingParts.length > 0) ? phReducingParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : ''}
-                  </div>
-                </div>`,
+    const formatGseValueForDisplay = (rawKey: string, rawVal: string): string => {
+      const displayV = toEnglishDigits(translateQualitativeResult(String(rawVal || '').trim() || '-'));
+      const canon = canonicalizeGseFlagKey(rawKey);
+      if (canon === 'pusCells' || canon === 'rbcs') {
+        return formatGseMicroscopicHpf(displayV);
+      }
+      return displayV;
+    };
+
+    const buildGsePriorValueMap = (rawVal: string): Map<string, string> => {
+      const map = new Map<string, string>();
+      const parsed = extractGseRawSections(rawVal);
+      for (const entry of parsed.physicalParts) {
+        const idx = entry.indexOf(':');
+        if (idx <= 0) continue;
+        const rk = entry.substring(0, idx).trim();
+        const rv = entry.substring(idx + 1).trim();
+        if (rv) map.set(canonicalizeGseFlagKey(rk), formatGseValueForDisplay(rk, rv));
+      }
+      for (const chem of parsed.chemicalEntries) {
+        if (chem.value) map.set(canonicalizeGseFlagKey(chem.rawKey), formatGseValueForDisplay(chem.rawKey, chem.value));
+      }
+      for (const entry of parsed.microParts) {
+        const idx = entry.indexOf(':');
+        if (idx <= 0) continue;
+        const rk = entry.substring(0, idx).trim();
+        const rv = entry.substring(idx + 1).trim();
+        if (rv) map.set(canonicalizeGseFlagKey(rk), formatGseValueForDisplay(rk, rv));
+      }
+      if (parsed.paraParts.length > 0) {
+        map.set(
+          'parasites',
+          parsed.paraParts.map((p) => toEnglishDigits(translateQualitativeResult(p))).join('\n')
+        );
+      }
+      if (parsed.sensitivityParts.length > 0) {
+        map.set(
+          'sensitivity',
+          parsed.sensitivityParts.map((p) => toEnglishDigits(translateQualitativeResult(p))).join('\n')
+        );
+      }
+      return map;
+    };
+
+    interface GseTableRowSpec {
+      rawKey: string;
+      lines: string[];
+      evalValue: string;
+      isMultiLine?: boolean;
+    }
+
+    for (const gse of gseTests) {
+      const rawVal = gse.resultValue ? String(gse.resultValue) : '';
+      const gseFlagOverrides: GseFieldFlagMap = parseGseFlagOverrides(rawVal);
+      const parsedGse = extractGseRawSections(rawVal);
+
+      // Resolve most recent prior G.S.E visit (honoring showPreviousResults & per-test includePrevious)
+      let priorGseDate = '';
+      let priorGseValues: Map<string, string> | null = null;
+      const gseExplicitlyDisabled =
+        (settings as any)?.showPreviousResults === false ||
+        (gse as any).includePrevious === false;
+
+      if (!gseExplicitlyDisabled) {
+        const tryUsePriorGse = (candidateVal: string, candidateDate: any): boolean => {
+          const trimmed = String(candidateVal || '').trim();
+          if (!trimmed) return false;
+          const vMap = buildGsePriorValueMap(trimmed);
+          if (vMap.size === 0) return false;
+          priorGseValues = vMap;
+          priorGseDate = formatPriorCbcIsoDate(candidateDate) || 'Prev';
+          return true;
+        };
+
+        let resolvedPriorGse = false;
+        if ((gse as any).previousValue && String((gse as any).previousValue).trim() !== '') {
+          resolvedPriorGse = tryUsePriorGse(String((gse as any).previousValue), (gse as any).previousDate);
+        }
+
+        const gseTid = (gse as any).testId || (gse as any).test?.id;
+        const preferredSampleId = (gse as any).previousSampleId;
+        if (!resolvedPriorGse && preferredSampleId) {
+          const picked = orderedPriorSamplesForGse.find((s) => s.id === preferredSampleId);
+          if (picked) {
+            const pGse =
+              (picked.tests || []).find((x: any) => gseTid && (x.testId === gseTid || x.test?.id === gseTid)) ||
+              (picked.tests || []).find((x: any) => isGseTest(x.test || x));
+            if (pGse && pGse.resultValue) {
+              resolvedPriorGse = tryUsePriorGse(String(pGse.resultValue), picked.createdAt);
+            }
+          }
+        }
+        if (!resolvedPriorGse) {
+          for (const ps of orderedPriorSamplesForGse) {
+            const pGse =
+              (ps.tests || []).find((x: any) => gseTid && (x.testId === gseTid || x.test?.id === gseTid)) ||
+              (ps.tests || []).find((x: any) => isGseTest(x.test || x));
+            if (pGse && pGse.resultValue && tryUsePriorGse(String(pGse.resultValue), ps.createdAt)) {
+              break;
+            }
+          }
+        }
+      }
+
+      const hasPriorGse = Boolean(priorGseValues && (priorGseValues as Map<string, string>).size > 0);
+      const gseColSpan = hasPriorGse ? 4 : 3;
+      const priorGseHasPositive = (canonKey: string): boolean => {
+        if (!priorGseValues) return false;
+        const pv = (priorGseValues as Map<string, string>).get(canonKey);
+        return Boolean(pv && !isNilOrAbsentClinicalValue(pv));
+      };
+
+      const physicalRows: GseTableRowSpec[] = parsedGse.physicalParts
+        .map((entry) => {
+          const idx = entry.indexOf(':');
+          const rk = idx > 0 ? entry.substring(0, idx).trim() : entry.trim();
+          const rv = idx > 0 ? entry.substring(idx + 1).trim() : '';
+          if (!rv) return null;
+          const cleanV = formatGseValueForDisplay(rk, rv);
+          return { rawKey: rk, lines: [cleanV], evalValue: cleanV };
+        })
+        .filter((x): x is GseTableRowSpec => Boolean(x));
+
+      const chemicalRows: GseTableRowSpec[] = [];
+      const seenChemKeys = new Set<string>();
+      for (const chem of parsedGse.chemicalEntries) {
+        const canon = canonicalizeGseFlagKey(chem.rawKey);
+        seenChemKeys.add(canon);
+        const cleanV = formatGseValueForDisplay(chem.rawKey, chem.value);
+        chemicalRows.push({ rawKey: chem.rawKey, lines: [cleanV], evalValue: cleanV });
+      }
+      // If prior visit had FOBT or Reducing Substances positive, keep row visible for longitudinal comparison
+      if (!seenChemKeys.has('fobt') && priorGseHasPositive('fobt')) {
+        chemicalRows.push({ rawKey: 'fobt', lines: ['Not Requested'], evalValue: 'Not Requested' });
+      }
+      if (!seenChemKeys.has('reducingSubstances') && priorGseHasPositive('reducingSubstances')) {
+        chemicalRows.push({ rawKey: 'reducingSubstances', lines: ['Not Requested'], evalValue: 'Not Requested' });
+      }
+
+      const microRows: GseTableRowSpec[] = [];
+      for (const entry of parsedGse.microParts) {
+        const idx = entry.indexOf(':');
+        const rk = idx > 0 ? entry.substring(0, idx).trim() : entry.trim();
+        const rv = idx > 0 ? entry.substring(idx + 1).trim() : '';
+        const canon = canonicalizeGseFlagKey(rk);
+        if (canon === 'yeastMonilia' && isNilOrAbsentClinicalValue(rv) && !priorGseHasPositive('yeastMonilia')) {
+          continue;
+        }
+        const cleanV = formatGseValueForDisplay(rk, rv || '-');
+        microRows.push({ rawKey: rk, lines: [cleanV], evalValue: cleanV });
+      }
+      if (parsedGse.paraParts.length > 0) {
+        const cleanParaLines = parsedGse.paraParts.map((p) => toEnglishDigits(translateQualitativeResult(p)));
+        microRows.push({
+          rawKey: 'parasites',
+          lines: cleanParaLines,
+          evalValue: cleanParaLines.join(' | '),
+          isMultiLine: cleanParaLines.length > 1,
+        });
+      } else if (priorGseHasPositive('parasites')) {
+        microRows.push({
+          rawKey: 'parasites',
+          lines: ['Nil'],
+          evalValue: 'Nil',
+        });
+      }
+      if (parsedGse.sensitivityParts.length > 0) {
+        const cleanSensLines = parsedGse.sensitivityParts.map((p) => toEnglishDigits(translateQualitativeResult(p)));
+        microRows.push({
+          rawKey: 'sensitivity',
+          lines: cleanSensLines,
+          evalValue: cleanSensLines.join(' | '),
+          isMultiLine: cleanSensLines.length > 1,
+        });
+      } else if (priorGseHasPositive('sensitivity')) {
+        microRows.push({
+          rawKey: 'sensitivity',
+          lines: ['Not Requested'],
+          evalValue: 'Not Requested',
         });
       }
 
-      if (fobtVal) {
-        gseBlocks.push({
-          estHeightPx: gseEstCardOverheadPx + gseEstBadgeRowPx,
-          html: `
-              <!-- Occult Blood FOBT Section -->
-                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>OCCULT BLOOD (F.O.B.T)</span>
-                  </div>
-                  <div style="padding: ${gseFobtPad};" dir="ltr">
-                    ${renderScaledClinicalFindingBadge(`Occult Blood (FOBT): ${fobtVal}`, evaluateGseParameter('fobt', fobtVal, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)}
-                  </div>
-                </div>`,
-        });
+      const hasGseAmendedBanner = Number(patientBoxParams?.reportVersion || (sample as any)?.reportVersion || 1) > 1;
+      const totalGseRows = physicalRows.length + chemicalRows.length + microRows.length;
+      const isTightGse = !isA5 && (hasGseAmendedBanner || totalGseRows >= 16 || Boolean(parsedGse.noteText));
+      const gseRowPadV = isA5 ? 2.5 : isTightGse ? 3.5 : 4.5;
+      const gseRowPadH = hasPriorGse ? (isA5 ? 5 : 8) : (isA5 ? 8 : 10);
+      const gseRowPad = `${scaleSpecialPx(gseRowPadV)} ${gseRowPadH}px`;
+      const gseFontSize = specialFormFontSize;
+      const gseHeadPad = `${scaleSpecialPx(isA5 ? 4 : isTightGse ? 4.5 : 6)} ${gseRowPadH}px`;
+      const gseSecPad = `${scaleSpecialPx(isA5 ? 3.5 : isTightGse ? 3.5 : 5)} ${gseRowPadH}px`;
+      const gseAccentColor = isBwArrowsMode ? '#000000' : (primaryCol || '#0284c7');
+
+      const gseColWidths = hasPriorGse
+        ? (isA5 ? ['29%', '27%', '21%', '23%'] : ['28%', '28%', '21%', '23%'])
+        : ['38%', '34%', '28%'];
+      const gseThFontSize = hasPriorGse && isA5
+        ? Math.min(11, Math.max(8.5, gseFontSize - 1.5))
+        : Math.max(9, gseFontSize - 1);
+      const gseTableInnerWidthPx = (isA5 ? 500 : 710) - gseRowPadH * 2 * gseColSpan;
+      const gseParamColPx = (gseTableInnerWidthPx * parseFloat(gseColWidths[0])) / 100;
+      const gseResColPx = (gseTableInnerWidthPx * parseFloat(gseColWidths[1])) / 100;
+      const gseRefColPx = (gseTableInnerWidthPx * parseFloat(gseColWidths[2])) / 100;
+      const gsePriorColPx = hasPriorGse ? (gseTableInnerWidthPx * parseFloat(gseColWidths[3])) / 100 : 9999;
+
+      const renderGseSingleRowHtml = (row: GseTableRowSpec, idx: number): string => {
+        const meta = parseGseDisplayMeta(row.rawKey);
+        const evalRes = evaluateGseParameter(row.rawKey, row.evalValue, gseFlagOverrides);
+        const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+
+        const allowArrow =
+          evalRes.isAbnormal &&
+          Boolean(evalRes.arrow) &&
+          !row.isMultiLine &&
+          (!isBwArrowsMode || isDirectionalGseNumericEntry(row.rawKey, row.evalValue));
+        const isBwNonDirectional = isBwArrowsMode && evalRes.isAbnormal && !allowArrow;
+        const resColor = isBwArrowsMode ? '#000000' : (evalRes.isAbnormal ? evalRes.color : textColor);
+        const arrowHtml = allowArrow
+          ? ` <strong style="color: ${isBwArrowsMode ? '#000000' : evalRes.color}; font-weight: 900; margin-left: 4px; font-family: Arial, sans-serif;">${evalRes.arrow}</strong>`
+          : '';
+        const formattedLinesHtml = row.lines.map((ln) => escapeHtml(ln)).join('<br/>');
+        const valueHtml = `<span${isBwNonDirectional ? ' class="bw-abnormal-emphasis"' : ''} style="font-weight: ${evalRes.isAbnormal ? 900 : 700}; color: ${resColor};${isBwNonDirectional ? ' text-decoration: underline; text-underline-offset: 2px;' : ''} unicode-bidi: isolate;">${formattedLinesHtml}${arrowHtml}</span>`;
+
+        let priorCellHtml = '';
+        if (hasPriorGse) {
+          const canonKey = canonicalizeGseFlagKey(row.rawKey);
+          const priorVal = priorGseValues ? (priorGseValues as Map<string, string>).get(canonKey) : undefined;
+          const priorLines = priorVal && priorVal.trim() !== '' ? priorVal.split('\n').filter(Boolean) : ['-'];
+          const isDash = priorLines.length === 1 && priorLines[0] === '-';
+          const priorColor = isDash ? '#475569' : (isBwArrowsMode ? '#000000' : '#0f172a');
+          const priorInnerHtml = priorLines.map((ln) => escapeHtml(ln)).join('<br/>');
+          priorCellHtml = `<td data-gse-prior-cell="true" style="padding: ${gseRowPad}; text-align: center; color: ${priorColor}; font-weight: ${isDash ? 600 : 700}; font-size: ${Math.max(9, gseFontSize - (isA5 ? 0.5 : 0))}px; overflow-wrap: break-word; word-break: normal; border-left: 1px solid #e2e8f0;"><span style="unicode-bidi: isolate;">${priorInnerHtml}</span></td>`;
+        }
+
+        return `
+          <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0; page-break-inside: avoid; break-inside: avoid;">
+            <td style="padding: ${gseRowPad}; font-weight: 600; color: #0f172a; text-align: left; font-size: ${gseFontSize}px; overflow-wrap: break-word; word-break: normal;">${escapeHtml(meta.label)}</td>
+            <td style="padding: ${gseRowPad}; text-align: center; font-size: ${gseFontSize}px; overflow-wrap: break-word; word-break: normal;">${valueHtml}</td>
+            <td style="padding: ${gseRowPad}; text-align: center; color: ${isBwArrowsMode ? '#000000' : '#0f172a'}; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; font-size: ${gseFontSize}px; overflow-wrap: break-word; word-break: normal;">${escapeHtml(meta.normalRange)}</td>
+            ${priorCellHtml}
+          </tr>
+        `;
+      };
+
+      const gseTopMm = Number.isFinite(Number(settings?.topMarginMm)) ? Number(settings.topMarginMm) : 6;
+      const gseBottomMm = Number.isFinite(Number(settings?.bottomMarginMm)) ? Number(settings.bottomMarginMm) : 5;
+      const gsePageTotalPx = isA5 ? 794 : 1123;
+      const gseChromeOverheadPx = isA5 ? 300 : 345;
+      const gseAvailableTablePx = Math.max(
+        180,
+        gsePageTotalPx - (gseTopMm + gseBottomMm) * PRINT_MM_TO_PX - gseChromeOverheadPx
+      );
+      const gseSecPadV = (isA5 ? 3.5 : isTightGse ? 3.5 : 5) * specialFormLineScale;
+      const gseScaledRowPadV = gseRowPadV * specialFormLineScale;
+      const gseLinePx = gseFontSize * specialFormLineHeight;
+      const gseEstRowPx = gseScaledRowPadV * 2 + gseLinePx + 2;
+      const gseEstSecPx = gseSecPadV * 2 + gseLinePx + 3;
+      const gseEstNotePx = parsedGse.noteText
+        ? (isA5 ? 44 : 54) + gseLinePx * estimateWrappedLineCount(parsedGse.noteText, isA5 ? 470 : 680, gseFontSize)
+        : 0;
+
+      const estimateGseRowHeightPx = (row: GseTableRowSpec): number => {
+        const meta = parseGseDisplayMeta(row.rawKey);
+        const priorV = hasPriorGse && priorGseValues ? ((priorGseValues as Map<string, string>).get(canonicalizeGseFlagKey(row.rawKey)) || '-') : '';
+        const lines = Math.max(
+          estimateWrappedLineCount(meta.label, gseParamColPx, gseFontSize),
+          estimateWrappedLineCount(row.lines.join('\n'), gseResColPx, gseFontSize),
+          estimateWrappedLineCount(meta.normalRange, gseRefColPx, gseFontSize),
+          hasPriorGse ? estimateWrappedLineCount(priorV, gsePriorColPx, gseFontSize) : 1
+        );
+        return gseScaledRowPadV * 2 + lines * gseLinePx + 2;
+      };
+
+      interface GseRenderUnit {
+        type: 'sec' | 'row';
+        heightPx: number;
+        html: string;
       }
-
-      gseBlocks.push({
-        estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(printableGseMicro.length / (isA5 ? 2 : 3))) * gseEstBadgeRowPx,
-        html: `
-              <!-- Microscopic Examination Section -->
-              <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                  <span>MICROSCOPIC EXAMINATION (HPF)</span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(${isA5 ? 2 : 3}, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
-                  ${printableGseMicro.length > 0 ? printableGseMicro.map(p => renderScaledClinicalFindingBadge(p, evaluateGseEntry(p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('') : '<div style="color: #94a3b8; text-align: left;">Pending</div>'}
-                </div>
-              </div>`,
-      });
-
-      if (paraParts.length > 0) {
-        gseBlocks.push({
-          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(paraParts.length / 2)) * gseEstBadgeRowPx,
+      const gseUnits: GseRenderUnit[] = [];
+      let gseSecNum = 1;
+      const pushGseSection = (title: string, rows: GseTableRowSpec[], allowEmptyPending = false) => {
+        if (rows.length === 0 && !allowEmptyPending) return;
+        const numberedTitle = `${gseSecNum++}. ${title}`;
+        gseUnits.push({
+          type: 'sec',
+          heightPx: gseEstSecPx,
           html: `
-              <!-- Parasitology & Helminths Section -->
-                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>PARASITOLOGY &amp; HELMINTHS</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
-                    ${paraParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseParameter('parasites', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('')}
-                  </div>
-                </div>`,
+            <tr>
+              <td colspan="${gseColSpan}" style="background: #f1f5f9; color: #0f172a; font-weight: 800; padding: ${gseSecPad}; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; font-size: ${gseFontSize}px; text-align: left;">
+                ${numberedTitle}
+              </td>
+            </tr>
+          `,
         });
-      }
+        if (rows.length === 0) {
+          gseUnits.push({
+            type: 'row',
+            heightPx: gseEstRowPx,
+            html: `<tr><td colspan="${gseColSpan}" style="padding: ${gseRowPad}; color: #94a3b8; font-size: ${gseFontSize}px; text-align: left;">Pending</td></tr>`,
+          });
+        } else {
+          rows.forEach((row, idx) => {
+            gseUnits.push({
+              type: 'row',
+              heightPx: estimateGseRowHeightPx(row),
+              html: renderGseSingleRowHtml(row, idx),
+            });
+          });
+        }
+      };
 
-      if (sensitivityParts.length > 0) {
-        gseBlocks.push({
-          estHeightPx: gseEstCardOverheadPx + Math.max(1, Math.ceil(sensitivityParts.length / 2)) * gseEstBadgeRowPx,
-          html: `
-              <!-- Culture & Sensitivity Section -->
-                <div style="margin-bottom: ${gseCardMb}; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
-                  <div style="background: #f8fafc; padding: ${gseSecHeadPad}; font-weight: 800; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle} color: ${primaryCol}; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-                    <span>STOOL CULTURE &amp; SENSITIVITY PROFILE</span>
-                  </div>
-                  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: ${gseGridGap}; padding: ${gseGridPad}; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}" dir="ltr">
-                    ${sensitivityParts.map(p => renderScaledClinicalFindingBadge(p, evaluateGseParameter('sensitivity', p, gseFlagOverrides).isAbnormal, textColor, specialFormFontSize, specialFormLineScale)).join('')}
-                  </div>
-                </div>`,
-        });
-      }
+      pushGseSection('PHYSICAL EXAMINATION', physicalRows, true);
+      pushGseSection('CHEMICAL EXAMINATION', chemicalRows, false);
+      pushGseSection('MICROSCOPIC &amp; PARASITOLOGY EXAMINATION', microRows, true);
 
-      if (noteText) {
-        gseBlocks.push({
-          estHeightPx: 46 * specialFormLineScale + specialFormFontSize * specialFormBodyLineHeight,
-          html: `
-                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${gseNotePad}; margin-bottom: ${gseNoteMb}; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px;${specialFormLineHeightStyle} color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
-                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
-                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(noteText))}</span>
-                </div>`,
-        });
-      }
-
-      const gseAvailablePx = computeSpecialAvailableBodyPx(340, 295);
-      const totalGseEstPx = gseBlocks.reduce((s, b) => s + b.estHeightPx, 0);
+      const totalGseUnitsHeightPx = gseUnits.reduce((sum, u) => sum + u.heightPx, 0) + gseEstNotePx;
       const gsePageChunks: string[][] = [];
-      if (totalGseEstPx <= gseAvailablePx || (specialFormLineSpacingPct <= 100 && specialFormFontSize <= 14)) {
-        gsePageChunks.push(gseBlocks.map(b => b.html));
+      if (
+        totalGseUnitsHeightPx <= gseAvailableTablePx ||
+        (gseFontSize <= 14 && specialFormLineSpacingPct <= 105 && !isA5 && totalGseUnitsHeightPx <= gseAvailableTablePx + 45)
+      ) {
+        gsePageChunks.push(gseUnits.map((u) => u.html));
       } else {
         let curChunk: string[] = [];
         let curH = 0;
-        for (const blk of gseBlocks) {
-          if (curChunk.length > 0 && curH + blk.estHeightPx > gseAvailablePx) {
+        let hasRowInChunk = false;
+        for (let i = 0; i < gseUnits.length; i++) {
+          const u = gseUnits[i];
+          const lookahead = u.type === 'sec' && i + 1 < gseUnits.length ? gseUnits[i + 1].heightPx : 0;
+          if (hasRowInChunk && curH + u.heightPx + lookahead > gseAvailableTablePx) {
             gsePageChunks.push(curChunk);
             curChunk = [];
             curH = 0;
+            hasRowInChunk = false;
           }
-          curChunk.push(blk.html);
-          curH += blk.estHeightPx;
+          curChunk.push(u.html);
+          curH += u.heightPx;
+          if (u.type === 'row') hasRowInChunk = true;
         }
         if (curChunk.length > 0) gsePageChunks.push(curChunk);
       }
 
-      gsePageChunks.forEach((chunkBlocks, chunkIdx) => {
+      gsePageChunks.forEach((chunkRows, chunkIdx) => {
+        const isLastGsePage = chunkIdx === gsePageChunks.length - 1;
         renderedPages.push(`
-        <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
-          ${renderWatermark()}
-          <div class="report-main-content">
-            ${renderPrintHeader(headerParams)}
-            ${renderPatientMetaBox(patientBoxParams)}
-            
-            <div style="background: ${primaryCol}; color: #ffffff; padding: 8px 14px; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${scaleSpecialPx(16)}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
-              <span>GENERAL STOOL EXAMINATION (G.S.E)</span>
-              <span style="font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.9;">${gsePageChunks.length > 1 ? `PAGE ${chunkIdx + 1} OF ${gsePageChunks.length}` : 'STOOL ROUTINE &amp; PARASITOLOGY REPORT'}</span>
+          <div class="${containerClass} ${renderedPages.length > 0 ? 'page-break' : ''}">
+            ${renderWatermark()}
+            <div class="report-main-content">
+              ${renderPrintHeader(headerParams)}
+              ${renderPatientMetaBox(patientBoxParams)}
+
+              <div style="background: ${gseAccentColor}; color: #ffffff; padding: ${isA5 ? '6px 12px' : '8px 14px'}; border-radius: 6px; font-weight: 800; font-size: ${specialFormFontSize + 1}px; margin-bottom: ${isA5 ? '7px' : '11px'}; display: flex; justify-content: space-between; align-items: center;" dir="ltr">
+                <span>GENERAL STOOL EXAMINATION (G.S.E)</span>
+                <span style="font-size: ${Math.max(9, specialFormFontSize - 2)}px; font-weight: 600; letter-spacing: 0.5px; opacity: 0.92;">${gsePageChunks.length > 1 ? `PAGE ${chunkIdx + 1} OF ${gsePageChunks.length}` : 'COMPLETE STOOL ANALYSIS REPORT'}</span>
+              </div>
+
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${isA5 ? '7px' : '10px'};" dir="ltr">
+                <table data-gse-table="true"${hasPriorGse ? ' data-gse-prior-col="true"' : ''} style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${gseFontSize}px; line-height: ${specialFormLineHeight};" dir="ltr">
+                  <thead>
+                    <tr style="background: #f8fafc; color: #0f172a; border-bottom: 1.5px solid #94a3b8;">
+                      <th style="padding: ${gseHeadPad}; text-align: left; width: ${gseColWidths[0]}; font-weight: 800; font-size: ${gseThFontSize}px; letter-spacing: 0.3px;">PARAMETER</th>
+                      <th style="padding: ${gseHeadPad}; text-align: center; width: ${gseColWidths[1]}; font-weight: 800; font-size: ${gseThFontSize}px; letter-spacing: 0.3px;">RESULT</th>
+                      <th style="padding: ${gseHeadPad}; text-align: center; width: ${gseColWidths[2]}; font-weight: 800; font-size: ${gseThFontSize}px; letter-spacing: 0.3px;">NORMAL RANGE</th>
+                      ${hasPriorGse ? `<th data-gse-prior-header="true" style="padding: ${gseHeadPad}; text-align: center; width: ${gseColWidths[3]}; font-weight: 800; font-size: ${gseThFontSize}px; letter-spacing: 0.2px; white-space: nowrap; border-left: 1px solid #cbd5e1; color: #0f172a;">LR : ${escapeHtml(priorGseDate)}</th>` : ''}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${chunkRows.join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              ${isLastGsePage && parsedGse.noteText ? `
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #475569; border-radius: 6px; padding: ${isA5 ? '5px 10px' : '7px 12px'}; margin-bottom: ${isA5 ? '6px' : '10px'}; font-size: ${Math.max(9.5, gseFontSize - 0.5)}px; color: #1e293b; text-align: left; direction: ltr;" dir="ltr">
+                  <strong style="color: #0f172a; display: block; margin-bottom: 2px;">Laboratory Notes &amp; Remarks:</strong>
+                  <span style="unicode-bidi: isolate;">${escapeHtml(toEnglishDigits(parsedGse.noteText))}</span>
+                </div>
+              ` : ''}
             </div>
 
-            <div style="margin-bottom: ${scaleSpecialPx(16)};">
-              ${chunkBlocks.join('\n')}
+            <div class="report-footer-pinned">
+              ${renderFooter(safeFooter, safeLabName)}
             </div>
           </div>
-
-          <div class="report-footer-pinned">
-            ${renderFooter(safeFooter, safeLabName)}
-          </div>
-        </div>
-      `);
+        `);
       });
     }
   }
 
-  // 5. Dedicated Seminal Fluid Analysis (S.F.A) 2-Page Report (with Reactive Curves)
+  // 5. Dedicated Seminal Fluid Analysis (S.F.A) 2-Page Report (with Reactive Curves & Patient History Strip)
   if (shouldRenderSfa) {
+    const orderedPriorSamplesForSfa = [...priorSamples].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
     for (const sfa of sfaTests) {
       const rawVal = sfa.resultValue ? String(sfa.resultValue) : '';
+      const priorSfaHistory: PriorSfaVisit[] = [];
+      const sfaExplicitlyDisabled =
+        (settings as any)?.showPreviousResults === false ||
+        (sfa as any).includePrevious === false;
+
+      if (!sfaExplicitlyDisabled) {
+        const pushPriorSfaVisit = (candidateVal: string, candidateDate: any, sampleId?: string) => {
+          const trimmed = String(candidateVal || '').trim();
+          if (!trimmed || priorSfaHistory.length >= 2) return;
+          if (sampleId && priorSfaHistory.some((h) => h.sampleId && h.sampleId === sampleId)) return;
+          const dateStr = formatPriorCbcIsoDate(candidateDate) || 'Prev';
+          if (priorSfaHistory.some((h) => h.date === dateStr && h.rawResultValue === trimmed)) return;
+          priorSfaHistory.push({ rawResultValue: trimmed, date: dateStr, sampleId });
+        };
+
+        if ((sfa as any).previousValue && String((sfa as any).previousValue).trim() !== '') {
+          pushPriorSfaVisit(
+            String((sfa as any).previousValue),
+            (sfa as any).previousDate,
+            (sfa as any).previousSampleId ? String((sfa as any).previousSampleId) : undefined
+          );
+        }
+
+        const sfaTid = (sfa as any).testId || (sfa as any).test?.id;
+        const preferredSampleId = (sfa as any).previousSampleId;
+        if (preferredSampleId) {
+          const picked = orderedPriorSamplesForSfa.find((s) => s.id === preferredSampleId);
+          if (picked) {
+            const pSfa =
+              (picked.tests || []).find((x: any) => sfaTid && (x.testId === sfaTid || x.test?.id === sfaTid)) ||
+              (picked.tests || []).find((x: any) => isSfaTest(x.test || x));
+            if (pSfa && pSfa.resultValue) {
+              pushPriorSfaVisit(String(pSfa.resultValue), picked.createdAt, String(picked.id));
+            }
+          }
+        }
+
+        for (const ps of orderedPriorSamplesForSfa) {
+          if (priorSfaHistory.length >= 2) break;
+          const pSfa =
+            (ps.tests || []).find((x: any) => sfaTid && (x.testId === sfaTid || x.test?.id === sfaTid)) ||
+            (ps.tests || []).find((x: any) => isSfaTest(x.test || x));
+          if (pSfa && pSfa.resultValue) {
+            pushPriorSfaVisit(String(pSfa.resultValue), ps.createdAt, String(ps.id));
+          }
+        }
+      }
+
       const sfaPages = renderSfaReportPages({
         rawResultValue: rawVal,
+        priorSfaHistory,
         isA5,
         isFirstDocumentPage: renderedPages.length === 0,
         containerClass,
@@ -3530,14 +4128,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const amhRowItems = amhAgeRanges.map((r, idx) => {
         const isMatched = amhAgeRanges.length > 1 && matchedBracket?.id === r.id && matchedBracket?.label === r.label;
         const bg = isMatched ? '#f0fdf4' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
-        const fontWt = isMatched ? '800' : '600';
-        const txtCol = isMatched ? '#047857' : '#1e293b';
+        const fontWt = isMatched || refRangeFontWeight === 'bold' ? '800' : '700';
+        const txtCol = isMatched ? '#047857' : '#0f172a';
         return `
           <tr style="background: ${bg}; border-bottom: 1px solid #e2e8f0;">
             <td style="padding: ${amhRowPad}; font-weight: ${fontWt}; color: ${txtCol}; text-align: left; font-size: ${specialFormFontSize}px;">
               ${escapeHtml(r.label)}${isMatched ? ' &nbsp;<span style="font-size: 10px; background: #059669; color: #ffffff; padding: 2px 6px; border-radius: 4px; font-weight: 700;">Patient Age Group</span>' : ''}
             </td>
-            <td style="padding: ${amhRowPad}; font-weight: 800; color: #0f172a; text-align: right; font-family: monospace; font-size: ${specialFormFontSize + 0.5}px;">
+            <td style="padding: ${amhRowPad}; font-weight: 800; color: #0f172a; text-align: right; font-variant-numeric: tabular-nums; font-size: ${specialFormFontSize + 0.5}px;">
               ${escapeHtml(r.rangeText)}
             </td>
           </tr>
@@ -3583,8 +4181,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               <div style="margin-bottom: ${amhResultMb}; font-size: ${specialFormFontSize + 3}px; font-weight: 700; color: #0f172a; display: inline-flex; align-items: baseline; gap: 10px;">
                 <span>Result:</span>
                 ${flag ? `<span style="color: ${amhFlagColor}; font-weight: 900; font-size: ${specialFormFontSize + 4}px;">${flag}</span>` : ''}
-                <span style="font-size: ${specialFormFontSize + 7}px; font-weight: 900; color: ${amhFlagColor}; font-family: monospace;">${escapeHtml(cleanVal)}</span>
-                <span style="font-size: ${specialFormFontSize + 1}px; font-weight: 700; color: #475569;">${escapeHtml(unit)}</span>
+                <span style="font-size: ${specialFormFontSize + 7}px; font-weight: 900; color: ${amhFlagColor}; font-variant-numeric: tabular-nums;">${escapeHtml(cleanVal)}</span>
+                <span style="font-size: ${specialFormFontSize + 1}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 700}; color: #0f172a;">${escapeHtml(unit)}</span>
               </div>
               ` : ''}
 
@@ -3730,8 +4328,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
       const bhcgRowItems = bhcgRanges.map((r, idx) => {
         const isMatched = idx === matchedIdx;
         const bg = isMatched ? '#f1f5f9' : (idx % 2 === 0 ? '#ffffff' : '#f8fafc');
-        const fontWt = isMatched ? '800' : '600';
-        const txtCol = isMatched ? '#0f172a' : '#1e293b';
+        const fontWt = isMatched || refRangeFontWeight === 'bold' ? '800' : '700';
+        const txtCol = '#0f172a';
         const matchedLeftBorder = isMatched ? `border-left: 3px solid ${accentColor};` : '';
         return `
           <tr style="background: ${bg}; border-bottom: 1px solid #e2e8f0;">
@@ -3739,10 +4337,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               ${escapeHtml(r.week)}
               ${isMatched ? `&nbsp;<span style="font-size: ${isA5 ? '8px' : '9px'}; background: ${accentColor}; color: #ffffff; padding: ${isA5 ? '1px 4px' : '1.5px 6px'}; border-radius: 3px; font-weight: 800; letter-spacing: 0.2px; white-space: nowrap;">&#10003; PATIENT BRACKET</span>` : ''}
             </td>
-            <td style="padding: ${bhcgSubRowPad}; font-weight: ${fontWt}; color: ${isMatched ? accentColor : txtCol}; text-align: center; border-right: 1px solid #e2e8f0; ${isA5 ? 'font-variant-numeric: tabular-nums; white-space: nowrap;' : 'font-family: monospace;'} font-size: ${bhcgFontSize}px;">
-              ${escapeHtml(r.rangeText)} <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; color: #64748b; font-weight: 600;">${escapeHtml(unit)}</span>
+            <td style="padding: ${bhcgSubRowPad}; font-weight: ${fontWt}; color: ${isMatched ? accentColor : txtCol}; text-align: center; border-right: 1px solid #e2e8f0; font-variant-numeric: tabular-nums; ${isA5 ? 'white-space: nowrap;' : ''} font-size: ${bhcgFontSize}px;">
+              ${escapeHtml(r.rangeText)} <span style="font-size: ${Math.max(9.5, bhcgFontSize - 1)}px; color: #0f172a; font-weight: ${unitFontWeight === 'bold' ? 800 : 700};">${escapeHtml(unit)}</span>
             </td>
-            <td style="padding: ${bhcgSubRowPad}; font-weight: ${isMatched ? '700' : '500'}; color: ${isMatched ? '#0f172a' : '#475569'}; text-align: left; font-size: ${Math.max(8.5, bhcgFontSize - 1)}px;">
+            <td style="padding: ${bhcgSubRowPad}; font-weight: ${isMatched ? '800' : '700'}; color: #0f172a; text-align: left; font-size: ${Math.max(9.5, bhcgFontSize - 0.5)}px;">
               ${escapeHtml(r.phase)}
             </td>
           </tr>
@@ -3810,14 +4408,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 <div style="display: grid; grid-template-columns: 1.15fr 1.35fr 1.1fr; gap: ${isA5 ? '4px' : '10px'}; padding: ${scaleSpecialPad(isA5 ? 3 : 10, isA5 ? 5 : 12)}; background: #ffffff;">
                   <!-- Quantitative Value Box -->
                   <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Quantitative Total &beta;-HCG
                     </div>
                     <div style="display: flex; align-items: baseline; gap: 5px;">
-                      <span style="font-size: ${isA5 ? bhcgFontSize + 5 : bhcgFontSize + 7}px; font-weight: 900; color: ${valueInkColor}; font-family: monospace; line-height: 1.1;">
+                      <span style="font-size: ${isA5 ? bhcgFontSize + 5 : bhcgFontSize + 7}px; font-weight: 900; color: ${valueInkColor}; font-variant-numeric: tabular-nums; line-height: 1.1;">
                         ${escapeHtml(cleanVal)}
                       </span>
-                      <span style="font-size: ${Math.max(9, bhcgFontSize - 1)}px; font-weight: 700; color: #475569;">
+                      <span style="font-size: ${Math.max(9.5, bhcgFontSize - 0.5)}px; font-weight: ${unitFontWeight === 'bold' ? 800 : 700}; color: #0f172a;">
                         ${escapeHtml(unit)}
                       </span>
                     </div>
@@ -3825,7 +4423,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
                   <!-- Diagnostic Impression Box -->
                   <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${accentColor}; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Diagnostic Impression / Status
                     </div>
                     <div style="font-size: ${bhcgFontSize}px; font-weight: 800; color: ${statusInkColor}; line-height: ${bhcgCardLh};">
@@ -3835,7 +4433,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
 
                   <!-- Gestational Age Bracket Box -->
                   <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: ${bhcgCardPad}; display: flex; flex-direction: column; justify-content: center;">
-                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
+                    <div style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
                       Gestational Age (Since LMP*)
                     </div>
                     <div style="font-size: ${bhcgFontSize + 0.5}px; font-weight: 800; color: #0f172a; line-height: ${bhcgCardLh};">
@@ -3850,7 +4448,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;">
                 <div style="background: #f1f5f9; color: #0f172a; padding: ${bhcgSecPad}; font-weight: 800; font-size: ${bhcgFontSize}px;${bhcgTableLhStyle} border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
                   <span>2. GESTATIONAL AGE &amp; DEMOGRAPHIC REFERENCE INTERVALS (SINCE LMP*)</span>
-                  <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 600; color: #64748b; white-space: nowrap;">WHO / Standardized International Reference</span>
+                  <span style="font-size: ${Math.max(8.5, bhcgFontSize - 2)}px; font-weight: 700; color: #1e293b; white-space: nowrap;">WHO / Standardized International Reference</span>
                 </div>
                 <table style="width: 100%; border-collapse: collapse;${bhcgTableLhStyle}">
                   <thead>
@@ -4085,10 +4683,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             return `<td colspan="${hasAnyZone ? 3 : 2}" style="background:#f8fafc; ${dividerCss}"></td>`;
           }
           const diskHtml = entry.disk
-            ? ` <span style="font-size:${Math.max(8, cultFontSize - 2)}px; color:#64748b; font-weight:600;">(${escapeHtml(entry.disk)})</span>`
+            ? ` <span style="font-size:${Math.max(8.5, cultFontSize - 1.5)}px; color:#1e293b; font-weight:${unitFontWeight === 'bold' ? 800 : 700};">(${escapeHtml(entry.disk)})</span>`
             : '';
           const zoneCellHtml = hasAnyZone
-            ? `<td style="padding:${cultCellPad}; text-align:center; font-family:monospace; font-weight:700; color:#475569; white-space:nowrap;">${entry.zoneMm ? `${escapeHtml(entry.zoneMm)} mm` : '-'}</td>`
+            ? `<td style="padding:${cultCellPad}; text-align:center; font-variant-numeric:tabular-nums; font-weight:800; color:#0f172a; white-space:nowrap;">${entry.zoneMm ? `${escapeHtml(entry.zoneMm)} mm` : '-'}</td>`
             : '';
           return `
             <td style="padding:${cultCellPad}; font-weight:700; color:#0f172a;">${escapeHtml(entry.name)}${diskHtml}</td>
@@ -4131,7 +4729,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               </tbody>
             </table>
             ${includeLegend ? `
-            <div style="background: #f8fafc; padding: ${scaleSpecialPad(isA5 ? 4 : 5, isA5 ? 10 : 12)}; border-top: 1px solid #cbd5e1; font-size: ${Math.max(8, cultFontSize - 2)}px;${specialFormLineHeightStyle} color: #475569; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <div style="background: #f8fafc; padding: ${scaleSpecialPad(isA5 ? 4 : 5, isA5 ? 10 : 12)}; border-top: 1px solid #cbd5e1; font-size: ${Math.max(8.5, cultFontSize - 1.5)}px;${specialFormLineHeightStyle} color: #0f172a; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <span><strong>Legend:</strong> <strong>S</strong> = Susceptible (Therapeutically Effective) &nbsp;|&nbsp; <strong>I</strong> = Intermediate (Dose-Dependent) &nbsp;|&nbsp; <strong>R</strong> = Resistant (Ineffective)</span>
               <span style="white-space: nowrap; font-weight: 700;">CLSI Breakpoints</span>
             </div>` : ''}
@@ -4224,16 +4822,16 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; background: #ffffff; font-size: ${cultFontSize}px;${specialFormLineHeightStyle}">
                   <div style="padding: ${cultMetaPad}; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0;">
-                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Specimen Source</div>
+                    <div style="font-size: ${Math.max(8.5, cultFontSize - 1.5)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px;">Specimen Source</div>
                     <div style="font-weight: 800; color: #0f172a; margin-top: 2px;">${escapeHtml(specimen)}</div>
                   </div>
                   <div style="padding: ${cultMetaPad}; border-bottom: 1px solid #e2e8f0;">
-                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Colony Count &amp; Incubation</div>
+                    <div style="font-size: ${Math.max(8.5, cultFontSize - 1.5)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px;">Colony Count &amp; Incubation</div>
                     <div style="font-weight: 800; color: #0f172a; margin-top: 2px;">${escapeHtml(colonyCount)}</div>
                   </div>
                   <div style="padding: ${cultMetaPad}; border-right: 1px solid #e2e8f0;">
-                    <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px;">Direct Gram Stain &amp; Microscopy</div>
-                    <div style="font-weight: 700; color: #1e293b; margin-top: 2px;">${escapeHtml(gramStain)}</div>
+                    <div style="font-size: ${Math.max(8.5, cultFontSize - 1.5)}px; font-weight: 800; color: #1e293b; text-transform: uppercase; letter-spacing: 0.3px;">Direct Gram Stain &amp; Microscopy</div>
+                    <div style="font-weight: 700; color: #0f172a; margin-top: 2px;">${escapeHtml(gramStain)}</div>
                   </div>
                   <div style="padding: ${cultMetaPad}; background: ${isPositive ? '#fef2f2' : isSterile ? '#f0fdf4' : '#f8fafc'}; border-left: 3.5px solid ${isPositive ? '#dc2626' : isSterile ? '#16a34a' : accentColor};">
                     <div style="font-size: ${Math.max(8, cultFontSize - 2)}px; font-weight: 800; color: ${isPositive ? '#991b1b' : isSterile ? '#166534' : '#475569'}; text-transform: uppercase; letter-spacing: 0.3px;">Isolated Microorganism</div>
@@ -4445,7 +5043,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           const arrowHtml = ev.isAbnormal && ev.arrow
             ? ` <strong style="color:${ev.color};font-weight:900;margin-left:2px;font-family:Arial,sans-serif;">${ev.arrow}</strong>`
             : '';
-          const unitHtml = unit && val && val !== '-' ? ` <span style="font-size:10px;color:#64748b;font-weight:600;">${escapeHtml(unit)}</span>` : '';
+          const unitHtml = unit && val && val !== '-' ? ` <span style="font-size:${Math.max(11, specialFormFontSize - 1)}px;color:#0f172a;font-weight:${unitFontWeight === 'bold' ? 800 : 700};">${escapeHtml(unit)}</span>` : '';
           return `<span style="font-weight:${fw};color:${col};">${escapeHtml(val || '-')}${arrowHtml}</span>${unitHtml}`;
         };
         // AUD-39: Never fabricate normal defaults ("Negative for AFB", "No organisms seen", "Clear", etc.)
@@ -4487,7 +5085,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                       <tbody>
                         ${physRows.map((r, i) => `
                           <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(r.label)}</td>
                             <td style="padding: ${bfPhysCellPad}; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
                           </tr>
                         `).join('')}
@@ -4501,7 +5099,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                       <tbody>
                         ${chemRows.map((r, i) => `
                           <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #334155;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${bfPhysCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(r.label)}</td>
                             <td style="padding: ${bfPhysCellPad}; text-align: right;">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
                           </tr>
                         `).join('')}
@@ -4516,7 +5114,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     <tbody>
                       ${microRows.map((r, i) => `
                         <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-                          <td style="padding: ${bfMicroCellPad}; font-weight: 700; color: #334155; width: 45%;">${escapeHtml(r.label)}</td>
+                          <td style="padding: ${bfMicroCellPad}; font-weight: 700; color: #0f172a; width: 45%;">${escapeHtml(r.label)}</td>
                           <td style="padding: ${bfMicroCellPad};">${formatBodyFluidValHtml(r.key, r.val, r.unit)}</td>
                         </tr>
                       `).join('')}
@@ -4608,7 +5206,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                       <tbody>
                         ${physRows.map((r, i) => `
                           <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#fffbeb' : '#ffffff'};">
-                            <td style="padding: ${stoneCellPad}; font-weight: 700; color: #475569;">${escapeHtml(r.label)}</td>
+                            <td style="padding: ${stoneCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(r.label)}</td>
                             <td style="padding: ${stoneCellPad}; font-weight: 800; color: #0f172a; text-align: right;">${escapeHtml(r.val)}</td>
                           </tr>
                         `).join('')}
@@ -4620,7 +5218,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     <div style="background: #0f172a; color: #fff; font-weight: 800; font-size: ${specialFormFontSize - 1}px; padding: ${stoneSecHeadPad};${specialFormLineHeightStyle}">2. QUANTITATIVE CHEMICAL COMPOSITION</div>
                     <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${specialFormLineHeightStyle}">
                       <thead>
-                        <tr style="background: #f1f5f9; border-bottom: 1px solid #cbd5e1; font-size: 10.5px; color: #475569;">
+                        <tr style="background: #f1f5f9; border-bottom: 1px solid #cbd5e1; font-size: 10.5px; color: #0f172a; font-weight: 800;">
                           <th style="padding: ${stoneHeadPad}; text-align: left;">Constituent Compound</th>
                           <th style="padding: ${stoneHeadPad}; text-align: right;">Result / %</th>
                         </tr>
@@ -4633,7 +5231,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                           return `
                             <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
                               <td style="padding: ${stoneCellPad}; font-weight: 700; color: #1e293b;">${escapeHtml(c.name)}</td>
-                              <td style="padding: ${stoneCellPad}; font-weight: 900; color: ${isPos ? '#b45309' : '#64748b'}; text-align: right;">
+                              <td style="padding: ${stoneCellPad}; font-weight: 900; color: ${isPos ? '#b45309' : '#0f172a'}; text-align: right;">
                                 ${escapeHtml(!isNaN(numPct) && !rawC.includes('%') ? `${rawC}%` : rawC)}
                               </td>
                             </tr>
@@ -4716,6 +5314,23 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
           clottingTime: pick('clottingTime', 'ct'),
           platelets: pick('platelets', 'plt'),
         };
+        const rawTherapy = pick('anticoagulantTherapy', 'therapy');
+        const sampleCtxForCoag = parseSampleClinicalContext(
+          (sample as any).clinicalContextJson ?? (sample as any).clinicalContext
+        );
+        const effectiveAnticoagCode =
+          rawTherapy === 'WARFARIN_STANDARD' || rawTherapy === 'MECHANICAL_VALVE' || rawTherapy === 'NONE'
+            ? rawTherapy
+            : sampleCtxForCoag?.anticoagulantTherapy || null;
+        const therapy =
+          effectiveAnticoagCode === 'WARFARIN_STANDARD'
+            ? 'Warfarin Therapy (Target INR 2.0 – 3.0)'
+            : effectiveAnticoagCode === 'MECHANICAL_VALVE'
+              ? 'Mechanical Heart Valve (Target INR 2.5 – 3.5)'
+              : effectiveAnticoagCode === 'NONE'
+                ? ''
+                : rawTherapy;
+
         const coagParams: Array<{
           name: string;
           val: string;
@@ -4727,19 +5342,30 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         }> = ['pt', 'inr', 'aptt', 'fibrinogen', 'dDimer', 'bleedingTime', 'clottingTime', 'platelets']
           .map((k) => {
             const def = coagDefByKey.get(k)!;
+            let effLow = def.low;
+            let effHigh = def.high;
+            let effRef = def.ref;
+            if (k === 'inr' && effectiveAnticoagCode === 'WARFARIN_STANDARD') {
+              effLow = 2.0;
+              effHigh = 3.0;
+              effRef = '2.0 - 3.0 (Therapeutic Warfarin)';
+            } else if (k === 'inr' && effectiveAnticoagCode === 'MECHANICAL_VALVE') {
+              effLow = 2.5;
+              effHigh = 3.5;
+              effRef = '2.5 - 3.5 (Mechanical Heart Valve)';
+            }
             return {
               name: def.name,
               val: coagValByKey[k] || '',
               unit: def.unit,
-              ref: def.ref,
-              low: def.low,
-              high: def.high,
+              ref: effRef,
+              low: effLow,
+              high: effHigh,
               highExclusive: def.highExclusive,
             };
           })
           .filter(row => row.val !== '' || ['Prothrombin Time (PT)', 'International Normalized Ratio (INR)', 'Activated Partial Thromboplastin Time (aPTT)'].includes(row.name));
 
-        const therapy = pick('anticoagulantTherapy', 'therapy');
         const impression = pick('impression', 'notes', 'comment');
 
         const coagCellPad = scaleSpecialPad(8, 12);
@@ -4771,8 +5397,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               <td style="padding: ${coagCellPad}; text-align: center; font-weight: ${isAbn ? 900 : 700}; color: ${clr};">
                 ${escapeHtml(r.val || '-')}${arrow ? `<strong style="margin-left:3px;">${arrow}</strong>` : ''}
               </td>
-              <td style="padding: ${coagCellPad}; text-align: center; color: #475569; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.unit)}</td>
-              <td style="padding: ${coagCellPad}; color: #334155; font-size: ${specialFormFontSize - 1}px;">${escapeHtml(r.ref)}</td>
+              <td style="padding: ${coagCellPad}; text-align: center; color: #0f172a; font-weight: ${unitFontWeight === 'bold' ? 800 : 700}; font-size: ${specialFormFontSize}px;">${escapeHtml(r.unit)}</td>
+              <td style="padding: ${coagCellPad}; color: #0f172a; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; font-size: ${specialFormFontSize}px;">${escapeHtml(r.ref)}</td>
             </tr>
           `;
         });
@@ -4855,24 +5481,89 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         `);
         });
       } else if (formType === 'OGTT_CURVE') {
-        const glucoseLoad = pick('glucoseLoad', 'load') || '75g Anhydrous Oral Glucose';
+        const rawProtocol = pick('protocol');
         const resolvedOgttDefs = resolveOgttEffectiveRanges(settings);
-        const ogttByKey = new Map(resolvedOgttDefs.map((d) => [d.key, d]));
-        // AUD-39 / AUD-40: No fabricated 'Negative' urine glucose; strict '<' cutoffs + hypoglycemia check (< 70)
-        const timePoints = [
-          { min: 0, label: ogttByKey.get('0')!.label, blood: pick('fastingBlood', 'fasting', 'g0', 'glucose0', 'min0'), urine: pick('fastingUrine', 'urineFasting', 'u0', 'urine0') || '-', cutoff: ogttByKey.get('0')!.highCutoff, highExclusive: ogttByKey.get('0')!.highExclusive, lowCutoff: ogttByKey.get('0')!.lowCutoff, refText: ogttByKey.get('0')!.refText },
-          { min: 30, label: ogttByKey.get('30')!.label, blood: pick('hour05Blood', 'min30', 'g30', 'glucose30'), urine: pick('hour05Urine', 'urine30', 'u30') || '-', cutoff: ogttByKey.get('30')!.highCutoff, highExclusive: ogttByKey.get('30')!.highExclusive, lowCutoff: ogttByKey.get('30')!.lowCutoff, refText: ogttByKey.get('30')!.refText },
-          { min: 60, label: ogttByKey.get('60')!.label, blood: pick('hour1Blood', 'min60', 'g60', 'glucose60', '1hr'), urine: pick('hour1Urine', 'urine60', 'u60') || '-', cutoff: ogttByKey.get('60')!.highCutoff, highExclusive: ogttByKey.get('60')!.highExclusive, lowCutoff: ogttByKey.get('60')!.lowCutoff, refText: ogttByKey.get('60')!.refText },
-          { min: 90, label: ogttByKey.get('90')!.label, blood: pick('hour15Blood', 'min90', 'g90', 'glucose90'), urine: pick('hour15Urine', 'urine90', 'u90') || '-', cutoff: ogttByKey.get('90')!.highCutoff, highExclusive: ogttByKey.get('90')!.highExclusive, lowCutoff: ogttByKey.get('90')!.lowCutoff, refText: ogttByKey.get('90')!.refText },
-          { min: 120, label: ogttByKey.get('120')!.label, blood: pick('hour2Blood', 'min120', 'g120', 'glucose120', '2hr'), urine: pick('hour2Urine', 'urine120', 'u120') || '-', cutoff: ogttByKey.get('120')!.highCutoff, highExclusive: ogttByKey.get('120')!.highExclusive, lowCutoff: ogttByKey.get('120')!.lowCutoff, refText: ogttByKey.get('120')!.refText },
-          { min: 180, label: ogttByKey.get('180')!.label, blood: pick('hour3Blood', 'min180', 'g180', 'glucose180', '3hr'), urine: pick('hour3Urine', 'urine180', 'u180') || '-', cutoff: ogttByKey.get('180')!.highCutoff, highExclusive: ogttByKey.get('180')!.highExclusive, lowCutoff: ogttByKey.get('180')!.lowCutoff, refText: ogttByKey.get('180')!.refText },
-        ].filter((tp, idx) => tp.blood !== '' || idx === 0 || idx === 2 || idx === 4);
+        const hasCustomOgtt = hasSpecializedRangeCustomization(settings, 'ogtt');
+        const protocolDef = resolveOgttProtocolDefinition(rawProtocol || 'STANDARD_75G', resolvedOgttDefs, hasCustomOgtt);
+        const glucoseLoad = pick('glucoseLoad', 'load') || protocolDef.loadDisplay;
+
+        const cleanDip = (val: string) => {
+          const s = String(val || '').trim();
+          if (!s || /^no\s*sample$/i.test(s)) return '-';
+          return s;
+        };
+
+        const rawPointSeeds: Array<{
+          key: OgttTimepointKey;
+          min: number;
+          blood: string;
+          urine: string;
+          acetone: string;
+        }> = [
+          { key: '0', min: 0, blood: pick('fastingBlood', 'fasting', 'g0', 'glucose0', 'min0'), urine: cleanDip(pick('fastingUrine', 'urineFasting', 'u0', 'urine0')), acetone: cleanDip(pick('fastingAcetone', 'acetone0', 'ketone0')) },
+          { key: '30', min: 30, blood: pick('hour05Blood', 'min30', 'g30', 'glucose30'), urine: cleanDip(pick('hour05Urine', 'urine30', 'u30')), acetone: cleanDip(pick('hour05Acetone', 'acetone30', 'ketone30')) },
+          { key: '60', min: 60, blood: pick('hour1Blood', 'min60', 'g60', 'glucose60', '1hr'), urine: cleanDip(pick('hour1Urine', 'urine60', 'u60')), acetone: cleanDip(pick('hour1Acetone', 'acetone60', 'ketone60')) },
+          { key: '90', min: 90, blood: pick('hour15Blood', 'min90', 'g90', 'glucose90'), urine: cleanDip(pick('hour15Urine', 'urine90', 'u90')), acetone: cleanDip(pick('hour15Acetone', 'acetone90', 'ketone90')) },
+          { key: '120', min: 120, blood: pick('hour2Blood', 'min120', 'g120', 'glucose120', '2hr'), urine: cleanDip(pick('hour2Urine', 'urine120', 'u120')), acetone: cleanDip(pick('hour2Acetone', 'acetone120', 'ketone120')) },
+          { key: '150', min: 150, blood: pick('hour25Blood', 'min150', 'g150', 'glucose150'), urine: cleanDip(pick('hour25Urine', 'urine150', 'u150')), acetone: cleanDip(pick('hour25Acetone', 'acetone150', 'ketone150')) },
+          { key: '180', min: 180, blood: pick('hour3Blood', 'min180', 'g180', 'glucose180', '3hr'), urine: cleanDip(pick('hour3Urine', 'urine180', 'u180')), acetone: cleanDip(pick('hour3Acetone', 'acetone180', 'ketone180')) },
+        ];
+        const rawTimePoints: Array<{
+          key: OgttTimepointKey;
+          min: number;
+          label: string;
+          blood: string;
+          urine: string;
+          acetone: string;
+          cutoff: number;
+          highExclusive: boolean;
+          lowCutoff: number;
+          refText: string;
+          requiredInProtocol: boolean;
+        }> = rawPointSeeds.map((item) => {
+          const def = protocolDef.points.find((p) => p.key === item.key)!;
+          return {
+            ...item,
+            label: def.shortLabel,
+            cutoff: def.highCutoff,
+            highExclusive: def.highExclusive,
+            lowCutoff: def.lowCutoff,
+            refText: def.refText,
+            requiredInProtocol: def.requiredInProtocol,
+          };
+        });
+
+        const ogttReadingsForEval = Object.fromEntries(
+          rawTimePoints.map((tp) => [
+            tp.key,
+            {
+              blood: tp.blood,
+              urineGlucose: tp.urine === '-' ? 'No Sample' : tp.urine,
+              urineAcetone: tp.acetone === '-' ? 'No Sample' : tp.acetone,
+            },
+          ])
+        ) as Record<OgttTimepointKey, { blood?: string; urineGlucose?: string; urineAcetone?: string }>;
+        const ogttEvalSummary = evaluateOgttCurve(protocolDef, ogttReadingsForEval, sample.patient?.gender);
+
+        const anyEnteredBlood = rawTimePoints.some((tp) => tp.blood !== '');
+        const timePoints = rawTimePoints.filter(
+          (tp) =>
+            tp.blood !== '' ||
+            isMeaningfulUrineEntry(tp.urine) ||
+            isMeaningfulUrineEntry(tp.acetone) ||
+            (!anyEnteredBlood && tp.requiredInProtocol) ||
+            (protocolDef.id === 'STANDARD_75G' && !rawProtocol && (tp.key === '0' || tp.key === '60' || tp.key === '120'))
+        );
+
+        const showAcetoneCol = timePoints.some((tp) => isMeaningfulUrineEntry(tp.acetone));
+        const showUrineGlucoseCol =
+          timePoints.some((tp) => isMeaningfulUrineEntry(tp.urine)) || !showAcetoneCol;
 
         const plottedPoints = timePoints
           .map((tp, idx) => ({ ...tp, idx, numVal: parseClinicalNumericValue(tp.blood).value ?? NaN }))
           .filter(tp => !isNaN(tp.numVal));
 
-        // Build SVG glycemic curve chart
+        // Build SVG glycemic curve chart with dynamic protocol threshold lines + hypoglycemia 70 line
         const svgW = 540;
         const svgH = isA5 ? 78 : 170;
         const padL = 44;
@@ -4881,69 +5572,85 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const padB = isA5 ? 17 : 28;
         const plotW = svgW - padL - padR;
         const plotH = svgH - padT - padB;
-        const maxVal = Math.max(240, ...plottedPoints.map(p => p.numVal + 20));
+        const highestThresh = Math.max(200, ...protocolDef.curveThresholds.map((th) => th.value));
+        const maxVal = Math.max(highestThresh + 30, ...plottedPoints.map(p => p.numVal + 20));
         const minVal = 40;
         const xForIdx = (i: number, total: number) => padL + (total <= 1 ? plotW / 2 : (i / (total - 1)) * plotW);
         const yForVal = (v: number) => padT + plotH - ((Math.max(minVal, Math.min(maxVal, v)) - minVal) / (maxVal - minVal)) * plotH;
 
         const ptsCoords = timePoints.map((tp, i) => {
           const nv = parseClinicalNumericValue(tp.blood).value;
+          const ev = ogttEvalSummary.pointEvals[tp.key];
           return {
             x: xForIdx(i, timePoints.length),
             y: nv === null ? null : yForVal(nv),
             nv: nv ?? NaN,
+            status: ev?.status || 'EMPTY',
             label: `${tp.min}m`,
           };
         });
-        const validCoords = ptsCoords.filter(p => p.y !== null) as Array<{ x: number; y: number; nv: number; label: string }>;
+        const validCoords = ptsCoords.filter(p => p.y !== null) as Array<{ x: number; y: number; nv: number; status: string; label: string }>;
         const polyPoints = validCoords.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-        const y140 = yForVal(140);
-        const y200 = yForVal(200);
+        const y70 = yForVal(70);
 
-        const impression = pick('interpretation', 'impression', 'classification', 'notes', 'comment');
+        const rawImpression = pick('interpretation', 'impression', 'classification');
+        const rawComment = pick('comment', 'comments', 'notes');
+        const impression = rawImpression || ogttEvalSummary.suggestedInterpretation;
+        const commentText =
+          rawComment && rawComment !== impression
+            ? rawComment
+            : (!rawComment && ogttEvalSummary.suggestedComment && ogttEvalSummary.suggestedComment !== impression
+                ? ogttEvalSummary.suggestedComment
+                : '');
 
         const ogttCellPad = scaleSpecialPad(7, 12);
-        const ogttSubCellPad = isA5 ? scaleSpecialPad(7, 5) : ogttCellPad;
-        const ogttHeadPad = isA5 ? scaleSpecialPad(4, 5) : ogttCellPad;
+        const ogttSubCellPad = isA5 ? scaleSpecialPad(6, 4) : ogttCellPad;
+        const ogttHeadPad = isA5 ? scaleSpecialPad(4, 4) : ogttCellPad;
         const ogttTableLhStyle = isA5
           ? ` line-height: ${Math.max(1.06, Number((1.16 * specialFormLineScale).toFixed(2)))};`
           : specialFormLineHeightStyle;
         const ogttRowItems = timePoints.map((tp, i) => {
-          const parsedBg = parseClinicalNumericValue(tp.blood);
-          const nv = parsedBg.value;
-          const isHigh =
-            nv !== null &&
-            (tp.highExclusive
-              ? parsedBg.operator === '<'
-                ? nv > tp.cutoff
-                : nv >= tp.cutoff
-              : parsedBg.operator === '>'
-                ? nv >= tp.cutoff
-                : nv > tp.cutoff);
-          const isLow =
-            !isHigh &&
-            nv !== null &&
-            (parsedBg.operator === '<' ? nv <= tp.lowCutoff : nv < tp.lowCutoff);
-          const valColor = isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a';
+          const ev = ogttEvalSummary.pointEvals[tp.key];
+          const isHigh = ev?.status === 'HIGH';
+          const isLow = ev?.status === 'LOW';
+          const valColor = isBwArrowsMode ? '#000000' : (isHigh ? '#dc2626' : isLow ? '#2563eb' : '#0f172a');
           const arrowHtmlOgtt = isHigh
-            ? ' <strong style="color:#dc2626;">↑</strong>'
+            ? ` <strong style="color:${isBwArrowsMode ? '#000000' : '#dc2626'};">↑</strong>`
             : isLow
-              ? ' <strong style="color:#2563eb;">↓</strong>'
+              ? ` <strong style="color:${isBwArrowsMode ? '#000000' : '#2563eb'};">↓</strong>`
               : '';
-          const urineColor =
-            tp.urine === '-'
-              ? '#64748b'
+          const stateBadgeHtml =
+            ev?.status === 'HIGH'
+              ? `<span style="font-weight:800;color:${isBwArrowsMode ? '#000000' : '#dc2626'};">High ↑</span>`
+              : ev?.status === 'LOW'
+                ? `<span style="font-weight:800;color:${isBwArrowsMode ? '#000000' : '#2563eb'};">Low ↓</span>`
+                : ev?.status === 'NORMAL'
+                  ? `<span style="font-weight:700;color:${isBwArrowsMode ? '#000000' : '#059669'};">Normal</span>`
+                  : `<span style="color:#64748b;">-</span>`;
+          const urineColor = isBwArrowsMode
+            ? '#000000'
+            : tp.urine === '-'
+              ? '#0f172a'
               : /pos|\+|trace/i.test(tp.urine)
+                ? '#dc2626'
+                : '#059669';
+          const acetoneColor = isBwArrowsMode
+            ? '#000000'
+            : tp.acetone === '-'
+              ? '#0f172a'
+              : /pos|\+|trace/i.test(tp.acetone)
                 ? '#dc2626'
                 : '#059669';
           return `
             <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-              <td style="padding: ${ogttCellPad}; font-weight: 700; color: #0f172a;">${escapeHtml(tp.label)}</td>
-              <td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 900; color: ${valColor};${isA5 ? ' white-space: nowrap;' : ''}">
-                ${escapeHtml(tp.blood || '-')} ${tp.blood ? '<span style="font-size:10px;font-weight:600;color:#64748b;">mg/dL</span>' : ''}${arrowHtmlOgtt}
+              <td style="padding: ${ogttCellPad}; font-weight: 700; color: #0f172a; white-space: nowrap;">${escapeHtml(tp.label)}</td>
+              <td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 900; color: ${valColor}; font-variant-numeric: tabular-nums;${isA5 ? ' white-space: nowrap;' : ''}">
+                ${escapeHtml(tp.blood || '-')} ${tp.blood ? `<span style="font-size:${Math.max(10.5, specialFormFontSize - 1)}px;font-weight:${unitFontWeight === 'bold' ? 800 : 700};color:#0f172a;">mg/dL</span>` : ''}${arrowHtmlOgtt}
               </td>
-              <td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 700; color: ${urineColor};${isA5 ? ' white-space: nowrap;' : ''}">${escapeHtml(tp.urine)}</td>
-              <td style="padding: ${ogttSubCellPad}; font-size: ${specialFormFontSize - 1}px; color: #475569;">${escapeHtml(tp.refText)}</td>
+              <td style="padding: ${ogttSubCellPad}; text-align: center; font-size: ${Math.max(10.5, specialFormFontSize - 1)}px; white-space: nowrap;">${stateBadgeHtml}</td>
+              ${showUrineGlucoseCol ? `<td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 700; color: ${urineColor}; white-space: nowrap;">${escapeHtml(tp.urine)}</td>` : ''}
+              ${showAcetoneCol ? `<td style="padding: ${ogttSubCellPad}; text-align: center; font-weight: 700; color: ${acetoneColor}; white-space: nowrap;">${escapeHtml(tp.acetone)}</td>` : ''}
+              <td style="padding: ${ogttSubCellPad}; font-size: ${specialFormFontSize}px; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700}; color: #0f172a; font-variant-numeric: tabular-nums;">${escapeHtml(tp.refText)}</td>
             </tr>
           `;
         });
@@ -4951,11 +5658,13 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                 <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: ${scaleSpecialPx(isA5 ? 5 : 12)};">
                   <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px;${ogttTableLhStyle}">
                     <thead>
-                      <tr style="background: #0f172a; color: #ffffff;${isA5 ? ` font-size: ${Math.max(10, specialFormFontSize - 3)}px;` : ''}">
-                        <th style="padding: ${ogttHeadPad}; text-align: left;${isA5 ? ' width: 28%;' : ''}">SAMPLING TIMEPOINT</th>
-                        <th style="padding: ${ogttHeadPad}; text-align: center;${isA5 ? ' width: 20%;' : ''}">PLASMA GLUCOSE</th>
-                        <th style="padding: ${ogttHeadPad}; text-align: center;${isA5 ? ' width: 14%;' : ''}">URINE GLUCOSE</th>
-                        <th style="padding: ${ogttHeadPad}; text-align: left;${isA5 ? ' width: 38%;' : ''}">DIAGNOSTIC CUT-OFF (ADA/WHO)</th>
+                      <tr style="background: ${isBwArrowsMode ? '#111111' : '#0f172a'}; color: #ffffff;${isA5 ? ` font-size: ${Math.max(9.5, specialFormFontSize - 3)}px;` : ''}">
+                        <th style="padding: ${ogttHeadPad}; text-align: left;">TIMEPOINT</th>
+                        <th style="padding: ${ogttHeadPad}; text-align: center;">PLASMA GLUCOSE</th>
+                        <th style="padding: ${ogttHeadPad}; text-align: center;">STATE</th>
+                        ${showUrineGlucoseCol ? `<th style="padding: ${ogttHeadPad}; text-align: center;">URINE GLUCOSE</th>` : ''}
+                        ${showAcetoneCol ? `<th style="padding: ${ogttHeadPad}; text-align: center;">URINE ACETONE</th>` : ''}
+                        <th style="padding: ${ogttHeadPad}; text-align: left;">REFERENCE (${escapeHtml(protocolDef.shortBadge)})</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -4963,35 +5672,48 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
                     </tbody>
                   </table>
                 </div>`;
+        const curveLegendText = protocolDef.curveThresholds
+          .map((th) => `--- ${th.label}`)
+          .join(' | ');
         const ogttCurveHtml = validCoords.length >= 2 ? `
                   <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: ${scaleSpecialPad(isA5 ? 4 : 10, isA5 ? 8 : 14)}; background: #ffffff; margin-bottom: ${scaleSpecialPx(isA5 ? 5 : 10)};">
-                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; font-weight: 900; color: #0f172a; margin-bottom: ${isA5 ? '3px' : '6px'}; display: flex; justify-content: space-between; align-items: baseline; gap: 6px;">
+                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; font-weight: 900; color: #0f172a; margin-bottom: ${isA5 ? '3px' : '6px'}; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap;">
                       <span>GLYCEMIC RESPONSE CURVE (PLASMA GLUCOSE mg/dL vs. TIME)</span>
-                      <span style="color: #dc2626; font-size: ${isA5 ? '8.5px' : '10px'}; white-space: nowrap;">--- 140 mg/dL (IGT Threshold) | --- 200 mg/dL (Diabetic Threshold)</span>
+                      <span style="color: ${isBwArrowsMode ? '#000000' : '#dc2626'}; font-size: ${isA5 ? '8.5px' : '10px'}; white-space: nowrap;">${escapeHtml(curveLegendText)}</span>
                     </div>
-                    <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
-                      <!-- Threshold lines -->
-                      <line x1="${padL}" y1="${y140.toFixed(1)}" x2="${svgW - padR}" y2="${y140.toFixed(1)}" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4,4" />
-                      <text x="${padL - 6}" y="${(y140 + 3).toFixed(1)}" font-size="9" font-weight="700" fill="#d97706" text-anchor="end">140</text>
-                      <line x1="${padL}" y1="${y200.toFixed(1)}" x2="${svgW - padR}" y2="${y200.toFixed(1)}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4,4" />
-                      <text x="${padL - 6}" y="${(y200 + 3).toFixed(1)}" font-size="9" font-weight="700" fill="#dc2626" text-anchor="end">200</text>
+                    <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; background: ${isBwArrowsMode ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 6px;">
+                      <!-- Hypoglycemia 70 mg/dL floor -->
+                      <line x1="${padL}" y1="${y70.toFixed(1)}" x2="${svgW - padR}" y2="${y70.toFixed(1)}" stroke="${isBwArrowsMode ? '#666666' : '#60a5fa'}" stroke-width="1" stroke-dasharray="3,3" />
+                      <text x="${padL - 6}" y="${(y70 + 3).toFixed(1)}" font-size="8.5" font-weight="700" fill="${isBwArrowsMode ? '#000000' : '#2563eb'}" text-anchor="end">70</text>
+                      <!-- Dynamic Protocol Threshold lines -->
+                      ${protocolDef.curveThresholds
+                        .map((th) => {
+                          const yPos = yForVal(th.value);
+                          const clr = isBwArrowsMode ? '#000000' : th.color;
+                          return `
+                            <line x1="${padL}" y1="${yPos.toFixed(1)}" x2="${svgW - padR}" y2="${yPos.toFixed(1)}" stroke="${clr}" stroke-width="1.2" stroke-dasharray="4,4" />
+                            <text x="${padL - 6}" y="${(yPos + 3).toFixed(1)}" font-size="9" font-weight="700" fill="${clr}" text-anchor="end">${th.value}</text>
+                          `;
+                        })
+                        .join('')}
                       <!-- Axes -->
-                      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${svgH - padB}" stroke="#94a3b8" stroke-width="1.5" />
-                      <line x1="${padL}" y1="${svgH - padB}" x2="${svgW - padR}" y2="${svgH - padB}" stroke="#94a3b8" stroke-width="1.5" />
+                      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${svgH - padB}" stroke="${isBwArrowsMode ? '#000000' : '#94a3b8'}" stroke-width="1.5" />
+                      <line x1="${padL}" y1="${svgH - padB}" x2="${svgW - padR}" y2="${svgH - padB}" stroke="${isBwArrowsMode ? '#000000' : '#94a3b8'}" stroke-width="1.5" />
                       <!-- Curve line -->
-                      <polyline fill="none" stroke="#0d9488" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />
+                      <polyline fill="none" stroke="${isBwArrowsMode ? '#000000' : '#0d9488'}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />
                       <!-- Data points -->
                       ${validCoords.map(pt => `
-                        <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${isA5 ? '3.8' : '4.5'}" fill="${pt.nv >= 200 ? '#dc2626' : pt.nv >= 140 ? '#d97706' : pt.nv < 70 ? '#2563eb' : '#0d9488'}" stroke="#ffffff" stroke-width="1.5" />
+                        <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${isA5 ? '3.8' : '4.5'}" fill="${isBwArrowsMode ? '#000000' : (pt.status === 'HIGH' ? '#dc2626' : pt.status === 'LOW' ? '#2563eb' : '#0d9488')}" stroke="#ffffff" stroke-width="1.5" />
                         <text x="${pt.x.toFixed(1)}" y="${(pt.y - (isA5 ? 6 : 8)).toFixed(1)}" font-size="${isA5 ? '9.5' : '10'}" font-weight="800" fill="#0f172a" text-anchor="middle">${pt.nv}</text>
-                        <text x="${pt.x.toFixed(1)}" y="${svgH - (isA5 ? 6 : 10)}" font-size="9.5" font-weight="700" fill="#475569" text-anchor="middle">${pt.label}</text>
+                        <text x="${pt.x.toFixed(1)}" y="${svgH - (isA5 ? 6 : 10)}" font-size="9.5" font-weight="800" fill="#0f172a" text-anchor="middle">${pt.label}</text>
                       `).join('')}
                     </svg>
                   </div>
                 ` : '';
-        const ogttImpressionHtml = impression ? `
-                  <div style="margin-top: ${scaleSpecialPx(isA5 ? 5 : 10)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid #0d9488; border-radius: 6px; padding: ${scaleSpecialPad(isA5 ? 4.5 : 8, isA5 ? 8 : 12)}; font-size: ${specialFormFontSize}px;${ogttTableLhStyle} color: #1e293b;">
-                    <strong style="color: #065f46;">Clinical Interpretation &amp; Remarks:</strong> <span>${escapeHtml(impression)}</span>
+        const ogttImpressionHtml = (impression || commentText) ? `
+                  <div style="margin-top: ${scaleSpecialPx(isA5 ? 5 : 10)}; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3.5px solid ${isBwArrowsMode ? '#000000' : '#0d9488'}; border-radius: 6px; padding: ${scaleSpecialPad(isA5 ? 4.5 : 8, isA5 ? 8 : 12)}; font-size: ${specialFormFontSize}px;${ogttTableLhStyle} color: #1e293b;">
+                    ${impression ? `<div><strong style="color: ${isBwArrowsMode ? '#000000' : '#065f46'};">Clinical Interpretation:</strong> <span style="font-weight: 700;">${escapeHtml(impression)}</span></div>` : ''}
+                    ${commentText ? `<div style="margin-top: ${impression ? '3px' : '0'}; font-size: ${Math.max(10, specialFormFontSize - 1)}px; color: #334155;"><strong>Comment / Criteria:</strong> ${escapeHtml(commentText)}</div>` : ''}
                   </div>
                 ` : '';
 
@@ -5041,10 +5763,10 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               ${renderPatientMetaBox(patientBoxParams)}
 
               <div dir="ltr" style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin-top: ${isA5 ? '2px' : '8px'};">
-                <div style="background: linear-gradient(135deg, #065f46 0%, #0d9488 100%); color: #ffffff; padding: ${isA5 ? '4px 8px' : '10px 16px'}; border-radius: 8px; margin-bottom: ${scaleSpecialPx(isA5 ? 4 : 12)}; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                <div style="background: ${isBwArrowsMode ? '#111111' : 'linear-gradient(135deg, #065f46 0%, #0d9488 100%)'}; color: #ffffff; padding: ${isA5 ? '4px 8px' : '10px 16px'}; border-radius: 8px; margin-bottom: ${scaleSpecialPx(isA5 ? 4 : 12)}; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
                   <div>
                     <div style="font-size: ${isA5 ? specialFormFontSize : specialFormFontSize + 2}px; font-weight: 900; letter-spacing: ${isA5 ? '0.3px' : '0.6px'}; text-transform: uppercase;">ORAL GLUCOSE TOLERANCE TEST (OGTT) &amp; GLYCEMIC CURVE</div>
-                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; opacity: 0.92;">${ogttPageBodies.length > 1 ? `Page ${chunkIdx + 1} of ${ogttPageBodies.length} • ` : ''}Serial Venous Plasma Glucose &amp; Renal Threshold Evaluation • ${testTitle}</div>
+                    <div style="font-size: ${isA5 ? '9.5px' : '11px'}; opacity: 0.92;">${ogttPageBodies.length > 1 ? `Page ${chunkIdx + 1} of ${ogttPageBodies.length} • ` : ''}${escapeHtml(protocolDef.titleEn)} • ${testTitle}</div>
                   </div>
                   <span style="background: rgba(255,255,255,0.22); padding: ${isA5 ? '2px 7px' : '4px 10px'}; border-radius: 6px; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 800; white-space: nowrap;">LOAD: ${escapeHtml(glucoseLoad.toUpperCase())}</span>
                 </div>
@@ -5196,7 +5918,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               <tr style="border-bottom: 1px solid #e2e8f0; background: ${i % 2 === 1 ? '#f8fafc' : '#ffffff'}; page-break-inside: avoid;">
                 <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.paramFontSize}px !important; font-weight: 800 !important; color: #0f172a; width: ${hvsLayout.colParamPct}%; overflow-wrap: break-word;">${escapeHtml(r.label)}</td>
                 <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; font-size: ${hvsLayout.resultFontSize}px !important; font-weight: 800 !important; text-align: center; width: ${hvsLayout.colResultPct}%; overflow-wrap: break-word;">${formatHvsValHtml(r.key, r.val)}</td>
-                <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; color: #0f172a; font-weight: 700 !important; font-size: ${hvsLayout.idealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: ${hvsLayout.colIdealPct}%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
+                <td style="padding: ${effHvsRowPad} !important; line-height: ${effHvsLineHeight} !important; color: #0f172a; font-weight: ${refRangeFontWeight === 'bold' ? 800 : 700} !important; font-size: ${hvsLayout.idealFontSize}px !important; letter-spacing: ${isA5 ? '-0.1px' : '0'}; width: ${hvsLayout.colIdealPct}%; overflow-wrap: break-word;">${escapeHtml(r.ideal)}</td>
               </tr>
             `
             )

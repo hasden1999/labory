@@ -484,7 +484,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     `];
   } else {
     const previewPriorSamples =
-      simulationMode === 'cbc' && settings.showPreviousResults !== false
+      settings.showPreviousResults !== false && simulationMode === 'cbc'
         ? [
             {
               id: 'preview-prior-cbc-1',
@@ -529,7 +529,29 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
               ],
             },
           ]
-        : [];
+        : settings.showPreviousResults !== false && simulationMode === 'urinalysis'
+          ? [
+              {
+                id: 'preview-prior-gue-1',
+                sampleNumber: 1945,
+                patientId: sample.patientId,
+                createdAt: '2026-09-12T09:30:00.000Z',
+                tests: [
+                  {
+                    id: 'pt-gue-prior-1',
+                    testId: 't-gue',
+                    resultValue: [
+                      '[GENERAL URINE EXAMINATION (G.U.E)]',
+                      'PHYSICAL: Color: Yellow | Clarity: Clear | Sp.Gr: 1.020 | pH: 6.0 | Volume: Random | Odor: Normal',
+                      'CHEMICAL: Protein: Nil | Sugar: Nil | Ketones: Negative | Bilirubin: Negative | Urob: Normal | Blood: Negative | Nitrite: Negative | Leukocytes: Negative',
+                      'MICROSCOPIC: Pus: 2-4 /HPF | RBCs: 0-1 /HPF | Epith: Few | Crystals: Nil | Casts: Nil | Bacteria: Nil',
+                    ].join('\n'),
+                    test: { id: 't-gue', code: 'GUE', name: 'General Urine Examination (G.U.E)' },
+                  },
+                ],
+              },
+            ]
+          : [];
     renderedPages = renderPrintBodyPages({
       sample,
       store: { samples: previewPriorSamples, specialties: [], testGroups: [] },

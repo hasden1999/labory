@@ -1004,9 +1004,9 @@ export function renderSemenVitalityCurveSvg(
   const compact = Boolean(options?.compact);
   const darkUi = Boolean(options?.darkUi);
   const accent = options?.accentColor || '#0f172a';
-  const axisCol = darkUi ? '#94a3b8' : '#334155';
+  const axisCol = darkUi ? '#94a3b8' : '#1e293b';
   const textCol = darkUi ? '#e2e8f0' : '#0f172a';
-  const mutedCol = darkUi ? '#94a3b8' : '#64748b';
+  const mutedCol = darkUi ? '#94a3b8' : '#1e293b';
   const gridCol = darkUi ? 'rgba(148,163,184,0.18)' : '#e2e8f0';
   const curveCol = metrics.abnormal.vitality ? '#dc2626' : accent;
 
@@ -1209,9 +1209,9 @@ export function renderSemenMotilityBarChartSvg(
   const compact = Boolean(options?.compact);
   const darkUi = Boolean(options?.darkUi);
   const accent = options?.accentColor || '#0f172a';
-  const axisCol = darkUi ? '#94a3b8' : '#334155';
+  const axisCol = darkUi ? '#94a3b8' : '#1e293b';
   const textCol = darkUi ? '#e2e8f0' : '#0f172a';
-  const mutedCol = darkUi ? '#94a3b8' : '#475569';
+  const mutedCol = darkUi ? '#94a3b8' : '#1e293b';
   const gridCol = darkUi ? 'rgba(148,163,184,0.18)' : '#e2e8f0';
 
   const w = 290;

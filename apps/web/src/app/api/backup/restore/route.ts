@@ -2,7 +2,8 @@ import fs from 'fs';
 import { NextResponse } from 'next/server';
 import {
   isLabbakBuffer,
-  MAX_BACKUP_PAYLOAD_BYTES,
+  MAX_JSON_BUFFER_BYTES,
+  MAX_STREAMING_LABBAK_BYTES,
   restoreBackupUnified,
   streamReadableToTempFile,
 } from '../../../../lib/backupEngine';
@@ -43,16 +44,23 @@ export async function POST(request: Request) {
       if (uploaded.size <= 0) {
         return NextResponse.json({ success: false, message: 'ملف النسخة الاحتياطية فارغ' }, { status: 400 });
       }
-      if (uploaded.size > MAX_BACKUP_PAYLOAD_BYTES) {
+      if (uploaded.size > MAX_STREAMING_LABBAK_BYTES) {
         return NextResponse.json(
-          { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' },
+          { success: false, message: 'ملف النسخة كبير جداً (الحد 8GB)' },
           { status: 413 }
         );
       }
 
       // Stream uploaded File chunks directly to os.tmpdir() instead of buffering entire >250MB payload in RAM
-      const streamed = await streamReadableToTempFile(uploaded.stream(), MAX_BACKUP_PAYLOAD_BYTES);
+      const streamed = await streamReadableToTempFile(uploaded.stream(), MAX_STREAMING_LABBAK_BYTES);
       cleanupDir = streamed.cleanupDir;
+
+      if (!isLabbakBuffer(streamed.headerMagic) && streamed.sizeBytes > MAX_JSON_BUFFER_BYTES) {
+        return NextResponse.json(
+          { success: false, message: 'ملف النسخة بصيغة JSON كبير جداً؛ استخدم صيغة .labbak' },
+          { status: 413 }
+        );
+      }
 
       const result = isLabbakBuffer(streamed.headerMagic)
         ? await restoreBackupUnified({ kind: 'labbakFile', filePath: streamed.tempFilePath, password })
@@ -72,12 +80,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, message: 'ملف النسخة الاحتياطية فارغ' }, { status: 400 });
     }
 
-    // Stream raw request body directly to os.tmpdir() (supports >250MB up to 2GB safely)
-    const streamed = await streamReadableToTempFile(request.body, MAX_BACKUP_PAYLOAD_BYTES);
+    // Stream raw request body directly to os.tmpdir() (supports multi-GB .labbak up to 8GB safely)
+    const streamed = await streamReadableToTempFile(request.body, MAX_STREAMING_LABBAK_BYTES);
     cleanupDir = streamed.cleanupDir;
 
     if (streamed.sizeBytes === 0) {
       return NextResponse.json({ success: false, message: 'ملف النسخة الاحتياطية فارغ' }, { status: 400 });
+    }
+    if (!isLabbakBuffer(streamed.headerMagic) && streamed.sizeBytes > MAX_JSON_BUFFER_BYTES) {
+      return NextResponse.json(
+        { success: false, message: 'ملف النسخة بصيغة JSON كبير جداً؛ استخدم صيغة .labbak' },
+        { status: 413 }
+      );
     }
 
     const result = isLabbakBuffer(streamed.headerMagic)
@@ -100,7 +114,7 @@ export async function POST(request: Request) {
   } catch (err: any) {
     if (err?.code === 'PAYLOAD_TOO_LARGE') {
       return NextResponse.json(
-        { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' },
+        { success: false, message: 'ملف النسخة كبير جداً (الحد 8GB)' },
         { status: 413 }
       );
     }

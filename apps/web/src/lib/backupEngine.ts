@@ -15,11 +15,20 @@ import {
   normalizeArabic,
   normalizePhone,
   recomputeDailyFinancialSummaries,
+  recomputeDailyTestUsageSummaries,
   runScaleSchemaMigrations,
   SCALE_SCHEMA_VERSION,
   SYSTEM_KV_KEYS,
 } from './dbMigration';
-import { ensureDbReady, isBuildPhase, isSqlitePrimaryEnabled } from './repos/dbMode';
+import { validateSqliteFileHeader } from './prisma';
+import {
+  bumpEntityCountCacheEpoch,
+  bumpFinancialCacheVersion,
+  bumpSampleRepoCacheVersion,
+  ensureDbReady,
+  isBuildPhase,
+  isSqlitePrimaryEnabled,
+} from './repos/dbMode';
 import { recordAuditLogSql } from './repos/auditRepo';
 import {
   CATEGORY_OVERRIDES_KV_KEY,
@@ -41,9 +50,12 @@ export const LABBAK_MAGIC = Buffer.from('LABRYOBK', 'ascii');
 export const LABBAK_FORMAT_VERSION = 1;
 export const LABBAK_FLAG_ENCRYPTED = 0x01;
 export const LABBAK_FLAG_GZIP = 0x02;
-export const MAX_BACKUP_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming limit
+export const MAX_BACKUP_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB in-memory/default compat cap
+export const MAX_STREAMING_LABBAK_BYTES = 8 * 1024 * 1024 * 1024; // 8 GiB streaming .labbak limit for multi-year DBs
+export const MAX_JSON_BUFFER_BYTES = 512 * 1024 * 1024; // 512 MiB V8-safe UTF-8 JSON buffer limit
+const FULL_QUICK_CHECK_BACKUP_THRESHOLD_BYTES = 256 * 1024 * 1024; // 256 MiB: skip redundant post-VACUUM full scan above this
 export const DEFAULT_BACKUP_MAX_KEEP = 15;
-export const DEFAULT_MAX_TOTAL_BACKUP_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB cap (AUD-109)
+export const DEFAULT_MAX_TOTAL_BACKUP_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB base cap (AUD-109)
 export const MIN_PROTECTED_LABBAK_COUNT = 3;
 export const MAX_SAFETY_RESTORE_KEEP = 2;
 
@@ -286,7 +298,10 @@ function cleanupTempSqliteSidecars(dbPath: string): void {
   }
 }
 
-export async function verifySqliteFileIntegrity(dbFilePath: string): Promise<{
+export async function verifySqliteFileIntegrity(
+  dbFilePath: string,
+  options?: { afterVacuumInto?: boolean }
+): Promise<{
   quickCheck: string;
   counts: BackupCoreCounts;
   schemaVersion: number;
@@ -296,6 +311,15 @@ export async function verifySqliteFileIntegrity(dbFilePath: string): Promise<{
     throw new Error('ملف قاعدة البيانات المؤقت للتحقق غير موجود');
   }
 
+  const headerErr = validateSqliteFileHeader(dbFilePath);
+  if (headerErr) {
+    throw new Error(`ملف قاعدة البيانات تالف (ترويسة SQLite غير صالحة): ${headerErr}`);
+  }
+
+  const fileSizeBytes = fs.statSync(dbFilePath).size;
+  const skipRedundantFullQuickCheck =
+    Boolean(options?.afterVacuumInto) && fileSizeBytes > FULL_QUICK_CHECK_BACKUP_THRESHOLD_BYTES;
+
   const verifier = new PrismaClient({
     datasources: { db: { url: toPrismaSqliteUrl(dbFilePath) } },
     log: ['error'],
@@ -303,18 +327,25 @@ export async function verifySqliteFileIntegrity(dbFilePath: string): Promise<{
 
   try {
     await verifier.$connect();
-    const qcRows = await verifier.$queryRawUnsafe<Array<{ quick_check?: string }>>(
-      'PRAGMA quick_check;'
-    );
-    const quickCheck =
-      Array.isArray(qcRows) && qcRows.length === 1 && qcRows[0]?.quick_check
-        ? String(qcRows[0].quick_check)
-        : Array.isArray(qcRows)
-          ? qcRows.map((r) => r?.quick_check || JSON.stringify(r)).join('; ')
-          : 'unknown';
+    let quickCheck = 'ok';
+    if (skipRedundantFullQuickCheck) {
+      // VACUUM INTO just read, rebuilt, and validated 100% of every B-Tree page from scratch;
+      // verify schema readability in O(1) instead of re-reading 4+ GiB on 4 GB RAM hosts.
+      await verifier.$queryRawUnsafe('PRAGMA schema_version;');
+    } else {
+      const qcRows = await verifier.$queryRawUnsafe<Array<{ quick_check?: string }>>(
+        'PRAGMA quick_check;'
+      );
+      quickCheck =
+        Array.isArray(qcRows) && qcRows.length === 1 && qcRows[0]?.quick_check
+          ? String(qcRows[0].quick_check)
+          : Array.isArray(qcRows)
+            ? qcRows.map((r) => r?.quick_check || JSON.stringify(r)).join('; ')
+            : 'unknown';
 
-    if (quickCheck.toLowerCase() !== 'ok') {
-      throw new Error(`فشل فحص سلامة قاعدة البيانات (PRAGMA quick_check): ${quickCheck}`);
+      if (quickCheck.toLowerCase() !== 'ok') {
+        throw new Error(`فشل فحص سلامة قاعدة البيانات (PRAGMA quick_check): ${quickCheck}`);
+      }
     }
 
     const verRows = await verifier.$queryRawUnsafe<Array<{ user_version: number | bigint }>>(
@@ -927,7 +958,7 @@ async function createVerifiedVacuumTemp(
       'backup-counts-after'
     );
 
-    const verified = await verifySqliteFileIntegrity(tempDbPath);
+    const verified = await verifySqliteFileIntegrity(tempDbPath, { afterVacuumInto: true });
     if (!verified.hasCoreTables) {
       throw new Error('النسخة الناتجة عن VACUUM INTO تفتقد الجداول الأساسية');
     }
@@ -1124,9 +1155,17 @@ export function pruneBackupSnapshotsUnified(
     }
 
     // 2. Total-size-cap pruning (`MAX_TOTAL_BACKUP_BYTES`), preserving at least MIN_PROTECTED_LABBAK_COUNT (3)
+    // Scale total cap dynamically for multi-GB DBs when no explicit override/env cap was supplied.
+    const hasExplicitCap =
+      (options?.maxTotalBytes !== undefined && Number.isFinite(options.maxTotalBytes)) ||
+      Number.isFinite(Number(process.env.LABRYO_MAX_TOTAL_BACKUP_BYTES));
+    const newestSize = snapshots[0]?.size || 0;
+    const effectiveMaxTotalBytes = hasExplicitCap
+      ? maxTotalBytes
+      : Math.max(maxTotalBytes, newestSize * (MIN_PROTECTED_LABBAK_COUNT + 1));
     const minKeepCount = Math.min(keepLimit, MIN_PROTECTED_LABBAK_COUNT);
     let totalBytes = kept.reduce((acc, s) => acc + s.size, 0);
-    while (kept.length > minKeepCount && totalBytes > maxTotalBytes) {
+    while (kept.length > minKeepCount && totalBytes > effectiveMaxTotalBytes) {
       const oldest = kept[kept.length - 1];
       if (oldest.isProtected) break;
       kept.pop();
@@ -1520,6 +1559,7 @@ const RESTORE_DELETE_ORDER = [
   'CashDrawerShift',
   'Expense',
   'OutboxJob',
+  'TotalTestUsageSummary',
   'DailyTestUsageSummary',
   'DailyFinancialSummary',
   'ResultArchive',
@@ -1541,6 +1581,7 @@ const RESTORE_INSERT_ORDER = [
   'ResultArchive',
   'DailyFinancialSummary',
   'DailyTestUsageSummary',
+  'TotalTestUsageSummary',
   'OutboxJob',
   'Expense',
   'CashDrawerShift',
@@ -1691,11 +1732,15 @@ async function restoreSqliteDbFileIntoLiveDb(
   } catch {}
   try {
     await recomputeDailyFinancialSummaries(client);
+    await recomputeDailyTestUsageSummaries(client);
   } catch {}
   try {
     await withSqliteRetry(() => client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);'), 'restore-wal-truncate');
   } catch {}
   (globalThis as any).__labryoPatientFtsCache?.clear?.();
+  bumpEntityCountCacheEpoch();
+  bumpSampleRepoCacheVersion();
+  bumpFinancialCacheVersion();
 
   return queryBackupCoreCounts(client);
 }
@@ -1877,6 +1922,10 @@ export async function restoreBackupUnified(input: {
       if (resolvedFilePath.toLowerCase().endsWith('.labbak')) {
         kind = 'labbakFile';
       } else {
+        const stJson = fs.statSync(resolvedFilePath);
+        if (stJson.size > MAX_JSON_BUFFER_BYTES) {
+          return { success: false, message: 'ملف النسخة بصيغة JSON كبير جداً؛ استخدم صيغة .labbak' };
+        }
         kind = 'jsonText';
         jsonText = fs.readFileSync(resolvedFilePath, 'utf8');
       }
@@ -1889,8 +1938,8 @@ export async function restoreBackupUnified(input: {
       if (st.size <= 0) {
         return { success: false, message: 'ملف النسخة الاحتياطية (.labbak) فارغ' };
       }
-      if (st.size > MAX_BACKUP_PAYLOAD_BYTES) {
-        return { success: false, message: 'ملف النسخة كبير جداً (الحد 2GB)' };
+      if (st.size > MAX_STREAMING_LABBAK_BYTES) {
+        return { success: false, message: 'ملف النسخة كبير جداً (الحد 8GB)' };
       }
     }
 

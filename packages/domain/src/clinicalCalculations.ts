@@ -18,6 +18,7 @@
 
 import { normalizeClinicalGender, parseClinicalNumericValue } from './clinicalNumberParser';
 import { computeAgeBreakdown } from './ageUtils';
+import { parseSampleClinicalContext, type SampleClinicalContext } from './clinicalContext';
 import {
   calculateEgfr,
   calculateLipidPanel,
@@ -85,6 +86,7 @@ export interface DerivedPatientContext {
   birthDate?: string | Date | null;
   gender?: string | null;
   targetDate?: string | Date | null;
+  clinicalContext?: SampleClinicalContext | string | null;
 }
 
 export interface FormulaHelperField {
@@ -925,8 +927,46 @@ export function identifyAnalyteSlot(item: DerivedTestIdentity): AnalyteSlot | nu
   if (id === 't-ckmb-ri' || code === 'CKMB-RI' || name.includes('ck-mb relative index')) return 'CKMB_RI';
   if (id === 't-ckmb-2' || id === 't-ckmb' || code === 'CK-MB' || code === 'CKMB') return 'CKMB';
   if (id === 't-ck' || code === 'CK' || code === 'CPK') return 'CK';
-  if (id === LIPID_CATALOG_IDS.TC_HDL_RATIO || id === 't-cholratio' || code === 'TC/HDL' || code === 'CHOL/HDL' || code === 'CHOLRATIO' || code === 'TC_HDL_RATIO' || name.includes('tc/hdl') || name.includes('cholesterol/hdl')) return 'TC_HDL';
-  if (id === LIPID_CATALOG_IDS.LDL_HDL_RATIO || code === 'LDL/HDL' || code === 'LDL_HDL_RATIO' || name.includes('ldl/hdl')) return 'LDL_HDL';
+  if (
+    id === LIPID_CATALOG_IDS.TC_HDL_RATIO ||
+    id === 't-cholratio' ||
+    code === 'TC/HDL' ||
+    code === 'CHOL/HDL' ||
+    code === 'CHOLRATIO' ||
+    code === 'TC_HDL_RATIO' ||
+    code === 'RISK' ||
+    code === 'RISK-RATIO' ||
+    code === 'RISK-FACTOR' ||
+    code === 'RISK1' ||
+    code === 'RISK-1' ||
+    code === 'CRR' ||
+    code === 'CRI-I' ||
+    code === 'CRI1' ||
+    code === 'CASTELLI-I' ||
+    code === 'CASTELLI-1' ||
+    name.includes('tc/hdl') ||
+    name.includes('cholesterol/hdl') ||
+    name === 'risk' ||
+    name === 'risk ratio' ||
+    name === 'risk factor' ||
+    name === 'lipid risk' ||
+    name === 'lipid risk ratio' ||
+    name === 'cardiac risk ratio' ||
+    (name.includes('castelli risk index i') && !name.includes('castelli risk index ii'))
+  ) return 'TC_HDL';
+  if (
+    id === LIPID_CATALOG_IDS.LDL_HDL_RATIO ||
+    code === 'LDL/HDL' ||
+    code === 'LDL_HDL_RATIO' ||
+    code === 'RISK2' ||
+    code === 'RISK-2' ||
+    code === 'CRI-II' ||
+    code === 'CRI2' ||
+    code === 'CASTELLI-II' ||
+    code === 'CASTELLI-2' ||
+    name.includes('ldl/hdl') ||
+    name.includes('castelli risk index ii')
+  ) return 'LDL_HDL';
   if (id === LIPID_CATALOG_IDS.NON_HDL || code === 'NON-HDL' || code === 'NON_HDL' || code === 'NONHDL' || name.includes('non-hdl')) return 'NON_HDL';
   if (id === LIPID_CATALOG_IDS.VLDL || code === 'VLDL' || code === 'VLDL-C') return 'VLDL';
   if (id === LIPID_CATALOG_IDS.LDL || code === 'LDL' || code === 'LDL-C' || code === 'LDLC') return 'LDL';
@@ -1244,8 +1284,8 @@ const FORMULA_METADATA_BY_SLOT: Partial<Record<AnalyteSlot, ClinicalFormulaMetad
   },
   TC_HDL: {
     formulaId: 'TC_HDL',
-    label: 'TC / HDL Ratio (Castelli I)',
-    arabicLabel: 'نسبة الكوليسترول الكلي إلى HDL',
+    label: 'TC / HDL Risk Ratio (Castelli I)',
+    arabicLabel: 'نسبة خطورة الكوليسترول الكلي إلى HDL (Risk)',
     expression: 'TC / HDL',
     category: 'Lipid Profile & Cardiac',
     helperFields: [
@@ -1255,8 +1295,8 @@ const FORMULA_METADATA_BY_SLOT: Partial<Record<AnalyteSlot, ClinicalFormulaMetad
   },
   LDL_HDL: {
     formulaId: 'LDL_HDL',
-    label: 'LDL / HDL Ratio (Castelli II)',
-    arabicLabel: 'نسبة LDL إلى HDL',
+    label: 'LDL / HDL Risk Ratio (Castelli II)',
+    arabicLabel: 'نسبة خطورة LDL إلى HDL (Risk)',
     expression: 'LDL / HDL',
     category: 'Lipid Profile & Cardiac',
     helperFields: [
@@ -3069,6 +3109,18 @@ export function hasAnyFormulaSupport(item: DerivedTestIdentity): boolean {
   return getFormulaMetadataForTest(item) !== null;
 }
 
+export function matchesClinicalFormulaSearch(item: DerivedTestIdentity, queryLower: string): boolean {
+  const q = String(queryLower || '').trim().toLowerCase();
+  if (!q) return false;
+  const meta = getFormulaMetadataForTest(item);
+  if (!meta) return false;
+  return (
+    meta.label.toLowerCase().includes(q) ||
+    meta.arabicLabel.toLowerCase().includes(q) ||
+    meta.formulaId.toLowerCase().includes(q)
+  );
+}
+
 export function listAllClinicalFormulas(): ClinicalFormulaMetadata[] {
   return Object.values(FORMULA_METADATA_BY_SLOT).filter((x): x is ClinicalFormulaMetadata => Boolean(x));
 }
@@ -4733,7 +4785,30 @@ export function computeAllDerivedTests(
           const lh = numOrExtra('LH', 'lh'), fsh = numOrExtra('FSH', 'fsh');
           if (lh !== null && fsh !== null && fsh > 0 && lh >= 0) {
             const val = roundTo(lh / fsh, 2);
-            const interp = val >= 2.0 ? 'Elevated (>= 2.0: suggestive of PCOS in appropriate clinical context)' : 'Normal (< 2.0)';
+            const parsedCtx = parseSampleClinicalContext(patient?.clinicalContext);
+            const phase = parsedCtx?.menstrualPhase;
+            let interp: string;
+            if (phase === 'MIDCYCLE') {
+              interp =
+                val >= 2.0
+                  ? 'Physiological Midcycle LH Surge (do not interpret for PCOS during ovulation)'
+                  : 'Midcycle Ratio (interpret clinically with E2 & ovulation timing)';
+            } else if (phase === 'POSTMENOPAUSAL') {
+              interp =
+                val < 1.0
+                  ? 'Expected Postmenopausal pattern (FSH typically exceeds LH)'
+                  : 'Postmenopausal Ratio (correlate clinically)';
+            } else if (phase === 'FOLLICULAR') {
+              interp =
+                val >= 2.0
+                  ? 'Elevated in Follicular Phase (>= 2.0: suggestive of PCOS in appropriate clinical context)'
+                  : 'Normal Follicular Ratio (< 2.0)';
+            } else {
+              interp =
+                val >= 2.0
+                  ? 'Elevated (>= 2.0: suggestive of PCOS only if drawn in early follicular phase Days 2-5)'
+                  : 'Normal (< 2.0)';
+            }
             res = makeRes(val, fmtNum(val, 2), hasInputs, { interpretation: interp });
           } else {
             res = makeRes(null, '', hasInputs);

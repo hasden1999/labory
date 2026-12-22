@@ -32,6 +32,7 @@ import {
 } from './dbMigration';
 import { sanitizeHistograms, type CbcHistogramData } from './deviceEngine';
 import {
+  bumpEntityCountCacheEpoch,
   bumpFinancialCacheVersion,
   bumpSampleRepoCacheVersion,
   ensureDbReady,
@@ -323,7 +324,8 @@ async function ensureArchiveDbSchema(archClient: PrismaClient): Promise<void> {
       "reportVersion" INTEGER NOT NULL DEFAULT 1,
       "lastAmendmentReason" TEXT,
       "patientAgeSnapshot" TEXT,
-      "patientGenderSnapshot" TEXT
+      "patientGenderSnapshot" TEXT,
+      "clinicalContextJson" TEXT
     );
   `);
 
@@ -339,6 +341,7 @@ async function ensureArchiveDbSchema(archClient: PrismaClient): Promise<void> {
     ['lastAmendmentReason', 'TEXT'],
     ['patientAgeSnapshot', 'TEXT'],
     ['patientGenderSnapshot', 'TEXT'],
+    ['clinicalContextJson', 'TEXT'],
   ];
   for (const [colName, colDef] of additiveArchiveSampleCols) {
     if (!existingSampleCols.has(colName)) {
@@ -816,8 +819,8 @@ export async function archiveYearData(options: ArchiveYearOptions): Promise<Arch
                  "rejectionReason","rejectionNotes","rejectedAt","rejectedBy","criticalCallLogsJson",
                  "createdById","collectionTime","deliveredAt","isDeleted","deletedAt","createdAt","updatedAt",
                  "printedAt","printCount","verifiedAt","verifiedById","reportVersion",
-                 "lastAmendmentReason","patientAgeSnapshot","patientGenderSnapshot"
-               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);`,
+                 "lastAmendmentReason","patientAgeSnapshot","patientGenderSnapshot","clinicalContextJson"
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);`,
               s.id,
               Number(s.sampleNumber),
               s.patientId,
@@ -854,7 +857,8 @@ export async function archiveYearData(options: ArchiveYearOptions): Promise<Arch
               Number(s.reportVersion || 1),
               s.lastAmendmentReason ?? null,
               s.patientAgeSnapshot ?? null,
-              s.patientGenderSnapshot ?? null
+              s.patientGenderSnapshot ?? null,
+              s.clinicalContextJson ?? null
             );
 
             const stList = testsBySample.get(String(s.id)) || [];
@@ -1195,9 +1199,11 @@ export async function archiveYearData(options: ArchiveYearOptions): Promise<Arch
       );
       reclaimedVacuumAttempted = true;
     }
+    await liveClient.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
     await withSqliteRetry(() => liveClient.$queryRawUnsafe('PRAGMA optimize;'), 'archive-pragma-optimize');
   } catch {}
 
+  bumpEntityCountCacheEpoch();
   bumpSampleRepoCacheVersion();
   bumpFinancialCacheVersion();
 
@@ -1522,6 +1528,8 @@ export async function lookupArchivedSampleSql(
     lastAmendmentReason: s.lastAmendmentReason ?? null,
     patientAgeSnapshot: s.patientAgeSnapshot ?? null,
     patientGenderSnapshot: s.patientGenderSnapshot ?? null,
+    clinicalContextJson: s.clinicalContextJson ?? null,
+    clinicalContext: parseJsonSafe<Record<string, any> | null>(s.clinicalContextJson, null),
     amendments: (amendmentRows || []).map((am) => ({
       id: String(am.id),
       sampleId: String(am.sampleId),

@@ -18,6 +18,14 @@ import {
   normalizeClinicalGender,
   parseClinicalNumericValue,
 } from './clinicalNumberParser';
+import {
+  doesConditionRowMatchContext,
+  formatClinicalContextForReport,
+  inferRangeConditionMeta,
+  parseSampleClinicalContext,
+  type ConditionGroup,
+  type SampleClinicalContext,
+} from './clinicalContext';
 
 export type RangeFlag = 'NORMAL' | 'HIGH' | 'LOW' | 'NONE';
 
@@ -30,6 +38,7 @@ export interface PatientRangeContext {
   birthDate?: string | Date | null;
   targetDate?: string | Date | null;
   selectedCategoryLabel?: string | null;
+  clinicalContext?: SampleClinicalContext | string | null;
 }
 
 export interface StructuredReferenceRangeRow {
@@ -88,6 +97,10 @@ export interface RangeClassificationResult {
   matchedCategoryLabel?: string | null;
   patientStateSummary?: string | null;
   availableCategories?: string[];
+  requiresClinicalContext?: boolean;
+  missingConditionGroups?: ConditionGroup[];
+  appliedConditionLabel?: string | null;
+  applicableRanges?: StructuredReferenceRangeRow[];
 }
 
 /**
@@ -402,7 +415,7 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
         const normLabel = label.toLowerCase();
         const normSeg = seg.toLowerCase();
         if (
-          normLabel === 'male' ||
+          /^(?:male|males|men)\b/.test(normLabel) ||
           normLabel === 'm' ||
           normLabel.includes('ذكر') ||
           normLabel.includes('ذكور') ||
@@ -414,7 +427,8 @@ export function parseMultiBracketLegacyText(refRangeText?: string | null): Struc
         ) {
           sex = 'M';
         } else if (
-          normLabel === 'female' ||
+          /^(?:female|females|women)\b/.test(normLabel) ||
+          isCycleLabel(normLabel) ||
           normLabel === 'f' ||
           normLabel.includes('أنثى') ||
           normLabel.includes('انثى') ||
@@ -739,67 +753,274 @@ export function isPregnancyOnlyRangeLabel(label?: string | null): boolean {
   );
 }
 
+// A specimen value cannot determine a patient's cycle, sampling time or exposure.
+function isCycleLabel(label: string): boolean {
+  return /\b(?:follicular|luteal|mid[\s-]*cycle|ovulat(?:ion|ory)|(?:pre|post)?[\s.-]*menopaus(?:e|al))\b|جريب|تبويض|إباضة|اباضة|أصفري|انقطاع الطمث|سن اليأس/i.test(label);
+}
+
+function needsContext(rows: StructuredReferenceRangeRow[]): boolean {
+  return rows.length > 1 && rows.some(({ label }) =>
+    isCycleLabel(label || '') ||
+    /\b(?:morning|evening|afternoon|smokers?|supine|upright|standing|seated|fasting sample|posture)\b|صباح|مساء|مدخن/i.test(label || '') ||
+    /^(?:\d+\s*h|HbA2?|HbF|activity|mass|[<>]\s*\d+y|mg\/dL|nmol\/L)$/i.test(label || '') ||
+    isPregnancyOnlyRangeLabel(label)
+  );
+}
+
+function collectConditionGroups(rows: StructuredReferenceRangeRow[]): ConditionGroup[] {
+  const groups = new Set<ConditionGroup>();
+  for (const row of rows) {
+    const meta = inferRangeConditionMeta(row, rows);
+    if (meta.kind === 'CONDITION' && meta.group) {
+      groups.add(meta.group);
+    }
+  }
+  return Array.from(groups);
+}
+
+function patientRanges(
+  rows: StructuredReferenceRangeRow[],
+  patient?: PatientRangeContext
+): StructuredReferenceRangeRow[] {
+  const gender = normalizeClinicalGender(patient?.gender);
+  const sex = gender === 'MALE' ? 'M' : gender === 'FEMALE' ? 'F' : null;
+  const hasAge = hasAnyPatientAge(patient);
+  const date = patient?.targetDate ? new Date(patient.targetDate) : undefined;
+  const hasUnboundedAdultRows = rows.some((r) => r.ageMax == null);
+  let candidates = rows.filter((row) => {
+    if (row.sex && row.sex !== 'any' && row.sex.toUpperCase() !== sex) return false;
+    if (!hasAge && row.ageMax != null && hasUnboundedAdultRows) return false;
+    return !hasAge || isAgeWithinRange(row, patient!, date);
+  });
+
+  // A specific child/pediatric interval takes precedence over unbounded adult sex rows (e.g. 17-OHP, FSH/LH/E2).
+  if (
+    hasAge &&
+    candidates.some(
+      (row) => row.ageMax != null && /^(?:children|pediatric|newborn|infant|أطفال)/i.test(row.label || '')
+    )
+  ) {
+    candidates = candidates.filter((row) => row.ageMin != null || row.ageMax != null);
+  }
+
+  const selection = patient?.selectedCategoryLabel?.trim().toLowerCase();
+  if (selection) {
+    const selected = candidates.filter((r) => r.label?.trim().toLowerCase() === selection);
+    if (selected.length) candidates = selected;
+  }
+
+  const ctx = parseSampleClinicalContext(patient?.clinicalContext);
+  const hasActivePregnancyCtx = Boolean(
+    ctx && ((ctx.pregnancyStatus && ctx.pregnancyStatus !== 'NON_PREGNANT') || ctx.gestationalWeeks != null)
+  );
+  const hasActiveAnticoagCtx = Boolean(
+    ctx && (ctx.anticoagulantTherapy === 'WARFARIN_STANDARD' || ctx.anticoagulantTherapy === 'MECHANICAL_VALVE')
+  );
+
+  // Apply structured SampleClinicalContext when no explicit manual category override was passed
+  if (ctx && !selection && candidates.length > 1) {
+    const annotated = candidates.map((row) => ({
+      row,
+      meta: inferRangeConditionMeta(row, candidates),
+    }));
+
+    let narrowed: StructuredReferenceRangeRow[] | null = null;
+
+    // 1. Active Pregnancy status (overrides menstrual phases on tests like Progesterone/PRG, and activates pregnancy ranges on TSH/Hb/PRL/D-Dimer/Fibrinogen/FBS)
+    if (hasActivePregnancyCtx) {
+      const pregRows = annotated.filter(
+        ({ meta }) => meta.kind === 'CONDITION' && meta.group === 'PREGNANCY' && meta.code !== 'NON_PREGNANT'
+      );
+      if (pregRows.length > 0) {
+        // Prefer exact gestational-week row when gestationalWeeks is provided
+        if (ctx.gestationalWeeks != null) {
+          const weekMatched = pregRows
+            .filter(({ meta }) => meta.code === 'GESTATIONAL_WEEK' && doesConditionRowMatchContext(meta, ctx))
+            .map((x) => x.row);
+          if (weekMatched.length > 0) {
+            narrowed = weekMatched;
+          }
+        }
+        if (!narrowed) {
+          const exactMatched = pregRows
+            .filter(({ meta }) => doesConditionRowMatchContext(meta, ctx))
+            .map((x) => x.row);
+          if (exactMatched.length > 0) {
+            narrowed = exactMatched;
+          }
+        }
+      }
+    }
+
+    // 2. Menstrual Cycle Phase (FSH, LH, E2, PRG, PROG, 17-OHP)
+    if (!narrowed && ctx.menstrualPhase) {
+      const cycleMatched = annotated
+        .filter(
+          ({ meta }) =>
+            meta.kind === 'CONDITION' &&
+            meta.group === 'MENSTRUAL_PHASE' &&
+            doesConditionRowMatchContext(meta, ctx)
+        )
+        .map((x) => x.row);
+      if (cycleMatched.length > 0) {
+        narrowed = cycleMatched;
+      }
+    }
+
+    // 3. Sampling Time (Morning AM / Evening PM for Cortisol, ACTH)
+    if (!narrowed && ctx.samplingTime) {
+      const timeMatched = annotated
+        .filter(
+          ({ meta }) =>
+            meta.kind === 'CONDITION' &&
+            meta.group === 'SAMPLING_TIME' &&
+            doesConditionRowMatchContext(meta, ctx)
+        )
+        .map((x) => x.row);
+      if (timeMatched.length > 0) {
+        narrowed = timeMatched;
+      }
+    }
+
+    // 4. Lifestyle / Anticoagulant Therapy / Posture (CEA, INR/PT, Aldosterone, Renin)
+    if (!narrowed && ctx.smokingStatus) {
+      const smokeMatched = annotated
+        .filter(
+          ({ meta }) =>
+            meta.kind === 'CONDITION' &&
+            meta.group === 'LIFESTYLE_THERAPY' &&
+            (meta.code === 'SMOKER' || meta.code === 'NON_SMOKER') &&
+            doesConditionRowMatchContext(meta, ctx)
+        )
+        .map((x) => x.row);
+      if (smokeMatched.length > 0) {
+        narrowed = smokeMatched;
+      }
+    }
+
+    if (!narrowed && hasActiveAnticoagCtx) {
+      const coagMatched = annotated
+        .filter(
+          ({ meta }) =>
+            meta.kind === 'CONDITION' &&
+            meta.group === 'LIFESTYLE_THERAPY' &&
+            (meta.code === 'ANTICOAG_STANDARD' || meta.code === 'ANTICOAG_VALVE') &&
+            doesConditionRowMatchContext(meta, ctx)
+        )
+        .map((x) => x.row);
+      if (coagMatched.length > 0) {
+        narrowed = coagMatched;
+      }
+    }
+
+    if (!narrowed && ctx.posture) {
+      const postureMatched = annotated
+        .filter(
+          ({ meta }) =>
+            meta.kind === 'CONDITION' &&
+            meta.group === 'LIFESTYLE_THERAPY' &&
+            (meta.code === 'UPRIGHT' || meta.code === 'SUPINE') &&
+            doesConditionRowMatchContext(meta, ctx)
+        )
+        .map((x) => x.row);
+      if (postureMatched.length > 0) {
+        narrowed = postureMatched;
+      }
+    }
+
+    if (narrowed && narrowed.length > 0) {
+      candidates = narrowed;
+    }
+  }
+
+  // Therapy targets, pregnancy brackets, and risk-specific goals must never be inferred from the result alone.
+  const keepPregnancy = Boolean(selection && isPregnancyOnlyRangeLabel(selection)) || hasActivePregnancyCtx;
+  const keepTherapeutic = Boolean(selection && /^therapeutic\b/i.test(selection)) || hasActiveAnticoagCtx;
+  const keepHighRisk = Boolean(selection && /^optimal for high risk\b/i.test(selection));
+
+  const baseline = candidates.filter((r) => {
+    const lbl = r.label?.trim() || '';
+    if (!keepPregnancy && isPregnancyOnlyRangeLabel(lbl)) return false;
+    if (!keepTherapeutic && /^therapeutic\b/i.test(lbl)) return false;
+    if (!keepHighRisk && /^optimal for high risk\b/i.test(lbl)) return false;
+    return true;
+  });
+  if (baseline.length) candidates = baseline;
+  if (candidates.length <= 1) return candidates;
+
+  // Missing age must not select a cycle or sampling time by the narrowest span.
+  if (!hasAge && needsContext(candidates)) return candidates;
+  const specificity = (row: StructuredReferenceRangeRow) =>
+    (row.sex && row.sex !== 'any' ? 2 : 0) + (row.ageMin != null || row.ageMax != null ? 1 : 0);
+  const best = Math.max(...candidates.map(specificity));
+  candidates = candidates.filter((r) => specificity(r) === best);
+  const span = Math.min(...candidates.map(computeRangeAgeSpanDays));
+  return Number.isFinite(span)
+    ? candidates.filter((r) => Math.abs(computeRangeAgeSpanDays(r) - span) < 0.01)
+    : candidates;
+}
+
 /**
- * Matches applicable reference range row from multiple reference ranges for a given patient.
+ * Filters a test's structured reference ranges to only those compatible with the patient's
+ * sex and age (and excludes pregnancy-only rows for males/children or non-pregnant contexts
+ * when non-pregnancy rows exist). Used for clean screen/print display without leaking
+ * opposite-sex brackets (e.g. "Men: 1 - 11" on a female FSH report).
  */
+export function filterRangesForPatientDisplay<T extends StructuredReferenceRangeRow>(
+  ranges: T[] | null | undefined,
+  patient?: PatientRangeContext
+): T[] {
+  if (!Array.isArray(ranges) || ranges.length === 0) return [];
+  const gender = normalizeClinicalGender(patient?.gender);
+  const sex: 'M' | 'F' | null = gender === 'MALE' ? 'M' : gender === 'FEMALE' ? 'F' : null;
+  const hasAge = hasAnyPatientAge(patient);
+  const date = patient?.targetDate ? new Date(patient.targetDate) : undefined;
+
+  let filtered = ranges.filter((row) => {
+    if (sex && row.sex && row.sex !== 'any' && row.sex.toUpperCase() !== sex) return false;
+    if (hasAge && patient && !isAgeWithinRange(row as any, patient, date)) return false;
+    return true;
+  });
+
+  if (
+    hasAge &&
+    filtered.some(
+      (row) => row.ageMax != null && /^(?:children|pediatric|newborn|infant|أطفال)/i.test(row.label || '')
+    )
+  ) {
+    const bounded = filtered.filter((row) => row.ageMin != null || row.ageMax != null);
+    if (bounded.length > 0) filtered = bounded;
+  }
+
+  // If patient is male or pediatric, strip any pregnancy-only rows that might have sex='any'
+  const ctx = parseSampleClinicalContext(patient?.clinicalContext);
+  const hasActivePregnancyCtx = Boolean(
+    ctx && ((ctx.pregnancyStatus && ctx.pregnancyStatus !== 'NON_PREGNANT') || ctx.gestationalWeeks != null)
+  );
+  if (sex === 'M' || (hasAge && filtered.every((r) => r.ageMax != null && Number(r.ageMax) < 12 && (r.ageUnit || 'years') === 'years'))) {
+    const nonPreg = filtered.filter((r) => !isPregnancyOnlyRangeLabel(r.label));
+    if (nonPreg.length > 0) filtered = nonPreg;
+  } else if (hasActivePregnancyCtx) {
+    // If pregnancy is explicitly selected and test has pregnancy rows, keep the matching pregnancy row(s)
+    const pregMatched = filtered.filter((r) => {
+      const meta = inferRangeConditionMeta(r, filtered);
+      return meta.kind === 'CONDITION' && meta.group === 'PREGNANCY' && meta.code !== 'NON_PREGNANT' && doesConditionRowMatchContext(meta, ctx);
+    });
+    if (pregMatched.length > 0) {
+      return pregMatched;
+    }
+  }
+
+  return filtered.length > 0 ? filtered : ranges;
+}
+
 export function matchPatientReferenceRange(
   ranges: any[],
   patient?: PatientRangeContext
 ): any | null {
-  if (!ranges || !Array.isArray(ranges) || ranges.length === 0) return null;
-
-  const normSex = normalizeClinicalGender(patient?.gender);
-  const pSex: 'M' | 'F' | null = normSex === 'MALE' ? 'M' : normSex === 'FEMALE' ? 'F' : null;
-
-  const matching = ranges.filter((r) => {
-    // Check Sex
-    if (r.sex && r.sex !== 'any') {
-      if (!pSex || r.sex.toUpperCase() !== pSex) return false;
-    }
-
-    // Check Age
-    if (hasAnyPatientAge(patient)) {
-      const match = isAgeWithinRange(
-        r,
-        {
-          birthDate: patient?.birthDate,
-          age: patient?.age,
-          ageYears: patient?.ageYears,
-          ageMonths: patient?.ageMonths,
-          ageDays: patient?.ageDays,
-        },
-        patient?.targetDate ? new Date(patient.targetDate) : undefined
-      );
-      if (!match) return false;
-    }
-    return true;
-  });
-
-  if (matching.length === 0) return null;
-
-  const explicitPregnancyRequested = Boolean(
-    patient?.selectedCategoryLabel && isPregnancyOnlyRangeLabel(patient.selectedCategoryLabel)
-  );
-  const nonPregMatching =
-    matching.length > 1 && !explicitPregnancyRequested
-      ? matching.filter((r) => !isPregnancyOnlyRangeLabel(r?.label))
-      : matching;
-  const candidatePool = nonPregMatching.length > 0 ? nonPregMatching : matching;
-
-  // Prioritize most specific match: specific sex over 'any', then age-bounded, then narrowest age span (e.g. 0-28d over 0-12y)
-  const sorted = [...candidatePool].sort((a, b) => {
-    const aSex = a.sex && a.sex !== 'any' ? 1 : 0;
-    const bSex = b.sex && b.sex !== 'any' ? 1 : 0;
-    if (bSex !== aSex) return bSex - aSex;
-    const aAge = (a.ageMin != null || a.ageMax != null) ? 1 : 0;
-    const bAge = (b.ageMin != null || b.ageMax != null) ? 1 : 0;
-    if (bAge !== aAge) return bAge - aAge;
-    const aSpan = computeRangeAgeSpanDays(a);
-    const bSpan = computeRangeAgeSpanDays(b);
-    return aSpan - bSpan;
-  });
-
-  return sorted[0];
+  if (!Array.isArray(ranges) || !ranges.length) return null;
+  const candidates = patientRanges(ranges, patient);
+  return needsContext(candidates) ? null : candidates[0] ?? null;
 }
 
 /**
@@ -832,7 +1053,14 @@ export function isNormalcyLabel(label?: string | null): boolean {
     lower.includes('حدي') ||
     lower.includes('abnormal') ||
     lower.includes('غير طبيعي') ||
-    lower.includes('غير سليم')
+    lower.includes('غير سليم') ||
+    /\bnon[\s-]*immune\b/.test(lower) ||
+    /\bnon[\s-]*protective\b/.test(lower) ||
+    lower.includes('susceptible') ||
+    lower.includes('high risk') ||
+    lower.includes('moderate risk') ||
+    lower.includes('average risk') ||
+    lower.includes('high fragmentation')
   ) {
     return false;
   }
@@ -851,7 +1079,11 @@ export function isNormalcyLabel(label?: string | null): boolean {
     lower.includes('negative') ||
     lower.includes('سلبي') ||
     lower.includes('غير مصاب') ||
-    lower.includes('غير سكري')
+    lower.includes('غير سكري') ||
+    /\bimmune\b/.test(lower) ||
+    lower.includes('vaccine protected') ||
+    lower.includes('low risk') ||
+    lower.includes('low fragmentation')
   );
 }
 
@@ -872,6 +1104,10 @@ export function resolveDynamicReferenceRange(
   matchedLabel: string | null;
   baselineRange: StructuredReferenceRangeRow | null;
   matchedBracket: StructuredReferenceRangeRow | null;
+  requiresClinicalContext?: boolean;
+  missingConditionGroups?: ConditionGroup[];
+  appliedConditionLabel?: string | null;
+  applicableRanges?: StructuredReferenceRangeRow[];
 } {
   if (!test || typeof test !== 'object') {
     return {
@@ -893,82 +1129,44 @@ export function resolveDynamicReferenceRange(
     ? test.referenceRanges
     : [];
 
-  let applicable = rawRanges.filter((r) => {
-    if (r.sex && r.sex !== 'any') {
-      if (!pSex || r.sex.toUpperCase() !== pSex) return false;
-    }
-    if (hasAnyPatientAge(patient)) {
-      const match = isAgeWithinRange(
-        r as any,
-        {
-          birthDate: patient?.birthDate,
-          age: patient?.age,
-          ageYears: patient?.ageYears,
-          ageMonths: patient?.ageMonths,
-          ageDays: patient?.ageDays,
-        },
-        patient?.targetDate ? new Date(patient.targetDate) : undefined
-      );
-      if (!match) return false;
-    }
-    return true;
-  });
-
-  const explicitPregnancyRequested = Boolean(
-    patient?.selectedCategoryLabel && isPregnancyOnlyRangeLabel(patient.selectedCategoryLabel)
-  );
-  if (applicable.length > 1 && !explicitPregnancyRequested) {
-    const nonPregApplicable = applicable.filter((r) => !isPregnancyOnlyRangeLabel(r?.label));
-    if (nonPregApplicable.length > 0) {
-      applicable = nonPregApplicable;
-    }
-  }
-
-  // Keep the most specific demographic group (sex/age/narrowest age span) while preserving all brackets within that same demographic tier
-  if (applicable.length > 1) {
-    const specificityOf = (r: StructuredReferenceRangeRow) => {
-      const sexSpec = r.sex && r.sex !== 'any' ? 2 : 0;
-      const ageSpec = r.ageMin != null || r.ageMax != null ? 1 : 0;
-      return sexSpec + ageSpec;
-    };
-    const maxSpec = Math.max(...applicable.map(specificityOf));
-    if (maxSpec > 0) {
-      applicable = applicable.filter((r) => specificityOf(r) === maxSpec);
-    }
-    if (applicable.length > 1) {
-      const minSpan = Math.min(...applicable.map((r) => computeRangeAgeSpanDays(r)));
-      if (Number.isFinite(minSpan)) {
-        applicable = applicable.filter((r) => Math.abs(computeRangeAgeSpanDays(r) - minSpan) < 0.01);
-      }
-    }
-  }
-
-  if (applicable.length === 0 && rawRanges.length > 0) {
-    applicable = [...rawRanges];
-  }
+  let applicable = patientRanges(rawRanges, patient);
 
   const legacyTextField =
     test.refRangeText ?? test.refDisplay ?? test.rangeText ?? test.text ?? null;
 
-  if (applicable.length <= 1 && legacyTextField) {
-    const parsedLegacy = parseMultiBracketLegacyText(legacyTextField);
-    if (parsedLegacy.length >= 2) {
-      if (applicable.length === 0 || isGenericPlaceholderLabel(applicable[0]?.label)) {
-        let filteredLegacy = parsedLegacy.filter((r) => {
-          if (r.sex && r.sex !== 'any') {
-            if (!pSex || r.sex.toUpperCase() !== pSex) return false;
-          }
-          return true;
-        });
-        if (filteredLegacy.length > 1 && !explicitPregnancyRequested) {
-          const nonPregLegacy = filteredLegacy.filter((r) => !isPregnancyOnlyRangeLabel(r?.label));
-          if (nonPregLegacy.length > 0) {
-            filteredLegacy = nonPregLegacy;
-          }
-        }
-        applicable = filteredLegacy.length > 0 ? filteredLegacy : parsedLegacy;
-      }
+  let hasRanges = rawRanges.length > 0;
+  if (legacyTextField && (!hasRanges || (applicable.length === 1 && isGenericPlaceholderLabel(applicable[0].label)))) {
+    const legacy = parseMultiBracketLegacyText(legacyTextField);
+    if (legacy.length >= 2) {
+      applicable = patientRanges(legacy, patient);
+      hasRanges = true;
     }
+  }
+
+  // Some catalog entries already identify the sampling time or measurement unit.
+  if (applicable.length > 1 && !patient?.selectedCategoryLabel) {
+    const code = String(test.code ?? test.testCode ?? '').toUpperCase();
+    const unit = String(test.unit || '').trim().toLowerCase();
+    const morning = code === 'CORT-AM' && applicable.every(r => /^(?:morning|evening)\b/i.test(r.label || ''));
+    const byContext = applicable.filter(r =>
+      morning ? /^morning\b/i.test(r.label || '') : unit && r.label?.trim().toLowerCase() === unit
+    );
+    if (byContext.length === 1) applicable = byContext;
+  }
+
+  // Never fall back to the opposite sex, an incompatible age or the first phase.
+  if (hasRanges && (!applicable.length || needsContext(applicable))) {
+    const missingGroups = applicable.length ? collectConditionGroups(applicable) : [];
+    return {
+      low: null, high: null, matchedLabel: null, baselineRange: null, matchedBracket: null,
+      requiresClinicalContext: applicable.length > 0,
+      missingConditionGroups: missingGroups,
+      appliedConditionLabel: null,
+      applicableRanges: applicable,
+      text: applicable.length
+        ? 'Context required — ' + applicable.map((r) => formatBracketDisplay(r, applicable.length)).join(' • ')
+        : 'No applicable reference range',
+    };
   }
 
   let baselineRange: StructuredReferenceRangeRow | null = null;
@@ -1096,6 +1294,14 @@ export function resolveDynamicReferenceRange(
         ? rawLabel
         : null;
 
+    const activeMeta = inferRangeConditionMeta(activeBracket, rawRanges.length ? rawRanges : applicable);
+    const parsedCtx = parseSampleClinicalContext(patient?.clinicalContext);
+    const appliedConditionLabel =
+      activeMeta.kind === 'CONDITION' && activeMeta.group && (parsedCtx || patient?.selectedCategoryLabel)
+        ? formatClinicalContextForReport(parsedCtx, [activeMeta.group]) ||
+          (patient?.selectedCategoryLabel ? matchedLabel : null)
+        : null;
+
     return {
       low: baseBounds.min,
       high: baseBounds.max,
@@ -1105,6 +1311,10 @@ export function resolveDynamicReferenceRange(
       matchedLabel,
       baselineRange,
       matchedBracket: activeBracket,
+      requiresClinicalContext: false,
+      missingConditionGroups: [],
+      appliedConditionLabel,
+      applicableRanges: applicable,
     };
   }
 
@@ -1238,6 +1448,10 @@ export function classifyResultRange(
       ? dynamicResolved.matchedBracket.label.trim()
       : dynamicResolved.matchedLabel,
     patientStateSummary: null,
+    requiresClinicalContext: !!dynamicResolved.requiresClinicalContext,
+    missingConditionGroups: dynamicResolved.missingConditionGroups || [],
+    appliedConditionLabel: dynamicResolved.appliedConditionLabel ?? null,
+    applicableRanges: dynamicResolved.applicableRanges,
   };
 
   if (val === null || val === undefined) {
@@ -1291,6 +1505,7 @@ export function classifyResultRange(
     return {
       ...normalResult,
       flag: 'NONE',
+      badgeText: '',
       matchedRangeText,
       matchedCategoryLabel,
       patientStateSummary: null,
@@ -1367,6 +1582,10 @@ export function classifyResultRange(
       matchedCategoryLabel,
       patientStateSummary,
       availableCategories,
+      requiresClinicalContext: !!dynamicResolved.requiresClinicalContext,
+      missingConditionGroups: dynamicResolved.missingConditionGroups || [],
+      appliedConditionLabel: dynamicResolved.appliedConditionLabel ?? null,
+      applicableRanges: dynamicResolved.applicableRanges,
     };
   }
 
@@ -1391,6 +1610,10 @@ export function classifyResultRange(
       matchedCategoryLabel,
       patientStateSummary,
       availableCategories,
+      requiresClinicalContext: !!dynamicResolved.requiresClinicalContext,
+      missingConditionGroups: dynamicResolved.missingConditionGroups || [],
+      appliedConditionLabel: dynamicResolved.appliedConditionLabel ?? null,
+      applicableRanges: dynamicResolved.applicableRanges,
     };
   }
 

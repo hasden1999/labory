@@ -523,25 +523,33 @@ function buildDualChannelManifest({
   }
 
   const normalizedModern = modern ? { ...modern } : null;
+  const effectiveModernPatch =
+    modernPatch ||
+    (existingManifest &&
+    existingManifest.modern &&
+    existingManifest.modern.patch &&
+    typeof existingManifest.modern.patch === 'object'
+      ? existingManifest.modern.patch
+      : null);
   if (
     normalizedModern &&
-    modernPatch &&
-    typeof modernPatch === 'object' &&
-    isValidSha256(modernPatch.sha256) &&
-    isValidSha256(modernPatch.requiredBaseRuntimeHash) &&
-    typeof modernPatch.url === 'string' &&
-    modernPatch.url.startsWith('https://') &&
-    Number(modernPatch.sizeBytes) > 0 &&
-    String(modernPatch.version || '').trim().replace(/^v/i, '') === normalizedModern.version
+    effectiveModernPatch &&
+    typeof effectiveModernPatch === 'object' &&
+    isValidSha256(effectiveModernPatch.sha256) &&
+    isValidSha256(effectiveModernPatch.requiredBaseRuntimeHash) &&
+    typeof effectiveModernPatch.url === 'string' &&
+    effectiveModernPatch.url.startsWith('https://') &&
+    Number(effectiveModernPatch.sizeBytes) > 0 &&
+    String(effectiveModernPatch.version || '').trim().replace(/^v/i, '') === normalizedModern.version
   ) {
     normalizedModern.patch = {
       version: normalizedModern.version,
-      filename: String(modernPatch.filename || `Labryo.LIMS.Patch.${normalizedModern.version}.exe`).trim(),
-      url: modernPatch.url.trim(),
-      sha256: modernPatch.sha256.trim().toLowerCase(),
-      sizeBytes: Number(modernPatch.sizeBytes),
-      requiredBaseRuntimeHash: modernPatch.requiredBaseRuntimeHash.trim().toLowerCase(),
-      minShellVersion: String(modernPatch.minShellVersion || '2.6.0').trim(),
+      filename: String(effectiveModernPatch.filename || `Labryo.LIMS.Patch.${normalizedModern.version}.exe`).trim(),
+      url: effectiveModernPatch.url.trim(),
+      sha256: effectiveModernPatch.sha256.trim().toLowerCase(),
+      sizeBytes: Number(effectiveModernPatch.sizeBytes),
+      requiredBaseRuntimeHash: effectiveModernPatch.requiredBaseRuntimeHash.trim().toLowerCase(),
+      minShellVersion: String(effectiveModernPatch.minShellVersion || '2.6.0').trim(),
     };
   }
 

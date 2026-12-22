@@ -799,6 +799,7 @@ class DeviceBridgeService {
 
       const upperHint = senderHint.toUpperCase();
       const signatureGroups = [
+        { test: /ACCULAB|ABA200|ABA300|ABA400|CIA3000|CLIA120|AHA5700|FAC200/, devMatch: /ACCULAB|120T|300T|CLIA|AHA5700/i },
         { test: /DYMIND|DH33|DH36|DH56|DH76|DF50/, devMatch: /DYMIND|DH33|DH36|DH56|DH76|DF50/i },
         { test: /BC-?5000|BC-?5150|BC-?5180/, devMatch: /BC-?5000|BC-?5150|BC-?5180/i },
         { test: /BC-?30|BC-?20/, devMatch: /BC-?30|BC-?20/i },

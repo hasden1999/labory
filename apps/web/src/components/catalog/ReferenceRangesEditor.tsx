@@ -12,12 +12,25 @@ import {
   Minus
 } from 'lucide-react';
 import {
+  classifyResultRange,
+  CONDITION_EDITOR_OPTIONS,
+  conditionMetaToSelectValue,
+  encodeConditionMetaInNote,
   encodeQualitativeRuleInNote,
   evaluateQualitativeClinicalResult,
+  inferRangeConditionMeta,
   parseQualitativeRuleFromNote,
+  resolveDynamicReferenceRange,
+  selectValueToConditionMeta,
   type QualitativePolicy,
   type QualitativeRuleConfig,
+  type SampleClinicalContext,
 } from '@lab-manager/domain';
+import {
+  detectHormonePresetKey,
+  HORMONE_ASSAY_PRESETS,
+  type HormoneAssayPreset,
+} from '@lab-manager/data';
 
 export interface ReferenceRangeItem {
   id?: string;
@@ -39,6 +52,7 @@ export interface ReferenceRangeItem {
 }
 
 interface ReferenceRangesEditorProps {
+  testCode?: string;
   testName: string;
   unit: string;
   ranges: ReferenceRangeItem[];
@@ -88,6 +102,7 @@ function isAutoSyncableSexLabel(label?: string | null): boolean {
 }
 
 export default function ReferenceRangesEditor({
+  testCode,
   testName,
   unit,
   ranges,
@@ -97,19 +112,88 @@ export default function ReferenceRangesEditor({
   onCriticalChange,
 }: ReferenceRangesEditorProps) {
   // Live Simulator state
-  const [simSex, setSimSex] = useState<'M' | 'F'>('M');
+  const [simSex, setSimSex] = useState<'M' | 'F'>('F');
   const [simAge, setSimAge] = useState<string>('25');
   const [simAgeUnit, setSimAgeUnit] = useState<'years' | 'months' | 'days'>('years');
   const [simResult, setSimResult] = useState<string>('');
   const [simMode, setSimMode] = useState<'auto' | 'all' | 'manual'>('auto');
   const [selectedManualIndex, setSelectedManualIndex] = useState<number>(0);
+  const [simConditionKey, setSimConditionKey] = useState<string>('NONE');
+
+  const hormonePresets = useMemo<HormoneAssayPreset[]>(() => {
+    const key = detectHormonePresetKey(testCode || testName) || detectHormonePresetKey(testName);
+    return key ? HORMONE_ASSAY_PRESETS[key] || [] : [];
+  }, [testCode, testName]);
+
+  const handleApplyAssayPreset = (preset: HormoneAssayPreset) => {
+    const ts = Date.now();
+    const mapped: ReferenceRangeItem[] = preset.ranges.map((r, i) => ({
+      id: `rr_preset_${preset.id}_${ts}_${i}`,
+      label: r.label,
+      sex: r.sex,
+      ageMin: r.ageMin,
+      ageMax: r.ageMax,
+      ageUnit: r.ageUnit,
+      low: r.low,
+      high: r.high,
+      text: r.text,
+      unit: r.unit || unit || null,
+      note: r.note,
+      source: preset.sourceLabel,
+      valueType: 'numeric',
+      isUserEdited: true,
+      sortOrder: i,
+    }));
+    onChange(mapped);
+    setSelectedManualIndex(0);
+  };
 
   // Template Handlers
-  const handleApplyTemplate = (type: 'all' | 'mf' | 'mfc' | 'qualitative' | 'qualitative_blood_group' | 'qualitative_pregnancy' | 'qualitative_immunity') => {
+  const handleApplyTemplate = (
+    type:
+      | 'all'
+      | 'mf'
+      | 'mfc'
+      | 'menstrual_cycle'
+      | 'pregnancy_trimesters'
+      | 'am_pm'
+      | 'diagnostic_tier'
+      | 'qualitative'
+      | 'qualitative_blood_group'
+      | 'qualitative_pregnancy'
+      | 'qualitative_immunity'
+  ) => {
     const timestamp = Date.now();
     let newRanges: ReferenceRangeItem[] = [];
 
-    if (type === 'qualitative') {
+    if (type === 'menstrual_cycle') {
+      newRanges = [
+        { id: `rr_ped_${timestamp}`, label: 'Pediatric (< 11y)', sex: 'any', ageMin: 0, ageMax: 10, ageUnit: 'years', low: null, high: null, unit: unit || null, isUserEdited: true, sortOrder: 0 },
+        { id: `rr_fol_${timestamp + 1}`, label: 'Follicular phase', sex: 'F', ageMin: 11, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'MENSTRUAL_PHASE', code: 'FOLLICULAR' }), isUserEdited: true, sortOrder: 1 },
+        { id: `rr_mid_${timestamp + 2}`, label: 'Midcycle', sex: 'F', ageMin: 11, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'MENSTRUAL_PHASE', code: 'MIDCYCLE' }), isUserEdited: true, sortOrder: 2 },
+        { id: `rr_lut_${timestamp + 3}`, label: 'Luteal phase', sex: 'F', ageMin: 11, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'MENSTRUAL_PHASE', code: 'LUTEAL' }), isUserEdited: true, sortOrder: 3 },
+        { id: `rr_pm_${timestamp + 4}`, label: 'Postmenopausal', sex: 'F', ageMin: 11, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'MENSTRUAL_PHASE', code: 'POSTMENOPAUSAL' }), isUserEdited: true, sortOrder: 4 },
+        { id: `rr_m_${timestamp + 5}`, label: 'Men', sex: 'M', ageMin: 11, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, isUserEdited: true, sortOrder: 5 },
+      ];
+    } else if (type === 'pregnancy_trimesters') {
+      newRanges = [
+        { id: `rr_np_${timestamp}`, label: 'Adults (Non-pregnant)', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'PREGNANCY', code: 'NON_PREGNANT' }), isUserEdited: true, sortOrder: 0 },
+        { id: `rr_t1_${timestamp + 1}`, label: '1st Trimester Pregnancy', sex: 'F', ageMin: 12, ageMax: 55, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'PREGNANCY', code: 'TRIMESTER_1' }), isUserEdited: true, sortOrder: 1 },
+        { id: `rr_t2_${timestamp + 2}`, label: '2nd Trimester Pregnancy', sex: 'F', ageMin: 12, ageMax: 55, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'PREGNANCY', code: 'TRIMESTER_2' }), isUserEdited: true, sortOrder: 2 },
+        { id: `rr_t3_${timestamp + 3}`, label: '3rd Trimester Pregnancy', sex: 'F', ageMin: 12, ageMax: 55, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'PREGNANCY', code: 'TRIMESTER_3' }), isUserEdited: true, sortOrder: 3 },
+      ];
+    } else if (type === 'am_pm') {
+      newRanges = [
+        { id: `rr_am_${timestamp}`, label: 'Morning (8 AM)', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'SAMPLING_TIME', code: 'AM' }), isUserEdited: true, sortOrder: 0 },
+        { id: `rr_pm_${timestamp + 1}`, label: 'Evening (4 PM)', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'CONDITION', group: 'SAMPLING_TIME', code: 'PM' }), isUserEdited: true, sortOrder: 1 },
+      ];
+    } else if (type === 'diagnostic_tier') {
+      newRanges = [
+        { id: `rr_dt1_${timestamp}`, label: 'Normal', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'DIAGNOSTIC_TIER' }), isUserEdited: true, sortOrder: 0 },
+        { id: `rr_dt2_${timestamp + 1}`, label: 'Borderline', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'DIAGNOSTIC_TIER' }), isUserEdited: true, sortOrder: 1 },
+        { id: `rr_dt3_${timestamp + 2}`, label: 'High', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: null, high: null, unit: unit || null, note: encodeConditionMetaInNote({ kind: 'DIAGNOSTIC_TIER' }), isUserEdited: true, sortOrder: 2 },
+      ];
+    } else if (type === 'qualitative') {
       newRanges = [
         {
           id: `rr_qual_${timestamp}`,
@@ -348,7 +432,19 @@ export default function ReferenceRangesEditor({
     }
   };
 
-  // Clinical Validation Check
+  const handleUpdateCondition = (index: number, selectValue: string) => {
+    const updated = [...ranges];
+    const current = updated[index];
+    const nextMeta = selectValueToConditionMeta(selectValue);
+    updated[index] = {
+      ...current,
+      note: encodeConditionMetaInNote(nextMeta, current.note),
+      isUserEdited: true,
+    };
+    onChange(updated);
+  };
+
+  // Clinical Validation Check (Condition & Diagnostic-Tier Aware — eliminates false overlaps!)
   const validation = useMemo(() => {
     if (ranges.length === 0) {
       return {
@@ -358,34 +454,64 @@ export default function ReferenceRangesEditor({
       };
     }
 
-    // Check for overlap per sex
-    for (const targetSex of ['M', 'F'] as const) {
-      const relevant = ranges.filter((r) => r.sex === targetSex || r.sex === 'any');
-      if (relevant.length <= 1) continue;
+    const metas = ranges.map((r) => inferRangeConditionMeta(r, ranges));
+    const hasConditionRows = metas.some((m) => m.kind === 'CONDITION');
+    const hasDiagnosticTiers = metas.some((m) => m.kind === 'DIAGNOSTIC_TIER');
 
-      for (let i = 0; i < relevant.length; i++) {
-        for (let j = i + 1; j < relevant.length; j++) {
-          const r1 = relevant[i];
-          const r2 = relevant[j];
+    const conditionPartitionKey = (m: ReturnType<typeof inferRangeConditionMeta>, idx: number): string => {
+      if (m.kind === 'DIAGNOSTIC_TIER') return `TIER_${idx}`;
+      if (m.kind === 'CONDITION') {
+        if (m.code === 'GESTATIONAL_WEEK') {
+          return `COND:PREGNANCY:WK_${m.weekMin ?? ''}_${m.weekMax ?? ''}`;
+        }
+        return `COND:${m.group || 'ANY'}:${m.code || idx}`;
+      }
+      return 'DEMOGRAPHIC';
+    };
 
-          const toDays = (val: number | null, u: 'years' | 'months' | 'days', def: number): number => val == null ? def : (u === 'years' ? val * 365.25 : u === 'months' ? val * 30.4375 : val);
-          const r1Min = toDays(r1.ageMin, r1.ageUnit, 0);
-          const r1Max = toDays(r1.ageMax, r1.ageUnit, Infinity);
+    const toDays = (val: number | null, u: 'years' | 'months' | 'days', def: number): number =>
+      val == null ? def : (u === 'years' ? val * 365.25 : u === 'months' ? val * 30.4375 : val);
 
-          const r2Min = toDays(r2.ageMin, r2.ageUnit, 0);
-          const r2Max = toDays(r2.ageMax, r2.ageUnit, Infinity);
+    for (let i = 0; i < ranges.length; i++) {
+      for (let j = i + 1; j < ranges.length; j++) {
+        const r1 = ranges[i];
+        const r2 = ranges[j];
+        if (r1.sex !== r2.sex) continue;
 
-          if (r1.sex === r2.sex) {
-            if (r1Min < r2Max && r2Min < r1Max) {
-              return {
-                valid: false,
-                message: `تنبيه: يوجد تداخل في الفئات العمرية (${r1.label} و ${r2.label}) لنفس الجنس`,
-                type: 'warning' as const,
-              };
-            }
-          }
+        const p1 = conditionPartitionKey(metas[i], i);
+        const p2 = conditionPartitionKey(metas[j], j);
+        // Distinct physiological conditions (e.g. Follicular vs Midcycle) or diagnostic tiers (HbA1c/Vit D) are valid non-overlapping partitions
+        if (p1 !== p2) continue;
+
+        const r1Min = toDays(r1.ageMin, r1.ageUnit, 0);
+        const r1Max = toDays(r1.ageMax, r1.ageUnit, Infinity);
+        const r2Min = toDays(r2.ageMin, r2.ageUnit, 0);
+        const r2Max = toDays(r2.ageMax, r2.ageUnit, Infinity);
+
+        if (r1Min < r2Max && r2Min < r1Max) {
+          return {
+            valid: false,
+            message: `تنبيه: يوجد تداخل في الفئات العمرية (${r1.label} و ${r2.label}) لنفس الجنس والحالة`,
+            type: 'warning' as const,
+          };
         }
       }
+    }
+
+    if (hasConditionRows) {
+      return {
+        valid: true,
+        message: 'الشرائح الفسيولوجية منظمة بدقة — عند عدم تحديد الحالة/طور الدورة سيتم كتم الأسهم المضللة تلقائياً (معيار ISO 15189)',
+        type: 'success' as const,
+      };
+    }
+
+    if (hasDiagnosticTiers) {
+      return {
+        valid: true,
+        message: 'شرائح التدرّج التشخيصي مكتملة وسليمة دون تداخلات عمرية',
+        type: 'success' as const,
+      };
     }
 
     return {
@@ -395,49 +521,56 @@ export default function ReferenceRangesEditor({
     };
   }, [ranges]);
 
+  const simClinicalContext = useMemo<SampleClinicalContext | null>(() => {
+    if (!simConditionKey || simConditionKey === 'NONE') return null;
+    const parts = simConditionKey.split(':');
+    if (parts[0] === 'MENSTRUAL') return { menstrualPhase: parts[1] as any };
+    if (parts[0] === 'PREGNANCY') return { pregnancyStatus: parts[1] as any };
+    if (parts[0] === 'TIME') return { samplingTime: parts[1] as any };
+    if (parts[0] === 'SMOKING') return { smokingStatus: parts[1] as any };
+    if (parts[0] === 'COAG') return { anticoagulantTherapy: parts[1] as any };
+    return null;
+  }, [simConditionKey]);
+
+  const simPatientContext = useMemo(() => {
+    const numAge = parseFloat(simAge);
+    const validAge = Number.isFinite(numAge) ? numAge : undefined;
+    return {
+      gender: simSex === 'M' ? 'MALE' : 'FEMALE',
+      ...(simAgeUnit === 'years' ? { age: validAge, ageYears: validAge } : {}),
+      ...(simAgeUnit === 'months' ? { ageMonths: validAge } : {}),
+      ...(simAgeUnit === 'days' ? { ageDays: validAge } : {}),
+      ...(simMode === 'manual' && ranges[selectedManualIndex]
+        ? { selectedCategoryLabel: ranges[selectedManualIndex].label }
+        : {}),
+      clinicalContext: simMode === 'auto' ? simClinicalContext : null,
+    };
+  }, [simSex, simAge, simAgeUnit, simMode, selectedManualIndex, ranges, simClinicalContext]);
+
+  const simDomainResolved = useMemo(() => {
+    if (ranges.length === 0) return null;
+    return resolveDynamicReferenceRange(
+      { name: testName, unit, referenceRanges: ranges as any },
+      simPatientContext,
+      simResult || undefined
+    );
+  }, [ranges, testName, unit, simPatientContext, simResult]);
+
   // Simulator Matching Logic
   const simMatchedRange = useMemo(() => {
     if (ranges.length === 0) return null;
-
     if (simMode === 'manual') {
       return ranges[selectedManualIndex] || ranges[0] || null;
     }
-
-    const numAge = parseFloat(simAge) || 0;
-    const ageInDays = simAgeUnit === 'years' ? numAge * 365.25 : simAgeUnit === 'months' ? numAge * 30.4375 : numAge;
-
-    const matched = ranges.filter((r) => {
-      if (r.sex !== 'any' && r.sex !== simSex) return false;
-
-      if (r.ageMin != null) {
-        const minInDays = r.ageUnit === 'years' ? r.ageMin * 365.25 : r.ageUnit === 'months' ? r.ageMin * 30.4375 : r.ageMin;
-        if (ageInDays < minInDays) return false;
-      }
-
-      if (r.ageMax != null) {
-        const maxInDays = r.ageUnit === 'years' ? r.ageMax * 365.25 : r.ageUnit === 'months' ? r.ageMax * 30.4375 : r.ageMax;
-        if (ageInDays > maxInDays) return false;
-      }
-
-      return true;
-    });
-
-    if (matched.length === 0) return ranges[0] || null;
-
-    // Prioritize specific sex over 'any'
-    return matched.sort((a, b) => {
-      const aSex = a.sex !== 'any' ? 2 : 0;
-      const bSex = b.sex !== 'any' ? 2 : 0;
-      if (bSex !== aSex) return bSex - aSex;
-      const aAge = (a.ageMin != null ? 1 : 0) + (a.ageMax != null ? 1 : 0);
-      const bAge = (b.ageMin != null ? 1 : 0) + (b.ageMax != null ? 1 : 0);
-      return bAge - aAge;
-    })[0];
-  }, [ranges, simSex, simAge, simAgeUnit, simMode, selectedManualIndex]);
+    return (simDomainResolved?.matchedBracket as ReferenceRangeItem | null) || null;
+  }, [ranges, simMode, selectedManualIndex, simDomainResolved]);
 
   // Simulator Result Classification
   const simEvaluation = useMemo(() => {
     if (!simResult.trim()) {
+      if (simDomainResolved?.requiresClinicalContext) {
+        return { flag: 'NONE', status: 'CONTEXT_REQUIRED', text: 'اختر الحالة الفسيولوجية / طور الدورة للمعاينة' };
+      }
       return { flag: 'NONE', status: 'EMPTY', text: 'أدخل قيمة النتيجة للمعاينة' };
     }
 
@@ -472,21 +605,24 @@ export default function ReferenceRangesEditor({
       return { flag: 'TEXT', status: 'TEXT', text: 'قيمة وصفية' };
     }
 
-    if (!simMatchedRange || (simMatchedRange.low == null && simMatchedRange.high == null && !simMatchedRange.text)) {
-      return { flag: 'NONE', status: 'NO_RANGE', text: 'لا يوجد مدى محدد' };
-    }
+    const cls = classifyResultRange(
+      simResult,
+      { name: testName, unit, referenceRanges: ranges as any },
+      simPatientContext
+    );
 
-    const low = simMatchedRange.low;
-    const high = simMatchedRange.high;
-
-    if (low != null && val < low) {
-      return { flag: 'LOW', status: 'LOW', text: 'منخفض (Low)' };
+    if (cls.requiresClinicalContext) {
+      return {
+        flag: 'NONE',
+        status: 'CONTEXT_REQUIRED',
+        text: 'طور/حالة غير محددة — لا يُوضع سهم مضلل (ISO 15189)',
+      };
     }
-    if (high != null && val > high) {
-      return { flag: 'HIGH', status: 'HIGH', text: 'مرتفع (High)' };
-    }
-    return { flag: 'NORMAL', status: 'NORMAL', text: 'طبيعي (Normal)' };
-  }, [simResult, simMatchedRange, ranges, testName]);
+    if (cls.flag === 'HIGH') return { flag: 'HIGH', status: 'HIGH', text: 'مرتفع (High)' };
+    if (cls.flag === 'LOW') return { flag: 'LOW', status: 'LOW', text: 'منخفض (Low)' };
+    if (cls.flag === 'NORMAL') return { flag: 'NORMAL', status: 'NORMAL', text: 'طبيعي (Normal)' };
+    return { flag: 'NONE', status: 'NO_RANGE', text: 'لا يوجد مدى محدد' };
+  }, [simResult, simMatchedRange, ranges, testName, unit, simPatientContext, simDomainResolved]);
 
   return (
     <div
@@ -575,6 +711,70 @@ export default function ReferenceRangesEditor({
           </button>
           <button
             type="button"
+            onClick={() => handleApplyTemplate('menstrual_cycle')}
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              fontWeight: 700,
+              backgroundColor: 'rgba(219, 39, 119, 0.12)',
+              color: '#ec4899',
+              border: '1px solid rgba(219, 39, 119, 0.35)',
+            }}
+          >
+            أطوار الدورة الشهرية
+          </button>
+          <button
+            type="button"
+            onClick={() => handleApplyTemplate('pregnancy_trimesters')}
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              fontWeight: 700,
+              backgroundColor: 'rgba(168, 85, 247, 0.12)',
+              color: '#a855f7',
+              border: '1px solid rgba(168, 85, 247, 0.35)',
+            }}
+          >
+            أثلاث الحمل (T1–T3)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleApplyTemplate('am_pm')}
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              fontWeight: 700,
+              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+              color: '#f59e0b',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+            }}
+          >
+            صباحي / مسائي (AM/PM)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleApplyTemplate('diagnostic_tier')}
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              fontWeight: 700,
+              backgroundColor: 'rgba(6, 182, 212, 0.12)',
+              color: '#06b6d4',
+              border: '1px solid rgba(6, 182, 212, 0.35)',
+            }}
+          >
+            تدرّج تشخيصي
+          </button>
+          <button
+            type="button"
             onClick={() => handleApplyTemplate('qualitative')}
             className="btn-secondary"
             style={{
@@ -640,6 +840,48 @@ export default function ReferenceRangesEditor({
         </div>
       </div>
 
+      {/* Hormone Assay Analyzer Presets Bar (Roche / Siemens / Abbott / Beckman / Mindray / Snibe) */}
+      {hormonePresets.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            background: 'rgba(6, 182, 212, 0.08)',
+            border: '1px solid rgba(6, 182, 212, 0.28)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 800, color: 'var(--accent-cyan, #06b6d4)' }}>
+            <Sparkles size={14} />
+            تعبئة نورملات جهاز التحليل المعتمد (IFU):
+          </span>
+          {hormonePresets.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handleApplyAssayPreset(preset)}
+              title={`تطبيق القيم المرجعية الرسمية لـ ${preset.analyzerName} (${preset.sourceLabel})`}
+              style={{
+                fontSize: '11px',
+                fontWeight: 800,
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: '1px solid rgba(6, 182, 212, 0.4)',
+                background: 'rgba(15, 23, 42, 0.6)',
+                color: '#e0f2fe',
+                cursor: 'pointer',
+              }}
+              dir="ltr"
+            >
+              {preset.analyzerName}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Inline Editable Grid */}
       <div style={{ overflowX: 'auto' }}>
         <table
@@ -652,19 +894,20 @@ export default function ReferenceRangesEditor({
         >
           <thead>
             <tr style={{ color: 'var(--text-muted, #94a3b8)', borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.1))' }}>
-              <th style={{ padding: '6px 8px', fontWeight: 700, width: '20%' }}>الفئة</th>
-              <th style={{ padding: '6px 8px', fontWeight: 700, width: '15%' }}>الجنس</th>
-              <th style={{ padding: '6px 8px', fontWeight: 700, width: '22%' }}>العمر (من - إلى)</th>
-              <th style={{ padding: '6px 8px', fontWeight: 700, width: '14%' }}>نوع القيمة</th>
-              <th style={{ padding: '6px 8px', fontWeight: 700, width: '25%' }}>المدى المرجعي / القيمة</th>
-              <th style={{ padding: '6px 4px', width: '4%' }}></th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '17%' }}>الفئة</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '17%' }}>الحالة / النوع</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '11%' }}>الجنس</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '20%' }}>العمر (من - إلى)</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '12%' }}>نوع القيمة</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, width: '20%' }}>المدى المرجعي / القيمة</th>
+              <th style={{ padding: '6px 4px', width: '3%' }}></th>
             </tr>
           </thead>
           <tbody>
             {ranges.length === 0 ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   style={{
                     padding: '24px',
                     textAlign: 'center',
@@ -703,6 +946,40 @@ export default function ReferenceRangesEditor({
                         ))}
                       </datalist>
                     </div>
+                  </td>
+
+                  {/* Physiological Condition / Tier Selector */}
+                  <td style={{ padding: '6px 4px' }}>
+                    {(() => {
+                      const effectiveMeta = inferRangeConditionMeta(row, ranges);
+                      const selectVal = conditionMetaToSelectValue(effectiveMeta);
+                      return (
+                        <select
+                          aria-label="الحالة الفسيولوجية أو نوع الشريحة"
+                          value={selectVal}
+                          onChange={(e) => handleUpdateCondition(idx, e.target.value)}
+                          className="input-control"
+                          style={{
+                            fontSize: '10.5px',
+                            padding: '3px 5px',
+                            height: '32px',
+                            fontWeight: effectiveMeta.kind !== 'DEMOGRAPHIC' ? 700 : 500,
+                            borderColor:
+                              effectiveMeta.kind === 'CONDITION'
+                                ? 'rgba(236, 72, 153, 0.5)'
+                                : effectiveMeta.kind === 'DIAGNOSTIC_TIER'
+                                  ? 'rgba(6, 182, 212, 0.5)'
+                                  : undefined,
+                          }}
+                        >
+                          {CONDITION_EDITOR_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.labelAr}
+                            </option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                   </td>
 
                   {/* Sex */}
@@ -1172,6 +1449,29 @@ export default function ReferenceRangesEditor({
               <option value="days">يوم</option>
             </select>
 
+            <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', marginRight: '6px' }}>
+              الحالة/الطور:
+            </span>
+            <select
+              value={simConditionKey}
+              onChange={(e) => setSimConditionKey(e.target.value)}
+              className="input-control"
+              style={{ fontSize: '11px', padding: '3px 6px', height: '30px', maxWidth: '170px' }}
+            >
+              <option value="NONE">غير محدد (Unknown)</option>
+              <option value="MENSTRUAL:FOLLICULAR">Follicular Phase</option>
+              <option value="MENSTRUAL:MIDCYCLE">Midcycle / Ovulatory</option>
+              <option value="MENSTRUAL:LUTEAL">Luteal Phase</option>
+              <option value="MENSTRUAL:POSTMENOPAUSAL">Postmenopausal</option>
+              <option value="PREGNANCY:TRIMESTER_1">حامل — الثلث الأول T1</option>
+              <option value="PREGNANCY:TRIMESTER_2">حامل — الثلث الثاني T2</option>
+              <option value="PREGNANCY:TRIMESTER_3">حامل — الثلث الثالث T3</option>
+              <option value="TIME:AM">صباحي (Morning AM)</option>
+              <option value="TIME:PM">مسائي (Evening PM)</option>
+              <option value="SMOKING:SMOKER">مدخن (Smoker)</option>
+              <option value="COAG:WARFARIN_STANDARD">علاج وارفارين (INR)</option>
+            </select>
+
             <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', marginRight: '8px' }}>
               النتيجة:
             </span>
@@ -1383,6 +1683,24 @@ export default function ReferenceRangesEditor({
                   <Minus size={12} /> {simEvaluation.text || 'طبيعي'}
                 </span>
               )}
+              {simEvaluation.status === 'CONTEXT_REQUIRED' && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '3px 9px',
+                    borderRadius: '5px',
+                    background: 'rgba(148, 163, 184, 0.16)',
+                    border: '1px solid rgba(148, 163, 184, 0.4)',
+                    color: '#cbd5e1',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                  }}
+                >
+                  <Info size={12} /> {simEvaluation.text}
+                </span>
+              )}
               {simEvaluation.status === 'EMPTY' && (
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                   —
@@ -1403,6 +1721,10 @@ export default function ReferenceRangesEditor({
                   ? ` | ${simMatchedRange.ageMin ?? 0} - ${simMatchedRange.ageMax ?? '∞'} ${simMatchedRange.ageUnit === 'days' ? 'يوم' : simMatchedRange.ageUnit === 'months' ? 'شهر' : 'سنة'}`
                   : ''}
                 )
+              </span>
+            ) : simDomainResolved?.requiresClinicalContext ? (
+              <span style={{ color: '#38bdf8' }}>
+                حالة غير محددة — وفق معايير ISO 15189 يتم إخفاء أسهم H/L المضللة وعرض أطوار الجنس والعمر المطبّقة فقط حتى يتم اختيار الطور.
               </span>
             ) : (
               <span>لم يتم العثور على فئة مناسبة لعمر وجنس المريض المحدد</span>

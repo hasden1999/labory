@@ -32,6 +32,7 @@ import { useToast } from '../../../components/Toast';
 import {
   computeAgeBreakdown,
   normalizeAgeToBirthDate,
+  normalizeClinicalGender,
   classifyResultRange,
   evaluatePanicFlag,
   matchPatientReferenceRange,
@@ -45,9 +46,12 @@ import {
   computeAllDerivedTests,
   isFormulaCalculatedTest,
   hasAnyFormulaSupport,
+  matchesClinicalFormulaSearch,
   resolveTubeClassificationOptionsFromSettings,
+  parseSampleClinicalContext,
   type DerivedTestEntryInput,
   type ManualFlagOverride,
+  type SampleClinicalContext,
 } from '@lab-manager/domain';
 import { toEnglishDigits } from '../../../lib/formatters';
 import { evaluateQualitativeResult } from '../../../lib/qualitativeResultOptions';
@@ -123,6 +127,10 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   // 2. Patient State & Bidirectional Y/M/D <-> DOB Sync
   // -------------------------------------------------------------
   const [patient, setPatient] = useState<UnifiedPatientState>(INITIAL_PATIENT);
+  const [clinicalContext, setClinicalContextState] = useState<SampleClinicalContext | null>(null);
+  const setClinicalContext = useCallback((ctx: SampleClinicalContext | null) => {
+    setClinicalContextState(parseSampleClinicalContext(ctx));
+  }, []);
 
   const updatePatientField = useCallback(<K extends keyof UnifiedPatientState>(field: K, value: UnifiedPatientState[K]) => {
     setPatient((prev) => ({ ...prev, [field]: value }));
@@ -297,6 +305,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
   const resetPatient = useCallback(() => {
     setPatient(INITIAL_PATIENT);
+    setClinicalContextState(null);
     setSelectedTests([]);
     setResults({});
     setDirectLdlOverride(null);
@@ -1150,7 +1159,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         const name = (t.name || '').toLowerCase();
         const code = (t.code || '').toLowerCase();
         const arabic = (t.arabicName || '').toLowerCase();
-        return name.includes(q) || code.includes(q) || arabic.includes(q);
+        return name.includes(q) || code.includes(q) || arabic.includes(q) || matchesClinicalFormulaSearch(t, q);
       });
       return orderCatalogByImportance(searched, frequencyMap, 50, selectedCategory);
     }
@@ -1388,6 +1397,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
             ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
             ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
             birthDate: patient.birthDate || undefined,
+            clinicalContext,
           };
 
           let resolvedRangeText = test.refRangeText || '';
@@ -1424,7 +1434,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return next;
     });
-  }, [selectedTests, patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate]);
+  }, [selectedTests, patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate, clinicalContext]);
 
   // Update specific result row and trigger clinical evaluations
   const resolveCalculatedStatusAndArrow = useCallback(
@@ -1459,6 +1469,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
           ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
           birthDate: patient.birthDate || undefined,
+          clinicalContext,
         };
         const classified = classifyResultRange(trimmedVal, testMeta || { refRangeText: fallbackItem.refRangeText }, patientCtx);
         if (classified.status === 'HIGH') {
@@ -1467,7 +1478,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         } else if (classified.status === 'LOW') {
           status = 'LOW';
           arrow = '↓';
-        } else if (classified.status === 'NORMAL') {
+        } else if (classified.flag === 'NORMAL') {
           status = 'NORMAL';
           arrow = '';
         }
@@ -1495,8 +1506,29 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
       return { status, arrow };
     },
-    [patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate]
+    [patient.gender, patient.ageYears, patient.ageMonths, patient.ageDays, patient.birthDate, clinicalContext]
   );
+
+  // Re-evaluate flags & arrows immediately whenever clinicalContext or patient demographics change
+  useEffect(() => {
+    setResults((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const testId of keys) {
+        const current = next[testId];
+        if (!current || !String(current.value || '').trim()) continue;
+        const testMeta = catalogById.get(testId) || selectedById.get(testId);
+        const { status, arrow } = resolveCalculatedStatusAndArrow(current.value, testMeta, current);
+        if (current.status !== status || current.arrow !== arrow) {
+          next[testId] = { ...current, status, arrow };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [clinicalContext, resolveCalculatedStatusAndArrow, catalogById, selectedById]);
 
   const updateResultValue = useCallback((testId: string, rawVal: string, isOverride?: boolean) => {
     const cleanStr = toEnglishDigits(rawVal);
@@ -1610,6 +1642,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
         birthDate: patient.birthDate || undefined,
         gender: patient.gender || 'MALE',
+        clinicalContext,
       },
       formulaExtraInputs
     );
@@ -1679,6 +1712,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     patient.ageDays,
     patient.birthDate,
     patient.gender,
+    clinicalContext,
     catalogById,
     selectedById,
     resolveCalculatedStatusAndArrow,
@@ -1859,8 +1893,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         }
       }
 
-      const resolvedGender: 'MALE' | 'FEMALE' =
-        p.gender === 'FEMALE' ? 'FEMALE' : 'MALE';
+      const gender = normalizeClinicalGender(p.gender);
+      const resolvedGender = gender === 'UNKNOWN' ? null : gender;
 
       setPatient({
         id: p.id || sample.patientId || null,
@@ -1882,6 +1916,11 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
         lastTestIds: [],
         priorVisits: p.priorVisits || [],
       });
+
+      const loadedClinicalContext = parseSampleClinicalContext(
+        sample.clinicalContextJson ?? sample.clinicalContext
+      );
+      setClinicalContextState(loadedClinicalContext);
 
       const sampleTests = Array.isArray(sample.tests) ? sample.tests : [];
       const nextCart: UnifiedCartItem[] = [];
@@ -1929,6 +1968,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
           gender: resolvedGender,
           age: typeof y === 'number' ? y : undefined,
           birthDate: dob || undefined,
+          clinicalContext: loadedClinicalContext,
         });
         const qualEval = rawVal.trim()
           ? evaluateQualitativeResult(rawVal, cartItem as any, {
@@ -1936,7 +1976,13 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
               technicianNotes: loadedTechNotes,
             })
           : null;
-        const isPanic = evaluatePanicFlag(rawVal, cartItem as any);
+        const isPanic = st.isCritical || evaluatePanicFlag(
+          cartItem.code || cartItem.name,
+          rawVal,
+          typeof y === 'number' ? y : undefined,
+          resolvedGender || undefined,
+          cartItem.unit
+        ).isPanic;
         const status: UnifiedResultItem['status'] = !rawVal.trim()
           ? 'NONE'
           : loadedOverride === 'ABNORMAL'
@@ -1951,7 +1997,7 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
                     ? 'LOW'
                     : qualEval?.isAbnormal
                       ? 'HIGH'
-                      : 'NORMAL';
+                      : classification.flag === 'NONE' && parseClinicalNumericValue(rawVal).isNumeric ? 'NONE' : 'NORMAL';
 
         nextResults[testId] = {
           testId,
@@ -2119,6 +2165,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
 
     // Results & Formulas
     results,
+    clinicalContext,
+    setClinicalContext,
     updateResultValue,
     cycleManualFlagOverride,
     toggleDirectOverride,
@@ -2179,6 +2227,8 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
     activeSampleId,
     activeSampleNumber,
     results,
+    clinicalContext,
+    setClinicalContext,
     updateResultValue,
     cycleManualFlagOverride,
     toggleDirectOverride,

@@ -7,6 +7,7 @@ import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { requireClinicalAuditInTx } from '../auditContext';
 import { recordAuditLogInTx } from './auditRepo';
 import {
+  bumpEntityCountCacheEpoch,
   bumpFinancialCacheVersion,
   bumpSampleRepoCacheVersion,
   clampLimit,
@@ -632,6 +633,7 @@ export async function restoreDeletedEntitySql(params: {
   );
 
   if (outcome.restored) {
+    bumpEntityCountCacheEpoch();
     invalidateSampleQueueStatsCache();
     bumpSampleRepoCacheVersion();
     bumpFinancialCacheVersion();

@@ -592,10 +592,14 @@ async function run() {
       ])
     )[0];
     assert.ok(gseHtml.includes('Acidic stool sample.'), 'GSE notes must print');
-    const phIdx = gseHtml.indexOf('pH:</span>');
-    assert.ok(phIdx > -1 && gseHtml.slice(phIdx, phIdx + 180).includes('#dc2626') && gseHtml.slice(phIdx, phIdx + 180).includes('4.5'), 'GSE pH 4.5 must flag abnormal red');
-    const redIdx = gseHtml.indexOf('Reducing Substances:</span>');
-    assert.ok(redIdx > -1 && !gseHtml.slice(redIdx, redIdx + 180).includes('#dc2626') && gseHtml.slice(redIdx, redIdx + 180).includes('Nil'), 'GSE Reducing Substances: Nil must NOT flag abnormal');
+    const phIdx = gseHtml.indexOf('Reaction (pH)</td>');
+    const phRowEnd = phIdx > -1 ? gseHtml.indexOf('</tr>', phIdx) : -1;
+    const phRowHtml = phIdx > -1 && phRowEnd > phIdx ? gseHtml.slice(phIdx, phRowEnd) : '';
+    assert.ok(phRowHtml.includes('#2563eb') && phRowHtml.includes('4.5') && phRowHtml.includes('↓'), 'GSE low pH 4.5 must flag abnormal blue with ↓');
+    const redIdx = gseHtml.indexOf('Reducing Substances</td>');
+    const redRowEnd = redIdx > -1 ? gseHtml.indexOf('</tr>', redIdx) : -1;
+    const redRowHtml = redIdx > -1 && redRowEnd > redIdx ? gseHtml.slice(redIdx, redRowEnd) : '';
+    assert.ok(redRowHtml.length > 0 && !redRowHtml.includes('#dc2626') && !redRowHtml.includes('#2563eb') && redRowHtml.includes('Nil'), 'GSE Reducing Substances: Nil must NOT flag abnormal');
     console.log('  ✓ AUD-36/37/39/81/124/126 print & modal clinical safety checks passed');
   }
 

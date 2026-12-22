@@ -279,7 +279,8 @@ function createBasePrintParams(tests: any[], paperSize: 'A4' | 'A5' = 'A4'): Pri
     )
   );
   assert.strictEqual(gsePagesA5.length, 1);
-  assert.ok(gsePagesA5[0].includes('repeat(2, 1fr)'), 'GSE A5 microscopic grid should collapse to 2 columns');
+  assert.ok(gsePagesA5[0].includes('data-gse-table="true"'), 'GSE A5 should render unified structured table matching GUE');
+  assert.ok(gsePagesA5[0].includes('NORMAL RANGE'), 'GSE A5 table should include NORMAL RANGE column');
   assert.ok(gsePagesA5[0].includes('#dc2626'), 'Abnormal GSE findings must highlight in red');
 
   const gueText = `[GENERAL URINE EXAMINATION (G.U.E)]\nPHYSICAL: Color: Yellow | Appearance: Turbid | Reaction (pH): 4.0 | Specific Gravity: 1.002\nCHEMICAL: Protein: ++ | Glucose: Negative | Ketone: Negative | Bilirubin: Negative | Urob: Normal | Blood: + | Nitrite: Positive | Leukocytes: ++\nMICROSCOPIC: Pus Cells: 25-30 /HPF | RBCs: 3-4 /HPF | Epithelial Cells: Few | Crystals: Calcium oxalate (++)\nNOTES: Significant pyuria.`;

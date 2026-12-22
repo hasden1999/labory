@@ -12,7 +12,11 @@
  */
 
 import { evaluateSemenDiagnosticReport } from '@lab-manager/domain';
-import { readSpecialFormLineSpacingPct } from '../../../../../../lib/printDesignExtensions';
+import {
+  readRefRangeFontWeight,
+  readSpecialFormLineSpacingPct,
+  readUnitFontWeight,
+} from '../../../../../../lib/printDesignExtensions';
 import {
   parseSemen,
   computeSemenDerivedMetrics,
@@ -37,8 +41,15 @@ import {
 } from '../PrintHeader';
 import { resolveSfaEffectiveRanges } from '../../../../../../lib/specializedFormRanges';
 
+export interface PriorSfaVisit {
+  rawResultValue: string;
+  date: string;
+  sampleId?: string;
+}
+
 export interface SfaPrintRenderParams {
   rawResultValue: string;
+  priorSfaHistory?: PriorSfaVisit[];
   isA5: boolean;
   isFirstDocumentPage: boolean;
   containerClass: string;
@@ -54,6 +65,110 @@ export interface SfaPrintRenderParams {
   patientBoxParams: PatientMetaBoxParams;
   renderWatermark: () => string;
   renderFooter: (safeFooter: string, safeLabName: string) => string;
+}
+
+function formatCompactSfaHistoryDate(rawDate: string): string {
+  const trimmed = String(rawDate || '').trim();
+  if (!trimmed) return '-';
+  const isoPrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoPrefix) return toEnglishDigits(isoPrefix[1]);
+  return toEnglishDigits(trimmed);
+}
+
+export function buildSfaPatientHistoryHtml(
+  history: PriorSfaVisit[] | undefined,
+  opts: {
+    settings?: any;
+    accent?: string;
+    isA5?: boolean;
+    isMono?: boolean;
+  } = {}
+): string {
+  if (!Array.isArray(history) || history.length === 0) return '';
+
+  const isA5 = Boolean(opts.isA5);
+  const isMono = Boolean(opts.isMono || opts.settings?.printColorMode === 'BW_ARROWS');
+  const accent = isMono ? '#000000' : (opts.accent || '#0f766e');
+  const sfaRef = resolveSfaEffectiveRanges(opts.settings);
+  const maxRows = isA5 ? 1 : 2;
+  const visibleVisits = history
+    .filter((v) => v && typeof v.rawResultValue === 'string' && v.rawResultValue.trim() !== '')
+    .slice(0, maxRows)
+    .map((visit) => {
+      const parsed = parseSemen(visit.rawResultValue);
+      const m = computeSemenDerivedMetrics(parsed, sfaRef);
+      const volClean = toEnglishDigits(String(parsed.volume || '').replace(/\s*mL\b/i, '').trim()) || '-';
+      const concClean = m.isAzoospermia
+        ? '0 (Azoo)'
+        : toEnglishDigits(String(parsed.concentration || '').trim()) || '-';
+      const totalClean = m.isAzoospermia ? '0' : toEnglishDigits(String(m.totalCountDisplay || '-'));
+      const pusClean = toEnglishDigits(
+        String(parsed.pusCells || '')
+          .replace(/\s*(?:\/\s*hpf|per\s+hpf|hpf)\b/gi, '')
+          .trim()
+      ) || '-';
+      return {
+        date: formatCompactSfaHistoryDate(visit.date),
+        vol: volClean,
+        conc: concClean,
+        total: totalClean,
+        pr: m.isAzoospermia ? '0%' : `${formatCleanDecimal(m.gradeABNum, 0)}%`,
+        motility: m.isAzoospermia ? '0%' : `${formatCleanDecimal(m.totalMotilityNum, 0)}%`,
+        vitality: m.isAzoospermia ? '0%' : `${formatCleanDecimal(m.vitality1stNum, 0)}%`,
+        normal: m.isAzoospermia ? '0%' : `${formatCleanDecimal(m.normalFormsNum, 0)}%`,
+        pus: pusClean,
+      };
+    });
+
+  if (visibleVisits.length === 0) return '';
+
+  const borderCol = isMono ? '#000000' : '#94a3b8';
+  const headBg = isMono ? '#ffffff' : `${accent}14`;
+  const titleColor = isMono ? '#000000' : accent;
+  const zebraBg = isMono ? '#ffffff' : '#f8fafc';
+  const printExact = '-webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;';
+
+  const tableFontPx = isA5 ? '8px' : '10px';
+  const headerFontPx = isA5 ? '7.5px' : '9.5px';
+  const cellPad = isA5 ? '2px 2px' : '3px 4px';
+  const dateColWidth = isA5 ? '18%' : '20%';
+  const headerLabel = isA5 ? 'History' : 'Patient History In Our Lab';
+
+  const cols: Array<{ label: string; key: keyof (typeof visibleVisits)[0] }> = [
+    { label: 'Vol (mL)', key: 'vol' },
+    { label: 'Conc', key: 'conc' },
+    { label: 'Total', key: 'total' },
+    { label: 'PR (A+B)', key: 'pr' },
+    { label: 'Motility', key: 'motility' },
+    { label: 'Vitality', key: 'vitality' },
+    { label: 'Normal', key: 'normal' },
+    { label: 'Pus /HPF', key: 'pus' },
+  ];
+
+  return `
+    <div data-sfa-patient-history="true" style="margin-top: ${isA5 ? '4px' : '10px'}; padding-top: ${isA5 ? '3px' : '5px'}; border-top: 1.5px solid ${titleColor}; page-break-inside: avoid; break-inside: avoid;" dir="ltr">
+      <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: ${tableFontPx}; font-variant-numeric: tabular-nums; text-align: center; border: 1px solid ${borderCol};">
+        <thead>
+          <tr style="background: ${headBg}; ${printExact} color: #0f172a; font-weight: 800;">
+            <th style="width: ${dateColWidth}; padding: ${cellPad}; border: 1px solid ${borderCol}; text-align: center; color: ${titleColor}; font-size: ${headerFontPx}; white-space: nowrap; overflow: hidden;">${headerLabel}</th>
+            ${cols.map((c) => `<th style="padding: ${cellPad}; border: 1px solid ${borderCol}; font-weight: 800; font-size: ${headerFontPx}; color: ${isMono ? '#000000' : '#0f172a'};">${c.label}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleVisits
+            .map(
+              (v, idx) => `
+            <tr style="background: ${idx % 2 === 1 ? zebraBg : '#ffffff'}; ${printExact} font-weight: 700; color: ${isMono ? '#000000' : '#0f172a'};">
+              <td style="padding: ${cellPad}; border: 1px solid ${borderCol}; font-weight: 800; color: ${isMono ? '#000000' : '#0f172a'}; background: ${isMono ? '#ffffff' : '#f8fafc'}; ${printExact} white-space: nowrap;">${escapeHtml(v.date)}</td>
+              ${cols.map((c) => `<td style="padding: ${cellPad}; border: 1px solid ${borderCol}; font-weight: 700; overflow-wrap: break-word;">${escapeHtml(v[c.key])}</td>`).join('')}
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function isMonochromeTemplate(template: string): boolean {
@@ -91,7 +206,7 @@ function withSvgMaxHeight(svgHtml: string, maxHeightPx: number): string {
 function formatValueHtml(text: string, abnormal: boolean, normalColor: string, isMono: boolean): string {
   const safe = escapeHtml(toEnglishDigits(text || '-'));
   if (!abnormal) {
-    return `<span style="font-weight: 600; color: ${normalColor}; unicode-bidi: isolate;">${safe}</span>`;
+    return `<span style="font-weight: 700; color: ${normalColor}; unicode-bidi: isolate;">${safe}</span>`;
   }
   const col = isMono ? '#000000' : '#b91c1c';
   return `<span style="font-weight: 800; font-style: italic; text-decoration: underline; color: ${col}; unicode-bidi: isolate;">${safe}</span>`;
@@ -103,6 +218,7 @@ function formatValueHtml(text: string, abnormal: boolean, normalColor: string, i
 export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   const {
     rawResultValue,
+    priorSfaHistory,
     isA5,
     isFirstDocumentPage,
     containerClass,
@@ -125,6 +241,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   const isMono = isMonochromeTemplate(template) || settings?.printColorMode === 'BW_ARROWS';
   const accent = isMono ? '#000000' : (primaryCol || '#0f766e');
   const mainTextCol = isMono ? '#000000' : (textColor || '#0f172a');
+  const sfaUnitWt = readUnitFontWeight(settings) === 'bold' ? 800 : 700;
+  const sfaRefWt = readRefRangeFontWeight(settings) === 'bold' ? 800 : 700;
 
   // Resolve active S.F.A Report Template:
   // - Explicit 'CLASSIC_2PAGE': Original classic 2-page report (no Page 3, no Pie Chart / Total No. col)
@@ -196,8 +314,17 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
     compact: isA5,
     monochrome: isMono,
   });
+  const sfaHistoryHtml = buildSfaPatientHistoryHtml(priorSfaHistory, {
+    settings,
+    accent,
+    isA5,
+    isMono,
+  });
+  const hasPriorSfaHistory = sfaHistoryHtml.length > 0;
   const a5VitMaxH = sfaLineSpacingPct > 120 ? 74 : 84;
-  const a5MotChartMaxH = isClassicMode ? 96 : (sfaLineSpacingPct > 120 ? 82 : 90);
+  const a5MotChartMaxH = isClassicMode
+    ? (hasPriorSfaHistory ? 76 : 96)
+    : (sfaLineSpacingPct > 120 ? (hasPriorSfaHistory ? 64 : 78) : (hasPriorSfaHistory ? 68 : 90));
   const vitalityCurveSvg = isA5 ? withSvgMaxHeight(rawVitalityCurveSvg, a5VitMaxH) : rawVitalityCurveSvg;
   const vitalityOvumSvg = isA5 ? withSvgMaxHeight(rawVitalityOvumSvg, a5VitMaxH) : rawVitalityOvumSvg;
   const motilityBarSvg = isA5 ? withSvgMaxHeight(rawMotilityBarSvg, a5MotChartMaxH) : rawMotilityBarSvg;
@@ -251,7 +378,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   const refBadge = (txt: string): string =>
     isClassicMode
       ? ''
-      : `<span style="font-size: ${Math.max(7.5, baseFont - 2.5)}px; color: #64748b; font-weight: 500; margin-left: 4px;">(${escapeHtml(txt)})</span>`;
+      : `<span style="font-size: ${Math.max(9.5, baseFont - 1.2)}px; color: ${mainTextCol}; font-weight: ${sfaRefWt}; margin-left: 4px;">(${escapeHtml(txt)})</span>`;
 
   // Helper for crisp aligned 2-column key-value rows
   const renderKvPairRow = (
@@ -261,14 +388,14 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
     rightValHtml?: string
   ): string => `
     <tr>
-      <td style="padding: ${rowPad}; width: 22%; font-weight: 700; color: #1e293b; font-size: ${baseFont}px; vertical-align: top;">${escapeHtml(leftLabel)}</td>
-      <td style="padding: ${rowPad}; width: 2.5%; font-weight: 700; color: #475569; font-size: ${baseFont}px; text-align: center; vertical-align: top;">:</td>
+      <td style="padding: ${rowPad}; width: 22%; font-weight: 700; color: #0f172a; font-size: ${baseFont}px; vertical-align: top;">${escapeHtml(leftLabel)}</td>
+      <td style="padding: ${rowPad}; width: 2.5%; font-weight: 800; color: #1e293b; font-size: ${baseFont}px; text-align: center; vertical-align: top;">:</td>
       <td style="padding: ${rowPad}; width: 25.5%; font-size: ${baseFont}px; vertical-align: top;">${leftValHtml}</td>
       ${
         rightLabel
           ? `
-            <td style="padding: ${rowPad}; width: 23%; font-weight: 700; color: #1e293b; font-size: ${baseFont}px; vertical-align: top;">${escapeHtml(rightLabel)}</td>
-            <td style="padding: ${rowPad}; width: 2.5%; font-weight: 700; color: #475569; font-size: ${baseFont}px; text-align: center; vertical-align: top;">:</td>
+            <td style="padding: ${rowPad}; width: 23%; font-weight: 700; color: #0f172a; font-size: ${baseFont}px; vertical-align: top;">${escapeHtml(rightLabel)}</td>
+            <td style="padding: ${rowPad}; width: 2.5%; font-weight: 800; color: #1e293b; font-size: ${baseFont}px; text-align: center; vertical-align: top;">:</td>
             <td style="padding: ${rowPad}; width: 24.5%; font-size: ${baseFont}px; vertical-align: top;">${rightValHtml || ''}</td>
           `
           : `<td colspan="3" style="padding: ${rowPad};"></td>`
@@ -347,15 +474,15 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
           <!-- Prominent Full-Width Total Sperm Count Equation Row -->
           <div style="padding: ${isA5 ? '1px 2px 2px' : '5px 6px 8px'}; font-size: ${baseFont}px;${p1TableLhCss} display: flex; flex-wrap: wrap; align-items: baseline; gap: ${isA5 ? '3px' : '9px'};" dir="ltr">
-            <span style="font-weight: 700; color: #1e293b;">Total Sperm Count :</span>
+            <span style="font-weight: 700; color: #0f172a;">Total Sperm Count :</span>
             <span style="font-size: ${baseFont + 1}px;">${formatValueHtml(concDisplay, metrics.abnormal.concentration, mainTextCol, isMono)}</span>
-            <span style="font-weight: 700; color: #334155;">million / mL</span>
-            <span style="font-weight: 800; color: #475569;">=</span>
+            <span style="font-weight: ${sfaUnitWt}; color: ${mainTextCol};">million / mL</span>
+            <span style="font-weight: 800; color: #0f172a;">=</span>
             <span style="font-size: ${baseFont + 1}px;">${formatValueHtml(metrics.totalCountDisplay, metrics.abnormal.totalCount, mainTextCol, isMono)}</span>
-            <span style="font-weight: 700; color: #334155;">million / ejaculate</span>
+            <span style="font-weight: ${sfaUnitWt}; color: ${mainTextCol};">million / ejaculate</span>
             ${
               !isClassicMode
-                ? `<span style="font-size: ${Math.max(8, baseFont - 2.2)}px; color: #64748b; font-weight: 600;">(Ref: &ge;${sfaRef.concentrationMin} M/mL | &ge;${sfaRef.totalCountMin} M/ejac)</span>`
+                ? `<span style="font-size: ${Math.max(9.5, baseFont - 1.2)}px; color: ${mainTextCol}; font-weight: ${sfaRefWt};">(Ref: &ge;${sfaRef.concentrationMin} M/mL | &ge;${sfaRef.totalCountMin} M/ejac)</span>`
                 : ''
             }
           </div>
@@ -403,16 +530,16 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
           <table style="width: 100%; border-collapse: collapse; table-layout: fixed;${p1TableLhCss} margin-bottom: ${isA5 ? '2px' : '8px'};" dir="ltr">
             <tbody>
               <tr>
-                <td style="padding: ${rowPad}; width: 22%; font-weight: 700; color: #1e293b; font-size: ${baseFont}px;">After 1 hour</td>
-                <td style="padding: ${rowPad}; width: 2.5%; font-weight: 700; color: #475569; font-size: ${baseFont}px; text-align: center;">:</td>
+                <td style="padding: ${rowPad}; width: 22%; font-weight: 700; color: #0f172a; font-size: ${baseFont}px;">After 1 hour</td>
+                <td style="padding: ${rowPad}; width: 2.5%; font-weight: 800; color: #1e293b; font-size: ${baseFont}px; text-align: center;">:</td>
                 <td style="padding: ${rowPad}; width: 13.5%; font-size: ${baseFont}px;">${formatValueHtml(`${formatCleanDecimal(metrics.vitality1stNum, 1)} %`, metrics.abnormal.vitality, mainTextCol, isMono)}</td>
-                <td style="padding: ${rowPad}; width: 62%; font-size: ${baseFont}px; color: #334155; font-weight: 600;">${escapeHtml(metrics.vitality1stMillion)}</td>
+                <td style="padding: ${rowPad}; width: 62%; font-size: ${baseFont}px; color: ${mainTextCol}; font-weight: ${sfaUnitWt};">${escapeHtml(metrics.vitality1stMillion)}</td>
               </tr>
               ${
                 extraVitalityRows.length > 0
                   ? `
                     <tr>
-                      <td colspan="4" style="padding: ${isA5 ? '1px 4px 1px' : '1.5px 6px 2px'}; font-size: ${Math.max(8, baseFont - 2)}px; color: #475569; font-weight: 600; line-height: 1.3;">
+                      <td colspan="4" style="padding: ${isA5 ? '1px 4px 1px' : '1.5px 6px 2px'}; font-size: ${Math.max(9, baseFont - 1.5)}px; color: ${mainTextCol}; font-weight: ${sfaUnitWt}; line-height: 1.3;">
                         ${extraVitalityRows
                           .map(
                             (r) =>
@@ -441,7 +568,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
       <div class="report-footer-pinned">
         ${renderFooter(safeFooter, safeLabName)}
-        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 600; color: #64748b; margin-top: 3px;" dir="ltr">
+        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
           page 1 from ${totalPages}
         </div>
       </div>
@@ -468,19 +595,19 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
     options?: { boldLabel?: boolean; underlineLabel?: boolean; abnormal?: boolean }
   ): string => `
     <tr>
-      <td style="padding: ${motilityCellPad}; font-size: ${motilityFont}px; font-weight: ${options?.boldLabel ? 800 : 700}; color: #1e293b; ${options?.underlineLabel ? 'text-decoration: underline;' : ''} line-height: ${motilityLineHeight};">
+      <td style="padding: ${motilityCellPad}; font-size: ${motilityFont}px; font-weight: ${options?.boldLabel ? 800 : 700}; color: #0f172a; ${options?.underlineLabel ? 'text-decoration: underline;' : ''} line-height: ${motilityLineHeight};">
         ${escapeHtml(label)}
       </td>
-      <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? '14px' : '10px'}; text-align: center; font-weight: 700; color: #475569; font-size: ${motilityFont}px; vertical-align: middle;">:</td>
+      <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? '14px' : '10px'}; text-align: center; font-weight: 800; color: #1e293b; font-size: ${motilityFont}px; vertical-align: middle;">:</td>
       <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? (isA5 ? '44px' : '54px') : (isA5 ? '40px' : '48px')}; font-size: ${motilityFont}px; text-align: right; white-space: nowrap; vertical-align: middle;">
         ${formatValueHtml(`${formatCleanDecimal(pct, 1)} %`, Boolean(options?.abnormal), mainTextCol, isMono)}
       </td>
-      <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? (isA5 ? '86px' : '114px') : (isA5 ? '76px' : '98px')}; font-size: ${Math.max(8, motilityFont - 0.6)}px; color: #334155; font-weight: 600; text-align: left; padding-left: ${isA5 ? '5px' : '8px'}; white-space: nowrap; vertical-align: middle;">
+      <td style="padding: ${motilityCellPad}; width: ${isClassicMode ? (isA5 ? '86px' : '114px') : (isA5 ? '76px' : '98px')}; font-size: ${Math.max(9, motilityFont - 0.5)}px; color: ${mainTextCol}; font-weight: ${sfaUnitWt}; text-align: left; padding-left: ${isA5 ? '5px' : '8px'}; white-space: nowrap; vertical-align: middle;">
         ${escapeHtml(millionStr)}
       </td>
       ${
         !isClassicMode
-          ? `<td style="padding: ${motilityCellPad}; width: ${isA5 ? '76px' : '98px'}; font-size: ${Math.max(7.8, motilityFont - 1)}px; color: #64748b; font-weight: 600; text-align: left; white-space: nowrap; vertical-align: middle;">
+          ? `<td style="padding: ${motilityCellPad}; width: ${isA5 ? '76px' : '98px'}; font-size: ${Math.max(9, motilityFont - 0.6)}px; color: ${mainTextCol}; font-weight: ${sfaUnitWt}; text-align: left; white-space: nowrap; vertical-align: middle;">
               ${escapeHtml(ejacStr)}
             </td>`
           : ''
@@ -527,7 +654,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
           ${summaryLineHtml}
           ${
             defectParts.length > 0
-              ? `<div style="margin-top: ${compactOnPage3 ? '1.5px' : '3px'}; font-size: ${Math.max(7.8, commentFont - 1.0)}px; color: #475569; font-weight: 600;">Defects Breakdown: ${escapeHtml(defectParts.join('  |  '))}</div>`
+              ? `<div style="margin-top: ${compactOnPage3 ? '1.5px' : '3px'}; font-size: ${Math.max(8.8, commentFont - 0.6)}px; color: #0f172a; font-weight: 700;">Defects Breakdown: ${escapeHtml(defectParts.join('  |  '))}</div>`
               : ''
           }
           ${
@@ -574,7 +701,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                   ${
                     !isClassicMode
                       ? `<thead>
-                          <tr style="border-bottom: 1px solid #cbd5e1; color: #475569; font-size: ${Math.max(7.6, motilityFont - 1.3)}px;">
+                          <tr style="border-bottom: 1px solid #cbd5e1; color: #0f172a; font-size: ${Math.max(8.5, motilityFont - 1)}px;">
                             <th style="text-align: left; padding: 2px 3px; font-weight: 800;">Classification</th>
                             <th></th>
                             <th style="text-align: right; padding: 2px 3px; font-weight: 800;">%</th>
@@ -643,7 +770,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                           ${motilityPieSvg}
                         </div>
                       </div>
-                      <div style="margin-top: 4px; font-size: ${Math.max(7.8, baseFont - 2.6)}px; color: #334155; line-height: 1.25; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 5px; padding: 4px 7px;" dir="ltr">
+                      <div style="margin-top: 4px; font-size: ${Math.max(8.2, baseFont - 2.2)}px; color: #0f172a; font-weight: 600; line-height: 1.25; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 7px;" dir="ltr">
                         <div style="font-weight: 800; color: #0f172a; margin-bottom: 1px;">WHO Motility Reference Definitions:</div>
                         <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
                         <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>
@@ -665,7 +792,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                       ${
                         !isClassicMode
                           ? `<thead>
-                              <tr style="border-bottom: 1px solid #cbd5e1; color: #475569; font-size: ${Math.max(7.6, motilityFont - 1.3)}px;">
+                              <tr style="border-bottom: 1px solid #cbd5e1; color: #0f172a; font-size: ${Math.max(8.5, motilityFont - 1)}px;">
                                 <th style="text-align: left; padding: 2px 4px; font-weight: 800;">Classification</th>
                                 <th></th>
                                 <th style="text-align: right; padding: 2px 4px; font-weight: 800;">%</th>
@@ -734,7 +861,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                   !isClassicMode
                     ? `<!-- Secondary Row (Advanced Mode): Reactive PR/NP/IM Pie Chart + Accurate WHO Motility Definitions -->
                       <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 14px;" dir="ltr">
-                        <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(7.8, baseFont - 2.2)}px; color: #334155; line-height: 1.48; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #e2e8f0; border-radius: 5px; padding: 7px 10px;">
+                        <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(8.5, baseFont - 1.8)}px; color: #0f172a; font-weight: 600; line-height: 1.48; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 10px;">
                           <div style="font-weight: 800; color: #0f172a; margin-bottom: 2px;">WHO Motility Reference Definitions:</div>
                           <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
                           <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>
@@ -753,11 +880,13 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         ${!includePage3 ? renderCommentSectionHtml(false) : ''}
 
         ${!includePage3 ? renderDiagnosticReportBoxHtml(false) : ''}
+
+        ${sfaHistoryHtml}
       </div>
 
       <div class="report-footer-pinned">
         ${renderFooter(safeFooter, safeLabName)}
-        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 600; color: #64748b; margin-top: 3px;" dir="ltr">
+        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
           page 2 from ${totalPages}
         </div>
       </div>
@@ -814,8 +943,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
         .map(
           ([lbl, val]) => `
             <tr>
-              <td style="padding: ${mPad}; border: 1px solid #cbd5e1; font-size: ${mFont}px; color: #334155; font-weight: 600; white-space: nowrap;">${escapeHtml(lbl)}</td>
-              <td style="padding: ${mPad}; border: 1px solid #cbd5e1; font-size: ${mFont}px; text-align: center; font-weight: 700; width: ${isA5 ? '32px' : '38px'}; white-space: nowrap; color: ${val > 0 && !isMono ? '#b91c1c' : '#0f172a'};">${formatCleanDecimal(val, 1)}%</td>
+              <td style="padding: ${mPad}; border: 1px solid #cbd5e1; font-size: ${mFont}px; color: #0f172a; font-weight: 700; white-space: nowrap;">${escapeHtml(lbl)}</td>
+              <td style="padding: ${mPad}; border: 1px solid #cbd5e1; font-size: ${mFont}px; text-align: center; font-weight: 800; width: ${isA5 ? '32px' : '38px'}; white-space: nowrap; color: ${val > 0 && !isMono ? '#b91c1c' : '#0f172a'};">${formatCleanDecimal(val, 1)}%</td>
             </tr>
           `
         )
@@ -851,7 +980,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                   <td style="padding: ${isA5 ? '2.5px 5px' : '4px 8px'}; border: 1px solid #94a3b8; background: ${isMono ? '#f1f5f9' : '#fee2e2'}; font-weight: 800; font-size: ${isA5 ? Math.max(7.6, baseFont - 1.4) : Math.max(9.6, baseFont - 1.0)}px; color: #0f172a; width: 34%;">
                     Terato / Abnormal Sperms: <span style="font-weight: 800;">${formatCleanDecimal(metrics.abnormalFormsNum, 1)} %</span>
                   </td>
-                  <td style="padding: ${isA5 ? '2.5px 5px' : '4px 8px'}; border: 1px solid #94a3b8; background: #f8fafc; text-align: center; font-weight: 800; font-size: ${isA5 ? Math.max(7.2, baseFont - 1.8) : Math.max(8.5, baseFont - 1.5)}px; color: #334155; width: 34%;">
+                  <td style="padding: ${isA5 ? '2.5px 5px' : '4px 8px'}; border: 1px solid #94a3b8; background: #f8fafc; text-align: center; font-weight: 800; font-size: ${isA5 ? Math.max(7.6, baseFont - 1.4) : Math.max(9.2, baseFont - 1.2)}px; color: #0f172a; width: 34%;">
                     WHO Strict Criteria: &ge; ${sfaRef.normalMorphologyMin}% Normal
                   </td>
                 </tr>
@@ -955,7 +1084,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
         <div class="report-footer-pinned">
           ${renderFooter(safeFooter, safeLabName)}
-          <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 600; color: #64748b; margin-top: 3px;" dir="ltr">
+          <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
             page 3 from 3
           </div>
         </div>

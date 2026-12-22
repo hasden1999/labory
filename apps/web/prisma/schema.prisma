@@ -112,6 +112,7 @@ model Sample {
   lastAmendmentReason  String?
   patientAgeSnapshot   String?
   patientGenderSnapshot String?
+  clinicalContextJson  String?
   amendments           SampleAmendment[]
 
   @@index([patientId, createdAt(sort: Desc)])

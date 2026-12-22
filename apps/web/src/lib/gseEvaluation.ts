@@ -9,14 +9,23 @@
 
 export type GseFieldFlagOverride = 'AUTO' | 'ABNORMAL' | 'NORMAL';
 export type GseFieldFlagMap = Record<string, 'ABNORMAL' | 'NORMAL'>;
+export type GseResultFlag = 'NORMAL' | 'HIGH' | 'LOW';
 
-export interface GseEvaluationResult {
-  isAbnormal: boolean;
-  color: string; // '#dc2626' for abnormal, '' for normal
+export interface GseDisplayMeta {
+  label: string;
+  normalRange: string;
 }
 
-const GSE_NORMAL: GseEvaluationResult = { isAbnormal: false, color: '' };
-const GSE_ABNORMAL: GseEvaluationResult = { isAbnormal: true, color: '#dc2626' };
+export interface GseEvaluationResult {
+  flag?: GseResultFlag;
+  isAbnormal: boolean;
+  color: string; // '#dc2626' for high/abnormal, '#2563eb' for low, '' for normal
+  arrow?: '' | '↑' | '↓';
+}
+
+const GSE_NORMAL: GseEvaluationResult = { flag: 'NORMAL', isAbnormal: false, color: '', arrow: '' };
+const GSE_ABNORMAL: GseEvaluationResult = { flag: 'HIGH', isAbnormal: true, color: '#dc2626', arrow: '↑' };
+const GSE_LOW: GseEvaluationResult = { flag: 'LOW', isAbnormal: true, color: '#2563eb', arrow: '↓' };
 
 function normalizeDigits(input: string): string {
   return String(input || '')
@@ -179,7 +188,9 @@ export function evaluateGseParameter(
   if (canon === 'ph') {
     const num = parseFloat(v.replace(/^[<>=\s]+/, ''));
     if (Number.isFinite(num)) {
-      return num < 5.5 || num > 7.5 ? GSE_ABNORMAL : GSE_NORMAL;
+      if (num < 5.5) return GSE_LOW;
+      if (num > 7.5) return GSE_ABNORMAL;
+      return GSE_NORMAL;
     }
     return GSE_NORMAL;
   }
@@ -251,4 +262,78 @@ export function evaluateGseEntry(
   const k = entry.substring(0, colonIdx).trim();
   const v = entry.substring(colonIdx + 1).trim();
   return evaluateGseParameter(k, v, overrideMap);
+}
+
+/**
+ * Resolves standardized English display label & normal reference range for any G.S.E parameter key
+ * so G.S.E prints in the exact unified 3/4-column tabular layout as G.U.E.
+ */
+export function parseGseDisplayMeta(rawKey: string): GseDisplayMeta {
+  const canon = canonicalizeGseFlagKey(rawKey);
+  switch (canon) {
+    case 'color':
+      return { label: 'Color', normalRange: 'Brown' };
+    case 'consistency':
+      return { label: 'Consistency', normalRange: 'Formed / Soft' };
+    case 'mucus':
+      return { label: 'Mucus', normalRange: 'Nil' };
+    case 'blood':
+      return { label: 'Macroscopic Blood', normalRange: 'Nil' };
+    case 'ph':
+      return { label: 'Reaction (pH)', normalRange: '5.5 - 7.5' };
+    case 'fobt':
+      return { label: 'Occult Blood (F.O.B.T)', normalRange: 'Negative' };
+    case 'reducingSubstances':
+      return { label: 'Reducing Substances', normalRange: 'Negative' };
+    case 'pusCells':
+      return { label: 'Pus Cells (WBCs)', normalRange: '0 - 5 /HPF' };
+    case 'rbcs':
+      return { label: 'Red Blood Cells (RBCs)', normalRange: '0 - 2 /HPF' };
+    case 'muscleFibers':
+      return { label: 'Muscle Fibers', normalRange: 'Nil / Few' };
+    case 'starchGranules':
+      return { label: 'Starch Granules', normalRange: 'Nil / Few' };
+    case 'fatGlobules':
+      return { label: 'Fat Globules', normalRange: 'Nil / Few' };
+    case 'vegetableCells':
+      return { label: 'Vegetable Cells', normalRange: 'Nil / Few' };
+    case 'yeastMonilia':
+      return { label: 'Yeast / Monilia', normalRange: 'Nil' };
+    case 'parasites':
+      return { label: 'Ova & Parasites', normalRange: 'Nil' };
+    case 'sensitivity':
+      return { label: 'Culture & Sensitivity', normalRange: 'No Growth' };
+    default:
+      return { label: String(rawKey || '').trim() || '-', normalRange: 'Nil' };
+  }
+}
+
+/**
+ * Formats G.S.E Pus/RBC microscopic values cleanly with `/HPF` without duplication.
+ */
+export function formatGseMicroscopicHpf(rawValue: string | null | undefined): string {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return '';
+  const withoutHpf = normalizeDigits(trimmed).replace(/\s*(?:\/\s*hpf|per\s+hpf|hpf)\b/gi, '').trim();
+  if (isNegOrNil(withoutHpf)) {
+    return withoutHpf || trimmed;
+  }
+  if (/\/\s*hpf|per\s+hpf/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed} /HPF`;
+}
+
+/**
+ * Returns true when a G.S.E entry carries a directional numeric quantity (pH, Pus Cells, RBCs)
+ * so BW_ARROWS mode renders ↑/↓ only on directional numeric values and text emphasis on qualitative findings.
+ */
+export function isDirectionalGseNumericEntry(rawKey: string, cleanVal: string): boolean {
+  const valStr = String(cleanVal || '').trim();
+  if (!/\d/.test(valStr)) return false;
+  if (/^(?:\++|\d\+|trace|pos|positive|neg|negative|few|many|moderate|occasional|present)/i.test(valStr)) {
+    return false;
+  }
+  const canon = canonicalizeGseFlagKey(rawKey);
+  return canon === 'ph' || canon === 'pusCells' || canon === 'rbcs';
 }

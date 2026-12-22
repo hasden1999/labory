@@ -15,6 +15,7 @@ import {
 import {
   classifyResultRange,
   evaluatePanicFlag,
+  filterRangesForPatientDisplay,
   matchPatientReferenceRange,
   getFormulaMetadataForTest,
   isGenericReferenceRangeLabel,
@@ -25,6 +26,7 @@ import {
 import { buildResultsGridGroupedView } from '../lib/resultsGridGrouping';
 import QualitativeResultInput from '@/components/common/QualitativeResultInput';
 import FormulaHelperPopover from '@/components/common/FormulaHelperPopover';
+import ClinicalContextBar from '@/components/common/ClinicalContextBar';
 import {
   evaluateQualitativeResult,
   getAntibodySubfields,
@@ -140,7 +142,7 @@ export default function ResultsGridPanel({
   const router = useRouter();
   const toast = useToast();
   const { labProfile } = useLab();
-  const { selectedTests, results, updateResultValue, patient } = workspace;
+  const { selectedTests, results, updateResultValue, patient, clinicalContext, setClinicalContext } = workspace;
   const toggleDirectOverride = (workspace as any).toggleDirectOverride as ((testId: string) => void) | undefined;
 
   const [activeSpecialTest, setActiveSpecialTest] = useState<{
@@ -314,6 +316,23 @@ export default function ResultsGridPanel({
           </span>
         </div>
       )}
+      {selectedTests.length > 0 && setClinicalContext && (
+        <div style={{ padding: '6px 10px 4px', flexShrink: 0 }}>
+          <ClinicalContextBar
+            tests={selectedTests}
+            patient={{
+              gender: patient.gender,
+              ageYears: typeof patient.ageYears === 'number' ? patient.ageYears : undefined,
+              ageMonths: typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined,
+              ageDays: typeof patient.ageDays === 'number' ? patient.ageDays : undefined,
+              birthDate: patient.birthDate || undefined,
+            }}
+            value={clinicalContext}
+            onChange={setClinicalContext}
+            compact
+          />
+        </div>
+      )}
       <div
         className="results-grid-header"
         style={{
@@ -412,6 +431,7 @@ export default function ResultsGridPanel({
                   ageMonths: effectiveAgeMonths,
                   ageDays: effectiveAgeDays,
                   resultValue: res.value,
+                  clinicalContext,
                 },
                 undefined,
                 res.value
@@ -424,6 +444,7 @@ export default function ResultsGridPanel({
                 ageMonths: effectiveAgeMonths,
                 ageDays: effectiveAgeDays,
                 birthDate: patient.birthDate || undefined,
+                clinicalContext,
               };
 
               // Clinical range & flag classification via single shared domain function
@@ -991,7 +1012,8 @@ export default function ResultsGridPanel({
 
                         const rList: Array<{ label: string; valueText: string; low: number | null; high: number | null; rawObj?: any }> = [];
                         if (Array.isArray(test.referenceRanges) && test.referenceRanges.length > 0) {
-                          test.referenceRanges.forEach((r: any) => {
+                          const displayRanges = filterRangesForPatientDisplay(test.referenceRanges, patientCtx);
+                          displayRanges.forEach((r: any) => {
                             const rLow = r.low ?? r.min ?? null;
                             const rHigh = r.high ?? r.max ?? null;
                             const rawTxt =
@@ -1055,12 +1077,30 @@ export default function ResultsGridPanel({
                           const hasVal = String(res.value || '').trim() !== '';
                           return (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', width: '100%' }}>
+                              {hasVal && classification.flag === 'NONE' && !resolvedRange.isSpecificMatch &&
+                                parseClinicalNumericValue(res.value).isNumeric && (
+                                <span
+                                  dir="rtl"
+                                  style={{
+                                    color: classification.requiresClinicalContext ? '#b45309' : 'var(--text-muted)',
+                                    backgroundColor: classification.requiresClinicalContext ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+                                    padding: classification.requiresClinicalContext ? '1px 5px' : '0',
+                                    borderRadius: '4px',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {classification.requiresClinicalContext
+                                    ? 'اختر طور الدورة / الحالة السريرية أعلاه للتقييم'
+                                    : 'لا يوجد مدى محدد للمقارنة'}
+                                </span>
+                              )}
                               {rList.map((item, idx) => {
                                 const isMatched =
-                                  hasVal &&
-                                  ((item.rawObj && resolvedRange.matchedRange === item.rawObj) ||
-                                    (resolvedRange.matchedLabel && item.label && resolvedRange.matchedLabel === item.label) ||
-                                    (resolvedRange.text && resolvedRange.text.includes(item.valueText)));
+                                  hasVal && resolvedRange.isSpecificMatch &&
+                                  (item.rawObj
+                                    ? resolvedRange.matchedRange === item.rawObj
+                                    : resolvedRange.matchedLabel === item.label);
                                 const isGenericLbl = isGenericReferenceRangeLabel(item.label);
                                 return (
                                   <button
@@ -1413,6 +1453,9 @@ export default function ResultsGridPanel({
           isOpen={Boolean(activeSpecialTest)}
           formType={activeSpecialTest.type}
           patientName={patient.name || 'Walk-in Patient'}
+          patientGender={patient.gender}
+          patientAgeYears={typeof patient.ageYears === 'number' ? patient.ageYears : undefined}
+          clinicalContext={clinicalContext}
           sampleId={patient.id || 'INTAKE'}
           testCode={activeSpecialTest.testCode}
           testName={activeSpecialTest.testName}

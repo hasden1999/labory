@@ -474,8 +474,8 @@ export const LIPID_CATALOG_CODES = {
   LDL: ['LDL', 'LDL-C'],
   VLDL: ['VLDL', 'VLDL-C'],
   NON_HDL: ['NON-HDL', 'NONHDL', 'NON_HDL'],
-  TC_HDL_RATIO: ['TC/HDL', 'CHOL/HDL', 'TC-HDL-RATIO', 'TCHDL', 'CHOLRATIO'],
-  LDL_HDL_RATIO: ['LDL/HDL', 'LDL-HDL-RATIO', 'LDLHDL'],
+  TC_HDL_RATIO: ['TC/HDL', 'CHOL/HDL', 'TC-HDL-RATIO', 'TCHDL', 'CHOLRATIO', 'RISK', 'RISK-RATIO', 'RISK-FACTOR', 'CRR', 'CRI-I'],
+  LDL_HDL_RATIO: ['LDL/HDL', 'LDL-HDL-RATIO', 'LDLHDL', 'CRI-II'],
 } as const;
 
 // --------------------------------------------------------------------------

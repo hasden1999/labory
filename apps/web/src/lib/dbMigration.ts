@@ -18,13 +18,25 @@ import {
 } from './configLockSnapshot';
 import { withSqliteRetry } from './sqliteLock';
 
-export const SCALE_SCHEMA_VERSION = 153;
+export const SCALE_SCHEMA_VERSION = 155;
 export const DEFAULT_MIGRATION_BATCH_SIZE = 1000;
+
+function pulseGlobalMigrationStep(step: string): void {
+  const g = globalThis as any;
+  if (g.migrationProgress && g.migrationProgress.active) {
+    g.migrationProgress = {
+      ...g.migrationProgress,
+      step,
+      updatedAt: Date.now(),
+    };
+  }
+}
 
 export const SYSTEM_KV_KEYS = {
   MIGRATION_V146: 'migration:v146',
   MIGRATION_V152: 'migration:v152',
   MIGRATION_V153: 'migration:v153',
+  MIGRATION_V154: 'migration:v154',
   MIGRATION_ENGLISH_SECTIONS_V1: 'migration:englishSectionsAndLocksV1',
   LICENSE_META: 'license:meta',
   LICENSE_FIRST_RUN_DATE: 'license:firstRunDate',
@@ -333,6 +345,7 @@ const TABLE_ADDITIVE_COLUMNS: Array<{
       { name: 'lastAmendmentReason', definition: 'TEXT' },
       { name: 'patientAgeSnapshot', definition: 'TEXT' },
       { name: 'patientGenderSnapshot', definition: 'TEXT' },
+      { name: 'clinicalContextJson', definition: 'TEXT' },
     ],
   },
   {
@@ -440,9 +453,17 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "Sample_pending_queue_idx" ON "Sample"("status", "createdAt" DESC) WHERE "isDeleted" = 0 AND "status" IN (\'RECEIVED\', \'IN_PROGRESS\', \'PENDING\');',
   'CREATE INDEX IF NOT EXISTS "Sample_unpaid_debt_idx" ON "Sample"("remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
   'CREATE INDEX IF NOT EXISTS "Sample_unpaid_createdAt_id_idx" ON "Sample"("createdAt" DESC, "id" DESC, "remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
+  'CREATE INDEX IF NOT EXISTS "Sample_unpaid_patient_covering_idx" ON "Sample"("patientId", "remainingAmount", "priceTotal", "discount", "paidAmount", "createdAt" DESC) WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';',
+  'CREATE INDEX IF NOT EXISTS "Sample_ledger_covering_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC, "status", "paidAmount", "paymentMethod");',
+  'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_status_isUrgent_createdAt_idx" ON "Sample"("isDeleted", "status", "isUrgent", "createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");',
+  'CREATE INDEX IF NOT EXISTS "Sample_doctor_period_covering_idx" ON "Sample"("createdAt" DESC, "doctorId", "priceTotal", "discount", "paidAmount", "doctorCommission") WHERE "isDeleted" = 0 AND "status" != \'REJECTED\' AND "doctorId" IS NOT NULL;',
+  'CREATE INDEX IF NOT EXISTS "Sample_doctor_alltime_covering_idx" ON "Sample"("doctorId", "createdAt" DESC, "priceTotal", "discount", "paidAmount", "doctorCommission") WHERE "isDeleted" = 0 AND "status" != \'REJECTED\' AND "doctorId" IS NOT NULL;',
   'CREATE INDEX IF NOT EXISTS "FinancialTransaction_type_createdAt_amount_paymentMethod_idx" ON "FinancialTransaction"("type", "createdAt", "amount", "paymentMethod");',
   'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_commission_idx" ON "FinancialTransaction"("createdAt" DESC, "doctorId") WHERE "type" = \'DOCTOR_COMMISSION\';',
+  'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_payout_covering_idx" ON "FinancialTransaction"("doctorId", "type", "createdAt" DESC, "amount") WHERE "doctorId" IS NOT NULL AND "type" IN (\'DOCTOR_COMMISSION\', \'COMMISSION_VOID\');',
+  'CREATE INDEX IF NOT EXISTS "DebtRecord_debtor_covering_idx" ON "DebtRecord"("debtorId", "type", "sampleId", "amount", "createdAt");',
+  'CREATE INDEX IF NOT EXISTS "Debtor_type_createdAt_idx" ON "Debtor"("type", "createdAt" DESC);',
   'DROP INDEX IF EXISTS "FinancialTransaction_type_createdAt_idx";',
   'DROP INDEX IF EXISTS "FinancialTransaction_paymentMethod_idx";',
   'CREATE INDEX IF NOT EXISTS "IncomingResult_deviceId_status_receivedAt_idx" ON "IncomingResult"("deviceId", "status", "receivedAt" DESC);',
@@ -470,6 +491,7 @@ const SCALE_INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS "AuditLog_entity_createdAt_idx" ON "AuditLog"("entity", "createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt" DESC);',
   'CREATE INDEX IF NOT EXISTS "DailyTestUsageSummary_testId_day_idx" ON "DailyTestUsageSummary"("testId", "day" DESC);',
+  'CREATE INDEX IF NOT EXISTS "DailyTestUsageSummary_day_covering_idx" ON "DailyTestUsageSummary"("day", "testId", "count", "totalRevenue", "totalCost");',
   'CREATE INDEX IF NOT EXISTS "SampleHistogram_createdAt_idx" ON "SampleHistogram"("createdAt" DESC);',
   'CREATE UNIQUE INDEX IF NOT EXISTS "PatientArchiveIndex_sampleId_key" ON "PatientArchiveIndex"("sampleId");',
   'CREATE INDEX IF NOT EXISTS "PatientArchiveIndex_patientId_sampleDate_idx" ON "PatientArchiveIndex"("patientId", "sampleDate" DESC);',
@@ -509,6 +531,16 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
       "totalCost" REAL NOT NULL DEFAULT 0,
       "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY ("day", "testId")
+    );
+  `);
+
+  await client.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "TotalTestUsageSummary" (
+      "testId" TEXT NOT NULL PRIMARY KEY,
+      "count" INTEGER NOT NULL DEFAULT 0,
+      "totalRevenue" REAL NOT NULL DEFAULT 0,
+      "totalCost" REAL NOT NULL DEFAULT 0,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
 
@@ -692,7 +724,25 @@ async function ensureScaleTablesAndColumns(client: PrismaClient): Promise<void> 
     );
   }
 
+  if (tables.has('SampleTest')) {
+    try {
+      const critIdxRows: any[] = await client.$queryRawUnsafe(
+        `SELECT sql FROM sqlite_master WHERE type='index' AND name='SampleTest_isCritical_sampleId_idx' LIMIT 1;`
+      );
+      const existingSql = String(critIdxRows?.[0]?.sql || '');
+      if (existingSql && !existingSql.includes('"createdAt"')) {
+        await client.$executeRawUnsafe('DROP INDEX IF EXISTS "SampleTest_isCritical_sampleId_idx";');
+      }
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "SampleTest_isCritical_sampleId_idx" ON "SampleTest"("isCritical", "createdAt" DESC, "sampleId", "testId", "id") WHERE "isCritical" = 1;'
+      );
+    } catch {}
+  }
+
+  let idxStep = 0;
   for (const idxSql of SCALE_INDEX_STATEMENTS) {
+    idxStep += 1;
+    pulseGlobalMigrationStep(`scale_index_${idxStep}_of_${SCALE_INDEX_STATEMENTS.length}`);
     await client.$executeRawUnsafe(idxSql);
   }
 
@@ -2104,6 +2154,23 @@ export async function incrementDailyTestUsageInTx(
       agg.rev,
       agg.cost
     );
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "TotalTestUsageSummary" ("testId", "count", "totalRevenue", "totalCost", "updatedAt")
+       VALUES (?, MAX(0, ?), MAX(0.0, ?), MAX(0.0, ?), ?)
+       ON CONFLICT("testId") DO UPDATE SET
+         "count" = MAX(0, "count" + ?),
+         "totalRevenue" = MAX(0.0, "totalRevenue" + ?),
+         "totalCost" = MAX(0.0, "totalCost" + ?),
+         "updatedAt" = excluded."updatedAt";`,
+      testId,
+      agg.count,
+      agg.rev,
+      agg.cost,
+      nowMs,
+      agg.count,
+      agg.rev,
+      agg.cost
+    );
   }
 }
 
@@ -2112,7 +2179,10 @@ export async function incrementDailyTestUsageInTx(
  * Excludes soft-deleted/rejected samples and CANCELLED sample tests.
  */
 export async function recomputeDailyTestUsageSummariesInTx(
-  tx: { $executeRawUnsafe: (query: string, ...values: any[]) => Promise<any> },
+  tx: {
+    $executeRawUnsafe: (query: string, ...values: any[]) => Promise<any>;
+    $queryRawUnsafe?: <T = any>(query: string, ...values: any[]) => Promise<T>;
+  },
   days?: string[]
 ): Promise<number> {
   const validDays = Array.isArray(days)
@@ -2133,8 +2203,16 @@ export async function recomputeDailyTestUsageSummariesInTx(
   let outerDayWhere = '';
   const params: any[] = [];
 
+  let prevTouchedTestIds: string[] = [];
   if (validDays && validDays.length > 0) {
     const placeholders = validDays.map(() => '?').join(',');
+    if (typeof tx.$queryRawUnsafe === 'function') {
+      const prevRows = await tx.$queryRawUnsafe<Array<{ testId: string }>>(
+        `SELECT DISTINCT "testId" AS testId FROM "DailyTestUsageSummary" WHERE "day" IN (${placeholders});`,
+        ...validDays
+      );
+      prevTouchedTestIds = (prevRows || []).map((r) => String(r.testId)).filter(Boolean);
+    }
     await tx.$executeRawUnsafe(
       `DELETE FROM "DailyTestUsageSummary" WHERE "day" IN (${placeholders});`,
       ...validDays
@@ -2186,6 +2264,43 @@ export async function recomputeDailyTestUsageSummariesInTx(
     `,
     ...params
   );
+
+  if (validDays && validDays.length > 0 && typeof tx.$queryRawUnsafe === 'function') {
+    const dayPlaceholders = validDays.map(() => '?').join(',');
+    const newRows = await tx.$queryRawUnsafe<Array<{ testId: string }>>(
+      `SELECT DISTINCT "testId" AS testId FROM "DailyTestUsageSummary" WHERE "day" IN (${dayPlaceholders});`,
+      ...validDays
+    );
+    const touchedIds = Array.from(
+      new Set([...prevTouchedTestIds, ...(newRows || []).map((r) => String(r.testId)).filter(Boolean)])
+    );
+    for (let i = 0; i < touchedIds.length; i += 200) {
+      const chunk = touchedIds.slice(i, i + 200);
+      const idPh = chunk.map(() => '?').join(',');
+      await tx.$executeRawUnsafe(
+        `DELETE FROM "TotalTestUsageSummary" WHERE "testId" IN (${idPh});`,
+        ...chunk
+      );
+      await tx.$executeRawUnsafe(
+        `INSERT INTO "TotalTestUsageSummary" ("testId", "count", "totalRevenue", "totalCost", "updatedAt")
+         SELECT "testId", COALESCE(SUM("count"), 0), COALESCE(SUM("totalRevenue"), 0), COALESCE(SUM("totalCost"), 0), ?
+         FROM "DailyTestUsageSummary"
+         WHERE "testId" IN (${idPh})
+         GROUP BY "testId";`,
+        nowMs,
+        ...chunk
+      );
+    }
+  } else {
+    await tx.$executeRawUnsafe('DELETE FROM "TotalTestUsageSummary";');
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "TotalTestUsageSummary" ("testId", "count", "totalRevenue", "totalCost", "updatedAt")
+       SELECT "testId", COALESCE(SUM("count"), 0), COALESCE(SUM("totalRevenue"), 0), COALESCE(SUM("totalCost"), 0), ?
+       FROM "DailyTestUsageSummary"
+       GROUP BY "testId";`,
+      nowMs
+    );
+  }
 
   return Number(inserted || 0);
 }
@@ -2487,6 +2602,50 @@ export async function ensureV153FkConstraints(client: PrismaClient, force = fals
   };
 }
 
+async function ensureV154ScaleRollups(client: PrismaClient, force = false): Promise<void> {
+  const existingV154 = await withSqliteRetry(
+    () =>
+      getKvValue<{ done: boolean; totalTestRows: number; completedAt: string }>(
+        client,
+        SYSTEM_KV_KEYS.MIGRATION_V154
+      ),
+    'kv-read-v154'
+  );
+  if (!force && existingV154?.done) return;
+
+  pulseGlobalMigrationStep('v154_backfill_total_test_usage');
+  const nowMs = Date.now();
+  let totalTestRows = 0;
+  await withSqliteRetry(
+    () =>
+      client.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe('DELETE FROM "TotalTestUsageSummary";');
+          const inserted = await tx.$executeRawUnsafe(
+            `INSERT INTO "TotalTestUsageSummary" ("testId", "count", "totalRevenue", "totalCost", "updatedAt")
+             SELECT "testId", COALESCE(SUM("count"), 0), COALESCE(SUM("totalRevenue"), 0), COALESCE(SUM("totalCost"), 0), ?
+             FROM "DailyTestUsageSummary"
+             GROUP BY "testId";`,
+            nowMs
+          );
+          totalTestRows = Number(inserted || 0);
+        },
+        { maxWait: 15000, timeout: 120000 }
+      ),
+    'v154-total-test-usage-backfill'
+  );
+
+  await withSqliteRetry(
+    () =>
+      setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V154, {
+        done: true,
+        totalTestRows,
+        completedAt: new Date().toISOString(),
+      }),
+    'kv-save-v154'
+  );
+}
+
 /**
  * Runs idempotent additive schema upgrades, FTS5 setup, batched normalization/store backfill,
  * SystemKV license/counter migration, and DailyFinancialSummary rollup.
@@ -2549,6 +2708,7 @@ export async function runScaleSchemaMigrations(
     }
     await ensureV152Backfills(client, false);
     await ensureV153FkConstraints(client, false);
+    await ensureV154ScaleRollups(client, false);
     await runBootUpgradeGuards(client, options.dataDir);
     return {
       version: SCALE_SCHEMA_VERSION,
@@ -2601,6 +2761,7 @@ export async function runScaleSchemaMigrations(
 
   await ensureV152Backfills(client, force);
   await ensureV153FkConstraints(client, force);
+  await ensureV154ScaleRollups(client, force);
   state.completedAt = new Date().toISOString();
   await withSqliteRetry(() => setKvValue(client, SYSTEM_KV_KEYS.MIGRATION_V146, state), 'kv-complete');
   await runBootUpgradeGuards(client, options.dataDir);

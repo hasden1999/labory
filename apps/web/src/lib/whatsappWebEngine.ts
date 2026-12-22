@@ -1766,7 +1766,9 @@ class WhatsAppWebEngine {
         }
 
         this.activeAuthCreds = state.creds;
-        const logger = pino({ level: 'warn' });
+        // Silence internal Baileys Signal decrypt counter/prekey & raw SessionEntry buffer dumps
+        // so rotating engine.log (5 MB) is never flooded; operational status is logged via [WhatsAppWebEngine].
+        const logger = pino({ level: 'silent' });
 
         // Fetch latest WA Web protocol version with a short timeout fallback so offline/slow boots never hang
         let waVersion: [number, number, number] | undefined;

@@ -229,6 +229,8 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'Sample',
     'SampleTest',
     'SampleTube',
+    'SampleAmendment',
+    'SampleHistogram',
     'FinancialTransaction',
     'DebtRecord',
     'Debtor',
@@ -247,10 +249,25 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
     'Session',
     'OutboxJob',
     'DailyFinancialSummary',
+    'DailyTestUsageSummary',
+    'TotalTestUsageSummary',
+    'PatientArchiveIndex',
   ];
 
+  let savedAuditTriggers = [];
   try {
     db.exec('PRAGMA foreign_keys = OFF;');
+
+    // Temporarily disarm AuditLog immutability triggers so seed DB sanitization can purge dev rows,
+    // then immediately re-arm them verbatim before VACUUM.
+    savedAuditTriggers = db
+      .prepare(
+        `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'AuditLog' AND name IN ('audit_log_no_update', 'audit_log_no_delete')`
+      )
+      .all();
+    for (const trg of savedAuditTriggers) {
+      db.exec(`DROP TRIGGER IF EXISTS "${trg.name}";`);
+    }
 
     const cleanedTables = [];
     for (const tbl of operationalTables) {
@@ -260,11 +277,23 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
       }
     }
 
+    for (const trg of savedAuditTriggers) {
+      if (trg.sql) db.exec(trg.sql);
+    }
+
+    if (sqliteTableExists(db, 'patient_fts')) {
+      try {
+        db.exec(`INSERT INTO "patient_fts"("patient_fts") VALUES('rebuild');`);
+      } catch {}
+    }
+
     if (sqliteTableExists(db, 'SystemKV')) {
       db.exec(`
         DELETE FROM "SystemKV"
         WHERE "key" LIKE 'license:%'
            OR "key" LIKE 'counter:%'
+           OR "key" LIKE 'auth:lockout:%'
+           OR "key" LIKE 'staff:pin:%'
            OR "key" IN (
              'catalog:rangesSyncVersion',
              'catalog:appendSyncVersion',
@@ -680,14 +709,35 @@ if (Module && typeof Module.syncBuiltinESMExports === 'function') {
     'utf8'
   );
 
-  console.log(`[Smoke Gate Legacy] بدء إقلاع خادم الفحص مع محاكاة Windows 7 (uv_os_gethostname ENOSYS) على المنفذ ${port} باستخدام ${nodeExe}...`);
+  // Route Smoke Gate through the REAL TrustedSocketProxy (AUD-01 fail-closed loopback parity)
+  const {
+    TrustedSocketProxy,
+    allocateInternalLoopbackPort,
+  } = require(path.join(path.resolve(__dirname, '..'), 'apps', 'desktop', 'services', 'trustedSocketProxy'));
+  const internalPort = await allocateInternalLoopbackPort();
+  const peerHmacKey = crypto.randomBytes(32).toString('hex');
+  const smokeProxy = new TrustedSocketProxy({
+    listenHost: '127.0.0.1',
+    listenPort: port,
+    targetHost: '127.0.0.1',
+    targetPort: internalPort,
+    hmacKey: peerHmacKey,
+  });
+  await smokeProxy.start();
+
+  console.log(`[Smoke Gate Legacy] بدء إقلاع خادم الفحص مع محاكاة Windows 7 (uv_os_gethostname ENOSYS) على المنفذ ${port} (عبر TrustedSocketProxy -> 127.0.0.1:${internalPort}) باستخدام ${nodeExe}...`);
   const serverProc = spawn(nodeExe, ['-r', win7EnosysSimPath, serverJs], {
     cwd: path.join(targetStandalone, 'apps', 'web'),
     env: {
       ...process.env,
       COMPUTERNAME: process.env.COMPUTERNAME || 'WIN7-SMOKE-LAB',
-      PORT: String(port),
-      HOSTNAME: '0.0.0.0',
+      PORT: String(internalPort),
+      HOSTNAME: '127.0.0.1',
+      LABRYO_TRUSTED_PROXY_ACTIVE: '1',
+      LABRYO_PEER_HMAC_KEY: peerHmacKey,
+      LABRYO_PUBLIC_PORT: String(port),
+      WEB_PORT: String(port),
+      LABRYO_INTERNAL_PORT: String(internalPort),
       NODE_ENV: 'production',
       LABRYO_DATA_DIR: tempDir,
       DATABASE_URL: normalizedDbUrl,
@@ -750,10 +800,11 @@ if (Module && typeof Module.syncBuiltinESMExports === 'function') {
   let financialsOk = false;
   let previewOk = false;
   let patientCreateOk = false;
+  let settingsSaveOk = false;
   let networkStatusOk = false;
   let fatalSmokeError = null;
 
-  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status (48h TRIAL) و /api/settings و /api/samples و /api/financials/summary و /api/templates/preview و POST /api/patients و /api/network/status...');
+  console.log('[Smoke Gate Legacy] استطلاع /health و /api/tests و /api/license/status (48h TRIAL) و /api/settings و /api/samples و /api/financials/summary و /api/templates/preview و POST /api/patients و PUT /api/settings و /api/network/status...');
   while (Date.now() - startTime < timeoutMs) {
     try {
       if (!healthOk) {
@@ -849,7 +900,19 @@ if (Module && typeof Module.syncBuiltinESMExports === 'function') {
           break;
         }
       }
-      if (patientCreateOk && !networkStatusOk) {
+      if (patientCreateOk && !settingsSaveOk) {
+        const saveSetRes = await fetchUrl('/api/settings', 'PUT', {
+          reportTemplate: 'CLASSIC_STANDARD',
+        });
+        if (saveSetRes.statusCode === 200) {
+          console.log('  ✅ استجابة حفظ تصميم الفورمة PUT /api/settings بنجاح تحت محاكاة Win7 ENOSYS (200 OK)');
+          settingsSaveOk = true;
+        } else {
+          fatalSmokeError = `❌ فشل اختبار حفظ الفورمة PUT /api/settings تحت محاكاة Win7 ENOSYS (HTTP ${saveSetRes.statusCode}): ${saveSetRes.body}`;
+          break;
+        }
+      }
+      if (settingsSaveOk && !networkStatusOk) {
         const nRes = await fetchUrl('/api/network/status');
         if (nRes.statusCode === 200) {
           const parsed = JSON.parse(nRes.body);
@@ -866,12 +929,16 @@ if (Module && typeof Module.syncBuiltinESMExports === 'function') {
           readyOk = true;
         }
       }
-      if (healthOk && testsOk && licenseOk && settingsOk && samplesOk && financialsOk && previewOk && patientCreateOk && networkStatusOk && readyOk) {
+      if (healthOk && testsOk && licenseOk && settingsOk && samplesOk && financialsOk && previewOk && patientCreateOk && settingsSaveOk && networkStatusOk && readyOk) {
         break;
       }
     } catch (e) {}
     await new Promise((r) => setTimeout(r, 500));
   }
+
+  try {
+    await smokeProxy.stop(1500);
+  } catch (e) {}
 
   try {
     if (process.platform === 'win32') {
@@ -894,10 +961,10 @@ if (Module && typeof Module.syncBuiltinESMExports === 'function') {
     throw new Error(fatalSmokeError);
   }
 
-  if (!readyOk || !healthOk || !testsOk || !licenseOk || !settingsOk || !samplesOk || !financialsOk || !previewOk || !patientCreateOk || !networkStatusOk) {
+  if (!readyOk || !healthOk || !testsOk || !licenseOk || !settingsOk || !samplesOk || !financialsOk || !previewOk || !patientCreateOk || !settingsSaveOk || !networkStatusOk) {
     console.error('\nمخرجات السيرفر أثناء الفحص:\n', serverOutput);
     throw new Error(
-      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, settings=${settingsOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}, patientCreate=${patientCreateOk}, networkStatus=${networkStatusOk}.`
+      `❌ فشل فحص الدخان لمحرّك الأنظمة القديمة! ready=${readyOk}, health=${healthOk}, tests=${testsOk}, license=${licenseOk}, settings=${settingsOk}, samples=${samplesOk}, financials=${financialsOk}, preview=${previewOk}, patientCreate=${patientCreateOk}, settingsSave=${settingsSaveOk}, networkStatus=${networkStatusOk}.`
     );
   }
 

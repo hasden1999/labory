@@ -109,6 +109,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         results: normalizedEntries,
         targetStatus,
         notes: body.notes,
+        ...(body.clinicalContext !== undefined
+          ? { clinicalContext: body.clinicalContext }
+          : body.clinicalContextJson !== undefined
+            ? { clinicalContext: body.clinicalContextJson }
+            : {}),
       })
     );
 

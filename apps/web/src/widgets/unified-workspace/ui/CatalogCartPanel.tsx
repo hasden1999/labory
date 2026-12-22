@@ -16,6 +16,7 @@ import { useConfirmDialog } from '../../../components/common/ConfirmModal';
 import { apiRequest } from '../../../lib/api';
 import { isGueTest, isGseTest, isCbcTest, isSfaTest } from '../../../lib/testClassifier';
 import { formatTestDisplayName, toEnglishDigits } from '../../../lib/formatters';
+import { matchesClinicalFormulaSearch } from '@lab-manager/domain';
 
 interface CatalogCartPanelProps {
   workspace: UnifiedWorkspaceReturn;
@@ -159,7 +160,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
           const name = (t.name || '').toLowerCase();
           const code = (t.code || '').toLowerCase();
           const arabic = (t.arabicName || '').toLowerCase();
-          return name.includes(q) || code.includes(q) || arabic.includes(q);
+          return name.includes(q) || code.includes(q) || arabic.includes(q) || matchesClinicalFormulaSearch(t, q);
         });
 
     if (!panelSearchQuery.trim() && selectedSet.size > 0) {

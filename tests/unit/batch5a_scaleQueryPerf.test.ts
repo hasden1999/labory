@@ -566,7 +566,8 @@ async function runTests() {
       `SELECT p."id" FROM "Patient" p WHERE p."isDeleted" = 0 AND p."id" IN (SELECT DISTINCT s."patientId" FROM "Sample" s WHERE s."isDeleted" = 0 AND s."remainingAmount" > 0 AND s."status" != 'REJECTED' AND s."patientId" IS NOT NULL);`
     );
     assert.ok(
-      debtPatientPlan.includes('Sample_unpaid_debt_idx') ||
+      debtPatientPlan.includes('Sample_unpaid_patient_covering_idx') ||
+        debtPatientPlan.includes('Sample_unpaid_debt_idx') ||
         debtPatientPlan.includes('Sample_unpaid_createdAt_id_idx'),
       `onlyWithDebt inverted subquery must hit partial unpaid Sample index; got: ${debtPatientPlan}`
     );
@@ -581,11 +582,12 @@ async function runTests() {
     );
 
     const debtOnlySamplePlan = await planText(
-      `SELECT s."id" FROM "Sample" s WHERE s."isDeleted" = 0 AND s."remainingAmount" > 0 AND s."status" != 'REJECTED' ORDER BY s."createdAt" DESC, s."id" DESC LIMIT 50;`
+      `SELECT s."id" FROM "Sample" s INDEXED BY "Sample_unpaid_createdAt_id_idx" WHERE s."isDeleted" = 0 AND s."remainingAmount" > 0 AND s."status" != 'REJECTED' ORDER BY s."createdAt" DESC, s."id" DESC LIMIT 50;`
     );
     assert.ok(
-      debtOnlySamplePlan.includes('Sample_unpaid_'),
-      `debtOnly sample query must hit Sample_unpaid_* partial index; got: ${debtOnlySamplePlan}`
+      debtOnlySamplePlan.includes('Sample_unpaid_createdAt_id_idx') &&
+        !debtOnlySamplePlan.includes('USE TEMP B-TREE FOR ORDER BY'),
+      `debtOnly sample query must hit ordered Sample_unpaid_createdAt_id_idx without Temp B-Tree sort; got: ${debtOnlySamplePlan}`
     );
     pass('EXPLAIN QUERY PLAN verified index hits for critical, onlyWithDebt, pat- prefix PK, and debtOnly');
 

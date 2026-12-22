@@ -1,6 +1,14 @@
 import { LIPID_CATALOG_IDS, LIPID_CATALOG_CODES } from './clinicalIntelligence';
 import { toEnglishDigits } from './formatters';
-import { isAgeWithinRange, formatClinicalAge, resolveDynamicReferenceRange, isFormulaCalculatedTest } from '@lab-manager/domain';
+import {
+  isAgeWithinRange,
+  formatClinicalAge,
+  resolveDynamicReferenceRange,
+  isFormulaCalculatedTest,
+  type SampleClinicalContext,
+  type ConditionGroup,
+  type StructuredReferenceRangeRow,
+} from '@lab-manager/domain';
 
 /** Normalize Iraqi phone to wa.me format: 07xxxxxxxxx -> 9647xxxxxxxxx */
 export function normalizeIraqiPhone(raw?: string | null): string {
@@ -233,6 +241,10 @@ export interface MatchedRefRangeResult {
   rangeText: string;
   isSpecificMatch: boolean;
   matchedRange?: any;
+  requiresClinicalContext?: boolean;
+  missingConditionGroups?: ConditionGroup[];
+  appliedConditionLabel?: string | null;
+  applicableRanges?: StructuredReferenceRangeRow[];
 }
 
 /**
@@ -258,6 +270,8 @@ export function resolveReferenceRange(
         ageYears?: number | null;
         ageMonths?: number | null;
         ageDays?: number | null;
+        selectedCategoryLabel?: string | null;
+        clinicalContext?: SampleClinicalContext | string | null;
       },
   referenceDate?: string | Date | null,
   resultValue?: string | number | null
@@ -268,6 +282,8 @@ export function resolveReferenceRange(
   let actualAgeYears: number | null | undefined = undefined;
   let actualAgeMonths: number | null | undefined = undefined;
   let actualAgeDays: number | null | undefined = undefined;
+  let actualSelectedCategoryLabel: string | null | undefined = undefined;
+  let actualClinicalContext: SampleClinicalContext | string | null | undefined = undefined;
 
   if (birthDate && typeof birthDate === 'object' && !(birthDate instanceof Date)) {
     actualBirthDate = birthDate.birthDate;
@@ -277,6 +293,8 @@ export function resolveReferenceRange(
     actualAgeYears = birthDate.ageYears;
     actualAgeMonths = birthDate.ageMonths;
     actualAgeDays = birthDate.ageDays;
+    actualSelectedCategoryLabel = birthDate.selectedCategoryLabel;
+    actualClinicalContext = birthDate.clinicalContext;
   } else {
     actualBirthDate = birthDate as string | Date | null | undefined;
   }
@@ -291,6 +309,8 @@ export function resolveReferenceRange(
       ageDays: actualAgeDays,
       birthDate: actualBirthDate,
       targetDate: actualTargetDate,
+      selectedCategoryLabel: actualSelectedCategoryLabel,
+      clinicalContext: actualClinicalContext,
     },
     actualResultValue
   );
@@ -314,6 +334,10 @@ export function resolveReferenceRange(
     rangeText: fallbackText,
     isSpecificMatch: Boolean(resolved.matchedBracket),
     matchedRange: resolved.matchedBracket ?? undefined,
+    requiresClinicalContext: Boolean(resolved.requiresClinicalContext),
+    missingConditionGroups: resolved.missingConditionGroups || [],
+    appliedConditionLabel: resolved.appliedConditionLabel ?? null,
+    applicableRanges: resolved.applicableRanges,
   };
 }
 

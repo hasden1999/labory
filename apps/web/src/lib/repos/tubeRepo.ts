@@ -1079,8 +1079,11 @@ export async function listPhlebotomyQueueSql(options: {
     andClauses.push({ createdAt: { gte: dateStart } });
   }
   if (statusFilter === 'PENDING') {
+    const tubelessClause = dateStart
+      ? { tubes: { none: {} } }
+      : { tubes: { none: {} }, status: { in: ['RECEIVED', 'IN_PROGRESS', 'PENDING'] } };
     andClauses.push({
-      OR: [{ tubes: { some: { status: 'PENDING_DRAW' } } }, { tubes: { none: {} } }],
+      OR: [{ tubes: { some: { status: 'PENDING_DRAW' } } }, tubelessClause],
     });
   } else if (statusFilter === 'COLLECTED') {
     andClauses.push({ tubes: { some: {} } });
@@ -1102,63 +1105,160 @@ export async function listPhlebotomyQueueSql(options: {
   const statsDateClausePs = dateStart ? 'AND ps."createdAt" >= ?' : '';
   const statsDateParams = dateStart ? [dateStart.getTime(), dateStart.getTime()] : [];
 
+  const fetchAllTimeFastQueueIds = async (): Promise<string[] | null> => {
+    if (dateStart || qRaw || statusFilter !== 'PENDING') return null;
+    try {
+      const idRows = await client.$queryRawUnsafe<Array<{ id: string }>>(
+        `WITH cand_ids AS (
+           SELECT DISTINCT "sampleId" AS id FROM "SampleTube" WHERE "status" = 'PENDING_DRAW'
+           UNION
+           SELECT s."id" AS id
+           FROM "Sample" s INDEXED BY "Sample_pending_queue_idx"
+           WHERE s."isDeleted" = 0
+             AND s."status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')
+             AND NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+         )
+         SELECT s."id" AS id
+         FROM cand_ids c
+         JOIN "Sample" s ON s."id" = c.id
+         WHERE s."isDeleted" = 0
+         ORDER BY s."isUrgent" DESC, s."createdAt" DESC
+         LIMIT ?;`,
+        limit
+      );
+      return (idRows || []).map((r) => String(r.id));
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchStatsRows = async () => {
+    if (!dateStart) {
+      // Inverted O(pending) stats for dateFilter='all' (avoids 1.24M correlated EXISTS scans on multi-GB DBs)
+      const fastRows = await client
+        .$queryRawUnsafe<
+          Array<{
+            totalSamples: number | bigint;
+            samplesWithTubes: number | bigint;
+            pendingTubeSamples: number | bigint;
+            urgentPendingTubeSamples: number | bigint;
+            tubelessPendingSamples: number | bigint;
+            urgentTubelessSamples: number | bigint;
+            totalPendingTubes: number | bigint;
+          }>
+        >(
+          `WITH deleted_samples AS MATERIALIZED (
+             SELECT "id" FROM "Sample" WHERE "isDeleted" = 1
+           ),
+           pending_tube_sids AS MATERIALIZED (
+             SELECT DISTINCT pt."sampleId" AS sampleId
+             FROM "SampleTube" pt
+             WHERE pt."status" = 'PENDING_DRAW'
+               AND pt."sampleId" NOT IN (SELECT "id" FROM deleted_samples)
+           ),
+           tubeless_pending AS MATERIALIZED (
+             SELECT s."id", s."isUrgent"
+             FROM "Sample" s INDEXED BY "Sample_pending_queue_idx"
+             WHERE s."isDeleted" = 0
+               AND s."status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')
+               AND NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+           )
+           SELECT
+             (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS totalSamples,
+             (SELECT COUNT(DISTINCT t."sampleId") FROM "SampleTube" t WHERE t."sampleId" NOT IN (SELECT "id" FROM deleted_samples)) AS samplesWithTubes,
+             (SELECT COUNT(*) FROM pending_tube_sids) AS pendingTubeSamples,
+             (SELECT COUNT(*) FROM pending_tube_sids pts JOIN "Sample" s ON s."id" = pts.sampleId WHERE s."isUrgent" = 1) AS urgentPendingTubeSamples,
+             (SELECT COUNT(*) FROM tubeless_pending) AS tubelessPendingSamples,
+             (SELECT COALESCE(SUM(CASE WHEN "isUrgent" = 1 THEN 1 ELSE 0 END), 0) FROM tubeless_pending) AS urgentTubelessSamples,
+             (SELECT COUNT(*) FROM "SampleTube" pt WHERE pt."status" = 'PENDING_DRAW' AND pt."sampleId" NOT IN (SELECT "id" FROM deleted_samples)) AS totalPendingTubes;`
+        )
+        .catch(() => null);
+
+      if (fastRows && fastRows[0]) {
+        const fr = fastRows[0];
+        const samplesWithTubes = Number(fr.samplesWithTubes || 0);
+        const pendingTubeSamples = Number(fr.pendingTubeSamples || 0);
+        const tubelessPendingSamples = Number(fr.tubelessPendingSamples || 0);
+        return [
+          {
+            totalSamples: Number(fr.totalSamples || 0),
+            pendingSamples: pendingTubeSamples + tubelessPendingSamples,
+            collectedSamples: Math.max(0, samplesWithTubes - pendingTubeSamples),
+            urgentPendingSamples:
+              Number(fr.urgentPendingTubeSamples || 0) + Number(fr.urgentTubelessSamples || 0),
+            totalPendingTubes: Number(fr.totalPendingTubes || 0),
+          },
+        ];
+      }
+    }
+
+    return client.$queryRawUnsafe<
+      Array<{
+        totalSamples: number | bigint;
+        pendingSamples: number | bigint;
+        collectedSamples: number | bigint;
+        urgentPendingSamples: number | bigint;
+        totalPendingTubes: number | bigint;
+      }>
+    >(
+      `SELECT
+         COUNT(*) AS totalSamples,
+         COALESCE(SUM(CASE
+           WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+             OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+           THEN 1 ELSE 0 END), 0) AS pendingSamples,
+         COALESCE(SUM(CASE
+           WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+             AND NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+           THEN 1 ELSE 0 END), 0) AS collectedSamples,
+         COALESCE(SUM(CASE
+           WHEN s."isUrgent" = 1 AND (
+             EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
+             OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
+           )
+           THEN 1 ELSE 0 END), 0) AS urgentPendingSamples,
+         COALESCE((
+           SELECT COUNT(*)
+           FROM "SampleTube" pt
+           JOIN "Sample" ps ON ps."id" = pt."sampleId"
+           WHERE ps."isDeleted" = 0
+             AND pt."status" = 'PENDING_DRAW'
+             ${statsDateClausePs}
+         ), 0) AS totalPendingTubes
+       FROM "Sample" s
+       WHERE s."isDeleted" = 0
+         ${statsDateClauseS};`,
+      ...statsDateParams
+    );
+  };
+
   const [samples, statsRows, settings] = await Promise.all([
-    withSqliteRetry(
-      () =>
-        client.sample.findMany({
-          where: { AND: andClauses },
+    withSqliteRetry(async () => {
+      const fastIds = await fetchAllTimeFastQueueIds();
+      if (fastIds !== null) {
+        if (fastIds.length === 0) return [];
+        return client.sample.findMany({
+          where: { id: { in: fastIds } },
           include: {
             patient: true,
             tests: { include: { test: true } },
             tubes: { orderBy: { tubeSequence: 'asc' } },
           },
           orderBy: [{ isUrgent: 'desc' }, { createdAt: 'desc' }],
-          take: limit,
-        }),
-      'phlebotomy-list-samples'
-    ),
-    withSqliteRetry(
-      () =>
-        client.$queryRawUnsafe<
-          Array<{
-            totalSamples: number | bigint;
-            pendingSamples: number | bigint;
-            collectedSamples: number | bigint;
-            urgentPendingSamples: number | bigint;
-            totalPendingTubes: number | bigint;
-          }>
-        >(
-          `SELECT
-             COUNT(*) AS totalSamples,
-             COALESCE(SUM(CASE
-               WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
-                 OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
-               THEN 1 ELSE 0 END), 0) AS pendingSamples,
-             COALESCE(SUM(CASE
-               WHEN EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
-                 AND NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
-               THEN 1 ELSE 0 END), 0) AS collectedSamples,
-             COALESCE(SUM(CASE
-               WHEN s."isUrgent" = 1 AND (
-                 EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id" AND t."status" = 'PENDING_DRAW')
-                 OR NOT EXISTS (SELECT 1 FROM "SampleTube" t WHERE t."sampleId" = s."id")
-               )
-               THEN 1 ELSE 0 END), 0) AS urgentPendingSamples,
-             COALESCE((
-               SELECT COUNT(*)
-               FROM "SampleTube" pt
-               JOIN "Sample" ps ON ps."id" = pt."sampleId"
-               WHERE ps."isDeleted" = 0
-                 AND pt."status" = 'PENDING_DRAW'
-                 ${statsDateClausePs}
-             ), 0) AS totalPendingTubes
-           FROM "Sample" s
-           WHERE s."isDeleted" = 0
-             ${statsDateClauseS};`,
-          ...statsDateParams
-        ),
-      'phlebotomy-queue-stats'
-    ),
+        });
+      }
+      return client.sample.findMany({
+        where: { AND: andClauses },
+        include: {
+          patient: true,
+          tests: { include: { test: true } },
+          tubes: { orderBy: { tubeSequence: 'asc' } },
+        },
+        orderBy: [{ isUrgent: 'desc' }, { createdAt: 'desc' }],
+        take: limit,
+      });
+    }, 'phlebotomy-list-samples'),
+    withSqliteRetry(() => fetchStatsRows(), 'phlebotomy-queue-stats'),
     getSettingsSql(),
   ]);
 

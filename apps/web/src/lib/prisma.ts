@@ -1,6 +1,9 @@
 import { PrismaClient } from '@prisma/client';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import { Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import {
   acquireDbWriterLock,
   acquireDbWriterLockWithWait,
@@ -19,6 +22,19 @@ registerGlobalProcessErrorHandlers();
 
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 const WAL_PERIODIC_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
+const QUICK_CHECK_MAX_DB_BYTES = 64 * 1024 * 1024; // 64 MiB: full quick_check(1) below this, O(1) root-page probe above
+
+const TOTAL_HOST_RAM_BYTES = (() => {
+  try {
+    return os.totalmem();
+  } catch {
+    return 4 * 1024 * 1024 * 1024;
+  }
+})();
+const IS_LOW_RAM_HOST = TOTAL_HOST_RAM_BYTES <= 4.6 * 1024 * 1024 * 1024;
+const WRITER_CACHE_KB = -64000;
+const READ_ONLY_POOL_SIZE = IS_LOW_RAM_HOST ? 2 : 3;
+const READ_ONLY_CACHE_KB = IS_LOW_RAM_HOST ? -16000 : -24000;
 
 /**
  * Verifies the 16-byte SQLite v3 file header before opening Prisma against an existing DB (AUD-17).
@@ -48,29 +64,55 @@ export function validateSqliteFileHeader(dbPath: string): string | null {
   }
 }
 
-function copyFileDurableFsync(srcPath: string, destPath: string): void {
+async function copyFileDurableFsync(
+  srcPath: string,
+  destPath: string,
+  onProgress?: (copiedBytes: number) => void
+): Promise<void> {
   const dir = path.dirname(destPath);
-  fs.mkdirSync(dir, { recursive: true });
+  await fs.promises.mkdir(dir, { recursive: true });
   const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.copyFileSync(srcPath, tmpPath);
-    let fd: number | null = null;
+    let copiedBytes = 0;
+    let lastReportedBytes = 0;
+    const inp = fs.createReadStream(srcPath, { highWaterMark: 1024 * 1024 });
+    const progressTap = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        copiedBytes += chunk.length;
+        if (onProgress && copiedBytes - lastReportedBytes >= 16 * 1024 * 1024) {
+          lastReportedBytes = copiedBytes;
+          try {
+            onProgress(copiedBytes);
+          } catch {}
+        }
+        cb(null, chunk);
+      },
+    });
+    const out = fs.createWriteStream(tmpPath, { flags: 'w', highWaterMark: 1024 * 1024 });
+    await pipeline(inp, progressTap, out);
+    if (onProgress) {
+      try {
+        onProgress(copiedBytes);
+      } catch {}
+    }
+
+    let handle: fs.promises.FileHandle | null = null;
     try {
-      fd = fs.openSync(tmpPath, 'r+');
-      fs.fsyncSync(fd);
+      handle = await fs.promises.open(tmpPath, 'r+');
+      await handle.sync();
     } catch {
       // Best-effort fsync
     } finally {
-      if (fd !== null) {
+      if (handle) {
         try {
-          fs.closeSync(fd);
+          await handle.close();
         } catch {}
       }
     }
-    fs.renameSync(tmpPath, destPath);
+    await fs.promises.rename(tmpPath, destPath);
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
     } catch {}
     throw err;
   }
@@ -168,20 +210,51 @@ function resolveDatabaseUrl(): string {
   return ensureSingleConnectionSqliteUrl(`file:${normalized}`);
 }
 
+export interface MigrationProgressState {
+  active: boolean;
+  step: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+interface ReadOnlyPoolSlot {
+  rawClient: PrismaClient;
+  client: PrismaClient;
+  inFlight: number;
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
   prismaDbPath?: string;
   readOnlyPrisma?: PrismaClient;
+  readOnlyPool?: ReadOnlyPoolSlot[];
+  readOnlyPoolCursor?: number;
   readOnlyPrismaDbPath?: string;
   readOnlyInitialized?: boolean;
-  readOnlyInitPromise?: Promise<PrismaClient> | null;
+  readOnlyInitPromise?: Promise<ReadOnlyPoolSlot[]> | null;
   walInitialized?: boolean;
   walInitError?: string | null;
   walInitPromise?: Promise<void> | null;
+  migrationProgress?: MigrationProgressState | null;
   shutdownPromise?: Promise<void> | null;
   backgroundWorkersStarted?: boolean;
   walCheckpointTimer?: NodeJS.Timeout | null;
 };
+
+export function touchMigrationProgress(step: string): void {
+  const now = Date.now();
+  const prev = globalForPrisma.migrationProgress;
+  globalForPrisma.migrationProgress = {
+    active: true,
+    step,
+    startedAt: prev?.active ? prev.startedAt : now,
+    updatedAt: now,
+  };
+}
+
+function clearMigrationProgress(): void {
+  globalForPrisma.migrationProgress = null;
+}
 
 function createLegacyFallbackProxy(): PrismaClient {
   return new Proxy({}, {
@@ -233,10 +306,114 @@ const rawPrisma = initPrismaClient();
 // Legacy 32-bit (ia32) and LAN client mode intentionally use no local SQLite writer.
 export const prisma: PrismaClient = rawPrisma ?? createLegacyFallbackProxy();
 
+function createSecondaryPrismaClient(url: string): PrismaClient {
+  const envSnapshot = new Map<string, string | undefined>();
+  for (const k of Object.keys(process.env)) {
+    envSnapshot.set(k, process.env[k]);
+  }
+  try {
+    return new PrismaClient({
+      datasources: {
+        db: {
+          url,
+        },
+      },
+      log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+    });
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!envSnapshot.has(k)) {
+        delete process.env[k];
+      }
+    }
+    for (const [k, v] of Array.from(envSnapshot.entries())) {
+      if (v === undefined) {
+        delete process.env[k];
+      } else if (process.env[k] !== v) {
+        process.env[k] = v;
+      }
+    }
+  }
+}
+
+function wrapReadOnlySlotClient(rawClient: PrismaClient, slotRef: { inFlight: number }): PrismaClient {
+  return new Proxy(rawClient, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if ((prop === '$queryRawUnsafe' || prop === '$queryRaw') && typeof value === 'function') {
+        return (...args: any[]) => {
+          slotRef.inFlight += 1;
+          let decremented = false;
+          const dec = () => {
+            if (!decremented) {
+              decremented = true;
+              slotRef.inFlight = Math.max(0, slotRef.inFlight - 1);
+            }
+          };
+          try {
+            const p = value.apply(target, args);
+            if (p && typeof p.then === 'function') {
+              return p.then(
+                (res: any) => {
+                  dec();
+                  return res;
+                },
+                (err: any) => {
+                  dec();
+                  throw err;
+                }
+              );
+            }
+            dec();
+            return p;
+          } catch (err) {
+            dec();
+            throw err;
+          }
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as PrismaClient;
+}
+
+function pickLeastBusyReadOnlySlot(pool: ReadOnlyPoolSlot[]): PrismaClient {
+  const n = pool.length;
+  const startIdx = (globalForPrisma.readOnlyPoolCursor ?? 0) % n;
+  globalForPrisma.readOnlyPoolCursor = (startIdx + 1) % n;
+  let bestSlot = pool[startIdx];
+  for (let i = 1; i < n; i++) {
+    const candidate = pool[(startIdx + i) % n];
+    if (candidate.inFlight < bestSlot.inFlight) {
+      bestSlot = candidate;
+    }
+  }
+  return bestSlot.client;
+}
+
+export async function disconnectReadOnlyPrismaPool(): Promise<void> {
+  const pool = globalForPrisma.readOnlyPool;
+  globalForPrisma.readOnlyPool = undefined;
+  globalForPrisma.readOnlyPrisma = undefined;
+  globalForPrisma.readOnlyPrismaDbPath = undefined;
+  globalForPrisma.readOnlyInitialized = false;
+  globalForPrisma.readOnlyInitPromise = null;
+  if (Array.isArray(pool)) {
+    await Promise.all(
+      pool.map(async (slot) => {
+        try {
+          await slot.rawClient.$disconnect();
+        } catch {}
+      })
+    );
+  }
+}
+
 /**
- * Returns a dedicated read-only SQLite PrismaClient (`PRAGMA query_only = ON`, separate connection
- * from the `connection_limit=1` writer) so heavy dashboard/financial/report queries never block
- * patient intake or result writes under WAL concurrency (AUD-27, AUD-28).
+ * Returns a least-in-flight dedicated read-only SQLite PrismaClient from a bounded pool
+ * (`2` independent `connection_limit=1` readers on <=4.6GB RAM hosts, `3` on larger hosts),
+ * each explicitly configured with `PRAGMA query_only = ON` so concurrent heavy reports/searches
+ * never starve `/ready`, patient intake, or result writes under WAL concurrency (AUD-27, AUD-28).
  */
 export async function getReadOnlyPrisma(): Promise<PrismaClient> {
   if (isLegacyOrLanClient() || isBuildPhase()) {
@@ -247,58 +424,71 @@ export async function getReadOnlyPrisma(): Promise<PrismaClient> {
   const dbPath = resolveDatabaseFilePath(dbUrl);
 
   if (
-    globalForPrisma.readOnlyPrisma &&
+    globalForPrisma.readOnlyPool &&
+    globalForPrisma.readOnlyPool.length > 0 &&
     globalForPrisma.readOnlyPrismaDbPath === dbPath &&
     globalForPrisma.readOnlyInitialized
   ) {
-    return globalForPrisma.readOnlyPrisma;
+    return pickLeastBusyReadOnlySlot(globalForPrisma.readOnlyPool);
   }
 
   if (globalForPrisma.readOnlyInitPromise && globalForPrisma.readOnlyPrismaDbPath === dbPath) {
-    return globalForPrisma.readOnlyInitPromise;
+    const pool = await globalForPrisma.readOnlyInitPromise;
+    return pickLeastBusyReadOnlySlot(pool);
   }
 
-  const initReadOnly = async (): Promise<PrismaClient> => {
+  const initReadOnlyPool = async (): Promise<ReadOnlyPoolSlot[]> => {
     if (
-      globalForPrisma.readOnlyPrisma &&
+      globalForPrisma.readOnlyPool &&
       globalForPrisma.readOnlyPrismaDbPath !== dbPath
     ) {
-      try {
-        await globalForPrisma.readOnlyPrisma.$disconnect();
-      } catch {}
-      globalForPrisma.readOnlyPrisma = undefined;
-      globalForPrisma.readOnlyInitialized = false;
+      await disconnectReadOnlyPrismaPool();
     }
 
-    const roClient =
-      globalForPrisma.readOnlyPrisma ??
-      new PrismaClient({
-        datasources: {
-          db: {
-            url: dbUrl,
-          },
-        },
-        log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
-      });
-
-    globalForPrisma.readOnlyPrisma = roClient;
-    globalForPrisma.readOnlyPrismaDbPath = dbPath;
-
     const roMmapBytes = process.platform === 'win32' ? 0 : 268435456;
-    await withSqliteRetry(async () => {
-      await roClient.$queryRawUnsafe('PRAGMA query_only = ON;');
-      await roClient.$queryRawUnsafe('PRAGMA busy_timeout = 15000;');
-      await roClient.$queryRawUnsafe('PRAGMA cache_size = -32000;');
-      await roClient.$queryRawUnsafe(`PRAGMA mmap_size = ${roMmapBytes};`);
-      await roClient.$queryRawUnsafe('PRAGMA temp_store = MEMORY;');
-    }, 'readonly-prisma-init');
+    const createdSlots: ReadOnlyPoolSlot[] = [];
 
+    try {
+      for (let i = 0; i < READ_ONLY_POOL_SIZE; i++) {
+        const rawClient = createSecondaryPrismaClient(dbUrl);
+
+        await withSqliteRetry(async () => {
+          await rawClient.$queryRawUnsafe('PRAGMA query_only = ON;');
+          await rawClient.$queryRawUnsafe('PRAGMA busy_timeout = 15000;');
+          await rawClient.$queryRawUnsafe(`PRAGMA cache_size = ${READ_ONLY_CACHE_KB};`);
+          await rawClient.$queryRawUnsafe(`PRAGMA mmap_size = ${roMmapBytes};`);
+          await rawClient.$queryRawUnsafe('PRAGMA temp_store = MEMORY;');
+        }, `readonly-prisma-init:${i}`);
+
+        const slot: ReadOnlyPoolSlot = {
+          rawClient,
+          client: rawClient,
+          inFlight: 0,
+        };
+        slot.client = wrapReadOnlySlotClient(rawClient, slot);
+        createdSlots.push(slot);
+      }
+    } catch (err) {
+      await Promise.all(
+        createdSlots.map(async (s) => {
+          try {
+            await s.rawClient.$disconnect();
+          } catch {}
+        })
+      );
+      throw err;
+    }
+
+    globalForPrisma.readOnlyPool = createdSlots;
+    globalForPrisma.readOnlyPrisma = createdSlots[0]?.client;
+    globalForPrisma.readOnlyPoolCursor = 0;
+    globalForPrisma.readOnlyPrismaDbPath = dbPath;
     globalForPrisma.readOnlyInitialized = true;
-    return roClient;
+    return createdSlots;
   };
 
   globalForPrisma.readOnlyPrismaDbPath = dbPath;
-  globalForPrisma.readOnlyInitPromise = initReadOnly()
+  globalForPrisma.readOnlyInitPromise = initReadOnlyPool()
     .catch((err) => {
       globalForPrisma.readOnlyInitialized = false;
       throw err;
@@ -307,7 +497,8 @@ export async function getReadOnlyPrisma(): Promise<PrismaClient> {
       globalForPrisma.readOnlyInitPromise = null;
     });
 
-  return globalForPrisma.readOnlyInitPromise;
+  const pool = await globalForPrisma.readOnlyInitPromise;
+  return pickLeastBusyReadOnlySlot(pool);
 }
 
 async function ensureSessionTable(client: PrismaClient): Promise<void> {
@@ -345,6 +536,7 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
     const tables = new Set(Array.isArray(tblRows) ? tblRows.map((r) => String(r.name)) : []);
 
     if (tables.has('Sample')) {
+      touchMigrationProgress('index_Sample_core');
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_createdAt_id_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC);'
       );
@@ -353,6 +545,9 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_urgent_createdAt_idx" ON "Sample"("isDeleted", "isUrgent" DESC, "createdAt" DESC);'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_isDeleted_status_isUrgent_createdAt_idx" ON "Sample"("isDeleted", "status", "isUrgent", "createdAt" DESC);'
       );
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_active_doctor_idx" ON "Sample"("isDeleted", "doctorId");'
@@ -369,14 +564,38 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "Sample_unpaid_createdAt_id_idx" ON "Sample"("createdAt" DESC, "id" DESC, "remainingAmount") WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
       );
+      touchMigrationProgress('index_Sample_unpaid_patient_covering');
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_unpaid_patient_covering_idx" ON "Sample"("patientId", "remainingAmount", "priceTotal", "discount", "paidAmount", "createdAt" DESC) WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != \'REJECTED\';'
+      );
+      touchMigrationProgress('index_Sample_ledger_covering');
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_ledger_covering_idx" ON "Sample"("isDeleted", "createdAt" DESC, "id" DESC, "status", "paidAmount", "paymentMethod");'
+      );
+      touchMigrationProgress('index_Sample_doctor_covering');
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_doctor_period_covering_idx" ON "Sample"("createdAt" DESC, "doctorId", "priceTotal", "discount", "paidAmount", "doctorCommission") WHERE "isDeleted" = 0 AND "status" != \'REJECTED\' AND "doctorId" IS NOT NULL;'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Sample_doctor_alltime_covering_idx" ON "Sample"("doctorId", "createdAt" DESC, "priceTotal", "discount", "paidAmount", "doctorCommission") WHERE "isDeleted" = 0 AND "status" != \'REJECTED\' AND "doctorId" IS NOT NULL;'
+      );
     }
     if (tables.has('SampleTest')) {
+      touchMigrationProgress('index_SampleTest_critical');
       await client.$executeRawUnsafe('DROP INDEX IF EXISTS "SampleTest_sampleId_idx";');
+      const critIdxRows: any[] = await client.$queryRawUnsafe(
+        `SELECT sql FROM sqlite_master WHERE type='index' AND name='SampleTest_isCritical_sampleId_idx' LIMIT 1;`
+      );
+      const existingCritSql = String(critIdxRows?.[0]?.sql || '');
+      if (existingCritSql && !existingCritSql.includes('"createdAt"')) {
+        await client.$executeRawUnsafe('DROP INDEX IF EXISTS "SampleTest_isCritical_sampleId_idx";');
+      }
       await client.$executeRawUnsafe(
-        'CREATE INDEX IF NOT EXISTS "SampleTest_isCritical_sampleId_idx" ON "SampleTest"("isCritical", "sampleId") WHERE "isCritical" = 1;'
+        'CREATE INDEX IF NOT EXISTS "SampleTest_isCritical_sampleId_idx" ON "SampleTest"("isCritical", "createdAt" DESC, "sampleId", "testId", "id") WHERE "isCritical" = 1;'
       );
     }
     if (tables.has('FinancialTransaction')) {
+      touchMigrationProgress('index_FinancialTransaction');
       await client.$executeRawUnsafe('DROP INDEX IF EXISTS "FinancialTransaction_type_createdAt_idx";');
       await client.$executeRawUnsafe('DROP INDEX IF EXISTS "FinancialTransaction_paymentMethod_idx";');
       await client.$executeRawUnsafe(
@@ -384,6 +603,9 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_commission_idx" ON "FinancialTransaction"("createdAt" DESC, "doctorId") WHERE "type" = \'DOCTOR_COMMISSION\';'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "FinancialTransaction_doctor_payout_covering_idx" ON "FinancialTransaction"("doctorId", "type", "createdAt" DESC, "amount") WHERE "doctorId" IS NOT NULL AND "type" IN (\'DOCTOR_COMMISSION\', \'COMMISSION_VOID\');'
       );
     }
     if (tables.has('Patient')) {
@@ -415,8 +637,23 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
       );
     }
     if (tables.has('DebtRecord')) {
+      touchMigrationProgress('index_DebtRecord');
       await client.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS "DebtRecord_voucherNumber_idx" ON "DebtRecord"("voucherNumber");'
+      );
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "DebtRecord_debtor_covering_idx" ON "DebtRecord"("debtorId", "type", "sampleId", "amount", "createdAt");'
+      );
+    }
+    if (tables.has('Debtor')) {
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "Debtor_type_createdAt_idx" ON "Debtor"("type", "createdAt" DESC);'
+      );
+    }
+    if (tables.has('DailyTestUsageSummary')) {
+      touchMigrationProgress('index_DailyTestUsageSummary');
+      await client.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS "DailyTestUsageSummary_day_covering_idx" ON "DailyTestUsageSummary"("day", "testId", "count", "totalRevenue", "totalCost");'
       );
     }
     if (tables.has('AuditLog')) {
@@ -460,7 +697,7 @@ async function ensurePerformanceIndexes(client: PrismaClient): Promise<void> {
     if (tables.size > 0) {
       try {
         await client.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
-        await client.$executeRawUnsafe(tables.has('sqlite_stat1') ? 'ANALYZE "Sample";' : 'ANALYZE;');
+        await client.$executeRawUnsafe('ANALYZE;');
       } finally {
         try {
           await client.$queryRawUnsafe('PRAGMA analysis_limit = 0;');
@@ -549,7 +786,7 @@ export async function ensureConnectionPragmas(client: PrismaClient = prisma): Pr
     'PRAGMA synchronous = FULL;',
     'PRAGMA foreign_keys = ON;',
     'PRAGMA busy_timeout = 15000;',
-    'PRAGMA cache_size = -64000;',
+    `PRAGMA cache_size = ${WRITER_CACHE_KB};`,
     'PRAGMA journal_size_limit = 67108864;',
     'PRAGMA wal_autocheckpoint = 1000;',
     `PRAGMA mmap_size = ${mmapSize};`,
@@ -557,6 +794,28 @@ export async function ensureConnectionPragmas(client: PrismaClient = prisma): Pr
   ];
   for (const p of pragmas) {
     await withSqliteRetry(() => client.$queryRawUnsafe(p), `initDbWAL:${p}`);
+  }
+}
+
+async function verifyLargeSqliteRootPagesFast(client: PrismaClient): Promise<void> {
+  await withSqliteRetry(
+    () => client.$queryRawUnsafe('PRAGMA schema_version;'),
+    'initDbWAL:schema_version'
+  );
+  const masterRows: any[] = await withSqliteRetry(
+    () =>
+      client.$queryRawUnsafe(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('Settings', 'Patient', 'Sample', 'FinancialTransaction');"
+      ),
+    'initDbWAL:sqlite_master'
+  );
+  for (const row of Array.isArray(masterRows) ? masterRows : []) {
+    const tbl = String(row?.name || '');
+    if (!tbl) continue;
+    await withSqliteRetry(
+      () => client.$queryRawUnsafe(`SELECT 1 AS ok FROM "${tbl}" LIMIT 1;`),
+      `initDbWAL:root_probe:${tbl}`
+    );
   }
 }
 
@@ -593,23 +852,48 @@ export async function initDbWAL(): Promise<void> {
     // Every PRAGMA MUST run via $queryRawUnsafe because SQLite PRAGMAs returning rows crash $executeRawUnsafe in Prisma 5.
     try {
       await ensureConnectionPragmas(client);
-      // Fast startup corruption probe (checks 1 error max — takes milliseconds on healthy DBs)
-      const qcRows: any[] = await withSqliteRetry(
-        () => client.$queryRawUnsafe('PRAGMA quick_check(1);'),
-        'initDbWAL:quick_check(1)'
-      );
-      const qcValues = (Array.isArray(qcRows) ? qcRows : []).map((r) =>
-        String(Object.values(r || {})[0] || '').trim().toLowerCase()
-      );
-      if (qcValues.length === 0 || !qcValues.every((v) => v === 'ok')) {
-        const reason = `DB_CORRUPT: PRAGMA quick_check(1) failed (${qcValues.join('; ') || 'empty'})`;
-        globalForPrisma.walInitError = reason;
-        globalForPrisma.walInitialized = false;
-        throw new Error(reason);
+      let dbSizeBytes = 0;
+      try {
+        if (dbPath && fs.existsSync(dbPath)) {
+          dbSizeBytes = fs.statSync(dbPath).size;
+        }
+      } catch {}
+
+      if (dbSizeBytes <= QUICK_CHECK_MAX_DB_BYTES) {
+        // Full single-error B-tree probe on small/medium DBs (<= 64 MiB, < 80 ms)
+        const qcRows: any[] = await withSqliteRetry(
+          () => client.$queryRawUnsafe('PRAGMA quick_check(1);'),
+          'initDbWAL:quick_check(1)'
+        );
+        const qcValues = (Array.isArray(qcRows) ? qcRows : []).map((r) =>
+          String(Object.values(r || {})[0] || '').trim().toLowerCase()
+        );
+        if (qcValues.length === 0 || !qcValues.every((v) => v === 'ok')) {
+          const reason = `DB_CORRUPT: PRAGMA quick_check(1) failed (${qcValues.join('; ') || 'empty'})`;
+          globalForPrisma.walInitError = reason;
+          globalForPrisma.walInitialized = false;
+          throw new Error(reason);
+        }
+      } else {
+        // Multi-hundred-MB / multi-GB DBs: O(1) sqlite_master + core B-tree root probe (< 5 ms)
+        // prevents 6+ minute page-cache thrashing and Desktop Watchdog kill loops on 4 GB RAM hosts.
+        try {
+          await verifyLargeSqliteRootPagesFast(client);
+        } catch (probeErr: any) {
+          const reason = `DB_CORRUPT: Fast B-tree root probe failed (${probeErr?.message || probeErr})`;
+          globalForPrisma.walInitError = reason;
+          globalForPrisma.walInitialized = false;
+          throw new Error(reason);
+        }
       }
     } catch (pragmaErr: any) {
       const msg = pragmaErr?.message || String(pragmaErr);
-      globalForPrisma.walInitError = msg.startsWith('DB_CORRUPT:') ? msg : `DB_INIT_FAILED: ${msg}`;
+      const isCorruptErr =
+        msg.startsWith('DB_CORRUPT:') ||
+        /malformed|not a database|corrupt|SQLITE_CORRUPT|SQLITE_NOTADB/i.test(msg);
+      globalForPrisma.walInitError = isCorruptErr
+        ? (msg.startsWith('DB_CORRUPT:') ? msg : `DB_CORRUPT: ${msg}`)
+        : `DB_INIT_FAILED: ${msg}`;
       globalForPrisma.walInitialized = false;
       throw pragmaErr;
     }
@@ -638,13 +922,16 @@ export async function initDbWAL(): Promise<void> {
         return;
       }
 
-      // Automatic pre-migration disk space check & safety backup before upgrading an existing schema version (AUD-18, AUD-19)
+      touchMigrationProgress(`preparing_v${currentV}_to_v${CURRENT_SCHEMA_VERSION}`);
+
+      // Automatic pre-migration disk space check & non-blocking streaming safety backup before upgrading an existing schema version (AUD-18, AUD-19)
       const liveDbPath = globalForPrisma.prismaDbPath;
       if (currentV > 0 && liveDbPath && fs.existsSync(liveDbPath)) {
         const stat = fs.statSync(liveDbPath);
         if (stat.size > 0) {
           const bakDir = path.join(path.dirname(liveDbPath), 'backups');
           assertSufficientSpaceForBackup(bakDir, liveDbPath);
+          touchMigrationProgress('pre_migration_wal_checkpoint');
           await withSqliteRetry(
             () => client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);'),
             'pre-migration-wal-checkpoint'
@@ -655,7 +942,11 @@ export async function initDbWAL(): Promise<void> {
             bakDir,
             `pre_schema_v${currentV}_to_v${CURRENT_SCHEMA_VERSION}_${stamp}.db`
           );
-          copyFileDurableFsync(liveDbPath, bakFile);
+          touchMigrationProgress('pre_migration_safety_backup');
+          await copyFileDurableFsync(liveDbPath, bakFile, (copiedBytes) => {
+            const mb = Math.round(copiedBytes / (1024 * 1024));
+            touchMigrationProgress(`pre_migration_safety_backup_${mb}MB`);
+          });
           // Keep at most the 5 newest pre-migration backups to avoid unbounded disk growth
           const preBackups = fs
             .readdirSync(bakDir)
@@ -671,6 +962,7 @@ export async function initDbWAL(): Promise<void> {
       }
 
       // Session registry and performance indexes run whenever user_version < SCALE_SCHEMA_VERSION.
+      touchMigrationProgress('ensuring_session_and_performance_indexes');
       await ensureSessionTable(client);
       await ensurePerformanceIndexes(client);
 
@@ -833,11 +1125,13 @@ export async function initDbWAL(): Promise<void> {
       );
     `);
 
+    touchMigrationProgress('running_scale_schema_migrations');
     const scaleReport = await withSqliteRetry(
       () => runScaleSchemaMigrations(client),
       'runScaleSchemaMigrations'
     );
     if (!scaleReport.skippedReason) {
+      touchMigrationProgress('post_migration_analyze');
       try {
         await client.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
         await withSqliteRetry(() => client.$executeRawUnsafe('ANALYZE "Sample";'), 'post-migration-analyze');
@@ -859,6 +1153,7 @@ export async function initDbWAL(): Promise<void> {
     console.error('[Prisma SQLite] Safe auto-migration failed (fail-closed):', errMsg);
     throw migErr;
   } finally {
+    clearMigrationProgress();
     if (isBench) {
       const ms = Number(process.hrtime.bigint() - t0Mig) / 1e6;
       console.log(`⏱️ [BENCHMARK] migrations: ${ms.toFixed(2)}ms`);
@@ -919,21 +1214,12 @@ export async function shutdownDbCleanly(): Promise<void> {
             console.warn('[Prisma SQLite] ConfigLock shutdown flush notice:', snapErr?.message || snapErr);
           }
           try {
+            await rawPrisma.$queryRawUnsafe('PRAGMA analysis_limit = 400;');
             await withSqliteRetry(() => rawPrisma.$queryRawUnsafe('PRAGMA optimize;'), 'shutdown-pragma-optimize');
           } catch {}
           await checkpointDbWAL('TRUNCATE');
         }
-        if (globalForPrisma.readOnlyPrisma) {
-          try {
-            await globalForPrisma.readOnlyPrisma.$disconnect();
-          } catch (roErr) {
-            console.error('[Prisma SQLite] Error disconnecting ReadOnly PrismaClient:', roErr);
-          }
-          globalForPrisma.readOnlyPrisma = undefined;
-          globalForPrisma.readOnlyPrismaDbPath = undefined;
-          globalForPrisma.readOnlyInitialized = false;
-          globalForPrisma.readOnlyInitPromise = null;
-        }
+        await disconnectReadOnlyPrismaPool();
         try {
           const { closeAllArchiveClients } = await import('./archiveEngine');
           await closeAllArchiveClients();

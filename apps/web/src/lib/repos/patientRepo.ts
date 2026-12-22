@@ -12,11 +12,14 @@ import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { requireClinicalAuditInTx } from '../auditContext';
 import { recordAuditLogSql } from './auditRepo';
 import {
+  bumpEntityCountCacheEpoch,
   bumpFinancialCacheVersion,
   bumpSampleRepoCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
+  ensureReadOnlyDbReady,
+  getEntityCountCacheEpoch,
   isPatientFtsAvailable,
   toIsoString,
 } from './dbMode';
@@ -262,7 +265,7 @@ function matchesSearchTokens(candidate: any, normQ: string, rawQ: string, digits
 export async function findPatientSql(id: string): Promise<any | null> {
   if (!id) return null;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const row = await withSqliteRetry(
     () =>
       client.patient.findFirst({
@@ -279,7 +282,7 @@ export async function findPatientSql(id: string): Promise<any | null> {
 export async function getPatientDetailSql(id: string): Promise<any | null> {
   if (!id) return null;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const row = await withSqliteRetry(
     () =>
       client.patient.findFirst({
@@ -409,7 +412,7 @@ export async function searchPatientsSql(
   const normQ = normalizeArabic(rawQ);
   const digitsQ = normalizePhone(rawQ) || '';
   const tokens = normQ.split(/\s+/).filter(Boolean);
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const hasFts = await isPatientFtsAvailable(client);
 
   const candidateIds: string[] = [];
@@ -696,6 +699,16 @@ export async function searchPatientsSql(
   return deduped.slice(0, limit);
 }
 
+interface ActivePatientCountCache {
+  dbUrl: string;
+  maxRowId: number;
+  epoch: number;
+  count: number;
+  expiresAt: number;
+}
+
+let _activePatientCountCache: ActivePatientCountCache | null = null;
+
 /**
  * Queries paginated patients directly from SQLite (clamped 1..200 per page) with batched visit stats.
  */
@@ -710,7 +723,7 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const baseClauses: string[] = ['p."isDeleted" = 0'];
   const baseParams: any[] = [];
 
@@ -720,11 +733,44 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
   }
 
   if (filter.onlyWithDebt) {
-    // AUD-75: Inverted partial-index subquery hits Sample_unpaid_debt_idx instead of correlated EXISTS per patient
+    // AUD-75: Inverted partial-index subquery hits Sample_unpaid_patient_covering_idx / Sample_unpaid_debt_idx
     baseClauses.push(
       `p."id" IN (SELECT DISTINCT s."patientId" FROM "Sample" s WHERE s."isDeleted" = 0 AND s."remainingAmount" > 0 AND s."status" != 'REJECTED' AND s."patientId" IS NOT NULL)`
     );
   }
+
+  const resolveFastUnfilteredPatientTotal = async (): Promise<number> => {
+    const dbUrl = process.env.DATABASE_URL || '';
+    const epoch = getEntityCountCacheEpoch();
+    const maxRows = await client.$queryRawUnsafe<Array<{ maxId: number | bigint | null }>>(
+      'SELECT COALESCE(MAX(rowid), 0) AS maxId FROM "Patient";'
+    );
+    const maxRowId = Number(maxRows?.[0]?.maxId || 0);
+    if (
+      maxRowId > 50_000 &&
+      _activePatientCountCache &&
+      _activePatientCountCache.dbUrl === dbUrl &&
+      _activePatientCountCache.maxRowId === maxRowId &&
+      _activePatientCountCache.epoch === epoch &&
+      Date.now() < _activePatientCountCache.expiresAt
+    ) {
+      return _activePatientCountCache.count;
+    }
+    const countRows = await client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+      'SELECT COUNT(*) AS total FROM "Patient" p WHERE p."isDeleted" = 0;'
+    );
+    const count = Number(countRows?.[0]?.total || 0);
+    if (maxRowId > 50_000) {
+      _activePatientCountCache = {
+        dbUrl,
+        maxRowId,
+        epoch,
+        count,
+        expiresAt: Date.now() + 10 * 60_000,
+      };
+    }
+    return count;
+  };
 
   const runPagedWhere = async (whereSql: string, params: any[]) => {
     const [countRows, idRows] = await withSqliteRetry(
@@ -757,9 +803,95 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
   let pageIds: string[] = [];
 
   if (!rawQ) {
-    const res = await runPagedWhere(baseClauses.join(' AND '), baseParams);
-    total = res.total;
-    pageIds = res.pageIds;
+    if (filter.onlyWithDebt) {
+      const docClause = filter.referringDoctorId ? 'AND p."referringDoctorId" = ?' : '';
+      const docParams = filter.referringDoctorId ? [String(filter.referringDoctorId)] : [];
+      const fastDebtRes = await withSqliteRetry(
+        () =>
+          Promise.all([
+            filter.referringDoctorId
+              ? client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+                  `SELECT COUNT(*) AS total
+                   FROM (
+                     SELECT DISTINCT s."patientId" AS patientId
+                     FROM "Sample" s INDEXED BY "Sample_unpaid_patient_covering_idx"
+                     WHERE s."isDeleted" = 0
+                       AND s."remainingAmount" > 0
+                       AND s."status" != 'REJECTED'
+                       AND s."patientId" IS NOT NULL
+                   ) u
+                   JOIN "Patient" p ON p."id" = u.patientId
+                   WHERE p."isDeleted" = 0 ${docClause};`,
+                  ...docParams
+                )
+              : client.$queryRawUnsafe<Array<{ total: number | bigint }>>(
+                  `SELECT COUNT(*) AS total
+                   FROM (
+                     SELECT DISTINCT s."patientId" AS patientId
+                     FROM "Sample" s INDEXED BY "Sample_unpaid_patient_covering_idx"
+                     WHERE s."isDeleted" = 0
+                       AND s."remainingAmount" > 0
+                       AND s."status" != 'REJECTED'
+                       AND s."patientId" IS NOT NULL
+                   ) u
+                   WHERE u.patientId NOT IN (
+                     SELECT "id" FROM "Patient" WHERE "isDeleted" = 1
+                   );`
+                ),
+            client.$queryRawUnsafe<Array<{ id: string }>>(
+              `SELECT p."id"
+               FROM "Patient" p
+               WHERE p."isDeleted" = 0
+                 ${docClause}
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "Sample" s INDEXED BY "Sample_unpaid_patient_covering_idx"
+                   WHERE s."patientId" = p."id"
+                     AND s."isDeleted" = 0
+                     AND s."remainingAmount" > 0
+                     AND s."status" != 'REJECTED'
+                 )
+               ORDER BY p."createdAt" DESC, p."id" DESC
+               LIMIT ? OFFSET ?;`,
+              ...docParams,
+              limit,
+              offset
+            ),
+          ]),
+        'patient-paged-debt-covering'
+      ).catch(() => null);
+
+      if (fastDebtRes) {
+        total = Number(fastDebtRes[0]?.[0]?.total || 0);
+        pageIds = (fastDebtRes[1] || []).map((r) => String(r.id));
+      } else {
+        const res = await runPagedWhere(baseClauses.join(' AND '), baseParams);
+        total = res.total;
+        pageIds = res.pageIds;
+      }
+    } else if (!filter.referringDoctorId) {
+      const [fastTotal, idRows] = await withSqliteRetry(
+        () =>
+          Promise.all([
+            resolveFastUnfilteredPatientTotal(),
+            client.$queryRawUnsafe<Array<{ id: string }>>(
+              `SELECT p."id" FROM "Patient" p
+               WHERE p."isDeleted" = 0
+               ORDER BY p."createdAt" DESC, p."id" DESC
+               LIMIT ? OFFSET ?;`,
+              limit,
+              offset
+            ),
+          ]),
+        'patient-paged-unfiltered'
+      );
+      total = fastTotal;
+      pageIds = (idRows || []).map((r) => String(r.id));
+    } else {
+      const res = await runPagedWhere(baseClauses.join(' AND '), baseParams);
+      total = res.total;
+      pageIds = res.pageIds;
+    }
   } else {
     const normQ = normalizeArabic(rawQ);
     const digitsQ = normalizePhone(rawQ) || '';
@@ -845,13 +977,14 @@ export async function listPatientsPagedSql(filter: ListPatientsFilter = {}): Pro
       pageIds = res.pageIds;
     } else if (ftsQuery && hasFts) {
       // Pure FTS5 query (NEVER combined with OR LIKE, which would defeat SQLite's FTS5 plan!)
-      const ftsClauses = [
-        ...baseClauses,
-        'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)',
-      ];
+      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
+      const ftsSubquery =
+        shortTokens.length === 0
+          ? 'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ? ORDER BY rowid DESC LIMIT 2500)'
+          : 'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)';
+      const ftsClauses = [...baseClauses, ftsSubquery];
       const ftsParams = [...baseParams, ftsQuery];
       // If multi-word query includes extra 1-2 char tokens, filter them with AND (not OR)
-      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
       for (const st of shortTokens) {
         ftsClauses.push('p."normalizedName" LIKE ? ESCAPE \'\\\'');
         ftsParams.push(`%${escapeSqlLike(st)}%`);
@@ -992,6 +1125,8 @@ export async function createPatientSql(data: Record<string, any>): Promise<any> 
     entityId: created.id,
     details: `تسجيل مريض جديد: ${created.name}`,
   });
+
+  bumpEntityCountCacheEpoch();
 
   return {
     ...formatPatientBase(created),
@@ -1195,6 +1330,7 @@ export async function deletePatientSql(id: string): Promise<boolean> {
   );
 
   if (!deleted) return false;
+  bumpEntityCountCacheEpoch();
   bumpSampleRepoCacheVersion();
   bumpFinancialCacheVersion();
 

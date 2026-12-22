@@ -9,6 +9,7 @@ export * from './clinicalNumberParser';
 export * from './clinicalIntelligence';
 export * from './clinicalCalculations';
 export * from './ageUtils';
+export * from './clinicalContext';
 export * from './rangeClassification';
 export * from './qualitativeEvaluation';
 export * from './grouping';

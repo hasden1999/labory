@@ -874,10 +874,10 @@ const IMMUNOLOGY_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['TESTO', 'TEST', 'TT'],
   ['FTESTO', 'FREE-TESTO'],
   ['DHEAS', 'DHEA-S'],
-  ['BHCG', 'HCG', 'B-HCG'],
+  ['BHCG', 'HCG', 'B-HCG', 'Β-HCG'],
   ['17-OHP', '17OHP', '17-HYDROXYPROGESTERONE'],
-  ['VITD', 'VIT-D', '25-OH-VD', 'VITAMIN D'],
-  ['B12', 'VB12', 'VITB12'],
+  ['VITD', 'VIT-D', '25-OH-VD', '25-OH VD', '25-OH-D', '25OHD', 'VITAMIN D'],
+  ['B12', 'VB12', 'VITB12', 'VIT-B12', 'VIT B12'],
   ['FOL', 'FOLATE', 'FA'],
   ['FERR', 'FER'],
   ['INS', 'INSULIN'],
@@ -1937,26 +1937,72 @@ async function applySingleParsedMessageSql(params: {
 }): Promise<any> {
   const { client, deviceRow, protocol, rawPayload, parsed } = params;
   const now = new Date();
+
+  // Safely acknowledge & ignore Calibration / Quality Control frames (e.g. Acculab ABA/CIA3000 MSH-16=1|2 or FAC200 QC)
+  // without polluting patient samples or IncomingResult unmatched queue.
+  if (parsed.isControlOrCalibration) {
+    const dedupHash = crypto
+      .createHash('sha256')
+      .update(`${deviceRow?.id || 'dev-unknown'}:${protocol}:${rawPayload}`)
+      .digest('hex');
+    if (deviceRow) {
+      await withSqliteRetry(
+        () =>
+          client.$transaction(async (tx: any) => {
+            await tx.labDevice.update({
+              where: { id: deviceRow.id },
+              data: { lastSeenAt: now, status: 'ONLINE' },
+            });
+            await appendBoundedDeviceLogInTx(tx, {
+              deviceId: deviceRow.id,
+              direction: 'INBOUND',
+              protocol,
+              message: `تم استلام وتجاهل رسالة معايرة/ضبط جودة (QC/Calibration) من جهاز ${deviceRow.name}`,
+              rawPayload,
+              parsedCount: 0,
+              dedupHash,
+              status: 'PROCESSED',
+              processedAt: now,
+            });
+          }, SQLITE_TX_OPTIONS),
+        'device-ingest-qc-log'
+      );
+    }
+    return {
+      success: true,
+      status: 'IGNORED_QC',
+      ignored: true,
+      deviceId: deviceRow?.id,
+      deviceName: deviceRow?.name,
+      sampleMatched: false,
+      sampleNumber: parsed.sampleNumber || parsed.sampleBarcode || null,
+      totalItems: 0,
+      appliedItems: 0,
+      skippedVerifiedItems: 0,
+      conflictCount: 0,
+    };
+  }
+
   const parsedBarcodeInfo = parsed.sampleBarcode ? parseTubeBarcode(parsed.sampleBarcode) : null;
   let matchedTubeId: string | null = null;
   let targetSample: any = null;
 
   // 1. Exact Tube Barcode match first (supports `1042-1`, `S1042-1`, `104201`)
-  if (parsed.sampleBarcode && parsedBarcodeInfo?.normalized) {
+  const findSampleByTubeBarcode = async (rawCode: string) => {
+    const trimmed = rawCode.trim();
+    if (!trimmed) return null;
+    const info = trimmed === parsed.sampleBarcode?.trim() ? parsedBarcodeInfo : parseTubeBarcode(trimmed);
     const barcodeCandidates = Array.from(
       new Set(
         [
-          parsed.sampleBarcode.trim(),
-          parsedBarcodeInfo.normalized,
-          parsedBarcodeInfo.sampleNumber && parsedBarcodeInfo.tubeSequence
-            ? `${parsedBarcodeInfo.sampleNumber}-${parsedBarcodeInfo.tubeSequence}`
-            : '',
-          parsedBarcodeInfo.sampleNumber && parsedBarcodeInfo.tubeSequence
-            ? `S${parsedBarcodeInfo.sampleNumber}-${parsedBarcodeInfo.tubeSequence}`
-            : '',
+          trimmed,
+          info?.normalized || '',
+          info?.sampleNumber && info?.tubeSequence ? `${info.sampleNumber}-${info.tubeSequence}` : '',
+          info?.sampleNumber && info?.tubeSequence ? `S${info.sampleNumber}-${info.tubeSequence}` : '',
         ].filter(Boolean)
       )
     );
+    if (barcodeCandidates.length === 0) return null;
     const tubeMatch = await withSqliteRetry(
       () =>
         client.sampleTube.findFirst({
@@ -1972,9 +2018,14 @@ async function applySingleParsedMessageSql(params: {
         }),
       'device-ingest-find-tube'
     );
-    if (tubeMatch?.sample && !tubeMatch.sample.isDeleted) {
-      matchedTubeId = tubeMatch.id;
-      targetSample = tubeMatch.sample;
+    return tubeMatch?.sample && !tubeMatch.sample.isDeleted ? tubeMatch : null;
+  };
+
+  if (parsed.sampleBarcode && parsedBarcodeInfo?.normalized) {
+    const primaryTube = await findSampleByTubeBarcode(parsed.sampleBarcode);
+    if (primaryTube) {
+      matchedTubeId = primaryTube.id;
+      targetSample = primaryTube.sample;
     }
   }
 
@@ -1996,6 +2047,21 @@ async function applySingleParsedMessageSql(params: {
         }),
       'device-ingest-find-sample'
     );
+  }
+
+  // 3. Safe fallback: check alternate OBR barcode strictly against explicit SampleTube.barcode
+  // (ignoring pure-integer sequence numbers like Acculab OBR-3=10 so an unregistered sample never collides with an unrelated patient)
+  if (!targetSample && Array.isArray(parsed.alternateSampleBarcodes)) {
+    for (const altCode of parsed.alternateSampleBarcodes) {
+      const trimmedAlt = String(altCode || '').trim();
+      if (!trimmedAlt || /^\d+$/.test(trimmedAlt)) continue;
+      const altTube = await findSampleByTubeBarcode(trimmedAlt);
+      if (altTube) {
+        matchedTubeId = altTube.id;
+        targetSample = altTube.sample;
+        break;
+      }
+    }
   }
 
   const dedupHash = crypto

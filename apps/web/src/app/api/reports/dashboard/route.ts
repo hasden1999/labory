@@ -14,6 +14,7 @@ import {
   toEpochMs,
   toIsoString,
 } from '../../../../lib/repos';
+import { toLocalDayString } from '../../../../lib/dbMigration';
 import { withSqliteRetry } from '../../../../lib/sqliteLock';
 import { enforceOptionalRequestApiRbac } from '../../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../../lib/safeApiError';
@@ -248,14 +249,117 @@ export async function GET(request: Request) {
     }
 
     const client = await ensureReadOnlyDbReady();
-    const analyticsDateClause =
-      analyticsBounds.startMs !== null && analyticsBounds.endMs !== null
-        ? 'AND s."createdAt" >= ? AND s."createdAt" <= ?'
-        : '';
-    const analyticsDateParams =
-      analyticsBounds.startMs !== null && analyticsBounds.endMs !== null
-        ? [analyticsBounds.startMs, analyticsBounds.endMs]
-        : [];
+    const hasAnalyticsRange = analyticsBounds.startMs !== null && analyticsBounds.endMs !== null;
+    const analyticsDateClause = hasAnalyticsRange
+      ? 'AND s."createdAt" >= ? AND s."createdAt" <= ?'
+      : '';
+    const analyticsDateParams = hasAnalyticsRange
+      ? [analyticsBounds.startMs!, analyticsBounds.endMs!]
+      : [];
+    const analyticsStartDay = hasAnalyticsRange ? toLocalDayString(analyticsBounds.startMs!) : null;
+    const analyticsEndDay = hasAnalyticsRange ? toLocalDayString(analyticsBounds.endMs!) : null;
+
+    const queryFastDeptCounts = async (): Promise<Array<{ category: string; cnt: number | bigint }>> => {
+      try {
+        const pop = await client.$queryRawUnsafe<Array<{ ok: number | bigint }>>(
+          'SELECT 1 AS ok FROM "DailyTestUsageSummary" LIMIT 1;'
+        );
+        if (Array.isArray(pop) && pop.length > 0) {
+          if (!hasAnalyticsRange) {
+            const totalDeptRows = await client
+              .$queryRawUnsafe<Array<{ category: string; cnt: number | bigint }>>(
+                `SELECT COALESCE(tc."category", 'عام') AS category, COALESCE(SUM(t."count"), 0) AS cnt
+                 FROM "TotalTestUsageSummary" t
+                 LEFT JOIN "TestCatalog" tc ON tc."id" = t."testId"
+                 WHERE t."count" > 0
+                 GROUP BY COALESCE(tc."category", 'عام');`
+              )
+              .catch(() => null);
+            if (Array.isArray(totalDeptRows) && totalDeptRows.length > 0) {
+              return totalDeptRows;
+            }
+          }
+          const dayWhere =
+            analyticsStartDay && analyticsEndDay ? 'WHERE d."day" >= ? AND d."day" <= ?' : '';
+          const dayParams =
+            analyticsStartDay && analyticsEndDay ? [analyticsStartDay, analyticsEndDay] : [];
+          return await client.$queryRawUnsafe<Array<{ category: string; cnt: number | bigint }>>(
+            `WITH test_totals AS (
+               SELECT d."testId" AS testId, COALESCE(SUM(d."count"), 0) AS cnt
+               FROM "DailyTestUsageSummary" d
+               ${dayWhere}
+               GROUP BY d."testId"
+             )
+             SELECT COALESCE(tc."category", 'عام') AS category, COALESCE(SUM(tt.cnt), 0) AS cnt
+             FROM test_totals tt
+             LEFT JOIN "TestCatalog" tc ON tc."id" = tt.testId
+             WHERE tt.cnt > 0
+             GROUP BY COALESCE(tc."category", 'عام');`,
+            ...dayParams
+          );
+        }
+      } catch {}
+      return client.$queryRawUnsafe<Array<{ category: string; cnt: number | bigint }>>(
+        `SELECT COALESCE(tc."category", 'عام') AS category, COUNT(*) AS cnt
+         FROM "Sample" s
+         JOIN "SampleTest" st ON st."sampleId" = s."id"
+         LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
+         WHERE s."isDeleted" = 0
+           ${analyticsDateClause}
+         GROUP BY COALESCE(tc."category", 'عام');`,
+        ...analyticsDateParams
+      );
+    };
+
+    const queryFastDoctorCommissions = async () => {
+      const idxHint = hasAnalyticsRange
+        ? 'INDEXED BY "Sample_doctor_period_covering_idx"'
+        : 'INDEXED BY "Sample_doctor_alltime_covering_idx"';
+      const buildDocSql = (hint: string) => `
+        WITH doc_agg AS (
+          SELECT
+            s."doctorId" AS doctorId,
+            COUNT(*) AS samplesCount,
+            SUM(COALESCE(s."doctorCommission", 0)) AS totalCommission
+          FROM "Sample" s ${hint}
+          WHERE s."isDeleted" = 0
+            AND s."status" != 'REJECTED'
+            AND s."doctorId" IS NOT NULL
+            AND s."doctorCommission" > 0
+            ${analyticsDateClause}
+          GROUP BY s."doctorId"
+          ORDER BY totalCommission DESC
+          LIMIT 10
+        )
+        SELECT
+          da.doctorId AS doctorId,
+          COALESCE(rd."name", 'طبيب غير محدد') AS doctorName,
+          da.samplesCount AS samplesCount,
+          da.totalCommission AS totalCommission
+        FROM doc_agg da
+        LEFT JOIN "ReferringDoctor" rd ON rd."id" = da.doctorId
+        ORDER BY da.totalCommission DESC;
+      `;
+      return client
+        .$queryRawUnsafe<
+          Array<{
+            doctorId: string;
+            doctorName: string;
+            samplesCount: number | bigint;
+            totalCommission: number;
+          }>
+        >(buildDocSql(idxHint), ...analyticsDateParams)
+        .catch(() =>
+          client.$queryRawUnsafe<
+            Array<{
+              doctorId: string;
+              doctorName: string;
+              samplesCount: number | bigint;
+              totalCommission: number;
+            }>
+          >(buildDocSql(''), ...analyticsDateParams)
+        );
+    };
 
     const [
       allSum,
@@ -309,9 +413,10 @@ export async function GET(request: Request) {
           client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
             `SELECT COUNT(*) AS cnt
              FROM "SampleTest" st
-             JOIN "Sample" s ON s."id" = st."sampleId"
-             WHERE s."isDeleted" = 0
-               AND st."isCritical" = 1;`
+             WHERE st."isCritical" = 1
+               AND st."sampleId" NOT IN (
+                 SELECT "id" FROM "Sample" WHERE "isDeleted" = 1
+               );`
           ),
         'dash-critical-count'
       ),
@@ -334,64 +439,32 @@ export async function GET(request: Request) {
               patientPhone: string | null;
             }>
           >(
-            `SELECT st."id" AS id, st."testId" AS testId, st."resultValue" AS resultValue,
+            `WITH recent_crit AS (
+               SELECT "id", "sampleId", "testId"
+               FROM "SampleTest"
+               WHERE "isCritical" = 1
+               ORDER BY "createdAt" DESC
+               LIMIT 24
+             )
+             SELECT st."id" AS id, st."testId" AS testId, st."resultValue" AS resultValue,
                     st."unit" AS unit, st."refRangeText" AS refRangeText,
                     tc."name" AS testName, tc."code" AS testCode,
                     s."id" AS sampleId, s."sampleNumber" AS sampleNumber,
                     s."isUrgent" AS isUrgent, s."createdAt" AS createdAt,
                     p."name" AS patientName, p."phone" AS patientPhone
-             FROM "SampleTest" st
-             JOIN "Sample" s ON s."id" = st."sampleId"
-             LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
+             FROM recent_crit rc
+             JOIN "SampleTest" st ON st."id" = rc."id"
+             JOIN "Sample" s ON s."id" = rc."sampleId"
+             LEFT JOIN "TestCatalog" tc ON tc."id" = rc."testId"
              LEFT JOIN "Patient" p ON p."id" = s."patientId"
              WHERE s."isDeleted" = 0
-               AND st."isCritical" = 1
              ORDER BY s."createdAt" DESC
              LIMIT 6;`
           ),
         'dash-critical-top6'
       ),
-      withSqliteRetry(
-        () =>
-          client.$queryRawUnsafe<Array<{ category: string; cnt: number | bigint }>>(
-            `SELECT COALESCE(tc."category", 'عام') AS category, COUNT(*) AS cnt
-             FROM "Sample" s
-             JOIN "SampleTest" st ON st."sampleId" = s."id"
-             LEFT JOIN "TestCatalog" tc ON tc."id" = st."testId"
-             WHERE s."isDeleted" = 0
-               ${analyticsDateClause}
-             GROUP BY COALESCE(tc."category", 'عام');`,
-            ...analyticsDateParams
-          ),
-        'dash-dept-counts'
-      ),
-      withSqliteRetry(
-        () =>
-          client.$queryRawUnsafe<
-            Array<{
-              doctorId: string;
-              doctorName: string;
-              samplesCount: number | bigint;
-              totalCommission: number;
-            }>
-          >(
-            `SELECT COALESCE(s."doctorId", 'unknown') AS doctorId,
-                    COALESCE(rd."name", s."referringDoctorName", 'طبيب غير محدد') AS doctorName,
-                    COUNT(*) AS samplesCount,
-                    SUM(COALESCE(s."doctorCommission", 0)) AS totalCommission
-             FROM "Sample" s
-             LEFT JOIN "ReferringDoctor" rd ON rd."id" = s."doctorId"
-             WHERE s."isDeleted" = 0
-               AND s."doctorCommission" > 0
-               ${analyticsDateClause}
-             GROUP BY COALESCE(s."doctorId", 'unknown'),
-                      COALESCE(rd."name", s."referringDoctorName", 'طبيب غير محدد')
-             ORDER BY totalCommission DESC
-             LIMIT 10;`,
-            ...analyticsDateParams
-          ),
-        'dash-doc-commissions'
-      ),
+      withSqliteRetry(() => queryFastDeptCounts(), 'dash-dept-counts'),
+      withSqliteRetry(() => queryFastDoctorCommissions(), 'dash-doc-commissions'),
       withSqliteRetry(
         () =>
           client.$queryRawUnsafe<

@@ -1992,8 +1992,26 @@ function checkTcpPort(port, host = '127.0.0.1', timeoutMs = 350) {
   });
 }
 
+const MAX_ACTIVE_DB_MIGRATION_MS = 15 * 60 * 1000; // 15-minute ceiling for multi-GB schema/index upgrades
+const MAX_MIGRATION_HEARTBEAT_STALE_MS = 180 * 1000; // 3-minute max gap between single DDL/index steps
+
+function isLiveMigrationHeartbeatPayload(parsed) {
+  if (!parsed || parsed.status !== 'MIGRATING') return false;
+  const now = Date.now();
+  const startedAt = Number(parsed.migrationStartedAt || lastBackendSpawnedAt || now);
+  const updatedAt = Number(parsed.migrationUpdatedAt || startedAt);
+  if (!Number.isFinite(startedAt) || now - startedAt > MAX_ACTIVE_DB_MIGRATION_MS) {
+    return false;
+  }
+  if (!Number.isFinite(updatedAt) || now - updatedAt > MAX_MIGRATION_HEARTBEAT_STALE_MS) {
+    return false;
+  }
+  return true;
+}
+
 // Fast HTTP Health & Readiness Check once port is open — verifies genuine Labryo response (and SQLite when checkDb=true)
-function checkHttpHealth(port, timeoutMs = 2500, checkDb = false) {
+function checkHttpHealth(port, timeoutMs = 2500, checkDb = false, options = {}) {
+  const allowActiveMigration = Boolean(options && options.allowActiveMigration);
   return new Promise((resolve) => {
     let resolved = false;
     const finish = (result) => {
@@ -2005,7 +2023,7 @@ function checkHttpHealth(port, timeoutMs = 2500, checkDb = false) {
 
     const querySuffix = checkDb ? '?db=1' : '';
     const req = http.get(`http://127.0.0.1:${port}/ready${querySuffix}`, (res) => {
-      if (res.statusCode >= 200 && res.statusCode < 300) {
+      if ((res.statusCode >= 200 && res.statusCode < 300) || (allowActiveMigration && res.statusCode === 503)) {
         let rawData = '';
         res.on('data', (chunk) => {
           rawData += chunk;
@@ -2013,7 +2031,13 @@ function checkHttpHealth(port, timeoutMs = 2500, checkDb = false) {
         res.on('end', () => {
           try {
             const parsed = JSON.parse(rawData);
-            if (parsed && (parsed.ready === true || parsed.status === 'READY')) {
+            if (res.statusCode >= 200 && res.statusCode < 300 && parsed && (parsed.ready === true || parsed.status === 'READY')) {
+              return finish(true);
+            }
+            if (allowActiveMigration && res.statusCode === 503 && isLiveMigrationHeartbeatPayload(parsed)) {
+              console.log(
+                `[Desktop Watchdog] Active SQLite migration in progress (${parsed.migrationStep || 'migrating'}) — extending watchdog grace.`
+              );
               return finish(true);
             }
           } catch (e) {}
@@ -2063,12 +2087,12 @@ function checkHttpHealth(port, timeoutMs = 2500, checkDb = false) {
 }
 
 // Check if web server is responsive with robust 2-stage validation + fallback
-async function isServerReady(port = WEB_PORT, checkDb = false) {
+async function isServerReady(port = WEB_PORT, checkDb = false, options = {}) {
   const portOpen = await checkTcpPort(port, '127.0.0.1', 350);
   if (!portOpen) {
     return false;
   }
-  return await checkHttpHealth(port, checkDb ? 9000 : 3500, checkDb);
+  return await checkHttpHealth(port, checkDb ? 9000 : 3500, checkDb, options);
 }
 
 function parseListeningPidsFromNetstat(netstatOutput, port) {
@@ -6447,11 +6471,11 @@ async function handlePowerOrUnlockRecovery(triggerName) {
         }
       }
     } else {
-      let ready = await isServerReady(WEB_PORT, true);
+      let ready = await isServerReady(WEB_PORT, true, { allowActiveMigration: true });
       if (!ready && !isQuitting && !isShuttingDown) {
         // Double-check after a short pause on wake/unlock to distinguish transient OS resume jitter from a hung process
         await new Promise((r) => setTimeout(r, 1200));
-        ready = await isServerReady(WEB_PORT, true);
+        ready = await isServerReady(WEB_PORT, true, { allowActiveMigration: true });
       }
       if (!ready && !isQuitting && !isShuttingDown) {
         console.warn(`[Desktop] Backend unresponsive after ${triggerName}, restarting...`);
@@ -6578,7 +6602,7 @@ function startBackgroundHealthWatchdog() {
         } catch {}
       }
 
-      const healthy = await isServerReady(WEB_PORT, true);
+      const healthy = await isServerReady(WEB_PORT, true, { allowActiveMigration: true });
       if (healthy) {
         consecutiveWatchdogFailures = 0;
         return;

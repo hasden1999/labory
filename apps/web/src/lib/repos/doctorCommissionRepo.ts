@@ -109,6 +109,98 @@ export async function getDoctorsCommissionSummarySql(
   const cachedAllTime = allTimeCache.get(allTimeCacheKey);
   const hasValidAllTimeCache = Boolean(cachedAllTime && Date.now() < cachedAllTime.expiresAt);
 
+  const sampleIdxHint = hasRange
+    ? 'INDEXED BY "Sample_doctor_period_covering_idx"'
+    : 'INDEXED BY "Sample_doctor_alltime_covering_idx"';
+
+  const queryPeriodSamples = (hint: string) =>
+    client.$queryRawUnsafe<
+      Array<{
+        doctorId: string;
+        sampleCount: number | bigint;
+        grossTotal: number | null;
+        discountTotal: number | null;
+        netRevenue: number | null;
+        paidRevenue: number | null;
+        commissionTotal: number | null;
+      }>
+    >(
+      `SELECT
+         s."doctorId" AS doctorId,
+         COUNT(*) AS sampleCount,
+         COALESCE(SUM(COALESCE(s."priceTotal", 0)), 0) AS grossTotal,
+         COALESCE(SUM(COALESCE(s."discount", 0)), 0) AS discountTotal,
+         COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
+         COALESCE(SUM(COALESCE(s."paidAmount", 0)), 0) AS paidRevenue,
+         COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal
+       FROM "Sample" s ${hint}
+       WHERE s."isDeleted" = 0
+         AND s."status" != 'REJECTED'
+         AND s."doctorId" IS NOT NULL
+         ${samplePeriodWhere}
+       GROUP BY s."doctorId";`,
+      ...samplePeriodParams
+    );
+
+  const queryAllTimeSamples = (hint: string) =>
+    client.$queryRawUnsafe<
+      Array<{
+        doctorId: string;
+        sampleCount: number | bigint;
+        netRevenue: number | null;
+        commissionTotal: number | null;
+        lastMs: number | string | null;
+      }>
+    >(
+      `SELECT
+         s."doctorId" AS doctorId,
+         COUNT(*) AS sampleCount,
+         COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
+         COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal,
+         MAX(${sqlEpochMs('s."createdAt"')}) AS lastMs
+       FROM "Sample" s ${hint}
+       WHERE s."isDeleted" = 0
+         AND s."status" != 'REJECTED'
+         AND s."doctorId" IS NOT NULL
+       GROUP BY s."doctorId";`
+    );
+
+  const queryPeriodPayouts = (useCoveringHint: boolean) =>
+    client.$queryRawUnsafe<
+      Array<{
+        doctorId: string;
+        payoutTotal: number | null;
+      }>
+    >(
+      `SELECT
+         ft."doctorId" AS doctorId,
+         COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal
+       FROM "FinancialTransaction" ft ${useCoveringHint ? 'INDEXED BY "FinancialTransaction_doctor_payout_covering_idx"' : ''}
+       WHERE ${useCoveringHint ? 'ft."doctorId" IS NOT NULL' : '+ft."doctorId" IS NOT NULL'}
+         AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
+         ${ftPeriodWhere}
+       GROUP BY ft."doctorId";`,
+      ...ftPeriodParams
+    );
+
+  const queryAllTimePayouts = (useCoveringHint: boolean) =>
+    client.$queryRawUnsafe<
+      Array<{
+        doctorId: string;
+        payoutTotal: number | null;
+        lastMs: number | string | null;
+      }>
+    >(
+      `SELECT
+         ft."doctorId" AS doctorId,
+         COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal,
+         MAX(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN ${sqlEpochMs('ft."createdAt"')} ELSE NULL END) AS lastMs
+       FROM "FinancialTransaction" ft ${useCoveringHint ? 'INDEXED BY "FinancialTransaction_doctor_payout_covering_idx"' : ''}
+       WHERE ${useCoveringHint ? 'ft."doctorId" IS NOT NULL' : '+ft."doctorId" IS NOT NULL'}
+         AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
+       GROUP BY ft."doctorId";`
+    );
+
   const [doctorRows, periodSampleRows, allTimeSampleRows, periodPayoutRows, allTimePayoutRows] =
     await withSqliteRetry(
       () =>
@@ -116,90 +208,16 @@ export async function getDoctorsCommissionSummarySql(
           client.referringDoctor.findMany({
             orderBy: { name: 'asc' },
           }),
-          client.$queryRawUnsafe<
-            Array<{
-              doctorId: string;
-              sampleCount: number | bigint;
-              grossTotal: number | null;
-              discountTotal: number | null;
-              netRevenue: number | null;
-              paidRevenue: number | null;
-              commissionTotal: number | null;
-            }>
-          >(
-            `SELECT
-               s."doctorId" AS doctorId,
-               COUNT(*) AS sampleCount,
-               COALESCE(SUM(COALESCE(s."priceTotal", 0)), 0) AS grossTotal,
-               COALESCE(SUM(COALESCE(s."discount", 0)), 0) AS discountTotal,
-               COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
-               COALESCE(SUM(COALESCE(s."paidAmount", 0)), 0) AS paidRevenue,
-               COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal
-             FROM "Sample" s
-             WHERE s."isDeleted" = 0
-               AND s."status" != 'REJECTED'
-               AND s."doctorId" IS NOT NULL
-               ${samplePeriodWhere}
-             GROUP BY s."doctorId";`,
-            ...samplePeriodParams
-          ),
+          queryPeriodSamples(sampleIdxHint).catch(() => queryPeriodSamples('')),
           hasValidAllTimeCache
             ? Promise.resolve(cachedAllTime!.allTimeSampleRows)
-            : client.$queryRawUnsafe<
-                Array<{
-                  doctorId: string;
-                  sampleCount: number | bigint;
-                  netRevenue: number | null;
-                  commissionTotal: number | null;
-                  lastMs: number | string | null;
-                }>
-              >(
-                `SELECT
-                   s."doctorId" AS doctorId,
-                   COUNT(*) AS sampleCount,
-                   COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS netRevenue,
-                   COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS commissionTotal,
-                   MAX(${sqlEpochMs('s."createdAt"')}) AS lastMs
-                 FROM "Sample" s
-                 WHERE s."isDeleted" = 0
-                   AND s."status" != 'REJECTED'
-                   AND s."doctorId" IS NOT NULL
-                 GROUP BY s."doctorId";`
+            : queryAllTimeSamples('INDEXED BY "Sample_doctor_alltime_covering_idx"').catch(() =>
+                queryAllTimeSamples('')
               ),
-          client.$queryRawUnsafe<
-            Array<{
-              doctorId: string;
-              payoutTotal: number | null;
-            }>
-          >(
-            `SELECT
-               ft."doctorId" AS doctorId,
-               COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal
-             FROM "FinancialTransaction" ft
-             WHERE ft."doctorId" IS NOT NULL
-               AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
-               ${ftPeriodWhere}
-             GROUP BY ft."doctorId";`,
-            ...ftPeriodParams
-          ),
+          queryPeriodPayouts(true).catch(() => queryPeriodPayouts(false)),
           hasValidAllTimeCache
             ? Promise.resolve(cachedAllTime!.allTimePayoutRows)
-            : client.$queryRawUnsafe<
-                Array<{
-                  doctorId: string;
-                  payoutTotal: number | null;
-                  lastMs: number | string | null;
-                }>
-              >(
-                `SELECT
-                   ft."doctorId" AS doctorId,
-                   COALESCE(SUM(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN COALESCE(ft."amount", 0) WHEN ft."type" = 'COMMISSION_VOID' THEN -ABS(COALESCE(ft."amount", 0)) ELSE 0 END), 0) AS payoutTotal,
-                   MAX(CASE WHEN ft."type" = 'DOCTOR_COMMISSION' THEN ${sqlEpochMs('ft."createdAt"')} ELSE NULL END) AS lastMs
-                 FROM "FinancialTransaction" ft
-                 WHERE ft."doctorId" IS NOT NULL
-                   AND ft."type" IN ('DOCTOR_COMMISSION', 'COMMISSION_VOID')
-                 GROUP BY ft."doctorId";`
-              ),
+            : queryAllTimePayouts(true).catch(() => queryAllTimePayouts(false)),
         ]),
       'doctors-commission-summary'
     );

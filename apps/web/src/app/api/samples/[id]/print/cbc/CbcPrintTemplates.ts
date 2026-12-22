@@ -8,7 +8,9 @@ import {
 import { escapeHtml, sanitizeCssColor, toEnglishDigits } from '../PrintHeader';
 import {
   readPrintColorMode,
+  readRefRangeFontWeight,
   readSpecialFormLineSpacingPct,
+  readUnitFontWeight,
 } from '../../../../../../lib/printDesignExtensions';
 import {
   renderCbcHistogramsSvg,
@@ -853,6 +855,11 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   const textColor = sanitizeCssColor(rawTextColor, '#0f172a');
   const headerBgColor = sanitizeCssColor(rawHeaderBgColor, '#0f172a');
   const isMono = isMonochromeCbcSettings(settings);
+  const unitInkColor = isMono ? '#000000' : '#0f172a';
+  const refInkColor = isMono ? '#000000' : '#0f172a';
+  const unitWeight = readUnitFontWeight(settings) === 'bold' ? 800 : 700;
+  const refWeight = readRefRangeFontWeight(settings) === 'bold' ? 800 : 700;
+  const cbcCleanFontCss = "font-family: 'Segoe UI', Tahoma, Arial, sans-serif; font-variant-numeric: tabular-nums;";
   const formAccent = resolveHarmonizedCbcAccent(settings, headerBgColor, '#005691');
   const hasPriorHistory = resolvePriorCbcHistoryList(ctx).length > 0;
   const totalVerticalMarginsMm =
@@ -1134,13 +1141,13 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       : '';
 
     return `
-      <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px;">
-        <td style="padding: ${customCellPadding}; font-weight: 700; color: #1e293b; text-align: left;">${escapeHtml(name)}</td>
+      <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px; font-variant-numeric: tabular-nums;">
+        <td style="padding: ${customCellPadding}; font-weight: 700; color: #0f172a; text-align: left;">${escapeHtml(name)}</td>
         <td style="padding: ${customCellPadding}; font-weight: ${isAbnormal ? 900 : 800}; color: ${rowColor}; text-align: left; white-space: nowrap;">
           ${hasVal ? `${escapeHtml(val)}${arrowHtml}` : '<span style="color:#94a3b8;">Pending</span>'}
         </td>
-        <td style="padding: ${customCellPadding}; color: #64748b; font-weight: 600; text-align: left;">${escapeHtml(unit)}</td>
-        <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(ref)}</span></td>
+        <td style="padding: ${customCellPadding}; color: ${unitInkColor}; font-weight: ${unitWeight}; text-align: left;">${escapeHtml(unit)}</td>
+        <td style="padding: ${customCellPadding}; color: ${refInkColor}; font-weight: ${refWeight}; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(ref)}</span></td>
       </tr>`;
   };
 
@@ -1163,15 +1170,15 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         : '-';
 
     return `
-      <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px;">
-        <td style="padding: ${customCellPadding}; font-weight: 700; color: #1e293b; text-align: left;">${escapeHtml(name)}</td>
+      <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; page-break-inside: avoid; font-size: ${specialFormFontSize}px; font-variant-numeric: tabular-nums;">
+        <td style="padding: ${customCellPadding}; font-weight: 700; color: #0f172a; text-align: left;">${escapeHtml(name)}</td>
         <td style="padding: ${customCellPadding}; font-weight: ${isAbnormal ? 900 : 800}; color: ${diffColor}; text-align: left;">
           ${hasVal ? `${escapeHtml(pctStr)} %${arrowHtml}` : '<span style="color:#94a3b8;">Pending</span>'}
         </td>
-        <td style="padding: ${customCellPadding}; font-weight: 700; color: ${formAccent}; text-align: left;">
-          ${absVal !== '-' ? `${escapeHtml(absVal)} <span style="font-size: ${Math.max(9, specialFormFontSize - 2.5)}px; color: #64748b; font-weight: 600;">10^3/uL</span>` : '-'}
+        <td style="padding: ${customCellPadding}; font-weight: 800; color: ${formAccent}; text-align: left;">
+          ${absVal !== '-' ? `${escapeHtml(absVal)} <span style="font-size: ${Math.max(10, specialFormFontSize - 1.5)}px; color: ${unitInkColor}; font-weight: ${unitWeight};">10^3/uL</span>` : '-'}
         </td>
-        <td style="padding: ${customCellPadding}; color: #334155; font-weight: 600; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(refPct)}</span></td>
+        <td style="padding: ${customCellPadding}; color: ${refInkColor}; font-weight: ${refWeight}; text-align: left;"><span dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;">${escapeHtml(refPct)}</span></td>
       </tr>`;
   };
 
@@ -1186,7 +1193,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     const cuRuleColor = isMono ? '#000000' : `${cuAccent}35`;
     const cuPad = scaleCbcPad(isA5 ? 1.4 : 2.3, isA5 ? 3 : 4);
     const cuFont = isA5 ? Math.max(9.5, specialFormFontSize - 1.5) : Math.max(10.5, specialFormFontSize - 0.8);
-    const cuSubFont = Math.max(8.5, cuFont - 1.3);
+    const cuSubFont = Math.max(9.5, cuFont - 0.8);
 
     const renderCuRow = (
       label: string,
@@ -1210,13 +1217,13 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
         ? `<span style="display:inline-block; min-width: ${isA5 ? '88px' : '114px'}; padding: 1px 6px; border: 1px solid ${cuTintBorder}; background: ${cuTintBg}; ${printExactCss} border-radius: 3px; color: ${cuAccent}; font-weight: 800;">${escapeHtml(label)}</span>`
         : `<span style="padding-left: 4px; font-weight: 700; color: #0f172a;">${escapeHtml(label)}</span>`;
       return `
-        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0; font-size: ${cuFont}px;${cbcRowLhCss} line-height: ${isA5 ? '1.16' : '1.28'};">
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0; font-size: ${cuFont}px;${cbcRowLhCss} line-height: ${isA5 ? '1.16' : '1.28'}; font-variant-numeric: tabular-nums;">
           <td style="padding: ${cuPad}; width: 34%;">${labelHtml}</td>
-          <td style="padding: ${cuPad}; width: 4%; color: #64748b; font-weight: 800; text-align: center;">:</td>
+          <td style="padding: ${cuPad}; width: 4%; color: #334155; font-weight: 800; text-align: center;">:</td>
           <td style="padding: ${cuPad}; width: 15%; font-weight: 900; color: ${valCol};">${f.hasVal ? escapeHtml(val) : '<span style="color:#94a3b8;">-</span>'}</td>
           <td style="padding: ${cuPad}; width: 9%; font-size: ${cuSubFont}px; white-space: nowrap;">${flagHtml}</td>
-          <td style="padding: ${cuPad}; width: 17%; color: #334155; font-weight: 700; font-size: ${cuSubFont}px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${cuPad}; width: 21%; color: #1e293b; font-weight: 700; font-size: ${cuSubFont}px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(refStr)}</span></td>
+          <td style="padding: ${cuPad}; width: 17%; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${cuSubFont}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${cuPad}; width: 21%; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${cuSubFont}px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(refStr)}</span></td>
         </tr>
       `;
     };
@@ -1433,12 +1440,12 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
                       const relArrow = f.isHigh ? ' &#9650;' : f.isLow ? ' &#9660;' : '';
                       const dBg = isZebra && dIdx % 2 === 1 ? zebraColor : 'transparent';
                       return `
-                        <tr style="background-color: ${dBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0;${cbcRowLhCss} line-height: ${isA5 ? '1.14' : '1.25'};">
+                        <tr style="background-color: ${dBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0;${cbcRowLhCss} line-height: ${isA5 ? '1.14' : '1.25'}; font-variant-numeric: tabular-nums;">
                           <td style="padding: ${cuPad}; padding-left: 6px; font-weight: 700; color: #0f172a;">${escapeHtml(d.name)}</td>
                           <td style="padding: ${cuPad}; font-weight: 800; color: ${relCol}; text-align: center; width: 15%;">${f.hasVal ? `${escapeHtml(d.rel)}${relArrow}` : '-'}</td>
-                          <td style="padding: ${cuPad}; font-weight: 600; color: #475569; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.relRange)}</span></td>
+                          <td style="padding: ${cuPad}; font-weight: ${refWeight}; color: ${refInkColor}; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.relRange)}</span></td>
                           <td style="padding: ${cuPad}; font-weight: 800; color: ${cuAccent}; text-align: center; width: 15%;">${escapeHtml(d.abs)}</td>
-                          <td style="padding: ${cuPad}; font-weight: 600; color: #475569; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.absRange)}</span></td>
+                          <td style="padding: ${cuPad}; font-weight: ${refWeight}; color: ${refInkColor}; font-size: ${cuSubFont}px; text-align: center; width: 21%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(d.absRange)}</span></td>
                         </tr>
                       `;
                     })
@@ -1473,14 +1480,15 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const nameDisplay = isResearch ? `${name}*` : name;
       const rangeText = explicitRef || `${low.toFixed(low % 1 === 0 ? 0 : 1)} : ${high.toFixed(high % 1 === 0 ? 0 : 1)}`;
       const swelabCellPad = scaleCbcPad(2, 6);
+      const swelabSubFontPx = isA5 ? Math.max(9.5, specialFormFontSize - 1) : Math.max(11, specialFormFontSize - 0.5);
       return `
-        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-family: 'Consolas', 'Courier New', monospace;">
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px dashed #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss} ${cbcCleanFontCss}">
           <td style="padding: ${swelabCellPad}; font-weight: 800; color: #0f172a; width: 25%;">${escapeHtml(nameDisplay)}</td>
           <td style="padding: ${swelabCellPad}; font-weight: 900; color: #0f172a; width: 25%;">
             ${f.hasVal ? `${escapeHtml(val)} ${arrow}` : '<span style="color:#94a3b8;">-</span>'}
           </td>
-          <td style="padding: ${swelabCellPad}; color: #475569; font-weight: 600; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; width: 22%;">${escapeHtml(unit)}</td>
-          <td style="padding: ${swelabCellPad}; color: #334155; font-weight: 700; text-align: right; width: 28%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(rangeText)}</span></td>
+          <td style="padding: ${swelabCellPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${swelabSubFontPx}px; width: 22%;">${escapeHtml(unit)}</td>
+          <td style="padding: ${swelabCellPad}; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${swelabSubFontPx}px; text-align: right; width: 28%;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(rangeText)}</span></td>
         </tr>
       `;
     };
@@ -1522,22 +1530,22 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     const swelabPltSvg = hasPlt ? renderSwelabCurveSvg('PLT', 250, swelabCurveH) : '';
 
     return `
-      <div style="border: 2px solid ${formAccent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff; font-family: 'Consolas', 'Courier New', monospace;${swelabRowLineHeight}" dir="ltr">
+      <div style="border: 2px solid ${formAccent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff; ${cbcCleanFontCss}${swelabRowLineHeight}" dir="ltr">
         <div style="background: ${formAccent}; color: #ffffff; padding: ${hasPriorHistory ? '4.5px 12px' : '6px 12px'}; display: flex; justify-content: space-between; align-items: center; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
           <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px; letter-spacing: 0.4px;">SWELAB ALFA / LUMI 3-PART HEMATOLOGY ANALYZER REPORT</span>
-          <span style="font-size: 9.5px; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Boule Diagnostics Format</span>
+          <span style="font-size: 9.5px; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px; font-weight: 700;">Boule Diagnostics Format</span>
         </div>
 
         <!-- Analyzer Header Metadata (Matching Swelab Slip) -->
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: ${swelabMetaGap}; padding: ${swelabMetaPad}; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; font-size: ${hasPriorHistory ? '10px' : '11px'};">
-          <div><strong style="color:#64748b;">ID 1:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(sample?.barcode || sample?.sampleNumber || '1')}</span></div>
-          <div><strong style="color:#64748b;">Seq:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(String(seqVal))}</span></div>
-          <div><strong style="color:#64748b;">Date:</strong> <span style="color:#0f172a; font-weight:800;">${dateFormatted}</span></div>
-          <div><strong style="color:#64748b;">Time:</strong> <span style="color:#0f172a; font-weight:800;">${timeFormatted}</span></div>
-          <div><strong style="color:#64748b;">Prof:</strong> <span style="color:#0f172a; font-weight:800;">Blood</span></div>
-          <div><strong style="color:#64748b;">Asp.:</strong> <span style="color:#0f172a; font-weight:800;">Micropipette</span></div>
-          <div><strong style="color:#64748b;">Oper.:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(settings?.labTechnicianName || 'Tech')}</span></div>
-          <div><strong style="color:#64748b;">Notes:</strong> <span style="color:#0f172a; font-weight:800;">-</span></div>
+          <div><strong style="color:#1e293b;">ID 1:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(sample?.barcode || sample?.sampleNumber || '1')}</span></div>
+          <div><strong style="color:#1e293b;">Seq:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(String(seqVal))}</span></div>
+          <div><strong style="color:#1e293b;">Date:</strong> <span style="color:#0f172a; font-weight:800;">${dateFormatted}</span></div>
+          <div><strong style="color:#1e293b;">Time:</strong> <span style="color:#0f172a; font-weight:800;">${timeFormatted}</span></div>
+          <div><strong style="color:#1e293b;">Prof:</strong> <span style="color:#0f172a; font-weight:800;">Blood</span></div>
+          <div><strong style="color:#1e293b;">Asp.:</strong> <span style="color:#0f172a; font-weight:800;">Micropipette</span></div>
+          <div><strong style="color:#1e293b;">Oper.:</strong> <span style="color:#0f172a; font-weight:800;">${escapeHtml(settings?.labTechnicianName || 'Tech')}</span></div>
+          <div><strong style="color:#1e293b;">Notes:</strong> <span style="color:#0f172a; font-weight:800;">-</span></div>
         </div>
 
         <div style="padding: ${swelabBodyPad}; display: flex; flex-direction: column; gap: ${swelabBodyGap};" dir="ltr">
@@ -1547,7 +1555,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
-                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10px; color: #64748b; font-weight: 800;">
+                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10.5px; color: #0f172a; font-weight: 800;">
                     <th style="text-align:left; padding: 2px 6px;">Test</th>
                     <th style="text-align:left; padding: 2px 6px;">Result</th>
                     <th style="text-align:left; padding: 2px 6px;">Unit</th>
@@ -1575,7 +1583,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
-                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10px; color: #64748b; font-weight: 800;">
+                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10.5px; color: #0f172a; font-weight: 800;">
                     <th style="text-align:left; padding: 2px 6px;">Test</th>
                     <th style="text-align:left; padding: 2px 6px;">Result</th>
                     <th style="text-align:left; padding: 2px 6px;">Unit</th>
@@ -1604,7 +1612,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
             <div>
               <table style="width: 100%; border-collapse: collapse;">
                 <thead>
-                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10px; color: #64748b; font-weight: 800;">
+                  <tr style="border-bottom: 1.5px solid #0f172a; font-size: 10.5px; color: #0f172a; font-weight: 800;">
                     <th style="text-align:left; padding: 2px 6px;">Test</th>
                     <th style="text-align:left; padding: 2px 6px;">Result</th>
                     <th style="text-align:left; padding: 2px 6px;">Unit</th>
@@ -1627,7 +1635,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           ` : ''}
         </div>
 
-        <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: ${swelabFootPad}; font-size: 10px; color: #475569; display: flex; justify-content: space-between;">
+        <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: ${swelabFootPad}; font-size: 10px; color: #1e293b; font-weight: 600; display: flex; justify-content: space-between;">
           <span><strong>Flags:</strong> <strong style="color:#dc2626;">▲ High</strong> &bull; <strong style="color:#2563eb;">▼ Low</strong> &bull; <strong>*</strong> Research parameter</span>
           <span><strong>Swelab / Boule Diagnostics Compatible</strong></span>
         </div>
@@ -1640,29 +1648,32 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   // =========================================================================
   if (layout === 'MINDRAY_3PART') {
     let mindrayRowIdx = 0;
+    const m3RowFontPx = isA5 ? Math.min(9.0, Math.max(8.0, specialFormFontSize - 3.8)) : specialFormFontSize;
+    const m3SubFontPx = isA5 ? Math.min(8.5, Math.max(7.6, m3RowFontPx - 0.4)) : Math.max(11.5, specialFormFontSize - 0.5);
+    const m3LineHeightCss = isA5 ? ` line-height: ${(1.06 * cbcLineScale).toFixed(2)};` : cbcRowLhCss;
     const renderMindrayRow = (param: string, val: string, unit: string, low: number, high: number, sectionBg = 'transparent') => {
       const idx = mindrayRowIdx++;
       const rowBg = isZebra ? (idx % 2 === 1 ? zebraColor : 'transparent') : sectionBg;
       const f = evalFlag(val, low, high);
       const flagStr = f.isHigh ? '<span style="color:#dc2626; font-weight:900;">H</span>' : f.isLow ? '<span style="color:#2563eb; font-weight:900;">L</span>' : '';
       const m3Pad = scaleCbcPad(1.8, 6);
-      const m3FlagPad = scaleCbcPad(1.8, 4);
+      const m3FlagPad = scaleCbcPad(1.8, isA5 ? 2 : 4);
       return `
-        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-family: 'Consolas', 'Segoe UI', monospace;">
-          <td style="padding: ${m3Pad}; font-weight: 700; color: #0f172a;">${escapeHtml(param)}</td>
-          <td style="padding: ${m3Pad}; text-align: right; font-weight: 800; color: #0f172a;">${f.hasVal ? escapeHtml(val) : '-'}</td>
-          <td style="padding: ${m3FlagPad}; text-align: center; width: 28px;">${flagStr}</td>
-          <td style="padding: ${m3Pad}; color: #64748b; font-size: 10.5px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${m3Pad}; text-align: right; color: #334155; font-size: 10.5px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`${low} - ${high}`)}</span></td>
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #e2e8f0; font-size: ${m3RowFontPx}px;${m3LineHeightCss} ${cbcCleanFontCss}">
+          <td style="padding: ${m3Pad}; font-weight: 700; color: #0f172a; white-space: nowrap;">${escapeHtml(param)}</td>
+          <td style="padding: ${m3Pad}; text-align: right; font-weight: 800; white-space: nowrap; color: ${f.isAbnormal ? (isMono ? '#000000' : f.color) : '#0f172a'};">${f.hasVal ? escapeHtml(val) : '-'}</td>
+          <td style="padding: ${m3FlagPad}; text-align: center; width: ${isA5 ? '18px' : '28px'};">${flagStr}</td>
+          <td style="padding: ${m3Pad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${m3SubFontPx}px; white-space: nowrap;">${escapeHtml(unit)}</td>
+          <td style="padding: ${m3Pad}; text-align: right; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${m3SubFontPx}px; white-space: nowrap;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`${low} - ${high}`)}</span></td>
         </tr>
       `;
     };
 
-    const m3CurveH = hasPriorHistory ? (isTightVerticalSpace ? 56 : 64) : 80;
+    const m3CurveH = isA5 ? (hasPriorHistory ? 42 : 48) : (hasPriorHistory ? (isTightVerticalSpace ? 56 : 64) : 80);
     const m3HistHtml = [
-      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, m3CurveH) : '',
-      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, m3CurveH) : '',
-      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, m3CurveH) : '',
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, isA5 ? 180 : 250, m3CurveH) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, isA5 ? 180 : 250, m3CurveH) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, isA5 ? 180 : 250, m3CurveH) : '',
       mentzerHtml,
     ]
       .filter(Boolean)
@@ -1670,22 +1681,22 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
     const m3Accent = formAccent;
     return `
-      <div style="border: 2px solid ${m3Accent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
-        <div style="background: ${m3Accent}; ${printExactCss} color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">MINDRAY AUTO HEMATOLOGY ANALYZER REPORT (BC-30 / BC-30S / BC-20S)</span>
-          <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">Mindray 3-Part (21 Params)</span>
+      <div style="border: 2px solid ${m3Accent}; border-radius: 8px; overflow: hidden; margin-bottom: ${isA5 ? '2px' : '4px'}; background: #ffffff;" dir="ltr">
+        <div style="background: ${m3Accent}; ${printExactCss} color: #ffffff; padding: ${isA5 ? '4px 8px' : '6px 12px'}; display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-weight: 900; font-size: ${isA5 ? Math.min(10.5, specialFormFontSize - 2) : specialFormFontSize + 0.5}px;">${isA5 ? 'MINDRAY HEMATOLOGY REPORT (BC-30 / BC-20S)' : 'MINDRAY AUTO HEMATOLOGY ANALYZER REPORT (BC-30 / BC-30S / BC-20S)'}</span>
+          <span style="font-size: ${isA5 ? '8px' : '9.5px'}; background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px; font-family: monospace; white-space: nowrap;">Mindray 3-Part</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: ${m3HistHtml ? '1.4fr 1fr' : '1fr'}; gap: 12px; padding: 8px 12px;">
+        <div style="display: grid; grid-template-columns: ${m3HistHtml ? (isA5 ? '1.55fr 1fr' : '1.4fr 1fr') : '1fr'}; gap: ${isA5 ? '6px' : '12px'}; padding: ${isA5 ? '4px 6px' : '8px 12px'};">
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: ${isMono ? '#ffffff' : `${m3Accent}16`}; ${printExactCss} color: ${m3Accent}; font-size: 10px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${m3Accent}45`};">
-                  <th style="padding: 3px 6px; text-align: left;">Parameter</th>
-                  <th style="padding: 3px 6px; text-align: right;">Result</th>
-                  <th style="padding: 3px 4px; text-align: center;">Flag</th>
-                  <th style="padding: 3px 6px; text-align: left;">Unit</th>
-                  <th style="padding: 3px 6px; text-align: right;">Ref. Range</th>
+                <tr style="background: ${isMono ? '#ffffff' : `${m3Accent}16`}; ${printExactCss} color: ${isMono ? '#000000' : '#0f172a'}; font-size: ${isA5 ? 8.5 : Math.max(10.5, specialFormFontSize - 2)}px; font-weight: 800; border-bottom: 1.5px solid ${isMono ? '#000000' : `${m3Accent}65`};">
+                  <th style="padding: ${isA5 ? '2px 4px' : '3px 6px'}; text-align: left;">Parameter</th>
+                  <th style="padding: ${isA5 ? '2px 4px' : '3px 6px'}; text-align: right;">Result</th>
+                  <th style="padding: ${isA5 ? '2px 2px' : '3px 4px'}; text-align: center;">Flag</th>
+                  <th style="padding: ${isA5 ? '2px 4px' : '3px 6px'}; text-align: left;">Unit</th>
+                  <th style="padding: ${isA5 ? '2px 4px' : '3px 6px'}; text-align: right;">Ref. Range</th>
                 </tr>
               </thead>
               <tbody>
@@ -1722,7 +1733,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
           ${m3HistHtml ? `<div style="display: flex; flex-direction: column; gap: 6px;">${m3HistHtml}</div>` : ''}
         </div>
-        <div style="padding: 4px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 10px; color: #64748b; display: flex; justify-content: space-between;">
+        <div style="padding: ${isA5 ? '2px 6px' : '4px 12px'}; background: #f8fafc; border-top: 1px solid #cbd5e1; font-size: ${isA5 ? '8.5px' : '10px'}; color: #1e293b; font-weight: 600; display: flex; justify-content: space-between;">
           <span><strong>Flags:</strong> <strong style="color:#dc2626;">H</strong> = High &bull; <strong style="color:#2563eb;">L</strong> = Low</span>
           <span><strong>Mindray Biomedical Standard Protocol</strong></span>
         </div>
@@ -1735,6 +1746,9 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
   // =========================================================================
   if (layout === 'MINDRAY_5PART') {
     let mindray5RowIdx = 0;
+    const m5RowFontPx = isA5 ? Math.min(9.2, Math.max(8, specialFormFontSize - 3.8)) : Math.max(9.5, specialFormFontSize - 0.5);
+    const m5SubFontPx = isA5 ? Math.min(8.5, Math.max(7.6, m5RowFontPx - 0.5)) : Math.max(10.5, specialFormFontSize - 1);
+    const m5LineHeightCss = isA5 ? ` line-height: ${(1.1 * cbcLineScale).toFixed(2)};` : cbcRowLhCss;
     const renderMindray5Row = (param: string, val: string, unit: string, low: number, high: number, sectionBg = 'transparent') => {
       const idx = mindray5RowIdx++;
       const rowBg = isZebra ? (idx % 2 === 1 ? zebraColor : 'transparent') : sectionBg;
@@ -1744,21 +1758,21 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const m5FlagPad = scaleCbcPad(1.5, 2);
       const m5UnitPad = scaleCbcPad(1.5, 4);
       return `
-        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; font-size: ${Math.max(9.5, specialFormFontSize - 0.5)}px;${cbcRowLhCss} font-family: 'Consolas', monospace;">
-          <td style="padding: ${m5Pad}; font-weight: 700; color: #0f172a;">${escapeHtml(param)}</td>
-          <td style="padding: ${m5Pad}; text-align: right; font-weight: 800; color: #0f172a;">${f.hasVal ? escapeHtml(val) : '-'}</td>
-          <td style="padding: ${m5FlagPad}; text-align: center; width: 22px;">${flagStr}</td>
-          <td style="padding: ${m5UnitPad}; color: #64748b; font-size: 9.5px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${m5Pad}; text-align: right; color: #334155; font-size: 9.5px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`${low} - ${high}`)}</span></td>
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #e2e8f0; font-size: ${m5RowFontPx}px;${m5LineHeightCss} ${cbcCleanFontCss}">
+          <td style="padding: ${m5Pad}; font-weight: 700; color: #0f172a; white-space: nowrap;">${escapeHtml(param)}</td>
+          <td style="padding: ${m5Pad}; text-align: right; font-weight: 800; white-space: nowrap; color: ${f.isAbnormal ? (isMono ? '#000000' : f.color) : '#0f172a'};">${f.hasVal ? escapeHtml(val) : '-'}</td>
+          <td style="padding: ${m5FlagPad}; text-align: center; width: ${isA5 ? '18px' : '22px'};">${flagStr}</td>
+          <td style="padding: ${m5UnitPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${m5SubFontPx}px; white-space: nowrap;">${escapeHtml(unit)}</td>
+          <td style="padding: ${m5Pad}; text-align: right; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${m5SubFontPx}px; white-space: nowrap;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`${low} - ${high}`)}</span></td>
         </tr>
       `;
     };
 
-    const m5CurveH = hasPriorHistory ? (isTightVerticalSpace ? 52 : 58) : 72;
+    const m5CurveH = isA5 ? (hasPriorHistory ? 40 : 46) : (hasPriorHistory ? (isTightVerticalSpace ? 52 : 58) : 72);
     const m5HistHtml = [
-      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, 250, m5CurveH) : '',
-      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, 250, m5CurveH) : '',
-      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, 250, m5CurveH) : '',
+      hasWbc ? generateHistogramSvg('WBC', (cbc as any).wbcCurve, isA5 ? 180 : 250, m5CurveH) : '',
+      hasRbc ? generateHistogramSvg('RBC', (cbc as any).rbcCurve, isA5 ? 180 : 250, m5CurveH) : '',
+      hasPlt ? generateHistogramSvg('PLT', (cbc as any).pltCurve, isA5 ? 180 : 250, m5CurveH) : '',
       mentzerHtml,
     ]
       .filter(Boolean)
@@ -1766,22 +1780,22 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
 
     const m5Accent = formAccent;
     return `
-      <div style="border: 2px solid ${m5Accent}; border-radius: 8px; overflow: hidden; margin-bottom: 4px; background: #ffffff;" dir="ltr">
-        <div style="background: ${m5Accent}; ${printExactCss} color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-weight: 900; font-size: ${specialFormFontSize + 0.5}px;">MINDRAY 5-PART AUTO HEMATOLOGY ANALYZER REPORT (BC-5000 / BC-5150)</span>
-          <span style="font-size: 9.5px; background: rgba(0,0,0,0.2); padding: 2px 8px; border-radius: 4px; font-family: monospace;">5-Part Differential</span>
+      <div style="border: 2px solid ${m5Accent}; border-radius: 8px; overflow: hidden; margin-bottom: ${isA5 ? '2px' : '4px'}; background: #ffffff;" dir="ltr">
+        <div style="background: ${m5Accent}; ${printExactCss} color: #ffffff; padding: ${isA5 ? '4px 8px' : '6px 12px'}; display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-weight: 900; font-size: ${isA5 ? Math.min(10.5, specialFormFontSize - 2) : specialFormFontSize + 0.5}px;">${isA5 ? 'MINDRAY 5-PART HEMATOLOGY REPORT' : 'MINDRAY 5-PART AUTO HEMATOLOGY ANALYZER REPORT (BC-5000 / BC-5150)'}</span>
+          <span style="font-size: ${isA5 ? '8px' : '9.5px'}; background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px; font-family: monospace; white-space: nowrap;">5-Part Diff</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: ${m5HistHtml ? '1.4fr 1fr' : '1fr'}; gap: 12px; padding: 8px 12px;">
+        <div style="display: grid; grid-template-columns: ${m5HistHtml ? (isA5 ? '1.55fr 1fr' : '1.4fr 1fr') : '1fr'}; gap: ${isA5 ? '6px' : '12px'}; padding: ${isA5 ? '4px 6px' : '8px 12px'};">
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: ${isMono ? '#ffffff' : `${m5Accent}16`}; ${printExactCss} color: ${m5Accent}; font-size: 9.5px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${m5Accent}45`};">
-                  <th style="padding: 2.5px 6px; text-align: left;">Parameter</th>
-                  <th style="padding: 2.5px 6px; text-align: right;">Result</th>
-                  <th style="padding: 2.5px 2px; text-align: center;">Flag</th>
-                  <th style="padding: 2.5px 4px; text-align: left;">Unit</th>
-                  <th style="padding: 2.5px 6px; text-align: right;">Ref. Range</th>
+                <tr style="background: ${isMono ? '#ffffff' : `${m5Accent}16`}; ${printExactCss} color: ${isMono ? '#000000' : '#0f172a'}; font-size: ${isA5 ? 8.5 : 10}px; font-weight: 800; border-bottom: 1.5px solid ${isMono ? '#000000' : `${m5Accent}65`};">
+                  <th style="padding: ${isA5 ? '2px 4px' : '2.5px 6px'}; text-align: left;">Parameter</th>
+                  <th style="padding: ${isA5 ? '2px 4px' : '2.5px 6px'}; text-align: right;">Result</th>
+                  <th style="padding: ${isA5 ? '2px 2px' : '2.5px 2px'}; text-align: center;">Flag</th>
+                  <th style="padding: ${isA5 ? '2px 3px' : '2.5px 4px'}; text-align: left;">Unit</th>
+                  <th style="padding: ${isA5 ? '2px 4px' : '2.5px 6px'}; text-align: right;">Ref. Range</th>
                 </tr>
               </thead>
               <tbody>
@@ -1836,13 +1850,14 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const flagStr = f.isHigh ? '<span style="color:#dc2626; font-weight:900;">+</span>' : f.isLow ? '<span style="color:#2563eb; font-weight:900;">-</span>' : '';
       const sysPad = scaleCbcPad(1.8, 6);
       const sysFlagPad = scaleCbcPad(1.8, 4);
+      const sysSubFontPx = isA5 ? Math.max(10, specialFormFontSize - 1) : Math.max(11.5, specialFormFontSize - 0.5);
       return `
-        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #f1f5f9; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-family: 'Consolas', monospace;">
+        <tr style="background-color: ${rowBg}; ${printExactCss} border-bottom: 1px solid #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss} ${cbcCleanFontCss}">
           <td style="padding: ${sysPad}; font-weight: 700; color: #0f172a;">${escapeHtml(param)}</td>
-          <td style="padding: ${sysPad}; text-align: right; font-weight: 800; color: #0f172a;">${f.hasVal ? escapeHtml(val) : '-'}</td>
+          <td style="padding: ${sysPad}; text-align: right; font-weight: 800; color: ${f.isAbnormal ? (isMono ? '#000000' : f.color) : '#0f172a'};">${f.hasVal ? escapeHtml(val) : '-'}</td>
           <td style="padding: ${sysFlagPad}; text-align: center; width: 22px;">${flagStr}</td>
-          <td style="padding: ${sysPad}; color: #64748b; font-size: 10.5px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${sysPad}; text-align: right; color: #334155; font-size: 10.5px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`[ ${low} - ${high} ]`)}</span></td>
+          <td style="padding: ${sysPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${sysSubFontPx}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${sysPad}; text-align: right; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${sysSubFontPx}px;"><span dir="ltr" style="unicode-bidi:isolate;">${escapeHtml(`[ ${low} - ${high} ]`)}</span></td>
         </tr>
       `;
     };
@@ -1868,7 +1883,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           <div>
             <table style="width: 100%; border-collapse: collapse;">
               <thead>
-                <tr style="background: ${isMono ? '#ffffff' : `${sysAccent}16`}; ${printExactCss} color: ${sysAccent}; font-size: 10px; font-weight: 800; border-bottom: 1px solid ${isMono ? '#000000' : `${sysAccent}45`};">
+                <tr style="background: ${isMono ? '#ffffff' : `${sysAccent}16`}; ${printExactCss} color: ${isMono ? '#000000' : '#0f172a'}; font-size: ${Math.max(10.5, specialFormFontSize - 2)}px; font-weight: 800; border-bottom: 1.5px solid ${isMono ? '#000000' : `${sysAccent}65`};">
                   <th style="padding: 3px 6px; text-align: left;">Item</th>
                   <th style="padding: 3px 6px; text-align: right;">Result</th>
                   <th style="padding: 3px 4px; text-align: center;">Flag</th>
@@ -1922,11 +1937,11 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const barPad = scaleCbcPad(4, 8);
       const barUnitPad = scaleCbcPad(4, 6);
       return `
-        <tr style="border-bottom: 1px solid #f1f5f9; font-size: ${specialFormFontSize}px;${cbcRowLhCss}">
-          <td style="padding: ${barPad}; font-weight: 700; color: #1e293b;">${escapeHtml(label)}</td>
+        <tr style="border-bottom: 1px solid #f1f5f9; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-variant-numeric: tabular-nums;">
+          <td style="padding: ${barPad}; font-weight: 700; color: #0f172a;">${escapeHtml(label)}</td>
           <td style="padding: ${barPad}; font-weight: 900; color: ${f.color};">${f.hasVal ? `${escapeHtml(val)} ${f.arrow}` : '-'}</td>
-          <td style="padding: ${barUnitPad}; color: #64748b; font-size: 11px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${barPad}; font-family: monospace; font-size: 11px; color: #334155;">${escapeHtml(refStr)}</td>
+          <td style="padding: ${barUnitPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${Math.max(11, specialFormFontSize - 1)}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${barPad}; font-size: ${Math.max(11, specialFormFontSize - 1)}px; font-weight: ${refWeight}; color: ${refInkColor};">${escapeHtml(refStr)}</td>
           <td style="padding: ${barPad}; text-align: center;">${buildRangeBarHtml(val, low, high, 85)}</td>
         </tr>
       `;
@@ -1994,11 +2009,11 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const cmpPad = scaleCbcPad(3, 6);
       const cmpUnitPad = scaleCbcPad(3, 4);
       return `
-        <tr style="border-bottom: 1px solid #e2e8f0; font-size: ${Math.max(10, specialFormFontSize - 1)}px;${cbcRowLhCss}">
+        <tr style="border-bottom: 1px solid #e2e8f0; font-size: ${Math.max(10, specialFormFontSize - 1)}px;${cbcRowLhCss} font-variant-numeric: tabular-nums;">
           <td style="padding: ${cmpPad}; font-weight: 700; color: #0f172a;">${escapeHtml(label)}</td>
           <td style="padding: ${cmpPad}; font-weight: 900; color: ${f.color};">${f.hasVal ? `${escapeHtml(val)} ${f.analyzerArrow}` : '-'}</td>
-          <td style="padding: ${cmpUnitPad}; color: #64748b; font-size: 9.5px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${cmpPad}; color: #475569; font-size: 9.5px; font-family: monospace;">${escapeHtml(refStr)}</td>
+          <td style="padding: ${cmpUnitPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${Math.max(10, specialFormFontSize - 1.5)}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${cmpPad}; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${Math.max(10, specialFormFontSize - 1.5)}px;">${escapeHtml(refStr)}</td>
         </tr>
       `;
     };
@@ -2119,14 +2134,14 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
     const renderCardItem = (label: string, val: string, unit: string, low: number, high: number, refStr: string) => {
       const f = evalFlag(val, low, high);
       return `
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: ${scaleCbcPad(5, 10)};${cbcRowLhCss} background: #ffffff; border-radius: 8px; border: 1px solid ${f.isAbnormal ? '#fca5a5' : '#e2e8f0'}; margin-bottom: ${scaleCbcPx(5)};">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: ${scaleCbcPad(5, 10)};${cbcRowLhCss} background: #ffffff; border-radius: 8px; border: 1px solid ${f.isAbnormal ? '#fca5a5' : '#e2e8f0'}; margin-bottom: ${scaleCbcPx(5)}; font-variant-numeric: tabular-nums;">
           <div>
-            <strong style="font-size: ${specialFormFontSize}px; color: #1e293b;">${escapeHtml(label)}</strong>
-            <span style="display: block; font-size: 9.5px; color: #64748b;">Normal: ${escapeHtml(refStr)} ${escapeHtml(unit)}</span>
+            <strong style="font-size: ${specialFormFontSize}px; color: #0f172a;">${escapeHtml(label)}</strong>
+            <span style="display: block; font-size: ${Math.max(10.5, specialFormFontSize - 1.5)}px; color: ${refInkColor}; font-weight: ${refWeight};">Normal: ${escapeHtml(refStr)} ${escapeHtml(unit)}</span>
           </div>
           <div style="text-align: right;">
             <span style="font-size: ${specialFormFontSize + 1}px; font-weight: 900; color: ${f.color};">${f.hasVal ? `${escapeHtml(val)} ${f.analyzerArrow}` : '-'}</span>
-            <span style="font-size: 10px; color: #64748b; display: block;">${escapeHtml(unit)}</span>
+            <span style="font-size: ${Math.max(10.5, specialFormFontSize - 1.5)}px; color: ${unitInkColor}; font-weight: ${unitWeight}; display: block;">${escapeHtml(unit)}</span>
           </div>
         </div>
       `;
@@ -2184,13 +2199,13 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const minPad = scaleCbcPad(4, 8);
       const minUnitPad = scaleCbcPad(4, 6);
       return `
-        <tr style="border-bottom: 1px solid #cbd5e1; font-size: ${specialFormFontSize}px;${cbcRowLhCss}">
-          <td style="padding: ${minPad}; font-weight: ${f.isAbnormal ? 900 : 600}; color: #000000;">${escapeHtml(label)}</td>
-          <td style="padding: ${minPad}; font-weight: ${f.isAbnormal ? 900 : 700}; color: #000000; text-decoration: ${f.isAbnormal ? 'underline' : 'none'};">
+        <tr style="border-bottom: 1px solid #cbd5e1; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-variant-numeric: tabular-nums;">
+          <td style="padding: ${minPad}; font-weight: ${f.isAbnormal ? 900 : 700}; color: #000000;">${escapeHtml(label)}</td>
+          <td style="padding: ${minPad}; font-weight: ${f.isAbnormal ? 900 : 800}; color: #000000; text-decoration: ${f.isAbnormal ? 'underline' : 'none'};">
             ${f.hasVal ? `${escapeHtml(val)} ${f.analyzerArrow}` : '-'}
           </td>
-          <td style="padding: ${minUnitPad}; color: #000000; font-size: 11px;">${escapeHtml(unit)}</td>
-          <td style="padding: ${minPad}; color: #000000; font-family: monospace; font-size: 11px;">${escapeHtml(refStr)}</td>
+          <td style="padding: ${minUnitPad}; color: #000000; font-weight: ${unitWeight}; font-size: ${Math.max(11, specialFormFontSize - 0.5)}px;">${escapeHtml(unit)}</td>
+          <td style="padding: ${minPad}; color: #000000; font-weight: ${refWeight}; font-size: ${Math.max(11, specialFormFontSize - 0.5)}px;">${escapeHtml(refStr)}</td>
         </tr>
       `;
     };
@@ -2263,11 +2278,11 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const bandUnitPad = scaleCbcPad(5, 8);
       const bandTrackPad = scaleCbcPad(5, 12);
       return `
-        <tr style="border-bottom: 1px solid #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss}">
+        <tr style="border-bottom: 1px solid #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-variant-numeric: tabular-nums;">
           <td style="padding: ${bandPad}; font-weight: 700; color: #0f172a;">${escapeHtml(label)}</td>
           <td style="padding: ${bandPad}; font-weight: 900; color: ${f.color};">${f.hasVal ? `${escapeHtml(val)} ${f.analyzerArrow}` : '-'}</td>
-          <td style="padding: ${bandUnitPad}; color: #64748b;">${escapeHtml(unit)}</td>
-          <td style="padding: ${bandPad}; font-family: monospace; color: #334155;">${escapeHtml(refStr)}</td>
+          <td style="padding: ${bandUnitPad}; color: ${unitInkColor}; font-weight: ${unitWeight};">${escapeHtml(unit)}</td>
+          <td style="padding: ${bandPad}; color: ${refInkColor}; font-weight: ${refWeight};">${escapeHtml(refStr)}</td>
           <td style="padding: ${bandTrackPad}; width: 170px;">${buildRangeBarHtml(val, low, high, 145)}</td>
         </tr>
       `;
@@ -2349,12 +2364,12 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       const flagPad = scaleCbcPad(4, 8);
       const flagUnitPad = scaleCbcPad(4, 6);
       return `
-        <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss}">
+        <tr style="background: ${rowBg}; border-bottom: 1px solid #e2e8f0; font-size: ${specialFormFontSize}px;${cbcRowLhCss} font-variant-numeric: tabular-nums;">
           <td style="padding: ${flagPad}; font-weight: 800; color: #0f172a;">${escapeHtml(it.label)}</td>
           <td style="padding: ${flagPad}; font-weight: 900; color: ${f.color};">${f.hasVal ? escapeHtml(it.val) : '-'}</td>
           <td style="padding: ${flagUnitPad};">${statusBadge}</td>
-          <td style="padding: ${flagUnitPad}; color: #64748b; font-size: 10.5px;">${escapeHtml(it.unit)}</td>
-          <td style="padding: ${flagPad}; color: #334155; font-family: monospace; font-size: 10.5px;">${escapeHtml(it.ref)}</td>
+          <td style="padding: ${flagUnitPad}; color: ${unitInkColor}; font-weight: ${unitWeight}; font-size: ${Math.max(11, specialFormFontSize - 0.5)}px;">${escapeHtml(it.unit)}</td>
+          <td style="padding: ${flagPad}; color: ${refInkColor}; font-weight: ${refWeight}; font-size: ${Math.max(11, specialFormFontSize - 0.5)}px;">${escapeHtml(it.ref)}</td>
         </tr>
       `;
     };
@@ -2476,19 +2491,19 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
             </div>
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 11px;">
               <div style="background: #ffffff; border: 1px solid #e9d5ff; border-radius: 6px; padding: 6px 8px;">
-                <span style="color: #64748b; font-size: 9.5px; display: block;">NLR (Neut/Lymph)</span>
+                <span style="color: #1e293b; font-weight: 700; font-size: 9.5px; display: block;">NLR (Neut/Lymph)</span>
                 <strong style="color: #0f172a; font-size: 13px;">${nlr}</strong>
-                <span style="color: #94a3b8; font-size: 9px; display: block;">Ref: 1.0 - 3.0</span>
+                <span style="color: ${refInkColor}; font-weight: ${refWeight}; font-size: 9.5px; display: block;">Ref: 1.0 - 3.0</span>
               </div>
               <div style="background: #ffffff; border: 1px solid #e9d5ff; border-radius: 6px; padding: 6px 8px;">
-                <span style="color: #64748b; font-size: 9.5px; display: block;">PLR (Plt/Lymph)</span>
+                <span style="color: #1e293b; font-weight: 700; font-size: 9.5px; display: block;">PLR (Plt/Lymph)</span>
                 <strong style="color: #0f172a; font-size: 13px;">${plr}</strong>
-                <span style="color: #94a3b8; font-size: 9px; display: block;">Ref: 50 - 150</span>
+                <span style="color: ${refInkColor}; font-weight: ${refWeight}; font-size: 9.5px; display: block;">Ref: 50 - 150</span>
               </div>
               <div style="background: #ffffff; border: 1px solid #e9d5ff; border-radius: 6px; padding: 6px 8px;">
-                <span style="color: #64748b; font-size: 9.5px; display: block;">Mentzer (MCV/RBC)</span>
+                <span style="color: #1e293b; font-weight: 700; font-size: 9.5px; display: block;">Mentzer (MCV/RBC)</span>
                 <strong style="color: #0f172a; font-size: 13px;">${mentzerVal}</strong>
-                <span style="color: #94a3b8; font-size: 9px; display: block;">&lt;13 Thal / &ge;13 IDA</span>
+                <span style="color: ${refInkColor}; font-weight: ${refWeight}; font-size: 9.5px; display: block;">&lt;13 Thal / &ge;13 IDA</span>
               </div>
             </div>
           </div>
@@ -2562,7 +2577,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
       <div style="border: 1px solid #cbd5e1; border-radius: 5px; overflow: hidden;" dir="ltr">
         <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; line-height: ${a5CbcLineHeight}; text-align: left;">
           <thead>
-            <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9, specialFormFontSize - 3.5)}px; border-bottom: 1px solid #cbd5e1;">
+            <tr style="background: #f1f5f9; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 3)}px; border-bottom: 1px solid #cbd5e1;">
               <th style="padding: ${a5HeadPad}; text-align: left; width: 51%;">INVESTIGATION</th>
               <th style="padding: ${a5HeadPad}; text-align: left; width: 12%;">RESULT</th>
               <th style="padding: ${a5HeadPad}; text-align: left; width: 14%;">UNIT</th>
@@ -2603,7 +2618,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
               </td>
             </tr>
             ${renderCbcRow('W.B.C (Total Leukocytes)', parsed.wbc, '10^3/uL', wbcRef, wbcLow, wbcHigh)}
-            <tr style="background: #f8fafc; color: #64748b; font-size: ${Math.max(9, specialFormFontSize - 3.5)}px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;">
+            <tr style="background: #f8fafc; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 3)}px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;">
               <th style="padding: 1.5px 5px; text-align: left;">DIFFERENTIAL PARAMETER</th>
               <th style="padding: 1.5px 5px; text-align: left;">RELATIVE (%)</th>
               <th style="padding: 1.5px 5px; text-align: left;">ABSOLUTE</th>
@@ -2669,7 +2684,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
-              <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
+              <tr style="background: #f1f5f9; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
@@ -2697,7 +2712,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
-              <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
+              <tr style="background: #f1f5f9; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
@@ -2726,7 +2741,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
-              <tr style="background: #f1f5f9; color: #475569; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
+              <tr style="background: #f1f5f9; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">INVESTIGATION</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RESULT</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">UNIT</th>
@@ -2745,7 +2760,7 @@ function renderCbcLayoutBody(ctx: RenderCbcTemplateContext): string {
           </div>
           <table style="width: 100%; border-collapse: collapse; font-size: ${specialFormFontSize}px; text-align: left;">
             <thead>
-              <tr style="background: #ffffff; color: #64748b; font-size: ${Math.max(9, specialFormFontSize - 2)}px; border-bottom: 1px solid #f1f5f9;">
+              <tr style="background: #ffffff; color: #0f172a; font-weight: 800; font-size: ${Math.max(9.5, specialFormFontSize - 1.5)}px; border-bottom: 1px solid #cbd5e1;">
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">PARAMETER</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">RELATIVE (%)</th>
                 <th style="padding: ${hasPriorHistory ? '3px 8px' : '4px 8px'}; text-align: left;">ABSOLUTE</th>

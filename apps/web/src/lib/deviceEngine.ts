@@ -21,9 +21,11 @@ export interface ParsedAnalyzerMessage {
   protocol: 'ASTM_1394' | 'HL7_V2' | 'CSV_DELIMITED' | 'CUSTOM_TEXT';
   sampleNumber?: number;
   sampleBarcode?: string;
+  alternateSampleBarcodes?: string[];
   patientName?: string;
   patientId?: string;
   messageType?: string;
+  isControlOrCalibration?: boolean;
   timestamp?: Date;
   items: ParsedItem[];
   histograms?: CbcHistogramData;
@@ -355,21 +357,21 @@ export function renderCbcHistogramsSvg(
       const tickY = (height - 3).toFixed(1);
 
       return `<div data-histogram-channel="${ch}" style="flex:1;min-width:0;border:1px solid #cbd5e1;border-radius:6px;padding:${isCompact ? '3px 6px' : '4px 8px'};background:#ffffff;box-sizing:border-box;">
-  <div style="display:flex;justify-content:space-between;align-items:center;font-size:${isCompact ? '8.5px' : '9.5px'};font-weight:800;color:#334155;margin-bottom:2px;" dir="ltr">
+  <div style="display:flex;justify-content:space-between;align-items:center;font-size:${isCompact ? '8.5px' : '9.5px'};font-weight:800;color:#0f172a;margin-bottom:2px;" dir="ltr">
     <span>${meta.label}</span>
-    <span style="color:#64748b;font-size:${isCompact ? '7.5px' : '8px'};font-weight:700;">${meta.rangeLabel}</span>
+    <span style="color:#1e293b;font-size:${isCompact ? '8px' : '9px'};font-weight:800;">${meta.rangeLabel}</span>
   </div>
-  <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${meta.label}" style="display:block;width:100%;height:auto;max-height:${height}px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+  <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${meta.label}" style="display:block;width:100%;height:auto;max-height:${height}px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:4px;">
     <line x1="${padX}" y1="${gridY1}" x2="${width - padX}" y2="${gridY1}" stroke="#e2e8f0" stroke-dasharray="2,2" />
     <line x1="${padX}" y1="${gridY2}" x2="${width - padX}" y2="${gridY2}" stroke="#e2e8f0" stroke-dasharray="2,2" />
-    <line x1="${padX}" y1="${baseY}" x2="${width - padX}" y2="${baseY}" stroke="#64748b" stroke-width="1" />
-    <line x1="${padX}" y1="${padTop}" x2="${padX}" y2="${baseY}" stroke="#64748b" stroke-width="1" />
+    <line x1="${padX}" y1="${baseY}" x2="${width - padX}" y2="${baseY}" stroke="#475569" stroke-width="1.1" />
+    <line x1="${padX}" y1="${padTop}" x2="${padX}" y2="${baseY}" stroke="#475569" stroke-width="1.1" />
     ${discHtml}
     <path d="${areaPath}" fill="${meta.color}" fill-opacity="0.16" />
     <path d="${strokePath}" fill="none" stroke="${meta.color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-    <text x="${padX}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" font-family="Arial, sans-serif">${meta.minTick}</text>
-    <text x="${(width / 2).toFixed(1)}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" text-anchor="middle" font-family="Arial, sans-serif">${meta.midTick}</text>
-    <text x="${width - padX}" y="${tickY}" font-size="8" font-weight="700" fill="#64748b" text-anchor="end" font-family="Arial, sans-serif">${meta.maxTick}</text>
+    <text x="${padX}" y="${tickY}" font-size="8.5" font-weight="800" fill="#0f172a" font-family="Arial, sans-serif">${meta.minTick}</text>
+    <text x="${(width / 2).toFixed(1)}" y="${tickY}" font-size="8.5" font-weight="800" fill="#0f172a" text-anchor="middle" font-family="Arial, sans-serif">${meta.midTick}</text>
+    <text x="${width - padX}" y="${tickY}" font-size="8.5" font-weight="800" fill="#0f172a" text-anchor="end" font-family="Arial, sans-serif">${meta.maxTick}</text>
   </svg>
 </div>`;
     })
@@ -863,10 +865,12 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
   interface Hl7Block {
     sampleNumber?: number;
     sampleBarcode?: string;
+    alternateSampleBarcodes: string[];
     pidSampleCandidate?: string;
     patientName?: string;
     patientId?: string;
     messageType: string;
+    isControlOrCalibration?: boolean;
     items: ParsedItem[];
     histograms: CbcHistogramData;
     lines: string[];
@@ -875,10 +879,25 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
   }
 
   let mshLine = '';
+  let mshSendingApp = '';
   let messageType = 'ORU^R01';
+  let mshIsControlOrCalibration = false;
   let currentPatient: { patientId?: string; patientName?: string; pidSampleCandidate?: string } = {};
   let currentBlock: Hl7Block | null = null;
   const blocks: Hl7Block[] = [];
+
+  const stripHl7Quotes = (val?: string): string =>
+    String(val || '')
+      .trim()
+      .replace(/^"+|"+$/g, '')
+      .trim();
+
+  const HL7_VALUE_TYPES = new Set(['NM', 'ST', 'CE', 'CWE', 'IS', 'ED', 'TX', 'NA', 'SN', 'FT', 'RP']);
+  const isNumericOrLoincToken = (s: string): boolean => s === '' || /^\d+(?:-\d+)?$/.test(s);
+  const isNonSampleObrToken = (val: string): boolean =>
+    !val || /^(P|N|Q|C|E|S|W|PB|Y|ROUTINE|STAT)$/i.test(val);
+  const isLikelyLabSampleToken = (val: string): boolean =>
+    Boolean(val && /^(?:(?:S|SMP|LAB|SID)[-_]?)?\d+(?:[-_]\d+)?$/i.test(val));
 
   const hasBlockHistograms = (b: Hl7Block | null): boolean =>
     Boolean(
@@ -943,9 +962,13 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         }
         currentPatient = {};
         mshLine = line;
+        mshSendingApp = `${stripHl7Quotes(fields[2])} ${stripHl7Quotes(fields[3])}`.trim();
         if (fields.length > 8 && fields[8]) {
           messageType = fields[8].trim();
         }
+        // Acculab ABA / CIA3000 / FAC200 use MSH-16 (fields[15]): 0=patient, 1=calibration, 2=QC
+        const msh16 = stripHl7Quotes(fields[15]);
+        mshIsControlOrCalibration = msh16 === '1' || msh16 === '2';
         break;
       }
       case 'PID': {
@@ -955,21 +978,26 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         let patientId: string | undefined = undefined;
         let pidSampleCandidate: string | undefined = undefined;
         let patientName: string | undefined = undefined;
-        if (fields.length > 3 && fields[3]) patientId = fields[3].trim();
-        const rawPidSample = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
+        const pid3Clean = stripHl7Quotes(fields[3]?.split('^')[0]);
+        const pid2Clean = stripHl7Quotes(fields[2]?.split('^')[0]);
+        if (pid3Clean) patientId = pid3Clean;
+        else if (pid2Clean) patientId = pid2Clean;
+        const rawPidSample = pid3Clean || pid2Clean || '';
         if (rawPidSample) {
           pidSampleCandidate = rawPidSample;
         }
         if (fields.length > 5 && fields[5]) {
-          const parts = fields[5].split('^').filter(Boolean);
-          patientName = parts.join(' ').trim();
+          const parts = fields[5].split('^').map((p) => stripHl7Quotes(p)).filter(Boolean);
+          patientName = parts.join(' ').trim() || undefined;
         }
         currentPatient = { patientId, patientName, pidSampleCandidate };
         currentBlock = {
           patientId,
           patientName,
           pidSampleCandidate,
+          alternateSampleBarcodes: [],
           messageType,
+          isControlOrCalibration: mshIsControlOrCalibration,
           items: [],
           histograms: {},
           lines: [line],
@@ -979,8 +1007,39 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         break;
       }
       case 'OBR': {
-        // Mindray / Dymind places Sample ID in OBR-3 (Filler Order Number) or OBR-2 (Placer Order Number)
-        const rawOrder = fields[3]?.split('^')[0]?.trim() || fields[2]?.split('^')[0]?.trim() || '';
+        // Prefer Placer Order Number (OBR-2, e.g. barcode/LIS sample ID in Acculab ABA & CIA3000)
+        // UNLESS the analyzer is Wondfo (SmarLumi FC-2100 sends reagent/card barcode like FY1825901F
+        // in OBR-2 and actual Labryo Sample ID like 1099 in OBR-3), OBR-1 explicitly embeds _<OBR-3>_,
+        // or OBR-3 is a clean Labryo sample/tube token while OBR-2 is an alphanumeric non-sample code.
+        // Ignore non-sample type flags like FAC200 P/N/Q.
+        const obr1 = stripHl7Quotes(fields[1]?.split('^')[0]);
+        const obr2 = stripHl7Quotes(fields[2]?.split('^')[0]);
+        const obr3 = stripHl7Quotes(fields[3]?.split('^')[0]);
+        const obr4 = stripHl7Quotes(fields[4]);
+        const obr2Valid = Boolean(obr2 && !isNonSampleObrToken(obr2) && /\d/.test(obr2));
+        const obr3Valid = Boolean(obr3 && !isNonSampleObrToken(obr3) && /\d/.test(obr3));
+        const isWondfoMessage =
+          /wondfo/i.test(mshSendingApp) ||
+          /wondfo|smarlumi|fc2000|fc2100/i.test(obr4);
+        const obr1EmbedsObr3 = Boolean(
+          obr1 && obr3Valid && (obr1.includes(`_${obr3}_`) || obr1.endsWith(`_${obr3}`))
+        );
+        const obr2LooksLikeSample = isLikelyLabSampleToken(obr2);
+        const obr3LooksLikeSample = isLikelyLabSampleToken(obr3);
+        const preferObr3OverObr2 =
+          obr3Valid &&
+          (isWondfoMessage || obr1EmbedsObr3 || (obr3LooksLikeSample && !obr2LooksLikeSample));
+
+        const rawOrder = preferObr3OverObr2
+          ? obr3
+          : (obr2Valid ? obr2 : '') ||
+            (obr3Valid ? obr3 : '') ||
+            (!isNonSampleObrToken(obr3) ? obr3 : '') ||
+            (!isNonSampleObrToken(obr2) ? obr2 : '');
+        const altObrCandidate = preferObr3OverObr2
+          ? (obr2Valid && obr2 !== rawOrder ? obr2 : '')
+          : (obr3Valid && obr3 !== rawOrder ? obr3 : '');
+        const obrIsQc = obr3.toUpperCase() === 'Q' && Boolean(stripHl7Quotes(fields[20]));
         const orderNumMatch = rawOrder ? rawOrder.match(/\d+/) : null;
         const parsedOrderNumber = orderNumMatch ? parseInt(orderNumMatch[0], 10) : undefined;
 
@@ -1005,13 +1064,17 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
             patientId: currentPatient.patientId,
             patientName: currentPatient.patientName,
             pidSampleCandidate: currentPatient.pidSampleCandidate,
+            alternateSampleBarcodes: [],
             messageType,
+            isControlOrCalibration: mshIsControlOrCalibration || obrIsQc,
             items: [],
             histograms: {},
             lines: [],
             hasObr: false,
             hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
           };
+        } else if (mshIsControlOrCalibration || obrIsQc) {
+          currentBlock.isControlOrCalibration = true;
         }
 
         if (rawOrder && !currentBlock.sampleBarcode) {
@@ -1020,28 +1083,62 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
             currentBlock.sampleNumber = parsedOrderNumber;
           }
         }
+        if (altObrCandidate && !currentBlock.alternateSampleBarcodes.includes(altObrCandidate)) {
+          currentBlock.alternateSampleBarcodes.push(altObrCandidate);
+        }
         currentBlock.hasObr = true;
         currentBlock.lines.push(line);
         break;
       }
       case 'OBX': {
-        const resultStatus = fields[11]?.trim()?.toUpperCase() || '';
+        // Acculab CIA3000 / CLIA shifts OBX columns: OBX|NM|1|ALT^1|2.3|U/L|0-40|N||F|...
+        // (Value Type in OBX-1, Set ID in OBX-2, Value in OBX-4, Unit in OBX-5, Flag in OBX-7, Status in OBX-9)
+        const f1Upper = (fields[1] || '').trim().toUpperCase();
+        const f2Upper = (fields[2] || '').trim().toUpperCase();
+        const isCia3000ShiftedObx =
+          HL7_VALUE_TYPES.has(f1Upper) &&
+          !HL7_VALUE_TYPES.has(f2Upper) &&
+          (/^\d+$/.test(f2Upper) || f2Upper === '');
+
+        const resultStatus = (isCia3000ShiftedObx ? fields[9] : fields[11])?.trim()?.toUpperCase() || '';
         if (resultStatus === 'X' || resultStatus === 'D') continue;
 
-        const valueType = fields[2]?.trim()?.toUpperCase() || '';
+        const valueType = isCia3000ShiftedObx ? f1Upper : f2Upper;
         const testIdentifier = fields[3]?.trim() || '';
+        const obxSubId = isCia3000ShiftedObx ? '' : fields[4]?.trim() || '';
         const testParts = testIdentifier.split('^').map((p) => p.trim());
         const rawCodePart = testParts[0] || '';
 
         // Mindray/Dymind HL7 sends LOINC / 99MRC numeric codes in OBX-3.1 and symbol in OBX-3.2 (e.g. 6690-2^WBC^LN, 10027^Mid#^99MRC)
+        // FAC200 sends ^PT or 1^FIB; preserve alphanumeric assay codes starting with digits like 25-OH-VD^1 or 17-OHP^1
         let testCode = rawCodePart;
-        if (testParts.length >= 2 && !/^[A-Za-z]/.test(rawCodePart)) {
-          testCode = testParts[3] || testParts[1] || rawCodePart;
+        if (testParts.length >= 2 && isNumericOrLoincToken(rawCodePart)) {
+          const alphaCandidate =
+            (testParts[3] && /[A-Za-z]/.test(testParts[3]) ? testParts[3] : '') ||
+            (testParts[1] && /[A-Za-z]/.test(testParts[1]) ? testParts[1] : '');
+          testCode = alphaCandidate || testParts[3] || testParts[1] || rawCodePart;
         }
-        const testName = testParts[1] || testParts[3] || testCode;
-        const value = fields[5]?.trim() || '';
-        const unit = (fields[6]?.split('^')[0]?.trim() || '').replace(/^10\*(\d+)/, '10^$1');
-        const flag = fields[8]?.trim() || '';
+        // Acculab ABA SERIES (120T/300T) sends numeric channel ID in OBX-3 (e.g. "2","5","6") and test name/code in OBX-4 (e.g. "TBil","ALT","AST")
+        if (isNumericOrLoincToken(testCode) && obxSubId && /[A-Za-z]/.test(obxSubId)) {
+          const subCode = obxSubId.split('^')[0]?.trim() || obxSubId;
+          if (subCode) {
+            testCode = subCode;
+          }
+        }
+
+        const testName =
+          (testParts[1] && /[A-Za-z]/.test(testParts[1]) ? testParts[1] : '') ||
+          (testParts[3] && /[A-Za-z]/.test(testParts[3]) ? testParts[3] : '') ||
+          (obxSubId && /[A-Za-z]/.test(obxSubId) ? obxSubId : '') ||
+          testCode;
+        const value = (isCia3000ShiftedObx ? fields[4] : fields[5])?.trim() || '';
+        const rawUnitField = isCia3000ShiftedObx ? fields[5] : fields[6];
+        const unitParts = String(rawUnitField || '')
+          .split('^')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        const unit = (unitParts[0] || '').replace(/^10\*(\d+)/, '10^$1');
+        const flag = (isCia3000ShiftedObx ? fields[7] : fields[8])?.trim() || '';
 
         const upperCode = testCode.toUpperCase().trim();
         const normalizedCode = CODE_ALIAS_MAP[upperCode] || upperCode;
@@ -1062,6 +1159,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
               patientId: currentPatient.patientId,
               patientName: currentPatient.patientName,
               pidSampleCandidate: currentPatient.pidSampleCandidate,
+              alternateSampleBarcodes: [],
               messageType,
               items: [],
               histograms: {},
@@ -1109,6 +1207,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
             patientId: currentPatient.patientId,
             patientName: currentPatient.patientName,
             pidSampleCandidate: currentPatient.pidSampleCandidate,
+            alternateSampleBarcodes: [],
             messageType,
             items: [],
             histograms: {},
@@ -1157,6 +1256,7 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         patientName: currentPatient.patientName,
         patientId: currentPatient.patientId,
         messageType,
+        ...(mshIsControlOrCalibration ? { isControlOrCalibration: true } : {}),
         timestamp: now,
         items: [],
         rawMessage: raw,
@@ -1167,20 +1267,25 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
   const finalizeBlock = (b: Hl7Block, useOriginalRaw: boolean): ParsedAnalyzerMessage => {
     let sampleBarcode = b.sampleBarcode;
     let sampleNumber = b.sampleNumber;
-    // Fallback for analyzers (like Dymind DH33) that send Sample ID in PID-3 with empty OBR-2/OBR-3
+    // Fallback for analyzers (like Dymind DH33 or FAC200) that send Sample ID in PID-3/PID-2 with empty OBR-2/OBR-3
     if (!sampleBarcode && b.pidSampleCandidate) {
       sampleBarcode = b.pidSampleCandidate;
       const num = b.pidSampleCandidate.match(/\d+/);
       if (num) sampleNumber = parseInt(num[0], 10);
     }
     const cleanHistograms = sanitizeHistograms(b.histograms);
+    const alternateSampleBarcodes = b.alternateSampleBarcodes.filter(
+      (c) => c && c !== sampleBarcode
+    );
     return {
       protocol: 'HL7_V2',
       sampleNumber,
       sampleBarcode,
+      ...(alternateSampleBarcodes.length > 0 ? { alternateSampleBarcodes } : {}),
       patientName: b.patientName,
       patientId: b.patientId,
       messageType: b.messageType,
+      ...(b.isControlOrCalibration || mshIsControlOrCalibration ? { isControlOrCalibration: true } : {}),
       timestamp: now,
       items: b.items,
       ...(cleanHistograms ? { histograms: cleanHistograms } : {}),

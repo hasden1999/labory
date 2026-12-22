@@ -3,6 +3,8 @@
  * FSD Layer: widgets/unified-workspace/model/types.ts
  */
 
+import type { SampleClinicalContext } from '@lab-manager/domain';
+
 export type UnifiedViewMode = 'unified' | 'classic';
 
 export interface UnifiedPatientState {
@@ -152,6 +154,8 @@ export interface UnifiedWorkspaceReturn {
 
   // Results & Formulas
   results: Record<string, UnifiedResultItem>;
+  clinicalContext?: SampleClinicalContext | null;
+  setClinicalContext?: (ctx: SampleClinicalContext | null) => void;
   updateResultValue: (testId: string, value: string, isDirectOverride?: boolean) => void;
   cycleManualFlagOverride?: (testId: string) => void;
   toggleDirectOverride?: (testId: string) => void;

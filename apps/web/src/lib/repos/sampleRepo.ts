@@ -4,6 +4,7 @@ import {
   calculateIndirectBilirubin,
   calculateLipidPanel,
   classifyResultRange,
+  resolveDynamicReferenceRange,
   computeAllDerivedTests,
   computeHomaIrFromTestEntries,
   evaluateQualitativeClinicalResult,
@@ -16,6 +17,9 @@ import {
   normalizeSectionToEnglish,
   parseClinicalNumericValue,
   parseManualFlagOverride,
+  parseSampleClinicalContext,
+  serializeSampleClinicalContext,
+  type SampleClinicalContext,
 } from '@lab-manager/domain';
 import {
   SYSTEM_KV_KEYS,
@@ -49,12 +53,14 @@ import {
   getUserRangeEditedIds,
 } from './catalogRepo';
 import {
+  bumpEntityCountCacheEpoch,
   bumpFinancialCacheVersion,
   bumpSampleRepoCacheVersion,
   clampLimit,
   clampPage,
   ensureDbReady,
   ensureReadOnlyDbReady,
+  getEntityCountCacheEpoch,
   isPatientFtsAvailable,
   parseJsonSafe,
   toIsoString,
@@ -325,6 +331,8 @@ function formatSampleRow(
     lastAmendmentReason: s.lastAmendmentReason ?? null,
     patientAgeSnapshot: s.patientAgeSnapshot ?? null,
     patientGenderSnapshot: s.patientGenderSnapshot ?? null,
+    clinicalContextJson: s.clinicalContextJson ?? null,
+    clinicalContext: parseSampleClinicalContext(s.clinicalContextJson ?? s.clinicalContext),
     ...(Array.isArray(s.amendments)
       ? {
           amendments: s.amendments.map((am: any) => ({
@@ -721,7 +729,7 @@ export async function lookupSampleByIdOrNumber(idOrNumber: string): Promise<any 
     if (memMatch) return memMatch;
   }
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const numeric = /^\d+$/.test(raw) ? Math.trunc(Number(raw)) : null;
 
   const row = await withSqliteRetry(
@@ -787,7 +795,16 @@ interface QueueStatsCacheEntry {
   allActiveTotal: number;
 }
 
+interface ActiveSampleTotalCache {
+  dbUrl: string;
+  maxRowId: number;
+  epoch: number;
+  count: number;
+  expiresAt: number;
+}
+
 let _queueStatsCache: QueueStatsCacheEntry | null = null;
+let _activeSampleTotalCache: ActiveSampleTotalCache | null = null;
 
 export function invalidateSampleQueueStatsCache(): void {
   _queueStatsCache = null;
@@ -795,11 +812,6 @@ export function invalidateSampleQueueStatsCache(): void {
   bumpFinancialCacheVersion();
 }
 
-/**
- * Paginated sample query executed directly inside SQLite with bounded limit (1..200),
- * clean FTS5 / indexed prefix search (never combining FTS5 with OR LIKE),
- * and zero-N+1 hydration of patient visit counts and delta-check values.
- */
 export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
   samples: any[];
   total: number;
@@ -812,7 +824,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
   const limit = clampLimit(filter.limit, 50, 200);
   const offset = (page - 1) * limit;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const baseClauses: string[] = ['s."isDeleted" = 0'];
   const baseParams: any[] = [];
 
@@ -933,11 +945,15 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
       }
     } else if (ftsQuery && (await isPatientFtsAvailable(client))) {
       // Pure FTS5 plan on Patient (NEVER combined with OR LIKE on Sample columns!)
+      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
       joinPatientSql = 'JOIN "Patient" p ON p."id" = s."patientId"';
       clauses.push('p."isDeleted" = 0');
-      clauses.push('p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)');
+      clauses.push(
+        shortTokens.length === 0
+          ? 'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ? ORDER BY rowid DESC LIMIT 1500)'
+          : 'p.rowid IN (SELECT rowid FROM "patient_fts" WHERE "patient_fts" MATCH ?)'
+      );
       params.push(ftsQuery);
-      const shortTokens = tokens.filter((t) => t.length > 0 && t.length < 3);
       for (const st of shortTokens) {
         clauses.push('p."normalizedName" LIKE ? ESCAPE \'\\\'');
         params.push(`%${escapeSqlLike(st)}%`);
@@ -980,7 +996,39 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     clauses.length === 2 &&
     !joinPatientSql;
 
-  let [countRows, idRows, queueStatsRows] = await withSqliteRetry(
+  const resolveActiveSampleTotal = async (): Promise<number> => {
+    const epoch = getEntityCountCacheEpoch();
+    const maxRows = await client.$queryRawUnsafe<Array<{ maxId: number | bigint | null }>>(
+      'SELECT COALESCE(MAX(rowid), 0) AS maxId FROM "Sample";'
+    );
+    const maxRowId = Number(maxRows?.[0]?.maxId || 0);
+    if (
+      maxRowId > 50_000 &&
+      _activeSampleTotalCache &&
+      _activeSampleTotalCache.dbUrl === currentDbUrl &&
+      _activeSampleTotalCache.maxRowId === maxRowId &&
+      _activeSampleTotalCache.epoch === epoch &&
+      Date.now() < _activeSampleTotalCache.expiresAt
+    ) {
+      return _activeSampleTotalCache.count;
+    }
+    const cntRows = await client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
+      'SELECT COUNT(*) AS cnt FROM "Sample" WHERE "isDeleted" = 0;'
+    );
+    const count = Number(cntRows?.[0]?.cnt || 0);
+    if (maxRowId > 50_000) {
+      _activeSampleTotalCache = {
+        dbUrl: currentDbUrl,
+        maxRowId,
+        epoch,
+        count,
+        expiresAt: Date.now() + 10 * 60_000,
+      };
+    }
+    return count;
+  };
+
+  let [countRows, idRows, queueStatsRows, cachedActiveTotal] = await withSqliteRetry(
     () =>
       Promise.all([
         isUnfiltered
@@ -1006,17 +1054,41 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
                  WHERE ${whereSql};`,
                 ...params
               ),
-        client.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT s."id"
-           FROM "Sample" s
-           ${joinPatientSql}
-           WHERE ${whereSql}
-           ORDER BY s."createdAt" DESC, s."id" DESC
-           LIMIT ? OFFSET ?;`,
-          ...params,
-          limit,
-          offset
-        ),
+        isPureUnpaidOnly
+          ? client
+              .$queryRawUnsafe<Array<{ id: string }>>(
+                `SELECT s."id"
+                 FROM "Sample" s INDEXED BY "Sample_unpaid_createdAt_id_idx"
+                 WHERE ${whereSql}
+                 ORDER BY s."createdAt" DESC, s."id" DESC
+                 LIMIT ? OFFSET ?;`,
+                ...params,
+                limit,
+                offset
+              )
+              .catch(() =>
+                client.$queryRawUnsafe<Array<{ id: string }>>(
+                  `SELECT s."id"
+                   FROM "Sample" s
+                   WHERE ${whereSql}
+                   ORDER BY s."createdAt" DESC, s."id" DESC
+                   LIMIT ? OFFSET ?;`,
+                  ...params,
+                  limit,
+                  offset
+                )
+              )
+          : client.$queryRawUnsafe<Array<{ id: string }>>(
+              `SELECT s."id"
+               FROM "Sample" s
+               ${joinPatientSql}
+               WHERE ${whereSql}
+               ORDER BY s."createdAt" DESC, s."id" DESC
+               LIMIT ? OFFSET ?;`,
+              ...params,
+              limit,
+              offset
+            ),
         hasFreshStats
           ? Promise.resolve<null>(null)
           : client
@@ -1025,14 +1097,12 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
                   todayCount: number | bigint;
                   pendingCount: number | bigint;
                   debtTotal: number | null;
-                  allActiveTotal: number | bigint;
                 }>
               >(
                 `SELECT
                    (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
                    (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
-                   (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" INDEXED BY "Sample_unpaid_debt_idx" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
-                   (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
+                   (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" INDEXED BY "Sample_unpaid_debt_idx" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal;`,
                 todayBounds.startMs,
                 todayBounds.endMs
               )
@@ -1042,18 +1112,17 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
                     todayCount: number | bigint;
                     pendingCount: number | bigint;
                     debtTotal: number | null;
-                    allActiveTotal: number | bigint;
                   }>
                 >(
                   `SELECT
                      (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "createdAt" >= ? AND "createdAt" <= ?) AS todayCount,
                      (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0 AND "status" IN ('RECEIVED', 'IN_PROGRESS', 'PENDING')) AS pendingCount,
-                     (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal,
-                     (SELECT COUNT(*) FROM "Sample" WHERE "isDeleted" = 0) AS allActiveTotal;`,
+                     (SELECT COALESCE(SUM("remainingAmount"), 0) FROM "Sample" WHERE "isDeleted" = 0 AND "remainingAmount" > 0 AND "status" != 'REJECTED') AS debtTotal;`,
                   todayBounds.startMs,
                   todayBounds.endMs
                 )
               ),
+        hasFreshStats ? Promise.resolve<number>(0) : resolveActiveSampleTotal(),
       ]),
     'sample-list-paged'
   );
@@ -1108,7 +1177,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
       todayCount: Number(q.todayCount || 0),
       pendingCount: Number(q.pendingCount || 0),
       debtTotal: Number(q.debtTotal || 0),
-      allActiveTotal: Number(q.allActiveTotal || 0),
+      allActiveTotal: Number(cachedActiveTotal || 0),
     };
   }
 
@@ -1116,7 +1185,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
     todayCount: Number(queueStatsRows?.[0]?.todayCount || 0),
     pendingCount: Number(queueStatsRows?.[0]?.pendingCount || 0),
     debtTotal: Number(queueStatsRows?.[0]?.debtTotal || 0),
-    allActiveTotal: Number(queueStatsRows?.[0]?.allActiveTotal || 0),
+    allActiveTotal: Number(cachedActiveTotal || 0),
   };
 
   const total = isUnfiltered
@@ -1508,6 +1577,9 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
             paymentStatus: fin.paymentStatus,
             paymentMethod,
             notes: input.notes ?? null,
+            clinicalContextJson: serializeSampleClinicalContext(
+              input.clinicalContext ?? input.clinicalContextJson
+            ),
             createdById: String(input.createdById || 'single_operator'),
             collectionTime: now,
             createdAt: now,
@@ -1524,7 +1596,11 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
             cat,
             patientRow.gender,
             patientRow.age,
-            patientRow.birthDate,
+            {
+              birthDate: patientRow.birthDate,
+              targetDate: now,
+              clinicalContext: createdSample.clinicalContextJson,
+            },
             now
           );
           const stId = `st-${crypto.randomUUID()}`;
@@ -1540,8 +1616,8 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
               isCalculated: cat.sampleType === 'محسوب' && Number(cat.price || 0) === 0,
               priceAtTime: Number(cat.price || 0),
               costAtTime: effectiveCost,
-              refRangeLow: resolvedRange.low ?? cat.refRangeLow ?? null,
-              refRangeHigh: resolvedRange.high ?? cat.refRangeHigh ?? null,
+              refRangeLow: resolvedRange.low,
+              refRangeHigh: resolvedRange.high,
               refRangeText: resolvedRange.text ?? cat.refRangeText ?? null,
               unit: cat.unit ?? null,
             },
@@ -1660,6 +1736,7 @@ export async function createSampleSql(input: Record<string, any>): Promise<any> 
     'sample-create'
   );
 
+  bumpEntityCountCacheEpoch();
   invalidateSampleQueueStatsCache();
 
   const formatted = formatSampleRow(result.hydratedSample, undefined, catalogLocks);
@@ -1732,6 +1809,16 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
         // transitions (e.g. printed -> VERIFIED -> DELIVERED) remain permitted; downgrades or
         // clinical note mutations require the formal amendment endpoint.
         const locked = isPostPrintLockEnabled(lockSettings) && isSampleClinicallyLocked(existing);
+        const incomingClinicalContext =
+          patch.clinicalContext !== undefined
+            ? serializeSampleClinicalContext(patch.clinicalContext)
+            : patch.clinicalContextJson !== undefined
+              ? serializeSampleClinicalContext(patch.clinicalContextJson)
+              : undefined;
+        const clinicalContextChanged =
+          incomingClinicalContext !== undefined &&
+          incomingClinicalContext !== ((existing as any).clinicalContextJson ?? null);
+
         if (locked) {
           const prevStatusUpper = String(existing.status || '').toUpperCase();
           const nextStatusUpper = String(nextStatus || '').toUpperCase();
@@ -1746,6 +1833,9 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
             }
           }
           if (patch.notes !== undefined && (patch.notes ?? null) !== (existing.notes ?? null)) {
+            throw new SampleLockedError(existing.id, existing.sampleNumber);
+          }
+          if (clinicalContextChanged) {
             throw new SampleLockedError(existing.id, existing.sampleNumber);
           }
         }
@@ -1801,6 +1891,9 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
               : {}),
             isUrgent: patch.isUrgent !== undefined ? Boolean(patch.isUrgent) : existing.isUrgent,
             notes: patch.notes !== undefined ? (patch.notes ?? null) : existing.notes,
+            ...(incomingClinicalContext !== undefined
+              ? { clinicalContextJson: incomingClinicalContext }
+              : {}),
             priceTotal: fin.priceTotal,
             discount: fin.discount,
             discountPercent: fin.discountPercent,
@@ -1819,6 +1912,64 @@ export async function updateSampleSql(id: string, patch: Record<string, any>): P
             amendments: { orderBy: { version: 'desc' } },
           },
         });
+
+        if (clinicalContextChanged && Array.isArray(saved.tests) && saved.tests.length > 0) {
+          for (const st of saved.tests) {
+            const rawVal = st.resultValue != null ? String(st.resultValue).trim() : '';
+            const resolved = resolveDynamicReferenceRange(
+              st.test,
+              {
+                gender: saved.patient.gender,
+                age: saved.patient.age,
+                birthDate: saved.patient.birthDate,
+                targetDate: saved.createdAt,
+                clinicalContext: saved.clinicalContextJson,
+              },
+              rawVal || undefined
+            );
+            const manualFlagOverride = parseManualFlagOverride(st.technicianNotes);
+            const numericEvalFlags = rawVal
+              ? evaluateAbnormalFlags(
+                  rawVal,
+                  resolved.low,
+                  resolved.high,
+                  st.test?.criticalLow ?? null,
+                  st.test?.criticalHigh ?? null,
+                  resolved.lowExclusive,
+                  resolved.highExclusive
+                )
+              : { isAbnormal: false, isCritical: false };
+            const qualEval = rawVal
+              ? evaluateQualitativeClinicalResult(rawVal, st.test, {
+                  manualOverride: manualFlagOverride,
+                  technicianNotes: st.technicianNotes,
+                })
+              : null;
+            const nextIsAbnormal =
+              numericEvalFlags.isCritical ||
+              (manualFlagOverride === 'ABNORMAL'
+                ? true
+                : manualFlagOverride === 'NORMAL'
+                  ? false
+                  : numericEvalFlags.isAbnormal || Boolean(qualEval?.isAbnormal));
+            await tx.sampleTest.update({
+              where: { id: st.id },
+              data: {
+                refRangeLow: resolved.low,
+                refRangeHigh: resolved.high,
+                refRangeText: resolved.text ?? st.test?.refRangeText ?? st.refRangeText ?? null,
+                isAbnormal: nextIsAbnormal,
+                isCritical: numericEvalFlags.isCritical,
+              },
+            });
+            st.refRangeLow = resolved.low;
+            st.refRangeHigh = resolved.high;
+            st.refRangeText = resolved.text ?? st.test?.refRangeText ?? st.refRangeText ?? null;
+            st.isAbnormal = nextIsAbnormal;
+            st.isCritical = numericEvalFlags.isCritical;
+          }
+          await applyDerivedClinicalCalculations(tx, saved, now);
+        }
 
         if (paymentDelta > 0) {
           const voucherNumber = await allocateNextVoucherInTx(tx);
@@ -2046,6 +2197,7 @@ export async function deleteSampleSql(id: string): Promise<boolean> {
 
   if (!removed) return false;
 
+  bumpEntityCountCacheEpoch();
   invalidateSampleQueueStatsCache();
   bumpFinancialCacheVersion();
 
@@ -2173,8 +2325,8 @@ export async function addSampleTestsSql(
                   isCalculated: cat.sampleType === 'محسوب' && effectivePrice === 0,
                   priceAtTime: effectivePrice,
                   costAtTime: effectiveCost,
-                  refRangeLow: range.low ?? cat.refRangeLow ?? null,
-                  refRangeHigh: range.high ?? cat.refRangeHigh ?? null,
+                  refRangeLow: range.low,
+                  refRangeHigh: range.high,
                   refRangeText: range.text ?? cat.refRangeText ?? null,
                   unit: cat.unit ?? null,
                 },
@@ -2190,8 +2342,8 @@ export async function addSampleTestsSql(
                   isCalculated: cat.sampleType === 'محسوب' && effectivePrice === 0,
                   priceAtTime: effectivePrice,
                   costAtTime: effectiveCost,
-                  refRangeLow: range.low ?? cat.refRangeLow ?? null,
-                  refRangeHigh: range.high ?? cat.refRangeHigh ?? null,
+                  refRangeLow: range.low,
+                  refRangeHigh: range.high,
                   refRangeText: range.text ?? cat.refRangeText ?? null,
                   unit: cat.unit ?? null,
                 },
@@ -2706,6 +2858,7 @@ async function applyDerivedClinicalCalculations(
         ageDays: sample.patient.ageDays,
         birthDate: sample.patient.birthDate,
         targetDate: sample.createdAt || now,
+        clinicalContext: sample.clinicalContextJson ?? sample.clinicalContext ?? null,
       }
     : undefined;
 
@@ -3086,6 +3239,7 @@ async function executeSaveOrAmendResultsSql(
     targetStatus?: string;
     enteredById?: string;
     notes?: string;
+    clinicalContext?: SampleClinicalContext | string | null;
   },
   amendmentCtx: { reason: string } | null
 ): Promise<any | null> {
@@ -3118,6 +3272,14 @@ async function executeSaveOrAmendResultsSql(
         });
         if (!sample) return null;
 
+        const effectiveClinicalContextJson =
+          input.clinicalContext !== undefined
+            ? serializeSampleClinicalContext(input.clinicalContext)
+            : ((sample as any).clinicalContextJson ?? null);
+        const clinicalContextMutated =
+          input.clinicalContext !== undefined &&
+          effectiveClinicalContextJson !== ((sample as any).clinicalContextJson ?? null);
+
         // Batch 7B (AUD-31 / AUD-123): Block direct post-print / post-verification clinical edits.
         if (!amendmentCtx && isPostPrintLockEnabled(lockSettings) && isSampleClinicallyLocked(sample)) {
           const explicitTarget =
@@ -3126,6 +3288,7 @@ async function executeSaveOrAmendResultsSql(
           const isPureForwardStatusTransition =
             entries.length === 0 &&
             input.notes === undefined &&
+            !clinicalContextMutated &&
             Boolean(explicitTarget) &&
             ((explicitTarget === 'DELIVERED' && prevStatusUpper !== 'REJECTED') ||
               (explicitTarget === 'VERIFIED' &&
@@ -3135,7 +3298,7 @@ async function executeSaveOrAmendResultsSql(
           // Permit entering first-time results ONLY for newly added / previously blank Add-On tests
           // without altering any already-resulted test value or clinical sample notes.
           let isPureAddOnFirstEntry = false;
-          if (!isPureForwardStatusTransition && entries.length > 0 && input.notes === undefined) {
+          if (!isPureForwardStatusTransition && entries.length > 0 && input.notes === undefined && !clinicalContextMutated) {
             let hasNewBlankEntry = false;
             let mutatesExistingResultedTest = false;
             for (const entry of entries) {
@@ -3278,15 +3441,16 @@ async function executeSaveOrAmendResultsSql(
               }
             : st.test;
 
-          const resolved = resolveReferenceRange(
+          const resolved = resolveDynamicReferenceRange(
             liveTest,
-            sample.patient.gender,
-            sample.patient.age,
             {
+              gender: sample.patient.gender,
+              age: sample.patient.age,
               birthDate: sample.patient.birthDate,
               targetDate: sample.createdAt,
-              resultValue: nextValue ?? undefined,
-            }
+              clinicalContext: effectiveClinicalContextJson,
+            },
+            nextValue
           );
 
           const liveHasCustomRangeOrText = Boolean(
@@ -3303,11 +3467,12 @@ async function executeSaveOrAmendResultsSql(
               (Array.isArray(st.test?.referenceRanges) && st.test.referenceRanges.length > 0)
           );
 
+          // A null bound is intentional for unresolved contexts and one-sided ranges.
           const low = liveHasCustomRangeOrText
-            ? (resolved.low ?? st.test?.refRangeLow ?? null)
+            ? resolved.low
             : (st.refRangeLow ?? null);
           const high = liveHasCustomRangeOrText
-            ? (resolved.high ?? st.test?.refRangeHigh ?? null)
+            ? resolved.high
             : (st.refRangeHigh ?? null);
           const resolvedRangeText = liveHasCustomRangeOrText
             ? (resolved.text ?? st.test?.refRangeText ?? null)
@@ -3325,7 +3490,9 @@ async function executeSaveOrAmendResultsSql(
                 low,
                 high,
                 st.test?.criticalLow ?? null,
-                st.test?.criticalHigh ?? null
+                st.test?.criticalHigh ?? null,
+                resolved.lowExclusive,
+                resolved.highExclusive
               )
             : { isAbnormal: false, isCritical: false };
 
@@ -3365,9 +3532,10 @@ async function executeSaveOrAmendResultsSql(
           }
 
           const nextIsAbnormal =
-            entry.isAbnormal !== undefined ? Boolean(entry.isAbnormal) : evalFlags.isAbnormal;
+            numericEvalFlags.isCritical ||
+            (entry.isAbnormal !== undefined ? Boolean(entry.isAbnormal) : evalFlags.isAbnormal);
           const nextIsCritical =
-            entry.isCritical !== undefined ? Boolean(entry.isCritical) : evalFlags.isCritical;
+            evalFlags.isCritical || Boolean(entry.isCritical);
           const nextIncludePrevious =
             entry.includePrevious !== undefined
               ? Boolean(entry.includePrevious)
@@ -3472,7 +3640,66 @@ async function executeSaveOrAmendResultsSql(
           }
         }
 
-        await applyDerivedClinicalCalculations(tx, sample, now);
+        if (clinicalContextMutated) {
+          // Ensure tests not explicitly included in `entries` also re-evaluate against the new clinicalContext
+          const touchedTestIds = new Set(entries.map((e) => e.id || e.sampleTestId || e.testId).filter(Boolean));
+          for (const st of sample.tests) {
+            if (touchedTestIds.has(st.id) || touchedTestIds.has(st.testId)) continue;
+            const rawVal = st.resultValue != null ? String(st.resultValue).trim() : '';
+            const resolved = resolveDynamicReferenceRange(
+              st.test,
+              {
+                gender: sample.patient.gender,
+                age: sample.patient.age,
+                birthDate: sample.patient.birthDate,
+                targetDate: sample.createdAt,
+                clinicalContext: effectiveClinicalContextJson,
+              },
+              rawVal || undefined
+            );
+            const manualFlagOverride = parseManualFlagOverride(st.technicianNotes);
+            const numericEvalFlags = rawVal
+              ? evaluateAbnormalFlags(
+                  rawVal,
+                  resolved.low,
+                  resolved.high,
+                  st.test?.criticalLow ?? null,
+                  st.test?.criticalHigh ?? null,
+                  resolved.lowExclusive,
+                  resolved.highExclusive
+                )
+              : { isAbnormal: false, isCritical: false };
+            const qualEval = rawVal
+              ? evaluateQualitativeClinicalResult(rawVal, st.test, {
+                  manualOverride: manualFlagOverride,
+                  technicianNotes: st.technicianNotes,
+                })
+              : null;
+            const nextIsAbnormal =
+              numericEvalFlags.isCritical ||
+              (manualFlagOverride === 'ABNORMAL'
+                ? true
+                : manualFlagOverride === 'NORMAL'
+                  ? false
+                  : numericEvalFlags.isAbnormal || Boolean(qualEval?.isAbnormal));
+            await tx.sampleTest.update({
+              where: { id: st.id },
+              data: {
+                refRangeLow: resolved.low,
+                refRangeHigh: resolved.high,
+                refRangeText: resolved.text ?? st.test?.refRangeText ?? st.refRangeText ?? null,
+                isAbnormal: nextIsAbnormal,
+                isCritical: numericEvalFlags.isCritical,
+              },
+            });
+          }
+        }
+
+        await applyDerivedClinicalCalculations(
+          tx,
+          { ...sample, clinicalContextJson: effectiveClinicalContextJson },
+          now
+        );
 
         if (clearedForRefund.length > 0) {
           await refundReagentsForSampleTestsInTx(
@@ -3628,6 +3855,9 @@ async function executeSaveOrAmendResultsSql(
                 }
               : {}),
             notes: input.notes !== undefined ? (input.notes ?? null) : sample.notes,
+            ...(input.clinicalContext !== undefined
+              ? { clinicalContextJson: effectiveClinicalContextJson }
+              : {}),
           },
           include: {
             patient: true,
@@ -3693,6 +3923,7 @@ export async function saveSampleResultsSql(
     targetStatus?: string;
     enteredById?: string;
     notes?: string;
+    clinicalContext?: SampleClinicalContext | string | null;
   }
 ): Promise<any | null> {
   return executeSaveOrAmendResultsSql(sampleId, input, null);
@@ -3711,6 +3942,7 @@ export async function amendSampleResultsSql(
     results?: SaveSampleResultEntry[] | Record<string, SaveSampleResultEntry>;
     targetStatus?: string;
     notes?: string;
+    clinicalContext?: SampleClinicalContext | string | null;
   }
 ): Promise<any | null> {
   const cleanReason = typeof input.reason === 'string' ? input.reason.trim() : '';
@@ -3723,7 +3955,7 @@ export async function amendSampleResultsSql(
   const hasEntries = Array.isArray(rawEntries)
     ? rawEntries.length > 0
     : rawEntries && typeof rawEntries === 'object' && Object.keys(rawEntries).length > 0;
-  if (!hasEntries && input.notes === undefined && !input.targetStatus) {
+  if (!hasEntries && input.notes === undefined && input.clinicalContext === undefined && !input.targetStatus) {
     throw new InvalidAmendmentReasonError(
       'يجب تحديد نتيجة واحدة على الأقل أو ملاحظة لتعديلها ضمن التقرير المنقّح.',
       'EMPTY_AMENDMENT'

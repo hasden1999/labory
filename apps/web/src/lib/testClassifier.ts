@@ -371,11 +371,13 @@ export const isCoagProfileTest = (t: TestLike | null | undefined): boolean => {
   );
 };
 
-const OGTT_CURVE_CODES = new Set(['OGTT-CURVE', 'GTT-CURVE', 'OGTT-PANEL']);
+const OGTT_CURVE_CODES = new Set(['OGTT-CURVE', 'GTT-CURVE', 'OGTT-PANEL', 'OGTT-PREG', 'GTT-PREG']);
 const OGTT_CURVE_KEYWORDS = [
   'ogtt curve',
+  'ogtt in pregnancy',
   'glucose tolerance curve',
   'منحنى تحمل السكر',
+  'اختبار السكر للحامل',
 ];
 
 export const isOgttCurveTest = (t: TestLike | null | undefined): boolean => {

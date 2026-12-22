@@ -106,6 +106,11 @@ async function handleSaveResults(request: Request, params: { id: string }) {
         markReady,
         targetStatus,
         notes: body.notes,
+        ...(body.clinicalContext !== undefined
+          ? { clinicalContext: body.clinicalContext }
+          : body.clinicalContextJson !== undefined
+            ? { clinicalContext: body.clinicalContextJson }
+            : {}),
       })
     );
 

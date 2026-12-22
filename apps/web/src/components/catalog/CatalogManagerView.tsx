@@ -28,6 +28,7 @@ import {
   isGenericReferenceRangeLabel,
   normalizeStandardRangeLabelToEnglish,
   hasAnyFormulaSupport,
+  matchesClinicalFormulaSearch,
 } from '@lab-manager/domain';
 import { resolveDisplayCategorySection, matchesLegacySectionSearch } from '../../lib/sectionDisplay';
 import { catalogCache } from '../../lib/catalogCache';
@@ -489,7 +490,8 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
         engCat.toLowerCase().includes(q) ||
         displayCat.toLowerCase().includes(q) ||
         rawCat.toLowerCase().includes(q) ||
-        matchesLegacySectionSearch(t, q)
+        matchesLegacySectionSearch(t, q) ||
+        matchesClinicalFormulaSearch(t, q)
       );
     });
   }, [tests, debouncedCatalogSearch, catalogCategory]);
@@ -2177,6 +2179,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
               {showNewRangesEditor && (
                 <div style={{ marginTop: '12px', borderTop: '1px solid var(--border-color)', paddingTop: '10px' }}>
                   <ReferenceRangesEditor
+                    testCode={newCode || undefined}
                     testName={newName || newCode || 'فحص جديد'}
                     unit={newUnit}
                     ranges={newRanges}
@@ -2397,6 +2400,7 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
                 );
               })()}
               <ReferenceRangesEditor
+                testCode={rangesModalTest.code || undefined}
                 testName={formatTestDisplayName(rangesModalTest.name, rangesModalTest.code) || rangesModalTest.code}
                 unit={rangesModalTest.unit || ''}
                 ranges={activeRanges}

@@ -28,8 +28,26 @@ import {
   resolveCoagEffectiveRanges,
   resolveOgttEffectiveRanges,
   resolveHvsEffectiveRanges,
+  hasSpecializedRangeCustomization,
   type SpecializedFormRangeKey,
 } from '../../lib/specializedFormRanges';
+import {
+  OGTT_PROTOCOLS,
+  OGTT_PROTOCOL_LIST,
+  URINE_GLUCOSE_OPTIONS,
+  URINE_ACETONE_OPTIONS,
+  computePediatricGlucoseLoadGrams,
+  detectDefaultOgttProtocol,
+  evaluateOgttCurve,
+  resolveOgttProtocolDefinition,
+  type OgttProtocolId,
+  type OgttTimepointKey,
+} from '../../lib/ogttProtocol';
+import {
+  normalizeClinicalGender,
+  parseSampleClinicalContext,
+  type SampleClinicalContext,
+} from '@lab-manager/domain';
 import SpecializedRangeCustomizerModal, {
   SpecializedRangeTriggerButton,
 } from './SpecializedRangeCustomizerModal';
@@ -45,6 +63,10 @@ export interface ClinicalFormWorkstationModalProps {
   isOpen: boolean;
   formType: SpecializedClinicalFormType;
   patientName?: string;
+  patientGender?: string | null;
+  patientAge?: number | string | null;
+  patientAgeYears?: number | string | null;
+  clinicalContext?: SampleClinicalContext | string | null;
   sampleId?: string;
   testCode?: string;
   testName?: string;
@@ -116,22 +138,38 @@ export interface CoagProfilePayload {
   aptt: string;
   bleedingTime: string;
   clottingTime: string;
+  anticoagulantTherapy?: 'NONE' | 'WARFARIN_STANDARD' | 'MECHANICAL_VALVE';
   notes: string;
 }
 
 export interface OgttCurvePayload {
   _formType: 'OGTT_CURVE';
+  protocol?: OgttProtocolId;
+  glucoseLoad?: string;
+  patientWeightKg?: string;
   fastingBlood: string;
   fastingUrine: string;
+  fastingAcetone?: string;
   hour05Blood: string;
   hour05Urine: string;
+  hour05Acetone?: string;
   hour1Blood: string;
   hour1Urine: string;
+  hour1Acetone?: string;
+  hour15Blood?: string;
+  hour15Urine?: string;
+  hour15Acetone?: string;
   hour2Blood: string;
   hour2Urine: string;
+  hour2Acetone?: string;
+  hour25Blood?: string;
+  hour25Urine?: string;
+  hour25Acetone?: string;
   hour3Blood: string;
   hour3Urine: string;
+  hour3Acetone?: string;
   interpretation: string;
+  comment?: string;
   notes?: string;
 }
 
@@ -245,22 +283,38 @@ const DEFAULT_COAG: CoagProfilePayload = {
   aptt: '',
   bleedingTime: '',
   clottingTime: '',
+  anticoagulantTherapy: 'NONE',
   notes: '',
 };
 
 const DEFAULT_OGTT: OgttCurvePayload = {
   _formType: 'OGTT_CURVE',
+  protocol: 'STANDARD_75G',
+  glucoseLoad: '75 g',
+  patientWeightKg: '',
   fastingBlood: '',
-  fastingUrine: '',
+  fastingUrine: 'No Sample',
+  fastingAcetone: 'No Sample',
   hour05Blood: '',
-  hour05Urine: '',
+  hour05Urine: 'No Sample',
+  hour05Acetone: 'No Sample',
   hour1Blood: '',
-  hour1Urine: '',
+  hour1Urine: 'No Sample',
+  hour1Acetone: 'No Sample',
+  hour15Blood: '',
+  hour15Urine: 'No Sample',
+  hour15Acetone: 'No Sample',
   hour2Blood: '',
-  hour2Urine: '',
+  hour2Urine: 'No Sample',
+  hour2Acetone: 'No Sample',
+  hour25Blood: '',
+  hour25Urine: 'No Sample',
+  hour25Acetone: 'No Sample',
   hour3Blood: '',
-  hour3Urine: '',
+  hour3Urine: 'No Sample',
+  hour3Acetone: 'No Sample',
   interpretation: '',
+  comment: '',
   notes: '',
 };
 
@@ -403,6 +457,10 @@ export function ClinicalFormWorkstationModal({
   isOpen,
   formType,
   patientName,
+  patientGender,
+  patientAge: rawPatientAge,
+  patientAgeYears,
+  clinicalContext,
   sampleId,
   testCode,
   testName,
@@ -410,6 +468,13 @@ export function ClinicalFormWorkstationModal({
   onSave,
   onClose,
 }: ClinicalFormWorkstationModalProps) {
+  const patientAge = patientAgeYears ?? rawPatientAge ?? null;
+  const parsedClinicalCtx = useMemo(() => parseSampleClinicalContext(clinicalContext), [clinicalContext]);
+  const isPregnantContext = Boolean(
+    parsedClinicalCtx &&
+      ((parsedClinicalCtx.pregnancyStatus && parsedClinicalCtx.pregnancyStatus !== 'NON_PREGNANT') ||
+        parsedClinicalCtx.gestationalWeeks != null)
+  );
   const { labProfile } = useLab();
   const [showRangeCustomizer, setShowRangeCustomizer] = useState(false);
   const [bloodFilm, setBloodFilm] = useState<BloodFilmPayload>({ ...DEFAULT_BLOOD_FILM });
@@ -449,8 +514,28 @@ export function ClinicalFormWorkstationModal({
       if (formType === 'BLOOD_FILM') setBloodFilm({ ...DEFAULT_BLOOD_FILM });
       else if (formType === 'BODY_FLUID') setBodyFluid(createDefaultBodyFluid(testCode, testName));
       else if (formType === 'STONE_ANALYSIS') setStone({ ...DEFAULT_STONE });
-      else if (formType === 'COAG_PROFILE') setCoag({ ...DEFAULT_COAG });
-      else if (formType === 'OGTT_CURVE') setOgtt({ ...DEFAULT_OGTT });
+      else if (formType === 'COAG_PROFILE') {
+        setCoag({
+          ...DEFAULT_COAG,
+          anticoagulantTherapy: parsedClinicalCtx?.anticoagulantTherapy || 'NONE',
+        });
+      }
+      else if (formType === 'OGTT_CURVE') {
+        const autoProto = detectDefaultOgttProtocol({
+          testCode,
+          testName,
+          patientGender,
+          patientAgeYears: patientAge != null ? parseFloat(String(patientAge)) : null,
+          isPregnantContext,
+        });
+        const protoDef = OGTT_PROTOCOLS[autoProto];
+        setOgtt({
+          ...DEFAULT_OGTT,
+          protocol: autoProto,
+          glucoseLoad: protoDef.defaultLoad,
+          comment: protoDef.diagnosticRuleEn,
+        });
+      }
       else if (formType === 'HVS_SWAB') setHvsSwab({ ...DEFAULT_HVS_SWAB });
       return;
     }
@@ -477,14 +562,47 @@ export function ClinicalFormWorkstationModal({
       } else if (formType === 'COAG_PROFILE') {
         setCoag({ ...DEFAULT_COAG, ...parsed, _formType: 'COAG_PROFILE' });
       } else if (formType === 'OGTT_CURVE') {
-        setOgtt({ ...DEFAULT_OGTT, ...parsed, _formType: 'OGTT_CURVE' });
+        const fallbackProto = detectDefaultOgttProtocol({
+          testCode,
+          testName,
+          patientGender,
+          patientAgeYears: patientAge != null ? parseFloat(String(patientAge)) : null,
+          isPregnantContext,
+        });
+        const proto: OgttProtocolId =
+          parsed.protocol && Object.prototype.hasOwnProperty.call(OGTT_PROTOCOLS, parsed.protocol)
+            ? parsed.protocol
+            : fallbackProto;
+        const normalizeDip = (v: any) => (v && String(v).trim() !== '' ? String(v) : 'No Sample');
+        setOgtt({
+          ...DEFAULT_OGTT,
+          ...parsed,
+          protocol: proto,
+          glucoseLoad: parsed.glucoseLoad || OGTT_PROTOCOLS[proto].defaultLoad,
+          fastingUrine: normalizeDip(parsed.fastingUrine),
+          hour05Urine: normalizeDip(parsed.hour05Urine),
+          hour1Urine: normalizeDip(parsed.hour1Urine),
+          hour15Urine: normalizeDip(parsed.hour15Urine),
+          hour2Urine: normalizeDip(parsed.hour2Urine),
+          hour25Urine: normalizeDip(parsed.hour25Urine),
+          hour3Urine: normalizeDip(parsed.hour3Urine),
+          fastingAcetone: normalizeDip(parsed.fastingAcetone),
+          hour05Acetone: normalizeDip(parsed.hour05Acetone),
+          hour1Acetone: normalizeDip(parsed.hour1Acetone),
+          hour15Acetone: normalizeDip(parsed.hour15Acetone),
+          hour2Acetone: normalizeDip(parsed.hour2Acetone),
+          hour25Acetone: normalizeDip(parsed.hour25Acetone),
+          hour3Acetone: normalizeDip(parsed.hour3Acetone),
+          comment: parsed.comment ?? parsed.notes ?? '',
+          _formType: 'OGTT_CURVE',
+        });
       } else if (formType === 'HVS_SWAB') {
         setHvsSwab({ ...DEFAULT_HVS_SWAB, ...parsed, _formType: 'HVS_SWAB' });
       }
     } catch {
       // Ignore malformed or plain-text legacy value
     }
-  }, [isOpen, formType, initialJsonValue, testCode, testName]);
+  }, [isOpen, formType, initialJsonValue, testCode, testName, patientGender, patientAge, isPregnantContext, parsedClinicalCtx?.anticoagulantTherapy]);
 
   // Dynamic INR calculation whenever ptPatient, ptControl, or isi changes (AUD-126: clear stale INR when inputs cleared)
   useEffect(() => {
@@ -563,21 +681,86 @@ export function ClinicalFormWorkstationModal({
         notes: '',
       });
     } else if (formType === 'OGTT_CURVE') {
-      setOgtt({
-        _formType: 'OGTT_CURVE',
-        fastingBlood: '86',
-        fastingUrine: 'Nil',
-        hour05Blood: '130',
-        hour05Urine: 'Nil',
-        hour1Blood: '145',
-        hour1Urine: 'Nil',
-        hour2Blood: '108',
-        hour2Urine: 'Nil',
-        hour3Blood: '84',
-        hour3Urine: 'Nil',
-        interpretation: 'Normal Glucose Tolerance Curve',
-        notes: '',
-      });
+      const activeProto: OgttProtocolId = ogtt.protocol || 'STANDARD_75G';
+      const protoDef = OGTT_PROTOCOLS[activeProto];
+      if (activeProto === 'PREGNANCY_50G_GCT') {
+        setOgtt({
+          ...DEFAULT_OGTT,
+          protocol: activeProto,
+          glucoseLoad: '50 g',
+          hour1Blood: '118',
+          hour1Urine: 'Negative',
+          hour1Acetone: 'Negative',
+          interpretation: 'Normal 50g Glucose Challenge Screening Test (< 140 mg/dL)',
+          comment: protoDef.diagnosticRuleEn,
+        });
+      } else if (activeProto === 'PREGNANCY_75G_IADPSG') {
+        setOgtt({
+          ...DEFAULT_OGTT,
+          protocol: activeProto,
+          glucoseLoad: '75 g',
+          fastingBlood: '84',
+          fastingUrine: 'Negative',
+          fastingAcetone: 'Negative',
+          hour1Blood: '142',
+          hour1Urine: 'Negative',
+          hour1Acetone: 'Negative',
+          hour2Blood: '118',
+          hour2Urine: 'Negative',
+          hour2Acetone: 'Negative',
+          interpretation: 'Normal Pregnancy Glucose Tolerance (IADPSG Criteria)',
+          comment: protoDef.diagnosticRuleEn,
+        });
+      } else if (activeProto === 'PREGNANCY_100G_CC' || activeProto === 'PREGNANCY_100G_NDDG') {
+        setOgtt({
+          ...DEFAULT_OGTT,
+          protocol: activeProto,
+          glucoseLoad: '100 g',
+          fastingBlood: '85',
+          fastingUrine: 'Negative',
+          fastingAcetone: 'Negative',
+          hour1Blood: '148',
+          hour1Urine: 'Negative',
+          hour1Acetone: 'Negative',
+          hour2Blood: '124',
+          hour2Urine: 'Negative',
+          hour2Acetone: 'Negative',
+          hour3Blood: '102',
+          hour3Urine: 'Negative',
+          hour3Acetone: 'Negative',
+          interpretation: 'Normal 100g Pregnancy Glucose Tolerance Curve',
+          comment: protoDef.diagnosticRuleEn,
+        });
+      } else {
+        setOgtt({
+          ...DEFAULT_OGTT,
+          protocol: activeProto,
+          glucoseLoad: ogtt.glucoseLoad || protoDef.defaultLoad,
+          fastingBlood: '86',
+          fastingUrine: 'Negative',
+          fastingAcetone: 'Negative',
+          hour05Blood: '130',
+          hour05Urine: 'Negative',
+          hour05Acetone: 'Negative',
+          hour1Blood: '145',
+          hour1Urine: 'Negative',
+          hour1Acetone: 'Negative',
+          hour15Blood: '126',
+          hour15Urine: 'Negative',
+          hour15Acetone: 'Negative',
+          hour2Blood: '108',
+          hour2Urine: 'Negative',
+          hour2Acetone: 'Negative',
+          hour25Blood: '94',
+          hour25Urine: 'Negative',
+          hour25Acetone: 'Negative',
+          hour3Blood: '84',
+          hour3Urine: 'Negative',
+          hour3Acetone: 'Negative',
+          interpretation: 'Normal Glucose Tolerance Curve',
+          comment: protoDef.diagnosticRuleEn,
+        });
+      }
     } else if (formType === 'HVS_SWAB') {
       setHvsSwab({ ...PRESET_HVS_SWAB_NORMAL });
     }
@@ -601,7 +784,21 @@ export function ClinicalFormWorkstationModal({
     } else if (formType === 'COAG_PROFILE') {
       onSave(JSON.stringify({ ...coag, _formType: 'COAG_PROFILE' }));
     } else if (formType === 'OGTT_CURVE') {
-      onSave(JSON.stringify({ ...ogtt, _formType: 'OGTT_CURVE' }));
+      const effectiveInterp =
+        ogtt.interpretation && ogtt.interpretation.trim() !== ''
+          ? ogtt.interpretation.trim()
+          : ogttEvaluation.suggestedInterpretation;
+      const effectiveComment =
+        ogtt.comment !== undefined ? ogtt.comment : (ogtt.notes ?? '');
+      onSave(
+        JSON.stringify({
+          ...ogtt,
+          interpretation: effectiveInterp,
+          comment: effectiveComment,
+          notes: effectiveComment,
+          _formType: 'OGTT_CURVE',
+        })
+      );
     } else if (formType === 'HVS_SWAB') {
       onSave(JSON.stringify({ ...hvsSwab, _formType: 'HVS_SWAB' }));
     }
@@ -613,7 +810,13 @@ export function ClinicalFormWorkstationModal({
   const inrValNum = parseFloat(toEnglishDigits(coag.inr));
   const apttVal = parseFloat(toEnglishDigits(coag.aptt));
   const ptRef = coagRefMap.pt;
-  const inrRef = coagRefMap.inr;
+  const baseInrRef = coagRefMap.inr;
+  const inrRef =
+    coag.anticoagulantTherapy === 'WARFARIN_STANDARD'
+      ? { ...baseInrRef, low: 2.0, high: 3.0, ref: '2.0 - 3.0 (Warfarin Target)' }
+      : coag.anticoagulantTherapy === 'MECHANICAL_VALVE'
+        ? { ...baseInrRef, low: 2.5, high: 3.5, ref: '2.5 - 3.5 (Mechanical Valve)' }
+        : baseInrRef;
   const apttRef = coagRefMap.aptt;
   const btRef = coagRefMap.bleedingTime;
   const ctRef = coagRefMap.clottingTime;
@@ -629,6 +832,28 @@ export function ClinicalFormWorkstationModal({
     !isNaN(apttVal) &&
     ((apttRef?.low !== null && apttRef?.low !== undefined && apttVal < apttRef.low) ||
       (apttRef?.high !== null && apttRef?.high !== undefined && apttVal > apttRef.high));
+
+  // OGTT live protocol & evaluation
+  const isMalePatient = normalizeClinicalGender(patientGender) === 'MALE';
+  const hasCustomOgttOverrides = hasSpecializedRangeCustomization(labProfile, 'ogtt');
+  const activeOgttProtocolDef = resolveOgttProtocolDefinition(
+    ogtt.protocol || 'STANDARD_75G',
+    resolveOgttEffectiveRanges(labProfile),
+    hasCustomOgttOverrides
+  );
+  const ogttReadingsMap: Record<
+    OgttTimepointKey,
+    { blood?: string; urineGlucose?: string; urineAcetone?: string }
+  > = {
+    '0': { blood: ogtt.fastingBlood, urineGlucose: ogtt.fastingUrine, urineAcetone: ogtt.fastingAcetone },
+    '30': { blood: ogtt.hour05Blood, urineGlucose: ogtt.hour05Urine, urineAcetone: ogtt.hour05Acetone },
+    '60': { blood: ogtt.hour1Blood, urineGlucose: ogtt.hour1Urine, urineAcetone: ogtt.hour1Acetone },
+    '90': { blood: ogtt.hour15Blood, urineGlucose: ogtt.hour15Urine, urineAcetone: ogtt.hour15Acetone },
+    '120': { blood: ogtt.hour2Blood, urineGlucose: ogtt.hour2Urine, urineAcetone: ogtt.hour2Acetone },
+    '150': { blood: ogtt.hour25Blood, urineGlucose: ogtt.hour25Urine, urineAcetone: ogtt.hour25Acetone },
+    '180': { blood: ogtt.hour3Blood, urineGlucose: ogtt.hour3Urine, urineAcetone: ogtt.hour3Acetone },
+  };
+  const ogttEvaluation = evaluateOgttCurve(activeOgttProtocolDef, ogttReadingsMap, patientGender);
   const formatCoagHint = (item?: { low: number | null; high: number | null; ref: string }) => {
     if (!item) return '';
     if (item.low !== null && item.high !== null) return `[${item.low} - ${item.high}]`;
@@ -1652,6 +1877,55 @@ export function ClinicalFormWorkstationModal({
                   </span>
                 </div>
 
+                {/* Row 0: Anticoagulant Clinical Context (INR Target Mode) */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    background: 'rgba(79, 70, 229, 0.06)',
+                    border: '1px solid rgba(79, 70, 229, 0.2)',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#3730a3' }}>
+                    حالة مضادات التخثر (المدى المستهدف لـ INR):
+                  </span>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {(
+                      [
+                        { id: 'NONE', label: 'طبيعي / بدون وارفارين (0.8–1.2)' },
+                        { id: 'WARFARIN_STANDARD', label: 'علاج وارفارين (2.0–3.0)' },
+                        { id: 'MECHANICAL_VALVE', label: 'صمام قلب صناعي (2.5–3.5)' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (coag.anticoagulantTherapy || 'NONE') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setCoag((p) => ({ ...p, anticoagulantTherapy: opt.id }))}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            border: active ? '1.5px solid #4338ca' : '1px solid var(--border-color, #cbd5e1)',
+                            background: active ? '#4338ca' : 'var(--bg-card, #ffffff)',
+                            color: active ? '#ffffff' : 'var(--text-main, #0f172a)',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Row 1: PT / Control / ISI / Auto-INR */}
                 <div
                   style={{
@@ -1809,14 +2083,153 @@ export function ClinicalFormWorkstationModal({
 
           {/* 5. OGTT_CURVE */}
           {formType === 'OGTT_CURVE' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Top Protocol & Glucose Load Bar */}
+              <div
+                style={{
+                  background: 'rgba(13, 148, 136, 0.06)',
+                  border: '1px solid rgba(13, 148, 136, 0.25)',
+                  borderRadius: '12px',
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', alignItems: 'end' }}>
+                  {/* Protocol Selector */}
+                  <div>
+                    <label style={{ ...labelStyle, color: '#065f46' }}>
+                      البروتوكول السريري المعتمد (ADA / WHO / ACOG Protocol)
+                    </label>
+                    <select
+                      value={ogtt.protocol || 'STANDARD_75G'}
+                      onChange={(e) => {
+                        const nextProto = e.target.value as OgttProtocolId;
+                        const def = OGTT_PROTOCOLS[nextProto];
+                        setOgtt((p) => ({
+                          ...p,
+                          protocol: nextProto,
+                          glucoseLoad:
+                            nextProto === 'PEDIATRIC_WEIGHT' && p.patientWeightKg
+                              ? `${computePediatricGlucoseLoadGrams(p.patientWeightKg) ?? 75} g (1.75 g/kg)`
+                              : def.defaultLoad,
+                          comment: def.diagnosticRuleEn,
+                        }));
+                      }}
+                      style={{ ...inputStyle, fontWeight: 700, height: '36px' }}
+                    >
+                      {OGTT_PROTOCOL_LIST.filter((p) => !isMalePatient || !p.isPregnancyOnly).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.titleAr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Glucose Load Quick Pills + Custom */}
+                  <div>
+                    <label style={{ ...labelStyle, color: '#065f46' }}>
+                      جرعة الكلوكوز الفموي (Glucose Load)
+                    </label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }} dir="ltr">
+                      {(['50 g', '75 g', '100 g'] as const).map((loadVal) => {
+                        const isActive = (ogtt.glucoseLoad || '').trim().toLowerCase().startsWith(loadVal.split(' ')[0]);
+                        return (
+                          <button
+                            key={loadVal}
+                            type="button"
+                            onClick={() => {
+                              setOgtt((p) => {
+                                let nextProto = p.protocol || 'STANDARD_75G';
+                                if (loadVal === '50 g' && !isMalePatient) nextProto = 'PREGNANCY_50G_GCT';
+                                else if (loadVal === '100 g' && !isMalePatient && nextProto !== 'PREGNANCY_100G_NDDG') nextProto = 'PREGNANCY_100G_CC';
+                                else if (loadVal === '75 g' && (nextProto === 'PREGNANCY_50G_GCT' || nextProto === 'PREGNANCY_100G_CC' || nextProto === 'PREGNANCY_100G_NDDG')) {
+                                  nextProto = isMalePatient ? 'STANDARD_75G' : 'PREGNANCY_75G_IADPSG';
+                                }
+                                return {
+                                  ...p,
+                                  protocol: nextProto,
+                                  glucoseLoad: loadVal,
+                                  comment: OGTT_PROTOCOLS[nextProto].diagnosticRuleEn,
+                                };
+                              });
+                            }}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '7px',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              border: isActive ? '1.5px solid #0d9488' : '1px solid var(--border-color, #cbd5e1)',
+                              background: isActive ? '#0d9488' : 'var(--bg-card, #ffffff)',
+                              color: isActive ? '#ffffff' : 'var(--text-main, #0f172a)',
+                            }}
+                          >
+                            {loadVal}
+                          </button>
+                        );
+                      })}
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={ogtt.glucoseLoad || ''}
+                        onChange={(e) => setOgtt((p) => ({ ...p, glucoseLoad: toEnglishDigits(e.target.value) }))}
+                        placeholder="e.g. 75 g"
+                        style={{ ...inputStyle, width: '110px', height: '34px', fontSize: '12px', fontWeight: 700 }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Pediatric Weight Auto-Load Calculator */}
+                  {ogtt.protocol === 'PEDIATRIC_WEIGHT' && (
+                    <div>
+                      <label style={{ ...labelStyle, color: '#065f46' }}>
+                        وزن الطفل بالكغم (1.75 g/kg بحد أقصى 75g)
+                      </label>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }} dir="ltr">
+                        <input
+                          type="number"
+                          lang="en"
+                          step="0.5"
+                          min="2"
+                          max="100"
+                          value={ogtt.patientWeightKg || ''}
+                          onChange={(e) => {
+                            const wStr = toEnglishDigits(e.target.value);
+                            const grams = computePediatricGlucoseLoadGrams(wStr);
+                            setOgtt((p) => ({
+                              ...p,
+                              patientWeightKg: wStr,
+                              glucoseLoad: grams != null ? `${grams} g (1.75 g/kg)` : 'Pediatric (1.75 g/kg)',
+                            }));
+                          }}
+                          placeholder="kg"
+                          style={{ ...inputStyle, width: '90px', height: '34px', fontWeight: 700 }}
+                        />
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: '#0f766e' }}>
+                          {computePediatricGlucoseLoadGrams(ogtt.patientWeightKg) != null
+                            ? `= ${computePediatricGlucoseLoadGrams(ogtt.patientWeightKg)} g`
+                            : 'Max 75 g'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ fontSize: '11.5px', color: '#0f766e', fontWeight: 600 }} dir="ltr">
+                  {activeOgttProtocolDef.standardSource} • {activeOgttProtocolDef.diagnosticRuleEn}
+                </div>
+              </div>
+
+              {/* 7-Point Pre-Load & Post-Load Grid */}
               <div
                 style={{
                   background: 'var(--bg-card-subtle, #f8fafc)',
                   border: '1px solid var(--border-color, #e2e8f0)',
                   borderRadius: '12px',
                   overflowX: 'auto',
-                  padding: '12px',
+                  padding: '10px',
                 }}
               >
                 <table
@@ -1824,7 +2237,7 @@ export function ClinicalFormWorkstationModal({
                   style={{
                     width: '100%',
                     borderCollapse: 'collapse',
-                    fontSize: '13px',
+                    fontSize: '12.5px',
                     textAlign: 'left',
                   }}
                 >
@@ -1834,121 +2247,297 @@ export function ClinicalFormWorkstationModal({
                         borderBottom: '2px solid var(--border-color, #cbd5e1)',
                         background: 'var(--bg-card, #f1f5f9)',
                         color: 'var(--text-muted, #475569)',
-                        fontSize: '11.5px',
+                        fontSize: '11px',
                         fontWeight: 800,
                         textTransform: 'uppercase',
                       }}
                     >
-                      <th style={{ padding: '10px 12px' }}>Time Point (الوقت)</th>
-                      <th style={{ padding: '10px 12px' }}>Blood Glucose (mg/dL)</th>
-                      <th style={{ padding: '10px 12px' }}>Reference Range</th>
-                      <th style={{ padding: '10px 12px' }}>Urine Sugar (سكر الإدرار)</th>
+                      <th style={{ padding: '8px 10px' }}>Time Point</th>
+                      <th style={{ padding: '8px 8px' }}>Result (mg/dL)</th>
+                      <th style={{ padding: '8px 8px', textAlign: 'center' }}>State</th>
+                      <th style={{ padding: '8px 10px' }}>Reference Range</th>
+                      <th style={{ padding: '8px 8px' }}>Urine Glucose</th>
+                      <th style={{ padding: '8px 8px' }}>Urine Acetone</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      {
-                        label: 'Fasting (0 min)',
-                        bloodKey: 'fastingBlood' as const,
-                        urineKey: 'fastingUrine' as const,
-                        ref: ogttRefMap['0']?.refText || '70 - 99 mg/dL',
-                      },
-                      {
-                        label: '0.5 Hour (30 min)',
-                        bloodKey: 'hour05Blood' as const,
-                        urineKey: 'hour05Urine' as const,
-                        ref: ogttRefMap['30']?.refText || '< 180 mg/dL',
-                      },
-                      {
-                        label: '1 Hour (60 min)',
-                        bloodKey: 'hour1Blood' as const,
-                        urineKey: 'hour1Urine' as const,
-                        ref: ogttRefMap['60']?.refText || '< 180 mg/dL',
-                      },
-                      {
-                        label: '2 Hours (120 min)',
-                        bloodKey: 'hour2Blood' as const,
-                        urineKey: 'hour2Urine' as const,
-                        ref: ogttRefMap['120']?.refText || '< 140 mg/dL',
-                      },
-                      {
-                        label: '3 Hours (180 min)',
-                        bloodKey: 'hour3Blood' as const,
-                        urineKey: 'hour3Urine' as const,
-                        ref: ogttRefMap['180']?.refText || '< 140 mg/dL',
-                      },
-                    ].map((row, idx) => (
-                      <tr
-                        key={row.bloodKey}
-                        style={{
-                          borderBottom: idx === 4 ? 'none' : '1px solid var(--border-color, #e2e8f0)',
-                        }}
-                      >
-                        <td style={{ padding: '10px 12px', fontWeight: 700, color: 'var(--text-main, #0f172a)' }}>
-                          {row.label}
-                        </td>
-                        <td style={{ padding: '8px 12px' }}>
-                          <input
-                            type="number"
-                            lang="en"
-                            value={ogtt[row.bloodKey]}
-                            onChange={(e) => setOgtt((p) => ({ ...p, [row.bloodKey]: toEnglishDigits(e.target.value) }))}
-                            style={{ ...inputStyle, width: '130px', height: '34px', fontWeight: 800 }}
-                          />
-                        </td>
-                        <td
-                          style={{
-                            padding: '10px 12px',
-                            fontSize: '12px',
-                            color: 'var(--text-muted, #64748b)',
-                            fontFamily: 'monospace',
-                          }}
-                        >
-                          {row.ref}
-                        </td>
-                        <td style={{ padding: '8px 12px' }}>
-                          <select
-                            value={ogtt[row.urineKey]}
-                            onChange={(e) => setOgtt((p) => ({ ...p, [row.urineKey]: e.target.value }))}
-                            style={{ ...inputStyle, width: '100px', height: '34px' }}
+                    {(
+                      [
+                        { key: '0' as const, bloodKey: 'fastingBlood' as const, urineKey: 'fastingUrine' as const, acetoneKey: 'fastingAcetone' as const, groupHeader: 'Pre-Load (الصائم)' },
+                        { key: '30' as const, bloodKey: 'hour05Blood' as const, urineKey: 'hour05Urine' as const, acetoneKey: 'hour05Acetone' as const, groupHeader: 'Post-Load (بعد الجرعة)' },
+                        { key: '60' as const, bloodKey: 'hour1Blood' as const, urineKey: 'hour1Urine' as const, acetoneKey: 'hour1Acetone' as const },
+                        { key: '90' as const, bloodKey: 'hour15Blood' as const, urineKey: 'hour15Urine' as const, acetoneKey: 'hour15Acetone' as const },
+                        { key: '120' as const, bloodKey: 'hour2Blood' as const, urineKey: 'hour2Urine' as const, acetoneKey: 'hour2Acetone' as const },
+                        { key: '150' as const, bloodKey: 'hour25Blood' as const, urineKey: 'hour25Urine' as const, acetoneKey: 'hour25Acetone' as const },
+                        { key: '180' as const, bloodKey: 'hour3Blood' as const, urineKey: 'hour3Urine' as const, acetoneKey: 'hour3Acetone' as const },
+                      ]
+                    ).map((row) => {
+                      const ptDef = activeOgttProtocolDef.points.find((p) => p.key === row.key)!;
+                      const ev = ogttEvaluation.pointEvals[row.key];
+                      const stateBg =
+                        ev.status === 'HIGH'
+                          ? '#fee2e2'
+                          : ev.status === 'LOW'
+                            ? '#dbeafe'
+                            : ev.status === 'NORMAL'
+                              ? '#dcfce7'
+                              : 'transparent';
+                      const stateClr =
+                        ev.status === 'HIGH'
+                          ? '#b91c1c'
+                          : ev.status === 'LOW'
+                            ? '#1d4ed8'
+                            : ev.status === 'NORMAL'
+                              ? '#15803d'
+                              : 'var(--text-muted, #94a3b8)';
+                      return (
+                        <React.Fragment key={row.key}>
+                          {row.groupHeader && (
+                            <tr style={{ background: 'rgba(13, 148, 136, 0.08)' }}>
+                              <td
+                                colSpan={6}
+                                style={{
+                                  padding: '5px 10px',
+                                  fontSize: '11px',
+                                  fontWeight: 900,
+                                  color: '#0f766e',
+                                  letterSpacing: '0.3px',
+                                }}
+                              >
+                                {row.groupHeader}
+                              </td>
+                            </tr>
+                          )}
+                          <tr
+                            style={{
+                              borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                              background: ptDef.requiredInProtocol
+                                ? 'rgba(13, 148, 136, 0.03)'
+                                : 'transparent',
+                            }}
                           >
-                            <option value="Nil">Nil</option>
-                            <option value="+">+</option>
-                            <option value="++">++</option>
-                            <option value="+++">+++</option>
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
+                            <td style={{ padding: '7px 10px', fontWeight: 700, color: 'var(--text-main, #0f172a)', whiteSpace: 'nowrap' }}>
+                              {ptDef.shortLabel}
+                              {ptDef.requiredInProtocol && (
+                                <span
+                                  style={{
+                                    marginLeft: '6px',
+                                    fontSize: '9.5px',
+                                    fontWeight: 800,
+                                    color: '#0f766e',
+                                    background: 'rgba(13, 148, 136, 0.14)',
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                  }}
+                                >
+                                  Core
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <input
+                                type="number"
+                                lang="en"
+                                step="any"
+                                value={ogtt[row.bloodKey] || ''}
+                                onChange={(e) => setOgtt((p) => ({ ...p, [row.bloodKey]: toEnglishDigits(e.target.value) }))}
+                                placeholder="mg/dL"
+                                style={{
+                                  ...inputStyle,
+                                  width: '96px',
+                                  height: '32px',
+                                  fontWeight: 800,
+                                  borderColor:
+                                    ev.status === 'HIGH'
+                                      ? '#ef4444'
+                                      : ev.status === 'LOW'
+                                        ? '#3b82f6'
+                                        : 'var(--border-color, #cbd5e1)',
+                                  color:
+                                    ev.status === 'HIGH'
+                                      ? '#dc2626'
+                                      : ev.status === 'LOW'
+                                        ? '#1d4ed8'
+                                        : 'var(--text-main, #0f172a)',
+                                }}
+                              />
+                            </td>
+                            <td style={{ padding: '6px 8px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              {ev.status !== 'EMPTY' ? (
+                                <span
+                                  style={{
+                                    display: 'inline-block',
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    background: stateBg,
+                                    color: stateClr,
+                                  }}
+                                >
+                                  {ev.stateLabel} {ev.arrow}
+                                </span>
+                              ) : (
+                                <span style={{ color: 'var(--text-muted, #94a3b8)', fontSize: '11px' }}>—</span>
+                              )}
+                            </td>
+                            <td
+                              style={{
+                                padding: '7px 10px',
+                                fontSize: '11.5px',
+                                color: 'var(--text-muted, #475569)',
+                                fontFamily: 'monospace',
+                                fontWeight: 700,
+                              }}
+                            >
+                              {ptDef.refText}
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <select
+                                value={ogtt[row.urineKey] || 'No Sample'}
+                                onChange={(e) => setOgtt((p) => ({ ...p, [row.urineKey]: e.target.value }))}
+                                style={{
+                                  ...inputStyle,
+                                  width: '108px',
+                                  height: '32px',
+                                  fontSize: '11.5px',
+                                  fontWeight: ev.isUrineGlucosePositive ? 800 : 600,
+                                  color: ev.isUrineGlucosePositive ? '#dc2626' : 'var(--text-main, #0f172a)',
+                                }}
+                              >
+                                {URINE_GLUCOSE_OPTIONS.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <select
+                                value={ogtt[row.acetoneKey] || 'No Sample'}
+                                onChange={(e) => setOgtt((p) => ({ ...p, [row.acetoneKey]: e.target.value }))}
+                                style={{
+                                  ...inputStyle,
+                                  width: '108px',
+                                  height: '32px',
+                                  fontSize: '11.5px',
+                                  fontWeight: ev.isUrineAcetonePositive ? 800 : 600,
+                                  color: ev.isUrineAcetonePositive ? '#dc2626' : 'var(--text-main, #0f172a)',
+                                }}
+                              >
+                                {URINE_ACETONE_OPTIONS.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
+              {/* Live Auto-Interpretation & Editable Comment Box */}
               <div
                 style={{
-                  background: 'rgba(16, 185, 129, 0.08)',
+                  background: 'rgba(16, 185, 129, 0.07)',
                   border: '1px solid rgba(16, 185, 129, 0.28)',
                   borderRadius: '12px',
-                  padding: '14px 16px',
+                  padding: '12px 14px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '8px',
+                  gap: '10px',
                 }}
               >
-                <label style={{ ...labelStyle, color: '#065f46', marginBottom: 0 }}>
-                  تفسير منحنى تحمل السكر (Curve Interpretation)
-                </label>
-                <select
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <label style={{ ...labelStyle, color: '#065f46', marginBottom: 0 }}>
+                    تفسير منحنى تحمل السكر (Curve Interpretation)
+                  </label>
+                  {ogttEvaluation.suggestedInterpretation && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOgtt((p) => ({
+                          ...p,
+                          interpretation: ogttEvaluation.suggestedInterpretation,
+                          comment: ogttEvaluation.suggestedComment,
+                        }))
+                      }
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        background: '#0d9488',
+                        color: '#ffffff',
+                        border: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      تطبيق التفسير التلقائي المقترح
+                    </button>
+                  )}
+                </div>
+
+                {ogttEvaluation.suggestedInterpretation && (
+                  <div
+                    dir="ltr"
+                    style={{
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      color: ogttEvaluation.isAbnormalOverall ? '#b91c1c' : '#065f46',
+                      background: ogttEvaluation.isAbnormalOverall ? 'rgba(239, 68, 68, 0.08)' : 'rgba(16, 185, 129, 0.1)',
+                      padding: '6px 10px',
+                      borderRadius: '6px',
+                    }}
+                  >
+                    Auto-Assessment: {ogttEvaluation.suggestedInterpretation}
+                  </div>
+                )}
+
+                <input
+                  type="text"
                   dir="ltr"
+                  list="ogtt-interpretation-options"
                   value={ogtt.interpretation}
                   onChange={(e) => setOgtt((p) => ({ ...p, interpretation: e.target.value }))}
+                  placeholder={ogttEvaluation.suggestedInterpretation || 'Normal Glucose Tolerance Curve'}
                   style={{ ...inputStyle, fontWeight: 700, borderColor: 'rgba(16, 185, 129, 0.4)' }}
-                >
-                  <option value="Normal Glucose Tolerance Curve">Normal Glucose Tolerance Curve</option>
-                  <option value="Impaired Glucose Tolerance (IGT)">Impaired Glucose Tolerance (IGT)</option>
-                  <option value="Diabetic Glucose Tolerance Curve">Diabetic Glucose Tolerance Curve</option>
-                  <option value="Gestational Diabetes Mellitus (GDM)">Gestational Diabetes Mellitus (GDM)</option>
-                </select>
+                />
+                <datalist id="ogtt-interpretation-options">
+                  <option value="Normal Glucose Tolerance Curve" />
+                  <option value="Impaired Fasting Glucose (IFG — Pre-diabetes)" />
+                  <option value="Impaired Glucose Tolerance (IGT — Pre-diabetes)" />
+                  <option value="Diabetic Glucose Tolerance Curve" />
+                  <option value="Lag Storage Curve Pattern" />
+                  <option value="Reactive (Postprandial) Hypoglycemia Pattern" />
+                  {!isMalePatient && <option value="Gestational Diabetes Mellitus (GDM)" />}
+                  {!isMalePatient && <option value="Normal Pregnancy Glucose Tolerance (IADPSG Criteria)" />}
+                  {!isMalePatient && <option value="Positive 50g GCT Screen (>= 140 mg/dL) — Proceed to 100g OGTT" />}
+                </datalist>
+
+                <div>
+                  <label style={{ ...labelStyle, color: '#065f46' }}>
+                    تعليق وملاحظات الفحص (Comment / Diagnostic Criteria)
+                  </label>
+                  <textarea
+                    dir="ltr"
+                    rows={2}
+                    value={ogtt.comment ?? ogtt.notes ?? ''}
+                    onChange={(e) => setOgtt((p) => ({ ...p, comment: e.target.value, notes: e.target.value }))}
+                    placeholder="Diagnostic criteria or clinical remarks..."
+                    style={{
+                      ...inputStyle,
+                      height: 'auto',
+                      padding: '8px 10px',
+                      fontSize: '12px',
+                      resize: 'vertical',
+                    }}
+                  />
+                </div>
               </div>
             </div>
           )}

@@ -9,6 +9,10 @@ import {
   UnifiedPatientState,
   UnifiedResultItem,
 } from '../model/types';
+import {
+  serializeSampleClinicalContext,
+  type SampleClinicalContext,
+} from '@lab-manager/domain';
 
 export type IntakeAutoSaveReason = 'debounce' | 'new-patient' | 'navigation' | 'unload';
 
@@ -249,7 +253,8 @@ export function computePatientProfileFingerprint(patient: UnifiedPatientState): 
 
 export function computeResultsFingerprint(
   selectedTests: UnifiedCartItem[],
-  results: Record<string, UnifiedResultItem>
+  results: Record<string, UnifiedResultItem>,
+  clinicalContext?: SampleClinicalContext | null
 ): string {
   const entries = selectedTests.map((t) => {
     const r = results[t.id];
@@ -260,6 +265,10 @@ export function computeResultsFingerprint(
       ...(r?.manualFlagOverride && r.manualFlagOverride !== 'AUTO' ? { f: r.manualFlagOverride } : {}),
     };
   });
+  const serializedCtx = serializeSampleClinicalContext(clinicalContext);
+  if (serializedCtx) {
+    return JSON.stringify({ entries, clinicalContextJson: serializedCtx });
+  }
   return JSON.stringify(entries);
 }
 
@@ -268,17 +277,19 @@ export function computeSampleSyncFingerprint(params: {
   selectedTests: UnifiedCartItem[];
   results: Record<string, UnifiedResultItem>;
   invoice: UnifiedInvoiceState;
+  clinicalContext?: SampleClinicalContext | null;
 }): string {
-  const { patient, selectedTests, results, invoice } = params;
+  const { patient, selectedTests, results, invoice, clinicalContext } = params;
   return JSON.stringify({
     patient: computePatientProfileFingerprint(patient),
     isUrgent: Boolean(patient.isUrgent),
+    clinicalContextJson: serializeSampleClinicalContext(clinicalContext) || '',
     tests: selectedTests.map((t) => ({
       id: String(t.id),
       price: Number(t.price) || 0,
       autoIncludedBy: t.autoIncludedBy || '',
     })),
-    results: computeResultsFingerprint(selectedTests, results),
+    results: computeResultsFingerprint(selectedTests, results, clinicalContext),
     discountAmount: Number(invoice.discountAmount) || 0,
     discountPercent: Number(invoice.discountPercent) || 0,
     paidAmount: Number(invoice.paidAmount) || 0,
@@ -315,12 +326,14 @@ export function buildSampleCreatePayload(
   patient: UnifiedPatientState,
   selectedTests: UnifiedCartItem[],
   invoice: UnifiedInvoiceState,
-  doctors?: Array<{ id?: string; name?: string }>
+  doctors?: Array<{ id?: string; name?: string }>,
+  clinicalContext?: SampleClinicalContext | null
 ): Record<string, any> {
   const matchedDoc =
     patient.doctorId && Array.isArray(doctors)
       ? doctors.find((d) => String(d.id) === String(patient.doctorId))
       : undefined;
+  const serializedCtx = serializeSampleClinicalContext(clinicalContext);
 
   return {
     patientId: patient.id || undefined,
@@ -345,6 +358,7 @@ export function buildSampleCreatePayload(
     remainingAmount: invoice.remainingBalance,
     paymentMethod: invoice.paymentMethod,
     notes: patient.notes.trim() || undefined,
+    ...(serializedCtx ? { clinicalContextJson: serializedCtx, clinicalContext: clinicalContext || undefined } : {}),
   };
 }
 

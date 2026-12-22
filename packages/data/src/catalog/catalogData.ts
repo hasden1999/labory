@@ -13,6 +13,7 @@ export interface CatalogReferenceRangeItem {
   ageUnit?: 'days' | 'months' | 'years';
   text?: string | null;
   unit?: string | null;
+  note?: string | null;
   sortOrder?: number | null;
 }
 
@@ -259,27 +260,29 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-hb-10",
         "label": "Pregnant (Trimesters 1 & 3)",
         "sex": "F",
-        "ageMin": 15,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 11,
         "high": 14.5,
         "text": "11.0 - 14.5",
         "unit": "g/dL",
-        "sortOrder": 9
+        "sortOrder": 9,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_1_3\"}]"
       },
       {
         "id": "rr-t-hb-11",
         "label": "Pregnant (Trimester 2)",
         "sex": "F",
-        "ageMin": 15,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 10.5,
         "high": 14,
         "text": "10.5 - 14.0",
         "unit": "g/dL",
-        "sortOrder": 10
+        "sortOrder": 10,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_2\"}]"
       }
     ]
   },
@@ -570,14 +573,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-plt-2",
         "label": "3rd Trimester (Physiological lower limit)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 115000,
         "high": 450000,
         "text": "115000 - 450000",
         "unit": "/µL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_3\"}]"
       }
     ]
   },
@@ -2374,7 +2378,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.2,
         "text": "0.8 - 1.2",
         "unit": "Ratio",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_NONE\"}]"
       },
       {
         "id": "rr-t-inr-2",
@@ -2387,7 +2392,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3,
         "text": "2.0 - 3.0",
         "unit": "Ratio",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_STANDARD\"}]"
       },
       {
         "id": "rr-t-inr-3",
@@ -2400,7 +2406,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3.5,
         "text": "2.5 - 3.5",
         "unit": "Ratio",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_VALVE\"}]"
       }
     ]
   },
@@ -2492,27 +2499,29 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-fib-2",
         "label": "1st & 2nd Trimester",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 250,
         "high": 500,
         "text": "250 - 500",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_1_2\"}]"
       },
       {
         "id": "rr-t-fib-3",
         "label": "3rd Trimester",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 300,
         "high": 600,
         "text": "300 - 600",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_3\"}]"
       }
     ]
   },
@@ -2556,40 +2565,43 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-ddimer-2",
         "label": "1st Trimester Pregnancy",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": null,
         "high": 0.75,
         "text": "< 0.75",
         "unit": "µg/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_1\"}]"
       },
       {
         "id": "rr-t-ddimer-3",
         "label": "2nd Trimester Pregnancy",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": null,
         "high": 1,
         "text": "< 1.00",
         "unit": "µg/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_2\"}]"
       },
       {
         "id": "rr-t-ddimer-4",
         "label": "3rd Trimester Pregnancy",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": null,
         "high": 1.5,
         "text": "< 1.50",
         "unit": "µg/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_3\"}]"
       }
     ]
   },
@@ -4088,7 +4100,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 140,
         "text": "< 140",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ogtt-2",
@@ -4101,7 +4114,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 199,
         "text": "140 - 199",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ogtt-3",
@@ -4114,7 +4128,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 200",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -4170,7 +4185,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 5.6,
         "low": 4,
         "high": 5.6,
-        "text": "4.0 - 5.6"
+        "text": "4.0 - 5.6",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "hba1c-2",
@@ -4180,7 +4196,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 6.4,
         "low": 5.7,
         "high": 6.4,
-        "text": "5.7 - 6.4"
+        "text": "5.7 - 6.4",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "hba1c-3",
@@ -4190,7 +4207,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 20,
         "low": 6.5,
         "high": 20,
-        "text": ">= 6.5"
+        "text": ">= 6.5",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -4453,14 +4471,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-urea-3",
         "label": "Pregnant (Normal physiological drop)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 10,
         "high": 20,
         "text": "10 - 20",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"PREGNANT_ANY\"}]"
       }
     ],
     "referenceSource": "IFCC; Tietz Clinical Chemistry; MOH Iraq CPHL"
@@ -4641,7 +4660,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 90",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-egfr-2",
@@ -4654,7 +4674,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 89,
         "text": "60 - 89",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-egfr-3",
@@ -4667,7 +4688,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 59,
         "text": "45 - 59",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-egfr-4",
@@ -4680,7 +4702,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 44,
         "text": "30 - 44",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-egfr-5",
@@ -4693,7 +4716,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 29,
         "text": "15 - 29",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 4
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-egfr-6",
@@ -4706,7 +4730,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 15,
         "text": "< 15",
         "unit": "mL/min/1.73m²",
-        "sortOrder": 5
+        "sortOrder": 5,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -5439,7 +5464,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.1,
         "text": "< 0.10",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-2",
@@ -5452,7 +5478,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.5,
         "text": "0.1 - 0.5",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-3",
@@ -5465,7 +5492,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 2,
         "text": "0.5 - 2.0",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-4",
@@ -5478,7 +5506,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": "> 2.00",
         "unit": "ng/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -6045,7 +6074,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "< 200",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-chol-2",
@@ -6058,7 +6088,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 239,
         "text": "200 - 239",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-chol-3",
@@ -6071,7 +6102,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 240",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -6110,7 +6142,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 150,
         "text": "< 150",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-tg-2",
@@ -6123,7 +6156,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 199,
         "text": "150 - 199",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-tg-3",
@@ -6136,7 +6170,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 499,
         "text": "200 - 499",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-tg-4",
@@ -6149,7 +6184,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 9999,
         "text": ">= 500",
         "unit": "mg/dL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -6253,7 +6289,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 100,
         "text": "< 100",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ldl-2",
@@ -6266,7 +6303,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 129,
         "text": "100 - 129",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ldl-3",
@@ -6279,7 +6317,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 159,
         "text": "130 - 159",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ldl-4",
@@ -6292,7 +6331,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 189,
         "text": "160 - 189",
         "unit": "mg/dL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ldl-5",
@@ -6305,7 +6345,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 190",
         "unit": "mg/dL",
-        "sortOrder": 4
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -6337,8 +6378,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
   {
     "id": "t-cholratio",
     "code": "CHOLRATIO",
-    "name": "Cholesterol/HDL Ratio",
-    "arabicName": "نسبة الكوليسترول إلى HDL",
+    "name": "Cholesterol/HDL Risk Ratio",
+    "arabicName": "نسبة خطورة الكوليسترول إلى HDL (Risk)",
     "category": "Clinical Chemistry & Diabetes",
     "price": 5000,
     "cost": 1250,
@@ -6438,7 +6479,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 90,
         "text": "< 90",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-apob-2",
@@ -6451,7 +6493,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 130,
         "text": "55 - 130",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -6827,14 +6870,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-zinc-3",
         "label": "Pregnant",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 50,
         "high": 100,
         "text": "50 - 100",
         "unit": "µg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"PREGNANT_ANY\"}]"
       }
     ]
   },
@@ -7079,7 +7123,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 19.9,
         "low": 0,
         "high": 19.9,
-        "text": "0 - 19.9"
+        "text": "0 - 19.9",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "vitd-2",
@@ -7089,7 +7134,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 29.9,
         "low": 20,
         "high": 29.9,
-        "text": "20 - 29.9"
+        "text": "20 - 29.9",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "vitd-3",
@@ -7099,7 +7145,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 100,
         "low": 30,
         "high": 100,
-        "text": "30 - 100"
+        "text": "30 - 100",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "vitd-4",
@@ -7109,7 +7156,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 500,
         "low": 100.1,
         "high": 500,
-        "text": "100.1 - 500"
+        "text": "100.1 - 500",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -7168,7 +7216,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "< 200",
         "unit": "pg/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-vitb12-2",
@@ -7181,7 +7230,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 300,
         "text": "200 - 300",
         "unit": "pg/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-vitb12-3",
@@ -7194,7 +7244,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 900,
         "text": "300 - 900",
         "unit": "pg/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -7231,7 +7282,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3,
         "text": "< 3.0",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fol-2",
@@ -7244,7 +7296,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 4,
         "text": "3.0 - 4.0",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fol-3",
@@ -7257,7 +7310,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 20,
         "text": "4.0 - 20.0",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -7789,27 +7843,29 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-tsh-7",
         "label": "1st Trimester Pregnancy",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 0.1,
         "high": 2.5,
         "text": "0.1 - 2.5",
         "unit": "µIU/mL",
-        "sortOrder": 6
+        "sortOrder": 6,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_1\"}]"
       },
       {
         "id": "rr-t-tsh-8",
         "label": "2nd / 3rd Trimester",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 0.2,
         "high": 3,
         "text": "0.2 - 3.0",
         "unit": "µIU/mL",
-        "sortOrder": 7
+        "sortOrder": 7,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_2_3\"}]"
       }
     ]
   },
@@ -8364,69 +8420,86 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "referenceRanges": [
       {
+        "id": "rr-t-fsh-0",
+        "label": "Pediatric (< 11y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 10,
+        "ageUnit": "years",
+        "low": null,
+        "high": 4,
+        "text": "< 4.0",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
         "id": "rr-t-fsh-1",
         "label": "Follicular phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 3,
         "high": 11,
         "text": "3 - 11",
         "unit": "mIU/mL",
-        "sortOrder": 0
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"FOLLICULAR\"}]"
       },
       {
         "id": "rr-t-fsh-2",
         "label": "Midcycle",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 6,
         "high": 21,
         "text": "6 - 21",
         "unit": "mIU/mL",
-        "sortOrder": 1
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"MIDCYCLE\"}]"
       },
       {
         "id": "rr-t-fsh-3",
         "label": "Luteal phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 1,
         "high": 9,
         "text": "1 - 9",
         "unit": "mIU/mL",
-        "sortOrder": 2
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-fsh-4",
         "label": "P. menopausal",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 22,
         "high": 153,
         "text": "22 - 153",
         "unit": "mIU/mL",
-        "sortOrder": 3
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       },
       {
         "id": "rr-t-fsh-5",
         "label": "Men",
         "sex": "M",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 1,
         "high": 11,
         "text": "1 - 11",
         "unit": "mIU/mL",
-        "sortOrder": 4
+        "sortOrder": 5
       }
     ]
   },
@@ -8447,76 +8520,93 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "normalFemaleHigh": null,
     "criticalLow": null,
     "criticalHigh": null,
-    "refRangeText": "Follicular phase: 1 - 12 | ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
-    "normalRange": "Follicular phase: 1 - 12 | ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
+    "refRangeText": "Follicular phase: 1 - 12 | Ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
+    "normalRange": "Follicular phase: 1 - 12 | Ovulatory phase: 17 - 77 | Luteal phase: 0.1 - 15 | P. menopausal: 11 - 40 | Men: 1 - 8",
     "unit": "mIU/mL",
     "sampleType": "Serum",
     "active": true,
     "referenceRanges": [
       {
+        "id": "rr-t-lh-0",
+        "label": "Pediatric (< 11y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 10,
+        "ageUnit": "years",
+        "low": null,
+        "high": 1,
+        "text": "< 1.0",
+        "unit": "mIU/mL",
+        "sortOrder": 0
+      },
+      {
         "id": "rr-t-lh-1",
         "label": "Follicular phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 1,
         "high": 12,
         "text": "1 - 12",
         "unit": "mIU/mL",
-        "sortOrder": 0
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"FOLLICULAR\"}]"
       },
       {
         "id": "rr-t-lh-2",
-        "label": "ovulatory phase",
+        "label": "Ovulatory phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 17,
         "high": 77,
         "text": "17 - 77",
         "unit": "mIU/mL",
-        "sortOrder": 1
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"MIDCYCLE\"}]"
       },
       {
         "id": "rr-t-lh-3",
         "label": "Luteal phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 0.1,
         "high": 15,
         "text": "0.1 - 15",
         "unit": "mIU/mL",
-        "sortOrder": 2
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-lh-4",
         "label": "P. menopausal",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 11,
         "high": 40,
         "text": "11 - 40",
         "unit": "mIU/mL",
-        "sortOrder": 3
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       },
       {
         "id": "rr-t-lh-5",
         "label": "Men",
         "sex": "M",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 1,
         "high": 8,
         "text": "1 - 8",
         "unit": "mIU/mL",
-        "sortOrder": 4
+        "sortOrder": 5
       }
     ]
   },
@@ -8544,69 +8634,86 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "referenceRanges": [
       {
+        "id": "rr-t-e2-0",
+        "label": "Pediatric (< 11y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 10,
+        "ageUnit": "years",
+        "low": null,
+        "high": 15,
+        "text": "< 15.0",
+        "unit": "pg/mL",
+        "sortOrder": 0
+      },
+      {
         "id": "rr-t-e2-1",
         "label": "Men",
         "sex": "M",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 10,
         "high": 40,
         "text": "10 - 40",
         "unit": "pg/mL",
-        "sortOrder": 0
+        "sortOrder": 1
       },
       {
         "id": "rr-t-e2-2",
         "label": "Follicular phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 30,
         "high": 120,
         "text": "30 - 120",
         "unit": "pg/mL",
-        "sortOrder": 1
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"FOLLICULAR\"}]"
       },
       {
         "id": "rr-t-e2-3",
         "label": "Ovulatory phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 130,
         "high": 400,
         "text": "130 - 400",
         "unit": "pg/mL",
-        "sortOrder": 2
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"MIDCYCLE\"}]"
       },
       {
         "id": "rr-t-e2-4",
         "label": "Luteal phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 70,
         "high": 250,
         "text": "70 - 250",
         "unit": "pg/mL",
-        "sortOrder": 3
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-e2-5",
         "label": "Postmenopausal",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 30,
         "text": "< 30.0",
         "unit": "pg/mL",
-        "sortOrder": 4
+        "sortOrder": 5,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       }
     ]
   },
@@ -8634,43 +8741,58 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "active": true,
     "referenceRanges": [
       {
+        "id": "rr-t-prog-0",
+        "label": "Pediatric (< 11y)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 10,
+        "ageUnit": "years",
+        "low": null,
+        "high": 0.5,
+        "text": "< 0.5",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
         "id": "rr-t-prog-1",
         "label": "Day 21 Luteal peak",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": 5,
         "high": 20,
         "text": "5 - 20",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-prog-2",
         "label": "Postmenopausal",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 0.5,
         "text": "< 0.5",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       },
       {
         "id": "rr-t-prog-3",
         "label": "Men",
         "sex": "M",
-        "ageMin": null,
+        "ageMin": 11,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 0.5,
         "text": "< 0.5",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 3
       }
     ]
   },
@@ -8740,14 +8862,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-prl-4",
         "label": "Pregnant",
         "sex": "F",
-        "ageMin": 0,
-        "ageMax": 49,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 10,
         "high": 209,
         "text": "10.0 - 209.0",
         "unit": "ng/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"PREGNANT_ANY\"}]"
       }
     ],
     "referenceSource": "Endocrine Society; Mayo Clinic Laboratories; Roche Elecsys IFCC"
@@ -9314,92 +9437,99 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-bhcg-3",
         "label": "Pregnant (3 - 4 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 5,
         "high": 426,
         "text": "5 - 426",
         "unit": "mIU/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":3,\"weekMax\":4}]"
       },
       {
         "id": "rr-t-bhcg-4",
         "label": "Pregnant (5 - 6 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 18,
         "high": 56500,
         "text": "18 - 56500",
         "unit": "mIU/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":5,\"weekMax\":6}]"
       },
       {
         "id": "rr-t-bhcg-5",
         "label": "Pregnant (7 - 8 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 7650,
         "high": 229000,
         "text": "7650 - 229000",
         "unit": "mIU/mL",
-        "sortOrder": 4
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":7,\"weekMax\":8}]"
       },
       {
         "id": "rr-t-bhcg-6",
         "label": "Pregnant (9 - 12 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 25700,
         "high": 288000,
         "text": "25700 - 288000",
         "unit": "mIU/mL",
-        "sortOrder": 5
+        "sortOrder": 5,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":9,\"weekMax\":12}]"
       },
       {
         "id": "rr-t-bhcg-7",
         "label": "Pregnant (13 - 16 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 13300,
         "high": 254000,
         "text": "13300 - 254000",
         "unit": "mIU/mL",
-        "sortOrder": 6
+        "sortOrder": 6,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":13,\"weekMax\":16}]"
       },
       {
         "id": "rr-t-bhcg-8",
         "label": "Pregnant (17 - 24 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 4060,
         "high": 165400,
         "text": "4060 - 165400",
         "unit": "mIU/mL",
-        "sortOrder": 7
+        "sortOrder": 7,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":17,\"weekMax\":24}]"
       },
       {
         "id": "rr-t-bhcg-9",
         "label": "Pregnant (25 - 40 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 3640,
         "high": 117000,
         "text": "3640 - 117000",
         "unit": "mIU/mL",
-        "sortOrder": 8
+        "sortOrder": 8,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":25,\"weekMax\":40}]"
       }
     ]
   },
@@ -9563,7 +9693,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 23,
         "text": "6 - 23",
         "unit": "µg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"SAMPLING_TIME\",\"code\":\"AM\"}]"
       },
       {
         "id": "rr-t-cort-am-4",
@@ -9576,7 +9707,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 15,
         "text": "3 - 15",
         "unit": "µg/dL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"SAMPLING_TIME\",\"code\":\"PM\"}]"
       }
     ]
   },
@@ -9615,7 +9747,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 15,
         "text": "3 - 15",
         "unit": "µg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"SAMPLING_TIME\",\"code\":\"PM\"}]"
       }
     ]
   },
@@ -9696,7 +9829,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 63.3,
         "text": "7.2 - 63.3",
         "unit": "pg/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"SAMPLING_TIME\",\"code\":\"AM\"}]"
       },
       {
         "id": "rr-t-acth-2",
@@ -9709,7 +9843,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 30,
         "text": "3 - 30",
         "unit": "pg/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"SAMPLING_TIME\",\"code\":\"PM\"}]"
       }
     ]
   },
@@ -9724,15 +9859,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
+    "normalRange": "< 1.8 ug/dL (Normal Suppression post 1 mg Dexa)",
+    "refRangeText": "< 1.8 ug/dL (Normal Suppression post 1 mg Dexa)",
+    "unit": "ug/dL",
     "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeHigh": 1.8,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Endocrine Society Clinical Practice Guideline (Cushing Syndrome); Mayo Clinic"
   },
   {
     "id": "t-dexa-hd",
@@ -9745,15 +9881,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
-    "refRangeLow": null,
+    "normalRange": "> 50% Cortisol Suppression (Pituitary Cushing; < 50% suggests Ectopic/Adrenal)",
+    "refRangeText": "> 50% Cortisol Suppression (Pituitary Cushing; < 50% suggests Ectopic/Adrenal)",
+    "unit": "% Suppression",
+    "refRangeLow": 50,
     "refRangeHigh": null,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Endocrine Society Clinical Practice Guideline; ARUP Laboratories"
   },
   {
     "id": "t-acth-stim",
@@ -9766,15 +9903,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 3750,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
-    "refRangeLow": null,
+    "normalRange": ">= 18.0 ug/dL (Normal Peak Cortisol at 30 or 60 min post-Cosyntropin)",
+    "refRangeText": ">= 18.0 ug/dL (Normal Peak Cortisol at 30 or 60 min post-Cosyntropin)",
+    "unit": "ug/dL",
+    "refRangeLow": 18,
     "refRangeHigh": null,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Endocrine Society Primary Adrenal Insufficiency Guideline; Mayo Clinic"
   },
   {
     "id": "t-aldo",
@@ -10060,15 +10198,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
+    "normalRange": "< 1.0 ng/mL (Normal Nadir GH post 75 g OGTT; < 0.4 ultrasensitive)",
+    "refRangeText": "< 1.0 ng/mL (Normal Nadir GH post 75 g OGTT; < 0.4 ultrasensitive)",
+    "unit": "ng/mL",
     "refRangeLow": null,
-    "refRangeHigh": null,
+    "refRangeHigh": 1,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Endocrine Society Acromegaly Guideline; Mayo Clinic Laboratories"
   },
   {
     "id": "t-gh-stim",
@@ -10081,15 +10220,44 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
-    "refRangeLow": null,
+    "normalRange": "Children (0 - 17y): >= 10.0 | Adults (>= 18y): >= 5.0",
+    "refRangeText": "Children (0 - 17y): >= 10.0 | Adults (>= 18y): >= 5.0",
+    "unit": "ng/mL",
+    "refRangeLow": 5,
     "refRangeHigh": null,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Pediatric Endocrine Society & Endocrine Society GH Deficiency Guidelines",
+    "referenceRanges": [
+      {
+        "id": "rr-t-gh-stim-1",
+        "label": "Children (0 - 17 years)",
+        "sex": "any",
+        "ageMin": 0,
+        "ageMax": 17,
+        "ageUnit": "years",
+        "low": 10,
+        "high": null,
+        "text": ">= 10.0",
+        "unit": "ng/mL",
+        "sortOrder": 0
+      },
+      {
+        "id": "rr-t-gh-stim-2",
+        "label": "Adults (>= 18 years)",
+        "sex": "any",
+        "ageMin": 18,
+        "ageMax": null,
+        "ageUnit": "years",
+        "low": 5,
+        "high": null,
+        "text": ">= 5.0",
+        "unit": "ng/mL",
+        "sortOrder": 1
+      }
+    ]
   },
   {
     "id": "t-adh",
@@ -10144,15 +10312,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
     "costEstimate": 6250,
     "sampleType": "Serum + Urine",
     "active": true,
-    "normalRange": "Negative",
-    "refRangeText": "Negative",
-    "unit": null,
-    "refRangeLow": null,
+    "normalRange": "Urine Osmolality > 600 mOsm/kg (with Serum Osmolality < 295 mOsm/kg)",
+    "refRangeText": "Urine Osmolality > 600 mOsm/kg (with Serum Osmolality < 295 mOsm/kg)",
+    "unit": "mOsm/kg",
+    "refRangeLow": 600,
     "refRangeHigh": null,
     "normalMaleLow": null,
     "normalMaleHigh": null,
     "normalFemaleLow": null,
-    "normalFemaleHigh": null
+    "normalFemaleHigh": null,
+    "referenceSource": "Endocrine Society / Mayo Clinic Water Deprivation Protocol"
   },
   {
     "id": "t-gastrin",
@@ -10630,7 +10799,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 15,
         "text": "< 15",
         "unit": "%",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-sem-dfi-2",
@@ -10643,7 +10813,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 30,
         "text": "15 - 30",
         "unit": "%",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-sem-dfi-3",
@@ -10656,7 +10827,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 100,
         "text": "> 30",
         "unit": "%",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -10983,7 +11155,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3,
         "text": "<= 3.0",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"NON_SMOKER\"}]"
       },
       {
         "id": "rr-t-cea-2",
@@ -10996,7 +11169,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 5,
         "text": "< 5.0",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"SMOKER\"}]"
       }
     ]
   },
@@ -12489,7 +12663,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 25,
         "text": "< 25.0",
         "unit": "IU/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-dsdna-2",
@@ -12502,7 +12677,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 35,
         "text": "25 - 35",
         "unit": "IU/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-dsdna-3",
@@ -12515,7 +12691,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": "> 35.0",
         "unit": "IU/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -12829,7 +13006,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 20,
         "text": "< 20.0",
         "unit": "U/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ccp-2",
@@ -12842,7 +13020,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 39.9,
         "text": "20 - 39.9",
         "unit": "U/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-ccp-3",
@@ -12855,7 +13034,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 40.0",
         "unit": "U/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -13735,7 +13915,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 50,
         "text": "< 50.0",
         "unit": "µg/g",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-calprot-2",
@@ -13748,7 +13929,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "50 - 200",
         "unit": "µg/g",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-calprot-3",
@@ -13761,7 +13943,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 9999,
         "text": "> 200.0",
         "unit": "µg/g",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -19654,7 +19837,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 149.9,
         "low": 0,
         "high": 149.9,
-        "text": "0 - 149.9"
+        "text": "0 - 149.9",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "upcr-2",
@@ -19664,7 +19848,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 499,
         "low": 150,
         "high": 499,
-        "text": "150 - 499"
+        "text": "150 - 499",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "upcr-3",
@@ -19674,7 +19859,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 10000,
         "low": 500,
         "high": 10000,
-        "text": "500 - 10000"
+        "text": "500 - 10000",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -19711,7 +19897,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 30,
         "text": "< 30",
         "unit": "mg/g",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-uacr-2",
@@ -19724,7 +19911,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 300,
         "text": "30 - 300",
         "unit": "mg/g",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-uacr-3",
@@ -19737,7 +19925,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 10000,
         "text": "> 300",
         "unit": "mg/g",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -21666,7 +21855,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 29,
         "text": "< 30",
         "unit": "mmol/L",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-sweat-cl-2",
@@ -21679,7 +21869,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 59,
         "text": "30 - 59",
         "unit": "mmol/L",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-sweat-cl-3",
@@ -21692,7 +21883,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": ">= 60",
         "unit": "mmol/L",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -27953,7 +28145,7 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-17-ohp-1",
         "label": "Men",
         "sex": "M",
-        "ageMin": null,
+        "ageMin": 18,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
@@ -27966,40 +28158,43 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-17-ohp-2",
         "label": "Follicular phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 18,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 0.8,
         "text": "< 0.8",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"FOLLICULAR\"}]"
       },
       {
         "id": "rr-t-17-ohp-3",
         "label": "Luteal phase",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 18,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 2.85,
         "text": "< 2.85",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-17-ohp-4",
         "label": "Postmenopausal",
         "sex": "F",
-        "ageMin": null,
+        "ageMin": 18,
         "ageMax": null,
         "ageUnit": "years",
         "low": null,
         "high": 0.51,
         "text": "< 0.51",
         "unit": "ng/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       },
       {
         "id": "rr-t-17-ohp-5",
@@ -28632,7 +28827,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 99,
         "text": "70 - 99",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fbs-2",
@@ -28645,7 +28841,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 125,
         "text": "100 - 125",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fbs-3",
@@ -28658,20 +28855,22 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 126",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fbs-4",
         "label": "Pregnant (Gestational Diabetes threshold)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": null,
         "high": 92,
         "text": "< 92",
         "unit": "mg/dL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"PREGNANT_ANY\"}]"
       }
     ]
   },
@@ -28901,7 +29100,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.89,
         "text": "< 0.9",
         "unit": "Index",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-hp-igg-2",
@@ -28914,7 +29114,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.1,
         "text": "0.9 - 1.1",
         "unit": "Index",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-hp-igg-3",
@@ -28927,7 +29128,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "> 1.1",
         "unit": "Index",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -28966,7 +29168,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.89,
         "text": "< 0.9",
         "unit": "Index",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-hp-igm-2",
@@ -28979,7 +29182,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.1,
         "text": "0.9 - 1.1",
         "unit": "Index",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-hp-igm-3",
@@ -28992,7 +29196,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "> 1.1",
         "unit": "Index",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -29123,7 +29328,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 1,
         "low": 0,
         "high": 1,
-        "text": "0 - 1.0"
+        "text": "0 - 1.0",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "hscrp-2",
@@ -29133,7 +29339,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 3,
         "low": 1,
         "high": 3,
-        "text": "1.0 - 3.0"
+        "text": "1.0 - 3.0",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "hscrp-3",
@@ -29143,7 +29350,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "max": 100,
         "low": 3.1,
         "high": 100,
-        "text": "3.1 - 100"
+        "text": "3.1 - 100",
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -29361,7 +29569,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.89,
         "text": "0.1 - 0.89",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"FOLLICULAR\"}]"
       },
       {
         "id": "rr-t-prg-3",
@@ -29374,7 +29583,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 12,
         "text": "0.5 - 12",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"MIDCYCLE\"}]"
       },
       {
         "id": "rr-t-prg-4",
@@ -29387,7 +29597,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 24,
         "text": "1.8 - 24",
         "unit": "ng/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"LUTEAL\"}]"
       },
       {
         "id": "rr-t-prg-5",
@@ -29400,7 +29611,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.2,
         "text": "< 0.20",
         "unit": "ng/mL",
-        "sortOrder": 4
+        "sortOrder": 4,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"MENSTRUAL_PHASE\",\"code\":\"POSTMENOPAUSAL\"}]"
       },
       {
         "id": "rr-t-prg-6",
@@ -29413,7 +29625,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 44,
         "text": "11 - 44",
         "unit": "ng/mL",
-        "sortOrder": 5
+        "sortOrder": 5,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_1\"}]"
       },
       {
         "id": "rr-t-prg-7",
@@ -29426,7 +29639,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 83,
         "text": "25 - 83",
         "unit": "ng/mL",
-        "sortOrder": 6
+        "sortOrder": 6,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_2\"}]"
       },
       {
         "id": "rr-t-prg-8",
@@ -29439,7 +29653,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 214,
         "text": "58 - 214",
         "unit": "ng/mL",
-        "sortOrder": 7
+        "sortOrder": 7,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"TRIMESTER_3\"}]"
       }
     ]
   },
@@ -29525,7 +29740,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.2,
         "text": "0.9 - 1.2",
         "unit": "Ratio",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_NONE\"}]"
       },
       {
         "id": "rr-pt-inr-2",
@@ -29538,7 +29754,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3,
         "text": "2 - 3",
         "unit": "Ratio",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_STANDARD\"}]"
       },
       {
         "id": "rr-pt-inr-3",
@@ -29551,7 +29768,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3.5,
         "text": "2.5 - 3.5",
         "unit": "Ratio",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"LIFESTYLE_THERAPY\",\"code\":\"ANTICOAG_VALVE\"}]"
       }
     ]
   },
@@ -29589,7 +29807,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 139,
         "text": "70 - 139",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-rbs-2",
@@ -29602,7 +29821,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 199,
         "text": "140 - 199",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-rbs-3",
@@ -29615,7 +29835,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 200",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -29677,7 +29898,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 10,
         "text": "< 10.0",
         "unit": "IU/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-rub-g-2",
@@ -29690,7 +29912,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 10.0",
         "unit": "IU/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -29985,7 +30208,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3,
         "text": "< 3.0",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-folate-2",
@@ -29998,7 +30222,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 4,
         "text": "3 - 4",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-folate-3",
@@ -30011,7 +30236,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 20,
         "text": "4 - 20",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -30463,7 +30689,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 7.2,
         "text": "< 7.2",
         "unit": "IU/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-toxo-g-2",
@@ -30476,7 +30703,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 8.7,
         "text": "7.2 - 8.7",
         "unit": "IU/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-toxo-g-3",
@@ -30489,7 +30717,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 8.8",
         "unit": "IU/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -30528,7 +30757,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.8,
         "text": "< 0.80",
         "unit": "Index",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-toxo-m-2",
@@ -30541,7 +30771,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.99,
         "text": "0.8 - 0.99",
         "unit": "Index",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-toxo-m-3",
@@ -30554,7 +30785,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 99,
         "text": ">= 1.00",
         "unit": "Index",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -30641,7 +30873,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 130,
         "text": "< 130",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-non-hdl-2",
@@ -30654,7 +30887,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 159,
         "text": "130 - 159",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-non-hdl-3",
@@ -30667,15 +30901,16 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": ">= 160",
         "unit": "mg/dL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
   {
     "id": "t-tc-hdl-ratio",
     "code": "TC/HDL",
-    "name": "TC/HDL Ratio (calculated)",
-    "arabicName": "نسبة الكوليسترول الكلي إلى النافع (محسوبة)",
+    "name": "TC/HDL Risk Ratio (calculated)",
+    "arabicName": "نسبة خطورة الدهون (TC/HDL Risk)",
     "category": "Lipid Profile & Cardiac",
     "price": 0,
     "cost": 0,
@@ -30699,8 +30934,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
   {
     "id": "t-ldl-hdl-ratio",
     "code": "LDL/HDL",
-    "name": "LDL/HDL Ratio (calculated)",
-    "arabicName": "نسبة الضار إلى النافع (محسوبة)",
+    "name": "LDL/HDL Risk Ratio (calculated)",
+    "arabicName": "نسبة خطورة الضار إلى النافع (LDL/HDL Risk)",
     "category": "Lipid Profile & Cardiac",
     "price": 0,
     "cost": 0,
@@ -31755,14 +31990,15 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "id": "rr-t-free-bhcg-2",
         "label": "First Trimester (10-13 weeks)",
         "sex": "F",
-        "ageMin": null,
-        "ageMax": null,
+        "ageMin": 12,
+        "ageMax": 55,
         "ageUnit": "years",
         "low": 5,
         "high": 80,
         "text": "5 - 80",
         "unit": "mIU/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"CONDITION\",\"group\":\"PREGNANCY\",\"code\":\"GESTATIONAL_WEEK\",\"weekMin\":10,\"weekMax\":13}]"
       }
     ]
   },
@@ -34245,7 +34481,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.1,
         "text": "< 0.10",
         "unit": "ng/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-quant-2",
@@ -34258,7 +34495,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 0.5,
         "text": "0.1 - 0.5",
         "unit": "ng/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-quant-3",
@@ -34271,7 +34509,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 2,
         "text": "0.5 - 2",
         "unit": "ng/mL",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-pct-quant-4",
@@ -34284,7 +34523,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 999,
         "text": "> 2.00",
         "unit": "ng/mL",
-        "sortOrder": 3
+        "sortOrder": 3,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -34726,7 +34966,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 50,
         "text": "< 50.0",
         "unit": "µg/g",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-calpro-stool-2",
@@ -34739,7 +34980,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 200,
         "text": "50 - 200",
         "unit": "µg/g",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-calpro-stool-3",
@@ -34752,7 +34994,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 9999,
         "text": "> 200.0",
         "unit": "µg/g",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -34908,7 +35151,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 10,
         "text": "< 10.0",
         "unit": "mIU/mL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-anti-hbs-2",
@@ -34921,7 +35165,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1000,
         "text": ">= 10.0",
         "unit": "mIU/mL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -36208,7 +36453,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.45,
         "text": "< 1.45",
         "unit": "Score",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fib-4-2",
@@ -36221,7 +36467,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 3.25,
         "text": "1.45 - 3.25",
         "unit": "Score",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-fib-4-3",
@@ -36234,7 +36481,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 99,
         "text": "> 3.25",
         "unit": "Score",
-        "sortOrder": 2
+        "sortOrder": 2,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -36325,7 +36573,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 90,
         "text": "< 90",
         "unit": "mg/dL",
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-apo-b-2",
@@ -36338,7 +36587,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 130,
         "text": "55 - 130",
         "unit": "mg/dL",
-        "sortOrder": 1
+        "sortOrder": 1,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },
@@ -36729,7 +36979,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 1.9,
         "text": "0.5 - 1.9",
         "unit": null,
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-homa-ir-2",
@@ -36742,7 +36993,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 2.9,
         "text": "2.0 - 2.9",
         "unit": null,
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       },
       {
         "id": "rr-t-homa-ir-3",
@@ -36755,7 +37007,8 @@ export const INITIAL_TESTS_CATALOG: TestItem[] = [
         "high": 50,
         "text": "3.0 - 50.0",
         "unit": null,
-        "sortOrder": 0
+        "sortOrder": 0,
+        "note": "[COND:{\"kind\":\"DIAGNOSTIC_TIER\"}]"
       }
     ]
   },

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { initDbWAL, prisma } from '@/lib/prisma';
+import { getReadOnlyPrisma, initDbWAL, prisma, type MigrationProgressState } from '@/lib/prisma';
 import { isSqlitePrimaryEnabled } from '@/lib/repos';
 import { getDiskSpaceInfo } from '@/lib/diskSpaceMonitor';
 import { resolveBackupDataDir } from '@/lib/backupEngine';
@@ -10,6 +10,7 @@ type PrismaGlobalState = {
   walInitialized?: boolean;
   walInitError?: string | null;
   walInitPromise?: Promise<void> | null;
+  migrationProgress?: MigrationProgressState | null;
 };
 
 async function verifySqliteResponsive(
@@ -32,7 +33,9 @@ async function verifySqliteResponsive(
         g.walInitPromise.then(() => 'DONE' as const).catch(() => 'ERR' as const),
         new Promise<'TIMEOUT'>((resolve) => setTimeout(() => resolve('TIMEOUT'), timeoutMs)),
       ]);
-      if (outcome === 'TIMEOUT') return { ok: false, status: 'STARTING' };
+      if (outcome === 'TIMEOUT') {
+        return { ok: false, status: g.migrationProgress?.active ? 'MIGRATING' : 'STARTING' };
+      }
       if (outcome === 'ERR' || g.walInitError || !g.walInitialized) {
         return { ok: false, status: 'DB_CORRUPT_OR_INIT_FAILED' };
       }
@@ -44,8 +47,9 @@ async function verifySqliteResponsive(
   }
 
   try {
+    const probeClient = await getReadOnlyPrisma().catch(() => prisma);
     const alive = await Promise.race([
-      prisma.$queryRawUnsafe('SELECT 1;').then(() => true),
+      probeClient.$queryRawUnsafe('SELECT 1;').then(() => true),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
     ]);
     return alive ? { ok: true, status: 'OK' } : { ok: false, status: 'UNAVAILABLE' };
@@ -70,7 +74,20 @@ export async function GET(request: Request) {
   };
 
   const g = globalThis as unknown as PrismaGlobalState;
-  if (checkDb || g.walInitError || g.walInitPromise || g.walInitialized) {
+  if (g.walInitError) {
+    return NextResponse.json(
+      { status: 'ERROR', app: 'web', db: 'DB_CORRUPT_OR_INIT_FAILED', disk: diskPayload },
+      {
+        status: 503,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      }
+    );
+  }
+
+  if (checkDb || g.walInitialized) {
     const check = await verifySqliteResponsive(6000, checkDb);
     if (!check.ok) {
       return NextResponse.json(

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 import { DEVICE_PRESETS } from '../../apps/web/src/lib/devicePresets';
+import { parseHl7V2 } from '../../apps/web/src/lib/deviceEngine';
 import { INITIAL_TESTS_CATALOG } from '../../packages/data/src/index';
 import { parseCbcData } from '../../apps/web/src/app/api/samples/[id]/print/cbc/CbcPrintTemplates';
 
@@ -511,5 +512,307 @@ describe('2. End-to-End SQLite Ingest: Alias Matching, Cross-Domain Isolation & 
       null,
       'CBC PCT (Plateletcrit) must NEVER overwrite Procalcitonin when CBC is not on sample'
     );
+
+    // -----------------------------------------------------------------------
+    // E) Official Acculab Manual Wire-Format Verification:
+    //    1) ABA SERIES (120T/300T): numeric OBX-3 + test name in OBX-4, barcode in OBR-2 vs internal seq in OBR-3
+    //    2) ABA SERIES Sample No. only (empty OBR-2, sample ID in OBR-3)
+    //    3) CIA3000 / CLIA 120 shifted OBX: OBX|NM|1|TEST^1|VALUE|UNIT|REF|FLAG||F
+    //    4) Calibration / QC filtering via MSH-16=1|2 & FAC200 QC (zero IncomingResult pollution)
+    //    5) FAC200 Coagulation wire-format (PID-2 sample ID, OBR||P|N, OBX ^PT & ^S unit)
+    // -----------------------------------------------------------------------
+    const sampleAbaBarcode = await prisma.sample.create({
+      data: {
+        id: 'smp-7010',
+        sampleNumber: 7010,
+        patientId: patient.id,
+        status: 'RECEIVED',
+        priceTotal: 20000,
+        paidAmount: 20000,
+        remainingAmount: 0,
+      },
+    });
+    for (const c of ['TBIL', 'ALT', 'AST']) {
+      await prisma.sampleTest.create({
+        data: {
+          id: `st-7010-${c}`,
+          sampleId: sampleAbaBarcode.id,
+          testId: catalogIdByCode.get(c)!,
+          status: 'PENDING',
+          priceAtTime: 5000,
+        },
+      });
+    }
+
+    // Exact ABA SERIES manual format (page 20): OBR-2=7010 (barcode/LIS ID), OBR-3=10 (analyzer internal seq),
+    // PID-3="" (literal quotes), OBX-3=numeric channel (2,5,6), OBX-4=test name (TBil,ALT,AST)
+    const abaManualWire = [
+      'MSH|^~\\&|Acculab|ABA400|||20261220101830||ORU^R01|1|P|2.3.1||||0||UNICODE||',
+      'PID|1||""||Mike||19851001000000|M||||||||||||||||||||||',
+      'OBR|1|7010|10|Acculab^ABA400|Y|20261220073253|20261220093253||||||||Serum||||||||||||||||||||||||||||||||',
+      'OBX|1|NM|2|TBil|1.15|mg/dL|0.20-1.20|N|||F||1.15|20261220093253|||',
+      'OBX|2|NM|5|ALT|46.2|U/L|0-41|H|||F||46.2|20261220093253|||',
+      'OBX|3|NM|6|AST|28.4|U/L|0-40|N|||F||28.4|20261220093253|||',
+    ].join('\r');
+
+    const parsedAba = parseHl7V2(abaManualWire);
+    assert.strictEqual(parsedAba.sampleNumber, 7010, 'ABA OBR-2 (LIS ID/barcode) must take precedence over internal OBR-3 seq');
+    assert.deepStrictEqual(
+      parsedAba.items.map((i) => [i.testCode, i.value]),
+      [
+        ['TBIL', '1.15'],
+        ['ALT', '46.2'],
+        ['AST', '28.4'],
+      ],
+      'ABA numeric OBX-3 must resolve test symbol from OBX-4'
+    );
+
+    const resAbaWire = await processDeviceIngestSql({
+      apiKey: dev300t.apiKey,
+      deviceId: dev300t.id,
+      protocol: 'HL7_V2',
+      rawPayload: abaManualWire,
+    });
+    assert.strictEqual(resAbaWire.success, true);
+    assert.strictEqual(resAbaWire.appliedItems, 3);
+    const abaRows = await prisma.sampleTest.findMany({ where: { sampleId: sampleAbaBarcode.id }, include: { test: true } });
+    const abaMap = new Map(abaRows.map((r) => [String(r.test.code).toUpperCase(), r.resultValue]));
+    assert.strictEqual(abaMap.get('TBIL'), '1.15');
+    assert.strictEqual(abaMap.get('ALT'), '46.2');
+    assert.strictEqual(abaMap.get('AST'), '28.4');
+
+    // ABA SERIES with empty OBR-2 and Labryo Sample ID entered into Sample No. (OBR-3=7011)
+    const sampleAbaManualNo = await prisma.sample.create({
+      data: {
+        id: 'smp-7011',
+        sampleNumber: 7011,
+        patientId: patient.id,
+        status: 'RECEIVED',
+        priceTotal: 10000,
+        paidAmount: 10000,
+        remainingAmount: 0,
+      },
+    });
+    await prisma.sampleTest.create({
+      data: {
+        id: 'st-7011-FBS',
+        sampleId: sampleAbaManualNo.id,
+        testId: catalogIdByCode.get('FBS')!,
+        status: 'PENDING',
+        priceAtTime: 5000,
+      },
+    });
+    const abaSampleNoOnly = [
+      'MSH|^~\\&|Acculab|ABA300|||20261220102000||ORU^R01|2|P|2.3.1||||0||UNICODE||',
+      'PID|1||""||Ali||19900101000000|M',
+      'OBR|1||7011|Acculab^ABA300|N|20261220101500|20261220102000||||||||Serum',
+      'OBX|1|NM|12|GLU|115.4000|mg/dL|70-100|H|||F||115.4000|20261220102000|||',
+    ].join('\r');
+    const resAbaNoOnly = await processDeviceIngestSql({
+      apiKey: dev120t.apiKey,
+      deviceId: dev120t.id,
+      protocol: 'HL7_V2',
+      rawPayload: abaSampleNoOnly,
+    });
+    assert.strictEqual(resAbaNoOnly.success, true);
+    assert.strictEqual(resAbaNoOnly.appliedItems, 1);
+    const fbsRow = await prisma.sampleTest.findUnique({ where: { id: 'st-7011-FBS' } });
+    assert.strictEqual(fbsRow?.resultValue, '115.4', 'ABA Sample No. only (OBR-3) + OBX-4 GLU must populate FBS');
+
+    // Exact CIA3000 / CLIA 120 shifted OBX format (page 10):
+    // OBX|<ValueType>|<SetID>|<Code^1>|<Value>|<Unit>|<RefRange>|<Flag>||<Status>|...
+    const sampleCia = await prisma.sample.create({
+      data: {
+        id: 'smp-7012',
+        sampleNumber: 7012,
+        patientId: patient.id,
+        status: 'RECEIVED',
+        priceTotal: 45000,
+        paidAmount: 45000,
+        remainingAmount: 0,
+      },
+    });
+    for (const c of ['TSH', 'FT4', 'VITD']) {
+      await prisma.sampleTest.create({
+        data: {
+          id: `st-7012-${c}`,
+          sampleId: sampleCia.id,
+          testId: catalogIdByCode.get(c)!,
+          status: 'PENDING',
+          priceAtTime: 15000,
+        },
+      });
+    }
+    const cia3000ShiftedWire = [
+      'MSH|^~\\&|Analyzer id|CIA3000|LIS ID||20261220114124||ORU^R01|1|P|2.3.1||||0||UNICODE|||',
+      'PID|1|1|002||Jack|||M||||||||||||||||||||||2^Y|',
+      'OBR|1|7012|10|CIA3000|Y||20261220082015||1|4^1||N||20261220072015|0|||||Jeam||20261220114124||||||||||||||||||||||||||',
+      'OBX|NM|1|TSH^1|2.35|uIU/mL|0.27-4.20|N||F|Err||||20261220082015|||3200|',
+      'OBX|NM|2|FT4^1|1.42|ng/dL|0.93-1.70|N||F|RgEx||||20261220082015|||56100|',
+      'OBX|NM|3|25-OH-VD^1|31.4|ng/mL|30-100|N||F|||||20261220082015|||2705|',
+    ].join('\r');
+
+    const parsedCia = parseHl7V2(cia3000ShiftedWire);
+    assert.strictEqual(parsedCia.sampleNumber, 7012);
+    assert.deepStrictEqual(
+      parsedCia.items.map((i) => [i.testCode, i.value, i.unit, i.flags]),
+      [
+        ['TSH', '2.35', 'uIU/mL', 'N'],
+        ['FT4', '1.42', 'ng/dL', 'N'],
+        ['25-OH-VD', '31.4', 'ng/mL', 'N'],
+      ],
+      'CIA3000 shifted OBX must read value from OBX-4, unit from OBX-5, flag from OBX-7, and preserve digit-leading codes like 25-OH-VD'
+    );
+
+    const resCiaWire = await processDeviceIngestSql({
+      apiKey: devClia.apiKey,
+      deviceId: devClia.id,
+      protocol: 'HL7_V2',
+      rawPayload: cia3000ShiftedWire,
+    });
+    assert.strictEqual(resCiaWire.success, true);
+    assert.strictEqual(resCiaWire.appliedItems, 3);
+    const ciaRows = await prisma.sampleTest.findMany({ where: { sampleId: sampleCia.id }, include: { test: true } });
+    const ciaMap = new Map(ciaRows.map((r) => [String(r.test.code).toUpperCase(), r.resultValue]));
+    assert.strictEqual(ciaMap.get('TSH'), '2.35');
+    assert.strictEqual(ciaMap.get('FT4'), '1.42');
+    assert.strictEqual(ciaMap.get('VITD'), '31.4');
+
+    // QC & Calibration frames (MSH-16=2 / MSH-16=1) must be acknowledged cleanly and NEVER create IncomingResult rows
+    const incomingBeforeQc = await prisma.incomingResult.count();
+    const ciaQcWire = [
+      'MSH|^~\\&|Analyzer id|CIA3000|LIS ID||20261220114124||ORU^R01|1|P|2.3.1||||2||UNICODE|||',
+      'OBR|1|1|ALT|Analyzer id|||20261220113124|||4^1|1||QC1||0||123|40|1|123.232|U/L|+3SD||1-3s',
+    ].join('\r');
+    const resCiaQc = await processDeviceIngestSql({
+      apiKey: devClia.apiKey,
+      deviceId: devClia.id,
+      protocol: 'HL7_V2',
+      rawPayload: ciaQcWire,
+    });
+    assert.strictEqual(resCiaQc.success, true);
+    assert.strictEqual(resCiaQc.status, 'IGNORED_QC');
+    assert.strictEqual(resCiaQc.ignored, true);
+
+    const abaCalWire = [
+      'MSH|^~\\&|Acculab|ABA400|||20261220143737||ORU^R01|1|P|2.3.1||||1||UNICODE||',
+      'OBR|1|6|ASO|Acculab^ABA400|||20261220123056||8||3|1^2^3|1111^2222^3333|WATER^CALIB1^CALIB2',
+    ].join('\r');
+    const resAbaCal = await processDeviceIngestSql({
+      apiKey: dev300t.apiKey,
+      deviceId: dev300t.id,
+      protocol: 'HL7_V2',
+      rawPayload: abaCalWire,
+    });
+    assert.strictEqual(resAbaCal.success, true);
+    assert.strictEqual(resAbaCal.status, 'IGNORED_QC');
+    assert.strictEqual(await prisma.incomingResult.count(), incomingBeforeQc, 'QC/Calibration frames must not create IncomingResult rows');
+
+    // FAC200 Coagulation wire-format verification (PID-2 sample ID, OBR||P|N, OBX ^PT & ^S)
+    const fac200Wire = [
+      'MSH|^~\\&||FAC200|LIS||20261220161137.495+0800||ORU^R01|2|P|2.3.1||||||UTF8',
+      'PID||7015|||^Unknown|||M',
+      'OBR||P|N',
+      'OBX|1|ST|^PT||13.4|^S|10.0-14.0|||||||20261220094133.805+0800|||0',
+      'OBX|1|ST|^INR||1.08||0.8-1.2|||||||20261220094133.805+0800|||0',
+      'OBX|1|ST|^APTT||31.2|^S|22.0-36.0|||||||20261220094133.805+0800|||0',
+    ].join('\r');
+    const parsedFac = parseHl7V2(fac200Wire);
+    assert.strictEqual(parsedFac.sampleNumber, 7015, 'FAC200 must ignore OBR||P|N flags and resolve sample ID from PID-2');
+    assert.deepStrictEqual(
+      parsedFac.items.map((i) => [i.testCode, i.value, i.unit]),
+      [
+        ['PT', '13.4', 'S'],
+        ['INR', '1.08', ''],
+        ['APTT', '31.2', 'S'],
+      ]
+    );
+
+    // Wondfo SmarLumi FC-2100 real wire-format regression guard:
+    // OBR-2 carries the reagent cartridge code (FY1825901F / FA4626801B), while OBR-3 carries the
+    // actual Labryo Sample ID (1099 / 1098), and OBX-3 is numeric with assay name in OBX-4 (VB12 / 25-OH VD).
+    const sampleWondfo1099 = await prisma.sample.create({
+      data: {
+        id: 'smp-1099-wondfo',
+        sampleNumber: 1099,
+        patientId: patient.id,
+        status: 'RECEIVED',
+        priceTotal: 30000,
+        paidAmount: 30000,
+        remainingAmount: 0,
+      },
+    });
+    for (const c of ['VITB12', 'VITD']) {
+      await prisma.sampleTest.create({
+        data: {
+          id: `st-1099-${c}`,
+          sampleId: sampleWondfo1099.id,
+          testId: catalogIdByCode.get(c)!,
+          status: 'PENDING',
+          priceAtTime: 15000,
+        },
+      });
+    }
+
+    const wondfoVb12Wire = [
+      'MSH|^~\\&|wondfo|Chemiluminescence^FC21002405200021^FC2000|||20261022172313||ORU^R01^ORU_R01|FC21002405200021_282261f1-29|P|2.3.1',
+      'OBR|FC21002405200021_1099_|FY1825901F|1099|FC21002405200021^FC2000|||20261022165707|20261022172313|||||||Serum||||||||||',
+      'OBX|FC21002405200021_1099__1|NM|4|VB12|324.48|pg/mL|196.63-772.2||||F||1127605|20261022172313||||||',
+    ].join('\r');
+    const parsedWondfo1 = parseHl7V2(wondfoVb12Wire);
+    assert.strictEqual(parsedWondfo1.sampleNumber, 1099, 'Wondfo OBR-3 (1099) must take precedence over cartridge code OBR-2 (FY1825901F)');
+    assert.strictEqual(parsedWondfo1.sampleBarcode, '1099');
+    assert.deepStrictEqual(parsedWondfo1.items.map((i) => [i.testCode, i.value]), [['VB12', '324.48']]);
+
+    const resWondfo1 = await processDeviceIngestSql({
+      apiKey: devClia.apiKey,
+      deviceId: devClia.id,
+      protocol: 'HL7_V2',
+      rawPayload: wondfoVb12Wire,
+    });
+    assert.strictEqual(resWondfo1.success, true);
+    assert.strictEqual(resWondfo1.appliedItems, 1);
+
+    const wondfoVitDWire = [
+      'MSH|^~\\&|wondfo|Chemiluminescence^FC21002405200021^FC2000|||20261022162623||ORU^R01^ORU_R01|FC21002405200021_68424484-74|P|2.3.1',
+      'OBR|FC21002405200021_1099_|FA4626801B|1099|FC21002405200021^FC2000|||20261022161909|20261022162623|||||||Serum||||||||||',
+      'OBX|FC21002405200021_1099__1|NM|11|25-OH VD|15.14|ng/mL|21-29||||F||1031928|20261022162415||||||||',
+    ].join('\r');
+    const resWondfo2 = await processDeviceIngestSql({
+      apiKey: devClia.apiKey,
+      deviceId: devClia.id,
+      protocol: 'HL7_V2',
+      rawPayload: wondfoVitDWire,
+    });
+    assert.strictEqual(resWondfo2.success, true);
+    assert.strictEqual(resWondfo2.appliedItems, 1, 'Wondfo spaced code "25-OH VD" must match VITD via alias');
+
+    const wondfoRows = await prisma.sampleTest.findMany({ where: { sampleId: sampleWondfo1099.id }, include: { test: true } });
+    const wondfoMap = new Map(wondfoRows.map((r) => [String(r.test.code).toUpperCase(), r.resultValue]));
+    assert.strictEqual(wondfoMap.get('VITB12'), '324.48');
+    assert.strictEqual(wondfoMap.get('VITD'), '15.14');
+
+    // Generic unknown analyzer with non-sample cartridge token in OBR-2 and clean numeric sample ID in OBR-3
+    const genericCartridgeWire = [
+      'MSH|^~\\&|GenericCLIA|ImmunoX|||20261022170000||ORU^R01|9|P|2.3.1',
+      'OBR|1|REAG9988X|1099|ImmunoX',
+      'OBX|1|NM|TSH|2.10|uIU/mL|0.27-4.20|N|||F',
+    ].join('\r');
+    assert.strictEqual(parseHl7V2(genericCartridgeWire).sampleNumber, 1099);
+
+    // Clinical safety check: Acculab unregistered OBR-2=99999 with internal seq OBR-3=1099 must NEVER collide with patient #1099
+    const acculabUnregisteredWire = [
+      'MSH|^~\\&|Acculab|ABA400|||20261220101830||ORU^R01|3|P|2.3.1||||0||UNICODE||',
+      'PID|1||""||Ghost||19851001000000|M',
+      'OBR|1|99999|1099|Acculab^ABA400|Y|20261220073253|20261220093253||||||||Serum',
+      'OBX|1|NM|5|ALT|88.8|U/L|0-41|H|||F',
+    ].join('\r');
+    const resAcculabUnreg = await processDeviceIngestSql({
+      apiKey: dev300t.apiKey,
+      deviceId: dev300t.id,
+      protocol: 'HL7_V2',
+      rawPayload: acculabUnregisteredWire,
+    });
+    assert.strictEqual(resAcculabUnreg.sampleMatched, false, 'Unregistered Acculab OBR-2=99999 must NEVER fall back to OBR-3 seq=1099');
   });
 });

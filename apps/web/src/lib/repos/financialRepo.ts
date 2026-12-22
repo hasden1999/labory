@@ -83,7 +83,7 @@ export async function getNextVoucherNumberSql(): Promise<number> {
  * whenever `DailyFinancialSummary` is populated, with a clean indexed live fallback when empty.
  */
 export async function getFinancialSummarySql(timeframe = 'all'): Promise<any> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const range = resolveFinancialTimeframeRange(timeframe);
   const startDay = range ? toLocalDayString(range.startMs) : null;
   const endDay = range ? toLocalDayString(range.endMs) : null;
@@ -388,12 +388,15 @@ export async function listLedgerSql(filter: {
   const includeSampleBranch = typeFilter !== 'EXPENSE';
   const includeExpenseBranch = typeFilter !== 'INCOME';
 
-  const buildBranchSql = (mode: 'agg' | 'page'): { sql: string; params: any[] } => {
+  const buildBranchSql = (
+    mode: 'agg' | 'page',
+    useLedgerCoveringHint = true
+  ): { sql: string; params: any[] } => {
     const branches: string[] = [];
     const params: any[] = [];
     const branchTopK = offset + limit;
 
-    // 1. Sample INCOME branch (indexed on Sample_isDeleted_createdAt_id_idx)
+    // 1. Sample INCOME branch (indexed on Sample_ledger_covering_idx / Sample_isDeleted_createdAt_id_idx)
     if (includeSampleBranch) {
       const sWhere: string[] = [
         's."isDeleted" = 0',
@@ -427,12 +430,13 @@ export async function listLedgerSql(filter: {
 
       if (mode === 'agg') {
         const joinSql = hasSearch ? 'LEFT JOIN "Patient" p ON p."id" = s."patientId"' : '';
+        const idxHint = !hasSearch && useLedgerCoveringHint ? 'INDEXED BY "Sample_ledger_covering_idx"' : '';
         branches.push(`
           SELECT
             COUNT(*) AS cnt,
             COALESCE(SUM(CAST(s."paidAmount" AS REAL)), 0) AS totalIncome,
             0.0 AS totalExpense
-          FROM "Sample" s
+          FROM "Sample" s ${idxHint}
           ${joinSql}
           WHERE ${sWhere.join(' AND ')}
         `);
@@ -619,11 +623,21 @@ export async function listLedgerSql(filter: {
     return { sql: branches.join('\nUNION ALL\n'), params };
   };
 
-  const aggQuery = buildBranchSql('agg');
+  const aggQuery = buildBranchSql('agg', true);
+  const aggFallbackQuery = buildBranchSql('agg', false);
   const pageQuery = buildBranchSql('page');
 
   const aggSql = `
     WITH unified AS (${aggQuery.sql})
+    SELECT
+      COALESCE(SUM(u.cnt), 0) AS total,
+      COALESCE(SUM(u.totalIncome), 0) AS totalIncome,
+      COALESCE(SUM(u.totalExpense), 0) AS totalExpense
+    FROM unified u;
+  `;
+
+  const aggFallbackSql = `
+    WITH unified AS (${aggFallbackQuery.sql})
     SELECT
       COALESCE(SUM(u.cnt), 0) AS total,
       COALESCE(SUM(u.totalIncome), 0) AS totalIncome,
@@ -670,9 +684,15 @@ export async function listLedgerSql(filter: {
                 totalExpense: cachedAgg!.totalExpense,
               },
             ])
-          : client.$queryRawUnsafe<
-              Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
-            >(aggSql, ...aggQuery.params),
+          : client
+              .$queryRawUnsafe<
+                Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
+              >(aggSql, ...aggQuery.params)
+              .catch(() =>
+                client.$queryRawUnsafe<
+                  Array<{ total: number | bigint; totalIncome: number | null; totalExpense: number | null }>
+                >(aggFallbackSql, ...aggFallbackQuery.params)
+              ),
         client.$queryRawUnsafe<Array<any>>(pageSql, ...pageQuery.params, limit, offset),
       ]),
     'financial-ledger-query'
@@ -737,7 +757,7 @@ export async function listExpensesSql(filter: {
   const limit = clampLimit(filter.limit, 100, 200);
   const offset = (page - 1) * limit;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const where: Record<string, any> = {};
   if (filter.category && filter.category !== 'ALL') where.category = String(filter.category);
   if (filter.search?.trim()) {
@@ -937,7 +957,7 @@ export async function deleteExpenseSql(id: string): Promise<boolean> {
  * Used by `GET /api/doctors?lite=1` for intake dropdowns and catalog cache refreshes.
  */
 export async function getDoctorsLiteSql(options: { includeInactive?: boolean } = {}): Promise<any[]> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const rows = await withSqliteRetry(
     () =>
       client.referringDoctor.findMany({
@@ -960,31 +980,59 @@ export async function getDoctorsLiteSql(options: { includeInactive?: boolean } =
   }));
 }
 
+interface DoctorsWithStatsCacheEntry {
+  rows: any[];
+  expiresAt: number;
+}
+
 export async function getDoctorsWithStatsSql(options: { includeInactive?: boolean } = {}): Promise<any[]> {
+  const cacheKey = `${process.env.DATABASE_URL || ''}:${options.includeInactive ? 'all' : 'active'}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+  const g = globalThis as unknown as { __labryoDoctorsStatsCache?: Map<string, DoctorsWithStatsCacheEntry> };
+  if (!g.__labryoDoctorsStatsCache) {
+    g.__labryoDoctorsStatsCache = new Map();
+  }
+  const hit = g.__labryoDoctorsStatsCache.get(cacheKey);
+  if (hit && Date.now() < hit.expiresAt) {
+    return hit.rows;
+  }
+
   const client = await ensureReadOnlyDbReady();
   const activeFilterSql = options.includeInactive ? '' : 'WHERE d."isActive" = 1';
+  const buildSql = (idxHint: string) => `
+    WITH doc_agg AS (
+      SELECT
+        s."doctorId" AS doctorId,
+        COUNT(*) AS sampleCount,
+        COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS totalRevenue,
+        COALESCE(SUM(COALESCE(s."paidAmount", 0)), 0) AS paidRevenue,
+        COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS totalCommission
+      FROM "Sample" s ${idxHint}
+      WHERE s."isDeleted" = 0
+        AND s."status" != 'REJECTED'
+        AND s."doctorId" IS NOT NULL
+      GROUP BY s."doctorId"
+    )
+    SELECT
+      d.*,
+      COALESCE(a.sampleCount, 0) AS sampleCount,
+      COALESCE(a.totalRevenue, 0) AS totalRevenue,
+      COALESCE(a.paidRevenue, 0) AS paidRevenue,
+      COALESCE(a.totalCommission, 0) AS totalCommission
+    FROM "ReferringDoctor" d
+    LEFT JOIN doc_agg a ON a.doctorId = d."id"
+    ${activeFilterSql}
+    ORDER BY d."name" ASC;
+  `;
+
   const rows = await withSqliteRetry(
     () =>
-      client.$queryRawUnsafe<Array<any>>(`
-        SELECT
-          d.*,
-          COUNT(s."id") AS sampleCount,
-          COALESCE(SUM(MAX(0, COALESCE(s."priceTotal", 0) - COALESCE(s."discount", 0))), 0) AS totalRevenue,
-          COALESCE(SUM(COALESCE(s."paidAmount", 0)), 0) AS paidRevenue,
-          COALESCE(SUM(COALESCE(s."doctorCommission", 0)), 0) AS totalCommission
-        FROM "ReferringDoctor" d
-        LEFT JOIN "Sample" s
-          ON s."doctorId" = d."id"
-         AND s."isDeleted" = 0
-         AND s."status" != 'REJECTED'
-        ${activeFilterSql}
-        GROUP BY d."id"
-        ORDER BY d."name" ASC;
-      `),
+      client
+        .$queryRawUnsafe<Array<any>>(buildSql('INDEXED BY "Sample_doctor_alltime_covering_idx"'))
+        .catch(() => client.$queryRawUnsafe<Array<any>>(buildSql(''))),
     'doctors-with-stats'
   );
 
-  return (rows || []).map((d) => ({
+  const formatted = (rows || []).map((d) => ({
     id: String(d.id),
     name: String(d.name || ''),
     phone: d.phone ?? null,
@@ -999,12 +1047,23 @@ export async function getDoctorsWithStatsSql(options: { includeInactive?: boolea
     paidRevenue: Number(d.paidRevenue || 0),
     totalCommission: Number(d.totalCommission || 0),
   }));
+
+  if (g.__labryoDoctorsStatsCache.size >= 8) {
+    const oldest = g.__labryoDoctorsStatsCache.keys().next().value;
+    if (oldest !== undefined) g.__labryoDoctorsStatsCache.delete(oldest);
+  }
+  g.__labryoDoctorsStatsCache.set(cacheKey, {
+    rows: formatted,
+    expiresAt: Date.now() + 60_000,
+  });
+
+  return formatted;
 }
 
 export async function findDoctorSql(id: string): Promise<any | null> {
   if (!id) return null;
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const row = await withSqliteRetry(
     () => client.referringDoctor.findUnique({ where: { id: String(id) } }),
     'doctor-find'
@@ -1031,7 +1090,7 @@ export async function getDoctorWithSamplesSql(
   if (!doctor) return null;
   const limit = clampLimit(options.limit, 50, 200);
 
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const range = resolveFinancialTimeframeRange(options.dateFilter);
   const where: Record<string, any> = { doctorId: String(id), isDeleted: false };
   if (range) where.createdAt = { gte: new Date(range.startMs), lte: new Date(range.endMs) };
@@ -1202,7 +1261,7 @@ export async function deleteDoctorSql(id: string): Promise<boolean> {
  * Shares `DailyFinancialSummary` / partial-index counts to minimize round-trips.
  */
 export async function getDashboardReportSql(): Promise<any> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const todayBounds = buildLocalDayRange('today')!;
   const thirtyDaysAgoMs = Date.now() - 30 * 86_400_000;
   const [
@@ -1369,46 +1428,92 @@ export async function getTestProfitabilitySql(timeframe = 'month'): Promise<any[
   try {
     const popCheck = await withSqliteRetry(
       () =>
-        client.$queryRawUnsafe<Array<{ cnt: number | bigint }>>(
-          'SELECT COUNT(*) AS cnt FROM "DailyTestUsageSummary" LIMIT 1;'
+        client.$queryRawUnsafe<Array<{ ok: number | bigint }>>(
+          'SELECT 1 AS ok FROM "DailyTestUsageSummary" LIMIT 1;'
         ),
       'financial-profitability-summary-check'
     );
-    if (Number(popCheck?.[0]?.cnt || 0) > 0) {
-      const summaryDayClause =
-        startDay && endDay ? 'WHERE d."day" >= ? AND d."day" <= ?' : '';
-      const summaryParams = startDay && endDay ? [startDay, endDay] : [];
-      rows = await withSqliteRetry(
-        () =>
-          client.$queryRawUnsafe<
-            Array<{
-              testId: string;
-              code: string | null;
-              name: string;
-              category: string;
-              count: number | bigint;
-              totalRevenue: number | null;
-              totalCost: number | null;
-            }>
-          >(
-            `SELECT
-               d."testId" AS testId,
-               tc."code" AS code,
-               COALESCE(tc."name", d."testId") AS name,
-               COALESCE(tc."category", 'عام') AS category,
-               COALESCE(SUM(d."count"), 0) AS count,
-               COALESCE(SUM(d."totalRevenue"), 0) AS totalRevenue,
-               COALESCE(SUM(d."totalCost"), 0) AS totalCost
-             FROM "DailyTestUsageSummary" d
-             LEFT JOIN "TestCatalog" tc ON tc."id" = d."testId"
-             ${summaryDayClause}
-             GROUP BY d."testId", tc."code", COALESCE(tc."name", d."testId"), COALESCE(tc."category", 'عام')
-             HAVING COALESCE(SUM(d."count"), 0) > 0
-             ORDER BY totalRevenue DESC;`,
-            ...summaryParams
-          ),
-        'financial-test-profitability-fastpath'
-      );
+    if (Array.isArray(popCheck) && popCheck.length > 0) {
+      if (!startDay || !endDay) {
+        // O(1,493 tests) all-time rollup via TotalTestUsageSummary (<3ms even across 1.24M daily rows)
+        const totalRollupRows = await withSqliteRetry(
+          () =>
+            client.$queryRawUnsafe<
+              Array<{
+                testId: string;
+                code: string | null;
+                name: string;
+                category: string;
+                count: number | bigint;
+                totalRevenue: number | null;
+                totalCost: number | null;
+              }>
+            >(
+              `SELECT
+                 t."testId" AS testId,
+                 tc."code" AS code,
+                 COALESCE(tc."name", t."testId") AS name,
+                 COALESCE(tc."category", 'عام') AS category,
+                 t."count" AS count,
+                 t."totalRevenue" AS totalRevenue,
+                 t."totalCost" AS totalCost
+               FROM "TotalTestUsageSummary" t
+               LEFT JOIN "TestCatalog" tc ON tc."id" = t."testId"
+               WHERE t."count" > 0
+               ORDER BY t."totalRevenue" DESC;`
+            ),
+          'financial-test-profitability-total-rollup'
+        ).catch(() => null);
+
+        if (Array.isArray(totalRollupRows) && totalRollupRows.length > 0) {
+          rows = totalRollupRows;
+        }
+      }
+
+      if (rows === null) {
+        const summaryDayClause =
+          startDay && endDay ? 'WHERE d."day" >= ? AND d."day" <= ?' : '';
+        const summaryParams = startDay && endDay ? [startDay, endDay] : [];
+        rows = await withSqliteRetry(
+          () =>
+            client.$queryRawUnsafe<
+              Array<{
+                testId: string;
+                code: string | null;
+                name: string;
+                category: string;
+                count: number | bigint;
+                totalRevenue: number | null;
+                totalCost: number | null;
+              }>
+            >(
+              `WITH agg AS (
+                 SELECT
+                   d."testId" AS testId,
+                   COALESCE(SUM(d."count"), 0) AS count,
+                   COALESCE(SUM(d."totalRevenue"), 0) AS totalRevenue,
+                   COALESCE(SUM(d."totalCost"), 0) AS totalCost
+                 FROM "DailyTestUsageSummary" d
+                 ${summaryDayClause}
+                 GROUP BY d."testId"
+                 HAVING COALESCE(SUM(d."count"), 0) > 0
+               )
+               SELECT
+                 a.testId AS testId,
+                 tc."code" AS code,
+                 COALESCE(tc."name", a.testId) AS name,
+                 COALESCE(tc."category", 'عام') AS category,
+                 a.count AS count,
+                 a.totalRevenue AS totalRevenue,
+                 a.totalCost AS totalCost
+               FROM agg a
+               LEFT JOIN "TestCatalog" tc ON tc."id" = a.testId
+               ORDER BY a.totalRevenue DESC;`,
+              ...summaryParams
+            ),
+          'financial-test-profitability-fastpath'
+        );
+      }
     }
   } catch {
     rows = null;
@@ -1518,6 +1623,38 @@ export async function syncPatientDebtorsSql(): Promise<number> {
   );
 }
 
+interface DebtorsGlobalSummaryCache {
+  totalReceivables: number;
+  totalPayables: number;
+  activeDebtorsCount: number;
+  patientDebtsTotal: number;
+  supplierDebtsTotal: number;
+  totalAccounts: number;
+  expiresAt: number;
+}
+
+interface DebtorsPageResponseCache {
+  payload: {
+    debtors: any[];
+    summary: {
+      totalReceivables: number;
+      totalPayables: number;
+      netBalance: number;
+      activeDebtorsCount: number;
+      patientDebtsTotal: number;
+      supplierDebtsTotal: number;
+      totalAccounts: number;
+    };
+    pagination: {
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+    };
+  };
+  expiresAt: number;
+}
+
 export async function getDebtorsSummarySql(
   type?: string,
   status?: string,
@@ -1541,220 +1678,217 @@ export async function getDebtorsSummarySql(
     totalPages: number;
   };
 }> {
-  // AUD-29: Strict read-only query on dedicated read connection (no syncPatientDebtorsSql write on GET).
-  // Uses partial index Sample_unpaid_debt_idx and a single merged DebtRecord aggregation.
+  const versionStamp = `${process.env.DATABASE_URL || ''}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+  const pageCacheKey = `${versionStamp}:${type || 'ALL'}:${status || 'ALL'}:${(query || '').trim()}:${pagination?.page ?? 'auto'}:${pagination?.pageSize ?? 'auto'}`;
+  const gPageCache = globalThis as unknown as {
+    __labryoDebtorsPageCache?: Map<string, DebtorsPageResponseCache>;
+  };
+  if (!gPageCache.__labryoDebtorsPageCache) {
+    gPageCache.__labryoDebtorsPageCache = new Map();
+  }
+  const cachedPage = gPageCache.__labryoDebtorsPageCache.get(pageCacheKey);
+  if (cachedPage && Date.now() < cachedPage.expiresAt) {
+    return cachedPage.payload;
+  }
+
+  // AUD-29: Strict read-only SQL-pushed query on dedicated read connection (zero writes on GET, O(pageSize) RAM).
+  // Uses covering indexes Sample_unpaid_patient_covering_idx + DebtRecord_debtor_covering_idx without loading 130k rows into JS.
   const client = await ensureReadOnlyDbReady();
 
-  const [debtorRows, unpaidSampleRows, debtRecRows] = await withSqliteRetry(
-    () =>
-      Promise.all([
-        client.debtor.findMany({ orderBy: { createdAt: 'desc' } }),
-        client.$queryRawUnsafe<
-          Array<{
-            patientId: string;
-            unpaidBilled: number | null;
-            unpaidPaid: number | null;
-            sampleRemaining: number | null;
-          }>
-        >(`
-          SELECT
-            "patientId" AS patientId,
-            COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS unpaidBilled,
-            COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS unpaidPaid,
-            COALESCE(SUM(MAX(0, COALESCE("remainingAmount", 0))), 0) AS sampleRemaining
-          FROM "Sample"
-          WHERE "isDeleted" = 0
-            AND "remainingAmount" > 0
-            AND "status" != 'REJECTED'
-            AND "patientId" IS NOT NULL
-          GROUP BY "patientId";
-        `),
-        client.$queryRawUnsafe<
-          Array<{
-            debtorId: string;
-            sampleIdNullDebt: number | null;
-            sampleIdNullPay: number | null;
-            allDebt: number | null;
-            allPay: number | null;
-            txCount: number | bigint;
-            lastMs: number | string | null;
-          }>
-        >(`
-          SELECT
-            "debtorId" AS debtorId,
-            COALESCE(SUM(CASE WHEN "sampleId" IS NULL AND "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS sampleIdNullDebt,
-            COALESCE(SUM(CASE WHEN "sampleId" IS NULL AND "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS sampleIdNullPay,
-            COALESCE(SUM(CASE WHEN "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS allDebt,
-            COALESCE(SUM(CASE WHEN "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS allPay,
-            COUNT(*) AS txCount,
-            MAX(${sqlEpochMs('"createdAt"')}) AS lastMs
-          FROM "DebtRecord"
-          GROUP BY "debtorId";
-        `),
-      ]),
-    'debtors-summary-query'
-  );
+  const buildAccountsCte = (useCoveringHints: boolean) => `
+    WITH unpaid_samples AS (
+      SELECT
+        "patientId" AS patientId,
+        COALESCE(SUM(MAX(0, COALESCE("priceTotal", 0) - COALESCE("discount", 0))), 0) AS unpaidBilled,
+        COALESCE(SUM(COALESCE("paidAmount", 0)), 0) AS unpaidPaid,
+        COALESCE(SUM(MAX(0, COALESCE("remainingAmount", 0))), 0) AS sampleRemaining
+      FROM "Sample" ${useCoveringHints ? 'INDEXED BY "Sample_unpaid_patient_covering_idx"' : ''}
+      WHERE "isDeleted" = 0
+        AND "remainingAmount" > 0
+        AND "status" != 'REJECTED'
+        AND "patientId" IS NOT NULL
+      GROUP BY "patientId"
+    ),
+    debt_rec AS (
+      SELECT
+        "debtorId" AS debtorId,
+        COALESCE(SUM(CASE WHEN "sampleId" IS NULL AND "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS nullDebt,
+        COALESCE(SUM(CASE WHEN "sampleId" IS NULL AND "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS nullPay,
+        COALESCE(SUM(CASE WHEN "type" = 'DEBT' THEN "amount" ELSE 0 END), 0) AS allDebt,
+        COALESCE(SUM(CASE WHEN "type" = 'PAYMENT' THEN "amount" ELSE 0 END), 0) AS allPay,
+        COUNT(*) AS txCount,
+        MAX(${sqlEpochMs('"createdAt"')}) AS lastMs
+      FROM "DebtRecord" ${useCoveringHints ? 'INDEXED BY "DebtRecord_debtor_covering_idx"' : ''}
+      GROUP BY "debtorId"
+    ),
+    raw_accounts AS (
+      SELECT
+        d."id" AS id,
+        d."name" AS name,
+        d."phone" AS phone,
+        d."notes" AS notes,
+        d."type" AS type,
+        d."patientId" AS patientId,
+        ${sqlEpochMs('d."createdAt"')} AS createdAtMs,
+        COALESCE(r.nullDebt, 0) AS nullDebt,
+        COALESCE(r.nullPay, 0) AS nullPay,
+        COALESCE(r.txCount, 0) AS txCount,
+        r.lastMs AS lastMs,
+        CASE
+          WHEN d."patientId" IS NOT NULL THEN COALESCE(u.unpaidBilled, 0) + COALESCE(r.nullDebt, 0)
+          ELSE COALESCE(r.allDebt, 0)
+        END AS totalDebt,
+        CASE
+          WHEN d."patientId" IS NOT NULL THEN COALESCE(u.unpaidPaid, 0) + COALESCE(r.nullPay, 0)
+          ELSE COALESCE(r.allPay, 0)
+        END AS totalPaid,
+        CASE
+          WHEN d."patientId" IS NOT NULL THEN MAX(0, COALESCE(u.sampleRemaining, 0) + COALESCE(r.nullDebt, 0) - COALESCE(r.nullPay, 0))
+          ELSE MAX(0, COALESCE(r.allDebt, 0) - COALESCE(r.allPay, 0))
+        END AS remainingBalance
+      FROM "Debtor" d
+      LEFT JOIN unpaid_samples u ON u.patientId = d."patientId"
+      LEFT JOIN debt_rec r ON r.debtorId = d."id"
 
-  const unpaidMap = new Map<
-    string,
-    { unpaidBilled: number; unpaidPaid: number; sampleRemaining: number }
-  >();
-  for (const s of unpaidSampleRows || []) {
-    unpaidMap.set(String(s.patientId), {
-      unpaidBilled: Number(s.unpaidBilled || 0),
-      unpaidPaid: Number(s.unpaidPaid || 0),
-      sampleRemaining: Number(s.sampleRemaining || 0),
-    });
+      UNION ALL
+
+      SELECT
+        'debtor-pat-' || p."id" AS id,
+        p."name" AS name,
+        p."phone" AS phone,
+        NULL AS notes,
+        'PATIENT' AS type,
+        p."id" AS patientId,
+        ${sqlEpochMs('p."createdAt"')} AS createdAtMs,
+        0 AS nullDebt,
+        0 AS nullPay,
+        0 AS txCount,
+        NULL AS lastMs,
+        u.unpaidBilled AS totalDebt,
+        u.unpaidPaid AS totalPaid,
+        MAX(0, u.sampleRemaining) AS remainingBalance
+      FROM unpaid_samples u
+      LEFT JOIN "Debtor" d2 ON d2."patientId" = u.patientId
+      JOIN "Patient" p ON p."id" = u.patientId
+      WHERE d2."id" IS NULL
+    ),
+    enriched AS (
+      SELECT
+        ra.*,
+        CASE
+          WHEN ra.remainingBalance <= 0 THEN 'PAID'
+          WHEN ra.totalPaid > 0 THEN 'PARTIAL'
+          ELSE 'PENDING'
+        END AS status
+      FROM raw_accounts ra
+    )
+  `;
+
+  const whereClauses: string[] = [];
+  const whereParams: any[] = [];
+  if (type && type !== 'ALL') {
+    whereClauses.push('e.type = ?');
+    whereParams.push(String(type));
   }
-
-  const existingDebtorPatientIds = new Set<string>();
-  for (const d of debtorRows) {
-    if (d.patientId) existingDebtorPatientIds.add(String(d.patientId));
-  }
-
-  // Synthesize read-only rows for any legacy/direct-seeded unpaid patient missing a Debtor row (zero writes)
-  const orphanPatientIds: string[] = [];
-  for (const pid of Array.from(unpaidMap.keys())) {
-    if (!existingDebtorPatientIds.has(pid)) {
-      orphanPatientIds.push(pid);
-    }
-  }
-  const virtualDebtorRows: Array<any> = [];
-  if (orphanPatientIds.length > 0) {
-    const orphanPatients = await withSqliteRetry(
-      () =>
-        client.patient.findMany({
-          where: { id: { in: orphanPatientIds.slice(0, 500) } },
-          select: { id: true, name: true, phone: true, createdAt: true },
-        }),
-      'debtors-orphan-patients-readonly'
-    );
-    for (const p of orphanPatients || []) {
-      virtualDebtorRows.push({
-        id: `debtor-pat-${p.id}`,
-        name: p.name,
-        phone: p.phone ?? null,
-        notes: null,
-        type: 'PATIENT',
-        patientId: p.id,
-        createdAt: p.createdAt,
-      });
-    }
-  }
-
-  const recMap = new Map<
-    string,
-    {
-      nullDebt: number;
-      nullPay: number;
-      allDebt: number;
-      allPay: number;
-      txCount: number;
-      lastTransactionIso: string | null;
-    }
-  >();
-  for (const r of debtRecRows || []) {
-    const ms = Number(r.lastMs);
-    recMap.set(String(r.debtorId), {
-      nullDebt: Number(r.sampleIdNullDebt || 0),
-      nullPay: Number(r.sampleIdNullPay || 0),
-      allDebt: Number(r.allDebt || 0),
-      allPay: Number(r.allPay || 0),
-      txCount: Number(r.txCount || 0),
-      lastTransactionIso: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null,
-    });
-  }
-
-  let totalReceivables = 0;
-  let totalPayables = 0;
-  let patientDebtsTotal = 0;
-  let supplierDebtsTotal = 0;
-  let activeDebtorsCount = 0;
-
-  const allDebtorRows = [...debtorRows, ...virtualDebtorRows];
-  let enriched = allDebtorRows.map((d) => {
-    const rec = recMap.get(d.id) || {
-      nullDebt: 0,
-      nullPay: 0,
-      allDebt: 0,
-      allPay: 0,
-      txCount: 0,
-      lastTransactionIso: null,
-    };
-    let totalDebt = 0;
-    let totalPaid = 0;
-    let remainingBalance = 0;
-
-    if (d.patientId) {
-      const unpaid = unpaidMap.get(d.patientId) || {
-        unpaidBilled: 0,
-        unpaidPaid: 0,
-        sampleRemaining: 0,
-      };
-      totalDebt = unpaid.unpaidBilled + rec.nullDebt;
-      totalPaid = unpaid.unpaidPaid + rec.nullPay;
-      remainingBalance = Math.max(0, unpaid.sampleRemaining + rec.nullDebt - rec.nullPay);
-    } else {
-      totalDebt = rec.allDebt;
-      totalPaid = rec.allPay;
-      remainingBalance = Math.max(0, totalDebt - totalPaid);
-    }
-
-    const derivedStatus = remainingBalance <= 0 ? 'PAID' : totalPaid > 0 ? 'PARTIAL' : 'PENDING';
-
-    if (d.type === 'SUPPLIER') {
-      totalPayables += remainingBalance;
-      supplierDebtsTotal += remainingBalance;
-    } else {
-      totalReceivables += remainingBalance;
-      if (d.type === 'PATIENT') {
-        patientDebtsTotal += remainingBalance;
-      }
-    }
-    if (remainingBalance > 0) activeDebtorsCount += 1;
-
-    return {
-      id: d.id,
-      name: d.name,
-      phone: d.phone ?? null,
-      notes: d.notes ?? null,
-      type: d.type,
-      patientId: d.patientId ?? null,
-      createdAt: toIsoString(d.createdAt),
-      totalDebt,
-      totalPaid,
-      remainingBalance,
-      status: derivedStatus,
-      transactionCount: rec.txCount,
-      lastTransactionAt: rec.lastTransactionIso ?? toIsoString(d.createdAt),
-      _nullDebt: rec.nullDebt,
-      _nullPay: rec.nullPay,
-    };
-  });
-
-  if (type && type !== 'ALL') enriched = enriched.filter((d) => d.type === type);
   if (status && status !== 'ALL') {
     if (status === 'UNPAID' || status === 'PENDING_ONLY') {
-      enriched = enriched.filter((d) => d.remainingBalance > 0);
+      whereClauses.push('e.remainingBalance > 0');
     } else if (status === 'SETTLED') {
-      enriched = enriched.filter((d) => d.remainingBalance <= 0);
+      whereClauses.push('e.remainingBalance <= 0');
     } else {
-      enriched = enriched.filter((d) => d.status === status);
+      whereClauses.push('e.status = ?');
+      whereParams.push(String(status));
     }
   }
   if (query?.trim()) {
-    const q = query.trim().toLowerCase();
-    enriched = enriched.filter(
-      (d) =>
-        d.name.toLowerCase().includes(q) ||
-        (d.phone || '').toLowerCase().includes(q) ||
-        (d.notes || '').toLowerCase().includes(q)
+    const qLike = `%${escapeSqlLike(query.trim())}%`;
+    whereClauses.push(
+      `(e.name LIKE ? ESCAPE '\\' OR COALESCE(e.phone, '') LIKE ? ESCAPE '\\' OR COALESCE(e.notes, '') LIKE ? ESCAPE '\\')`
     );
+    whereParams.push(qLike, qLike, qLike);
   }
+  const filterWhereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  const hasFilters = whereClauses.length > 0;
 
-  enriched.sort((a, b) => b.remainingBalance - a.remainingBalance);
+  const summaryCacheKey = `${process.env.DATABASE_URL || ''}:${getSampleRepoCacheVersion()}:${getFinancialCacheVersion()}`;
+  const gCache = globalThis as unknown as { __labryoDebtorsSummaryCache?: Map<string, DebtorsGlobalSummaryCache> };
+  if (!gCache.__labryoDebtorsSummaryCache) {
+    gCache.__labryoDebtorsSummaryCache = new Map();
+  }
+  const cachedGlobalSummary = gCache.__labryoDebtorsSummaryCache.get(summaryCacheKey);
+  const hasValidSummaryCache = Boolean(cachedGlobalSummary && Date.now() < cachedGlobalSummary.expiresAt);
 
-  const totalFiltered = enriched.length;
+  const runSummaryAndCount = async (useHints: boolean) => {
+    const cte = buildAccountsCte(useHints);
+    if (hasValidSummaryCache && !hasFilters) {
+      return {
+        globalSummary: cachedGlobalSummary!,
+        totalFiltered: cachedGlobalSummary!.totalAccounts,
+      };
+    }
+    if (hasValidSummaryCache && hasFilters) {
+      const cntRows = await client.$queryRawUnsafe<Array<{ totalFiltered: number | bigint }>>(
+        `${cte} SELECT COUNT(*) AS totalFiltered FROM enriched e ${filterWhereSql};`,
+        ...whereParams
+      );
+      return {
+        globalSummary: cachedGlobalSummary!,
+        totalFiltered: Number(cntRows?.[0]?.totalFiltered || 0),
+      };
+    }
+    const aggRows = await client.$queryRawUnsafe<
+      Array<{
+        totalReceivables: number | null;
+        totalPayables: number | null;
+        patientDebtsTotal: number | null;
+        supplierDebtsTotal: number | null;
+        activeDebtorsCount: number | bigint | null;
+        totalAccounts: number | bigint | null;
+        totalFiltered: number | bigint | null;
+      }>
+    >(
+      `${cte}
+       SELECT
+         COALESCE(SUM(CASE WHEN e.type != 'SUPPLIER' THEN e.remainingBalance ELSE 0 END), 0) AS totalReceivables,
+         COALESCE(SUM(CASE WHEN e.type = 'SUPPLIER' THEN e.remainingBalance ELSE 0 END), 0) AS totalPayables,
+         COALESCE(SUM(CASE WHEN e.type = 'PATIENT' THEN e.remainingBalance ELSE 0 END), 0) AS patientDebtsTotal,
+         COALESCE(SUM(CASE WHEN e.type = 'SUPPLIER' THEN e.remainingBalance ELSE 0 END), 0) AS supplierDebtsTotal,
+         COALESCE(SUM(CASE WHEN e.remainingBalance > 0 THEN 1 ELSE 0 END), 0) AS activeDebtorsCount,
+         COUNT(*) AS totalAccounts,
+         ${
+           hasFilters
+             ? `(SELECT COUNT(*) FROM enriched e ${filterWhereSql})`
+             : 'COUNT(*)'
+         } AS totalFiltered
+       FROM enriched e;`,
+      ...(hasFilters ? whereParams : [])
+    );
+    const sRow = aggRows?.[0];
+    const summaryEntry: DebtorsGlobalSummaryCache = {
+      totalReceivables: Number(sRow?.totalReceivables || 0),
+      totalPayables: Number(sRow?.totalPayables || 0),
+      patientDebtsTotal: Number(sRow?.patientDebtsTotal || 0),
+      supplierDebtsTotal: Number(sRow?.supplierDebtsTotal || 0),
+      activeDebtorsCount: Number(sRow?.activeDebtorsCount || 0),
+      totalAccounts: Number(sRow?.totalAccounts || 0),
+      expiresAt: Date.now() + 30_000,
+    };
+    if (gCache.__labryoDebtorsSummaryCache!.size >= 8) {
+      const oldest = gCache.__labryoDebtorsSummaryCache!.keys().next().value;
+      if (oldest !== undefined) gCache.__labryoDebtorsSummaryCache!.delete(oldest);
+    }
+    gCache.__labryoDebtorsSummaryCache!.set(summaryCacheKey, summaryEntry);
+    return {
+      globalSummary: summaryEntry,
+      totalFiltered: Number(sRow?.totalFiltered || 0),
+    };
+  };
+
+  const { globalSummary, totalFiltered } = await withSqliteRetry(
+    () => runSummaryAndCount(true).catch(() => runSummaryAndCount(false)),
+    'debtors-summary-agg'
+  );
+
   const hasExplicitPagination =
     pagination?.page !== undefined || pagination?.pageSize !== undefined;
   const page = hasExplicitPagination ? clampPage(pagination?.page, 1) : 1;
@@ -1762,11 +1896,69 @@ export async function getDebtorsSummarySql(
     ? clampLimit(pagination?.pageSize, 50, 200)
     : Math.max(50, Math.min(500, totalFiltered || 50));
   const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
-  const pagedSlice = hasExplicitPagination
-    ? enriched.slice((page - 1) * pageSize, page * pageSize)
-    : enriched.slice(0, pageSize);
+  const offset = hasExplicitPagination ? (page - 1) * pageSize : 0;
 
-  // Hydrate lifetime billed/paid totals ONLY for the bounded returned patient slice (uses Sample_patientId_createdAt_idx)
+  const runPageFetch = (useHints: boolean) =>
+    client.$queryRawUnsafe<Array<any>>(
+      `${buildAccountsCte(useHints)}
+       SELECT
+         e.id,
+         e.name,
+         e.phone,
+         e.notes,
+         e.type,
+         e.patientId,
+         e.createdAtMs,
+         e.totalDebt,
+         e.totalPaid,
+         e.remainingBalance,
+         e.status,
+         e.txCount,
+         e.lastMs,
+         e.nullDebt,
+         e.nullPay
+       FROM enriched e
+       ${filterWhereSql}
+       ORDER BY e.remainingBalance DESC, e.createdAtMs DESC
+       LIMIT ? OFFSET ?;`,
+      ...whereParams,
+      pageSize,
+      offset
+    );
+
+  const pageRows =
+    totalFiltered > 0
+      ? await withSqliteRetry(
+          () => runPageFetch(true).catch(() => runPageFetch(false)),
+          'debtors-summary-page'
+        )
+      : [];
+
+  const pagedSlice = (pageRows || []).map((r) => {
+    const createdIso = toIsoString(r.createdAtMs != null ? Number(r.createdAtMs) : null);
+    const lastMsNum = Number(r.lastMs);
+    const lastTxIso =
+      Number.isFinite(lastMsNum) && lastMsNum > 0 ? new Date(lastMsNum).toISOString() : null;
+    return {
+      id: String(r.id),
+      name: String(r.name || ''),
+      phone: r.phone ?? null,
+      notes: r.notes ?? null,
+      type: String(r.type || 'PATIENT'),
+      patientId: r.patientId ? String(r.patientId) : null,
+      createdAt: createdIso,
+      totalDebt: Number(r.totalDebt || 0),
+      totalPaid: Number(r.totalPaid || 0),
+      remainingBalance: Number(r.remainingBalance || 0),
+      status: String(r.status || 'PENDING'),
+      transactionCount: Number(r.txCount || 0),
+      lastTransactionAt: lastTxIso ?? createdIso,
+      _nullDebt: Number(r.nullDebt || 0),
+      _nullPay: Number(r.nullPay || 0),
+    };
+  });
+
+  // Hydrate lifetime billed/paid totals ONLY for the bounded returned patient slice (uses Sample_isDeleted_patientId_createdAt_idx)
   const slicePatientIds = pagedSlice
     .map((d) => d.patientId)
     .filter((pid): pid is string => Boolean(pid));
@@ -1811,16 +2003,16 @@ export async function getDebtorsSummarySql(
 
   const finalDebtors = pagedSlice.map(({ _nullDebt, _nullPay, ...rest }) => rest);
 
-  return {
+  const responsePayload = {
     debtors: finalDebtors,
     summary: {
-      totalReceivables,
-      totalPayables,
-      netBalance: totalReceivables - totalPayables,
-      activeDebtorsCount,
-      patientDebtsTotal,
-      supplierDebtsTotal,
-      totalAccounts: allDebtorRows.length,
+      totalReceivables: globalSummary.totalReceivables,
+      totalPayables: globalSummary.totalPayables,
+      netBalance: globalSummary.totalReceivables - globalSummary.totalPayables,
+      activeDebtorsCount: globalSummary.activeDebtorsCount,
+      patientDebtsTotal: globalSummary.patientDebtsTotal,
+      supplierDebtsTotal: globalSummary.supplierDebtsTotal,
+      totalAccounts: globalSummary.totalAccounts,
     },
     pagination: {
       page,
@@ -1829,6 +2021,17 @@ export async function getDebtorsSummarySql(
       totalPages,
     },
   };
+
+  if (gPageCache.__labryoDebtorsPageCache.size >= 24) {
+    const oldest = gPageCache.__labryoDebtorsPageCache.keys().next().value;
+    if (oldest !== undefined) gPageCache.__labryoDebtorsPageCache.delete(oldest);
+  }
+  gPageCache.__labryoDebtorsPageCache.set(pageCacheKey, {
+    payload: responsePayload,
+    expiresAt: Date.now() + 30_000,
+  });
+
+  return responsePayload;
 }
 
 export async function createDebtorSql(data: {
@@ -1882,7 +2085,7 @@ export async function createDebtorSql(data: {
 }
 
 export async function getDebtorStatementSql(debtorId: string): Promise<any> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const debtor = await withSqliteRetry(
     () =>
       client.debtor.findUnique({
@@ -2519,7 +2722,7 @@ async function computeShiftLiveTotals(client: any, openedAt: Date, closedAt: Dat
 }
 
 export async function getCurrentShiftSql(): Promise<any | null> {
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const shift = await withSqliteRetry(
     () =>
       client.cashDrawerShift.findFirst({
@@ -2558,7 +2761,7 @@ export async function getCurrentShiftSql(): Promise<any | null> {
 
 export async function getShiftHistorySql(limit = 50): Promise<any[]> {
   const safeLimit = clampLimit(limit, 50, 200);
-  const client = await ensureDbReady();
+  const client = await ensureReadOnlyDbReady();
   const rows = await withSqliteRetry(
     () =>
       client.cashDrawerShift.findMany({

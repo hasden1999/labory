@@ -75,6 +75,10 @@ import {
 } from '../../lib/testClassifier';
 import {
   classifyResultRange,
+  filterRangesForPatientDisplay,
+  parseClinicalNumericValue,
+  parseSampleClinicalContext,
+  serializeSampleClinicalContext,
   computeAllDerivedTests,
   getFormulaMetadataForTest,
   hasAnyFormulaSupport,
@@ -84,9 +88,11 @@ import {
   normalizeStandardRangeLineToEnglish,
   type ComputedDerivedResult,
   type DerivedTestEntryInput,
+  type SampleClinicalContext,
 } from '@lab-manager/domain';
 import QualitativeResultInput from '../../components/common/QualitativeResultInput';
 import FormulaHelperPopover from '../../components/common/FormulaHelperPopover';
+import ClinicalContextBar from '../../components/common/ClinicalContextBar';
 import {
   encodeManualFlagOverride,
   evaluateQualitativeResult,
@@ -201,6 +207,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     return initialSnap?.samples?.[0]?.id ?? initialSnap?.selectedSampleId ?? null;
   });
   const [editedResults, setEditedResults] = useState<Record<string, string>>({});
+  const [sampleClinicalContext, setSampleClinicalContext] = useState<SampleClinicalContext | null>(null);
   const [manualFlagOverrides, setManualFlagOverrides] = useState<Record<string, ManualFlagOverride>>({});
   const [derivedOverrides, setDerivedOverrides] = useState<Record<string, boolean>>({});
   const [derivedCalcMeta, setDerivedCalcMeta] = useState<Record<string, ComputedDerivedResult>>({});
@@ -880,7 +887,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       resultMap: Record<string, string>,
       overridesMap: Record<string, boolean>,
       extraInputsMap: Record<string, Record<string, string>>,
-      visitPatient?: any
+      visitPatient?: any,
+      visitClinicalContext?: SampleClinicalContext | null
     ): { nextResults: Record<string, string>; metaRecord: Record<string, ComputedDerivedResult> } => {
       if (!Array.isArray(visitTests) || visitTests.length === 0) {
         return { nextResults: resultMap, metaRecord: {} };
@@ -911,6 +919,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
               ageDays: visitPatient.ageDays,
               birthDate: visitPatient.birthDate || undefined,
               gender: visitPatient.gender || 'MALE',
+              clinicalContext: visitClinicalContext,
             }
           : undefined,
         extraInputsMap
@@ -942,6 +951,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   useEffect(() => {
     if (!activeVisit) {
       setEditedResults({});
+      setSampleClinicalContext(null);
       setManualFlagOverrides({});
       setDerivedOverrides({});
       setDerivedCalcMeta({});
@@ -949,6 +959,10 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       setPatientsFormulaInputs({});
       return;
     }
+    const loadedClinicalCtx = parseSampleClinicalContext(
+      activeVisit.rawSample?.clinicalContextJson ?? activeVisit.rawSample?.clinicalContext
+    );
+    setSampleClinicalContext(loadedClinicalCtx);
     const map: Record<string, string> = {};
     const flagMap: Record<string, ManualFlagOverride> = {};
     const overrides: Record<string, boolean> = {};
@@ -967,11 +981,29 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       map,
       overrides,
       {},
-      activeVisit.patient
+      activeVisit.patient,
+      loadedClinicalCtx
     );
     setDerivedCalcMeta(metaRecord);
     setEditedResults(nextResults);
   }, [activeVisit?.sampleId, applyVisitDerivedAutoCalc]);
+
+  const handleSampleClinicalContextChange = (nextCtx: SampleClinicalContext | null) => {
+    const cleaned = parseSampleClinicalContext(nextCtx);
+    setSampleClinicalContext(cleaned);
+    if (activeVisit) {
+      const { nextResults, metaRecord } = applyVisitDerivedAutoCalc(
+        activeVisit.tests,
+        editedResults,
+        derivedOverrides,
+        patientsFormulaInputs,
+        activeVisit.patient,
+        cleaned
+      );
+      setDerivedCalcMeta(metaRecord);
+      setEditedResults(nextResults);
+    }
+  };
 
   const handleCyclePatientFlagOverride = (testKey: string) => {
     setManualFlagOverrides((prev) => {
@@ -1002,7 +1034,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       updated,
       nextOverrides,
       patientsFormulaInputs,
-      activeVisit?.patient
+      activeVisit?.patient,
+      sampleClinicalContext
     );
     setDerivedCalcMeta(metaRecord);
     setEditedResults(nextResults);
@@ -1028,7 +1061,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       editedResults,
       nextOverrides,
       nextExtra,
-      activeVisit?.patient
+      activeVisit?.patient,
+      sampleClinicalContext
     );
     setDerivedCalcMeta(metaRecord);
     setEditedResults(nextResults);
@@ -1043,6 +1077,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         gender: activeVisit.patient?.gender,
         age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
         birthDate: activeVisit.patient?.birthDate || undefined,
+        clinicalContext: sampleClinicalContext,
       };
       const testObj = st.test || st;
       const manualOverride: ManualFlagOverride =
@@ -1114,6 +1149,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       const amendedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/amend`, 'POST', {
         reason: trimmedReason,
         results: payloadToUse,
+        clinicalContextJson: serializeSampleClinicalContext(sampleClinicalContext),
         status: pendingAmendStatus,
       });
       setAmendModalOpen(false);
@@ -1137,6 +1173,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     try {
       const savedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
         results: resultsPayload,
+        clinicalContextJson: serializeSampleClinicalContext(sampleClinicalContext),
         status: allCompleted ? 'COMPLETED' : 'IN_PROGRESS',
         markReady: allCompleted,
       });
@@ -1190,11 +1227,16 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       const key = st.testId || st.id;
       return editedResults[key] !== undefined && String(editedResults[key] ?? '') !== String(st.resultValue ?? '');
     });
+    const nextCtxJson = serializeSampleClinicalContext(sampleClinicalContext);
+    const savedCtxJson = serializeSampleClinicalContext(
+      activeVisit.rawSample?.clinicalContextJson ?? activeVisit.rawSample?.clinicalContext
+    );
+    const hasContextChanges = (nextCtxJson || null) !== (savedCtxJson || null);
     const allHaveVal =
       activeVisit.tests.length > 0 &&
       activeVisit.tests.every((st: any) => getEffectiveValueForTest(activeVisit, st) !== '');
 
-    if (hasEditedChanges || (allHaveVal && !isCompletedStatus(activeVisit.sampleStatus))) {
+    if (hasEditedChanges || hasContextChanges || (allHaveVal && !isCompletedStatus(activeVisit.sampleStatus))) {
       try {
         const syncedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
           results: activeVisit.tests.map((st: any) => {
@@ -1213,6 +1255,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                 : {}),
             };
           }),
+          clinicalContextJson: nextCtxJson,
           status: allHaveVal ? 'COMPLETED' : 'IN_PROGRESS',
           markReady: allHaveVal,
         });
@@ -2579,6 +2622,26 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                   </span>
                 </div>
 
+                {/* Smart Clinical Context Bar (only renders when visit includes conditional/hormonal tests) */}
+                {activeVisit.tests.length > 0 && (
+                  <div style={{ padding: '6px 14px 2px', flexShrink: 0 }}>
+                    <ClinicalContextBar
+                      tests={activeVisit.tests.map((st: any) => st.test || st)}
+                      patient={{
+                        gender: activeVisit.patient?.gender,
+                        ageYears: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
+                        ageMonths: activeVisit.patient?.ageMonths,
+                        ageDays: activeVisit.patient?.ageDays,
+                        birthDate: activeVisit.patient?.birthDate || undefined,
+                      }}
+                      value={sampleClinicalContext}
+                      onChange={handleSampleClinicalContextChange}
+                      disabled={isActiveVisitLocked && !canOverridePostPrintLock}
+                      compact
+                    />
+                  </div>
+                )}
+
                 {/* Scrollable LTR Results Table */}
                 <div className="table-wrapper patients-results-table-wrap" style={{ flex: 1, minHeight: '160px', overflowY: 'auto', padding: '0 12px' }} dir="ltr">
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13.5px' }}>
@@ -2637,7 +2700,15 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                           const name = st.test?.name || code || 'Test';
                           const displayName = formatTestDisplayName(st.test?.name, code) || code || 'Test';
                           const unit = st.unit || st.test?.unit || '-';
-                          const rRangesArr = Array.isArray(st.test?.referenceRanges) ? st.test.referenceRanges : [];
+                          const pCtx = {
+                            gender: activeVisit.patient?.gender,
+                            age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
+                            birthDate: activeVisit.patient?.birthDate || undefined,
+                            clinicalContext: sampleClinicalContext,
+                          };
+                          const rRangesArr = Array.isArray(st.test?.referenceRanges)
+                            ? filterRangesForPatientDisplay(st.test.referenceRanges, pCtx)
+                            : [];
                           const resolvedRef = (st as any).resolvedRef;
                           const formattedRangesArr =
                             rRangesArr.length > 0
@@ -2661,9 +2732,19 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                   .join('\n')
                               : '';
 
+                          const val = editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || '');
+                          const specialType = isSpecialFormTest(code, name);
+
+                          // Determine status badge via shared domain + qualitative classifiers
+                          const testObj = st.test || { id: key, code, name, unit, refRangeText: st.test?.refRangeText || st.referenceRange || '-' };
+                          const classification = classifyResultRange(val, testObj, pCtx);
+
                           const refRange =
+                            (classification.appliedConditionLabel && classification.matchedRangeText
+                              ? `${classification.appliedConditionLabel}: ${classification.matchedRangeText}`
+                              : '') ||
                             (rRangesArr.length > 0
-                              ? (rRangesArr.length === 1 || resolvedRef?.matched) &&
+                              ? (rRangesArr.length === 1 || (resolvedRef?.matched && !classification.requiresClinicalContext)) &&
                                 resolvedRef?.rangeText &&
                                 resolvedRef.rangeText !== '-'
                                 ? resolvedRef.rangeText
@@ -2680,16 +2761,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                             st.test?.referenceRange ||
                             st.referenceRange ||
                             '-';
-                          const val = editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || '');
-                          const specialType = isSpecialFormTest(code, name);
 
-                          // Determine status badge via shared domain + qualitative classifiers
-                          const testObj = st.test || { id: key, code, name, unit, refRangeText: refRange };
-                          const pCtx = {
-                            gender: activeVisit.patient?.gender,
-                            age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
-                            birthDate: activeVisit.patient?.birthDate || undefined,
-                          };
                           const trimmedVal = String(val || '').trim();
                           const manualOverride: ManualFlagOverride =
                             manualFlagOverrides[key] ?? parseManualFlagOverride(st.technicianNotes);
@@ -2705,7 +2777,6 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                             : null;
                           const qualVisualTokens = qualOptions && qualEval ? qualEval.visualTokens : undefined;
 
-                          const classification = classifyResultRange(val, testObj, pCtx);
                           let statusLabel = 'قيد الفحص';
                           let statusBg = '#f1f5f9';
                           let statusColor = '#64748b';
@@ -2719,6 +2790,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                               statusLabel = 'طبيعي (يدوي)';
                               statusBg = '#dcfce7';
                               statusColor = '#15803d';
+                            } else if (!specialType && !qualOptions && parseClinicalNumericValue(trimmedVal).isNumeric && classification.flag === 'NONE') {
+                              statusLabel = classification.requiresClinicalContext ? 'اختر السياق السريري' : 'لا يوجد مدى محدد';
+                              if (classification.requiresClinicalContext) {
+                                statusBg = '#fef3c7';
+                                statusColor = '#b45309';
+                              }
                             } else if (qualEval) {
                               if (qualEval.statusLabel) {
                                 statusLabel = qualEval.statusLabel;
@@ -3123,40 +3200,11 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                   }
                                   return (
                                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
-                                      {lines.map((ln, lIdx) => {
-                                        const m = ln.match(/(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/);
-                                        const mGe = ln.match(/>=?\s*(\d+(?:\.\d+)?)/);
-                                        const mLe = ln.match(/<=?\s*(\d+(?:\.\d+)?)/);
-                                        return (
-                                          <button
-                                            key={lIdx}
-                                            type="button"
-                                            onClick={() => {
-                                              if (m) {
-                                                const mid = (parseFloat(m[1]) + parseFloat(m[2])) / 2;
-                                                handleResultChange(key, mid.toFixed(1));
-                                              } else if (mGe) {
-                                                handleResultChange(key, (parseFloat(mGe[1]) + 0.5).toFixed(1));
-                                              } else if (mLe) {
-                                                handleResultChange(key, (parseFloat(mLe[1]) * 0.8).toFixed(1));
-                                              }
-                                            }}
-                                            title="اضغط لاختيار هذا المدى وإدراج القيمة المطابقة"
-                                            style={{
-                                              padding: '2px 8px',
-                                              borderRadius: '5px',
-                                              border: '1px solid var(--border-color)',
-                                              backgroundColor: 'var(--bg-input)',
-                                              color: 'var(--text-main)',
-                                              fontSize: '11.5px',
-                                              fontWeight: 700,
-                                              cursor: 'pointer',
-                                            }}
-                                          >
-                                            {ln}
-                                          </button>
-                                        );
-                                      })}
+                                      {lines.map((ln, lIdx) => (
+                                        <span key={lIdx} dir="ltr" style={{ fontSize: '11.5px', fontWeight: 700 }}>
+                                          {ln}
+                                        </span>
+                                      ))}
                                     </div>
                                   );
                                 })()}
@@ -3877,6 +3925,9 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           onClose={() => setSpecialModal(null)}
           formType={specialModal.type as SpecializedClinicalFormType}
           patientName={activeVisit.patient?.name || ''}
+          patientGender={activeVisit.patient?.gender}
+          patientAgeYears={activeVisit.patient?.ageYears ?? activeVisit.patient?.age}
+          clinicalContext={sampleClinicalContext}
           sampleId={activeVisit.sampleNumber || activeVisit.sampleId}
           testCode={specialModal.testCode}
           testName={specialModal.testName}

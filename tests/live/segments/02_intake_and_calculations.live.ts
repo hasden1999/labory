@@ -258,6 +258,71 @@ export const segment02IntakeAndCalculations: LiveSegmentDef = {
       ctx.shared.lipidSample = fetched.json;
     });
 
+    await ctx.check('Context-dependent references survive save, workspace reload and report rendering', async () => {
+      const codes = ['FSH', 'LH', 'E2', 'PROG', 'PRG', '17-OHP', 'ACTH', 'CORT-AM', 'CEA'];
+      const tests = [];
+      for (const code of codes) {
+        const test = await ctx.findCatalogTest(code);
+        assert.equal(test?.code, code);
+        tests.push(test);
+      }
+      for (const gender of ['FEMALE', 'MALE']) {
+        const selected = gender === 'FEMALE' ? tests : tests.slice(0, 1);
+        const patient = await ctx.api.request('/api/patients', {
+          method: 'POST', body: { name: `اختبار مرجع الهرمونات ${gender} ${suffix}`, gender, age: 31 },
+        });
+        assert.ok(patient.ok);
+        const sample = await ctx.api.request('/api/samples', {
+          method: 'POST', body: { patientId: patient.json.id, tests: selected.map(t => t.id), priceTotal: 5000, paidAmount: 5000 },
+        });
+        assert.equal(sample.status, 201);
+        const id = sample.json.id;
+        const url = `/api/samples/${id}`;
+        const saved = await ctx.api.request(url + '/results', {
+          method: 'POST', body: { results: selected.map(t => ({ testId: t.id, resultValue: '15' })), status: 'COMPLETED' },
+        });
+        assert.equal(saved.status, 200);
+        const fetched = await ctx.api.request(url);
+        assert.equal(fetched.status, 200);
+        for (const test of selected) {
+          const row = fetched.json.tests.find((r: any) => r.testId === test.id);
+          assert.equal(row?.resultValue, '15', test.code);
+          assert.equal(row.isAbnormal, gender === 'MALE', test.code);
+          assert.deepEqual([row.refRangeLow, row.refRangeHigh], gender === 'MALE' ? [1, 11] : test.code === 'CORT-AM' ? [6, 23] : [null, null], test.code);
+        }
+        const print = await ctx.api.request(url + '/print');
+        assert.equal(print.status, 200);
+        if (gender === 'FEMALE') {
+          for (const label of ['Follicular phase', 'Midcycle', 'Luteal phase']) assert.ok(print.text.includes(label), label);
+        } else {
+          assert.match(print.text, /1\s*[-–]\s*11/);
+        }
+        await ctx.goto('/');
+        await ctx.waitForText('بيانات المريض', 25_000);
+        await ctx.page.evaluate((sampleId) => {
+          window.dispatchEvent(new CustomEvent('labryo:open-sample-in-workspace', { detail: { sampleId } }));
+        }, id);
+        await ctx.page.waitForFunction(() => Array.from(document.querySelectorAll('.results-grid-row'))
+          .some(row => /\bFSH\b/.test((row as HTMLElement).innerText) && row.querySelector('input')?.value === '15'), { timeout: 25_000 });
+        const fshFlags = () => ctx.page.evaluate(() => {
+          const row = Array.from(document.querySelectorAll('.results-grid-row')).find(r => /\bFSH\b/.test((r as HTMLElement).innerText))!;
+          row.scrollIntoView({ block: 'center' });
+          return Array.from(row.querySelectorAll('span')).map(s => s.textContent).filter(s => /^(↑|↓|✓)$/.test(s || ''));
+        });
+        assert.deepEqual(await fshFlags(), gender === 'MALE' ? ['↑'] : []);
+        await ctx.screenshot(`FSH-${gender}-15`);
+        const input = await ctx.page.evaluateHandle(() => {
+          const row = Array.from(document.querySelectorAll('.results-grid-row')).find(r => /\bFSH\b/.test((r as HTMLElement).innerText))!;
+          return row.querySelector<HTMLInputElement>('input[data-shift-nav="result"]')!;
+        });
+        await input.click({ clickCount: 3 });
+        await ctx.page.keyboard.type('2');
+        await ctx.page.waitForFunction(el => el.value === '2', {}, input);
+        assert.deepEqual(await fshFlags(), gender === 'MALE' ? ['✓'] : []);
+        await input.dispose();
+      }
+    });
+
     await ctx.check('Clinical safety: Non-pregnant female FBS=99 evaluates NORMAL (70-99) and does NOT trigger Pregnant (<92) High flag', async () => {
       const fbs = await ctx.findCatalogTest('FBS');
       assert.ok(fbs?.id, 'FBS missing from catalog');

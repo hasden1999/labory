@@ -7,6 +7,8 @@ import {
   reconcileStoreTestsInMemory,
 } from '../../packages/data/src/index';
 import {
+  classifyResultRange,
+  matchPatientReferenceRange,
   isAgeWithinRange,
   isPregnancyOnlyRangeLabel,
   resolveDynamicReferenceRange,
@@ -122,6 +124,66 @@ const byId = new Map(INITIAL_TESTS_CATALOG.map((t) => [t.id, t]));
   assert.ok(apob && apob.unit === 'mg/dL' && apob.refRangeHigh === 130, 'ApoB must use mg/dL with quantitative range');
 
   console.log('✅ 2. Accredited WHO/ACC/AHA/AAP/IFCC/KDIGO/AUA clinical cutoffs passed.');
+}
+
+
+// Distinguish contextual alternatives from diagnostic cutoffs across the catalog.
+{
+  const woman = { gender: 'FEMALE', age: 31 };
+  const contextual = ['FSH', 'LH', 'E2', 'PROG', 'PRG', '17-OHP', 'ACTH', 'CEA'];
+  const unresolved: string[] = [];
+  for (const test of INITIAL_TESTS_CATALOG) {
+    const resolved = resolveDynamicReferenceRange(test, woman, 15);
+    if (resolved.text?.startsWith('Context required')) unresolved.push(test.code);
+  }
+  assert.deepEqual(unresolved.sort(), [...contextual, 'OGTT-CURVE', 'HB-ELECTRO', 'CKMB-RI', 'QALB'].sort());
+  for (const code of contextual) {
+    const test = INITIAL_TESTS_CATALOG.find(t => t.code === code)!;
+    const rows = test.referenceRanges!;
+    assert.equal(matchPatientReferenceRange(rows, woman), null, code);
+    for (const value of ['0', '٢', '8', '15', '40', '200']) {
+      for (const referenceRanges of [rows, [...rows].reverse()]) {
+        const res = classifyResultRange(value, { ...test, referenceRanges }, woman);
+        assert.deepEqual([res.flag, res.arrow, res.badgeText, res.matchedCategoryLabel, res.lowBound, res.highBound],
+          ['NONE', '', '', null, null, null], code);
+      }
+    }
+    for (const row of rows.filter(r => r.sex !== 'M' && r.ageMax == null && r.label)) {
+      const patient = { ...woman, selectedCategoryLabel: row.label };
+      const selected = resolveDynamicReferenceRange(test, patient, 15);
+      assert.equal(selected.matchedBracket, row, code);
+      assert.equal(matchPatientReferenceRange(rows, patient), row, code);
+      assert.deepEqual([selected.low, selected.high], [row.low, row.high], code);
+    }
+  }
+
+  const fsh = byId.get('t-fsh')!;
+  for (const test of [fsh, { refRangeText: fsh.refRangeText }]) {
+    assert.equal(classifyResultRange(15, test, woman).flag, 'NONE');
+    assert.equal(classifyResultRange(15, test, { ...woman, selectedCategoryLabel: 'Midcycle' }).flag, 'NORMAL');
+    assert.equal(classifyResultRange(15, test, { ...woman, selectedCategoryLabel: 'Follicular phase' }).flag, 'HIGH');
+    assert.equal(classifyResultRange(15, test, { ...woman, selectedCategoryLabel: 'P. menopausal' }).flag, 'LOW');
+    assert.equal(classifyResultRange(15, test, { gender: 'M', age: 31 }).flag, 'HIGH');
+    assert.equal(classifyResultRange(15, test, {}).flag, 'NONE');
+  }
+  const byCode = (code: string) => INITIAL_TESTS_CATALOG.find(t => t.code === code)!;
+  assert.equal(resolveDynamicReferenceRange(byCode('17-OHP'), { gender: 'M', age: 8 }).high, 1);
+  assert.equal(resolveDynamicReferenceRange(byCode('CORT-AM'), { gender: 'F', age: 8 }).high, 15);
+  assert.equal(classifyResultRange(4, byCode('CORT-AM'), woman).flag, 'LOW');
+  assert.equal(classifyResultRange(4, byCode('CORT-PM'), woman).flag, 'NORMAL');
+  assert.equal(classifyResultRange(45, byCode('LPA'), woman).flag, 'HIGH');
+  assert.equal(classifyResultRange(5, byCode('CEA'), { ...woman, selectedCategoryLabel: 'Smokers' }).flag, 'HIGH');
+  for (const code of ['APOB', 'APO-B']) {
+    assert.equal(classifyResultRange(105, byCode(code), woman).flag, 'NORMAL');
+    assert.equal(classifyResultRange(105, byCode(code), { ...woman, selectedCategoryLabel: 'Optimal for High Risk' }).flag, 'HIGH');
+  }
+  for (const code of ['INR', 'PT-INR']) {
+    const res = classifyResultRange(2.7, byCode(code), woman);
+    assert.equal(res.flag, 'HIGH');
+    assert.doesNotMatch(res.matchedRangeText || '', /Therapeutic/);
+  }
+  assert.equal(classifyResultRange(7, byCode('HBA1C'), woman).matchedCategoryLabel, 'Diabetic');
+  console.log('✅ Contextual ranges and explicit selections verified across the catalog.');
 }
 
 // 3. Zero wrong qualitative placeholders ("Not detected" / "Negative") on fixed quantitative tests

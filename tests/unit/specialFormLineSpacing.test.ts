@@ -287,10 +287,10 @@ const formCases: SpecialFormCase[] = [
   {
     name: 'G.S.E (General Stool Examination)',
     tests: [{ id: 'st-gse', testId: 't-gse', test: { code: 'GSE', name: 'General Stool Examination' }, resultValue: gsePayload }],
-    rowMetricRegex: /padding:\s*(\d+(?:\.\d+)?)px 10px;\s*border-radius:\s*4px;/,
-    expectedAt80: { A4: 4.8, A5: 4.8 },
-    expectedAt100: { A4: 6, A5: 6 },
-    expectedAt150: { A4: 9, A5: 9 },
+    rowMetricRegex: /<td style="padding:\s*(\d+(?:\.\d+)?)px (?:8|10)px;\s*font-weight:\s*600;/,
+    expectedAt80: { A4: 2.8, A5: 2 },
+    expectedAt100: { A4: 3.5, A5: 2.5 },
+    expectedAt150: { A4: 5.3, A5: 3.8 },
   },
   {
     name: 'G.U.E (General Urine Examination — already applied, verify linear no-doubling)',
