@@ -328,10 +328,10 @@ function sanitizeSeedDatabaseFile(stagingDb, options = {}) {
         "labLicense = ''",
       ];
       if (sqliteColumnExists(db, 'Settings', 'reportTemplate')) {
-        resetClauses.push("reportTemplate = 'SUSPENDED_WAVE_ORB'");
+        resetClauses.push("reportTemplate = 'SANA_EDITORIAL_SWEEP'");
       }
       if (sqliteColumnExists(db, 'Settings', 'fontFamily')) {
-        resetClauses.push("fontFamily = 'Almarai'");
+        resetClauses.push("fontFamily = 'Alexandria'");
       }
       if (sqliteColumnExists(db, 'Settings', 'fontSize')) {
         resetClauses.push("fontSize = 'LARGE'");

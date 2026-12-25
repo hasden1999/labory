@@ -8,6 +8,7 @@ import {
   parseMultiBracketLegacyText,
   resolveDynamicReferenceRange,
 } from '../../packages/domain/src/rangeClassification';
+import { renderPrintBodyPages } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
 
 console.log('🧪 Starting Range Classification & Clinical Alert Unit Tests...');
 
@@ -347,6 +348,153 @@ console.log('🧪 Starting Range Classification & Clinical Alert Unit Tests...')
   assert.strictEqual(pappaRes.flag, 'NORMAL');
 
   console.log('✅ 10. Clinical safety pregnancy-range exclusion (FBS, D-Dimer, explicit override, pregnancy-only fallback) passed.');
+}
+
+// 11. Regression: Multi-tier diagnostic ranges (RBS / FBS / HbA1c) with mixed ageMin (0 vs null), custom spelling ("Predibetic"), and print highlight arrow (&#9656;)
+{
+  const customRbsMixedAgeMin = {
+    id: 't-rbs',
+    code: 'RBS',
+    name: 'Random Blood Sugar (RBS)',
+    unit: 'mg/dL',
+    isUserEdited: true,
+    referenceRanges: [
+      { id: 'rr-1', label: 'Normal', sex: 'any', ageMin: 0, ageMax: null, ageUnit: 'years', low: 90, high: 150, text: '90 - 150', isUserEdited: true },
+      { id: 'rr-2', label: 'Predibetic', sex: 'any', ageMin: null, ageMax: null, ageUnit: 'years', low: 150, high: 199, text: '150 - 199', isUserEdited: true },
+      { id: 'rr-3', label: 'Diabetic', sex: 'any', ageMin: null, ageMax: null, ageUnit: 'years', low: 200, high: null, text: '>= 200', isUserEdited: true },
+    ],
+  };
+
+  const patient64F = { gender: 'FEMALE', age: 64, ageYears: 64 };
+
+  // High diabetic result (215): MUST flag HIGH and match "Diabetic", NEVER "Normal"
+  const rbs215 = classifyResultRange(215, customRbsMixedAgeMin, patient64F);
+  assert.strictEqual(rbs215.flag, 'HIGH');
+  assert.strictEqual(rbs215.arrow, '↑');
+  assert.strictEqual(rbs215.matchedCategoryLabel, 'Diabetic', `Expected matchedCategoryLabel="Diabetic" for RBS=215, got ${rbs215.matchedCategoryLabel}`);
+  const resolved215 = resolveDynamicReferenceRange(customRbsMixedAgeMin, patient64F, '215');
+  assert.strictEqual(resolved215.matchedBracket?.id, 'rr-3');
+  assert.strictEqual(resolved215.low, 90);
+  assert.strictEqual(resolved215.high, 150);
+
+  // Prediabetic result (172): MUST flag HIGH and match "Predibetic"
+  const rbs172 = classifyResultRange(172, customRbsMixedAgeMin, patient64F);
+  assert.strictEqual(rbs172.flag, 'HIGH');
+  assert.strictEqual(rbs172.matchedCategoryLabel, 'Predibetic');
+
+  // Normal result (115): MUST be NORMAL and match "Normal"
+  const rbs115 = classifyResultRange(115, customRbsMixedAgeMin, patient64F);
+  assert.strictEqual(rbs115.flag, 'NORMAL');
+  assert.strictEqual(rbs115.matchedCategoryLabel, 'Normal');
+
+  // Low hypoglycemic result (55 < 90): MUST flag LOW and NOT highlight "Normal" as matched bracket
+  const rbs55 = classifyResultRange(55, customRbsMixedAgeMin, patient64F);
+  assert.strictEqual(rbs55.flag, 'LOW');
+  assert.strictEqual(rbs55.arrow, '↓');
+  const resolved55 = resolveDynamicReferenceRange(customRbsMixedAgeMin, patient64F, '55');
+  assert.strictEqual(resolved55.matchedBracket, null, 'Out-of-range low value on diagnostic tiers must not match Normal bracket');
+  assert.strictEqual(resolved55.low, 90);
+  assert.strictEqual(resolved55.high, 150);
+
+  // Even when lab customizes sex/age on Normal baseline alone, shared diagnostic tiers must still match
+  const rbsDemographicNormalWithSharedTiers = {
+    ...customRbsMixedAgeMin,
+    referenceRanges: [
+      { id: 'rr-f', label: 'Normal', sex: 'F', ageMin: 18, ageMax: null, ageUnit: 'years', low: 90, high: 150, text: '90 - 150', isUserEdited: true },
+      { id: 'rr-2', label: 'Predibetic', sex: 'any', ageMin: null, ageMax: null, ageUnit: 'years', low: 150, high: 199, text: '150 - 199', isUserEdited: true },
+      { id: 'rr-3', label: 'Diabetic', sex: 'any', ageMin: null, ageMax: null, ageUnit: 'years', low: 200, high: null, text: '>= 200', isUserEdited: true },
+    ],
+  };
+  assert.strictEqual(
+    resolveDynamicReferenceRange(rbsDemographicNormalWithSharedTiers, patient64F, '215').matchedBracket?.id,
+    'rr-3'
+  );
+
+  // Verify live PrintBody HTML rendering: &#9656; arrow must appear on Diabetic (NOT Normal) for 215,
+  // nowhere on Normal for 55, and still highlight Female demographic row on Uric Acid = 7.8
+  const buildPrintHtml = (testObj: any, resultValue: string) => {
+    const sample = {
+      id: 's-2866',
+      sampleNumber: 2866,
+      createdAt: '2026-12-24T17:18:00.000Z',
+      patient: { id: 'p-1', name: 'فوزة حمود', gender: 'FEMALE', age: 64, ageYears: 64 },
+      tests: [{ id: 'st-1', testId: testObj.id, resultValue, unit: testObj.unit, test: testObj }],
+    };
+    const settings = { paperSize: 'A4', labName: 'QA Lab', printRangeScope: 'ALL', groupingStyle: 'category' };
+    return renderPrintBodyPages({
+      sample,
+      store: { samples: [], specialties: [], testGroups: [] },
+      settings,
+      sectionParam: 'all',
+      template: 'CLASSIC',
+      primaryCol: '#1e3a8a',
+      textColor: '#0f172a',
+      borderColor: '#cbd5e1',
+      headerBgColor: '#1e3a8a',
+      headerTextColor: '#ffffff',
+      testNameFontSize: 12,
+      resultValueFontSize: 12,
+      unitFontSize: 11,
+      refRangeFontSize: 11,
+      resultValueFontWeight: 'bold',
+      customCellPadding: '7px 10px',
+      tableRowBorders: true,
+      tableZebraStriping: false,
+      visibleColumns: [
+        { id: 'testName', label: 'Investigation', visible: true, align: 'left' },
+        { id: 'result', label: 'Result', visible: true, align: 'center' },
+        { id: 'unit', label: 'Unit', visible: true, align: 'center' },
+        { id: 'refRange', label: 'Reference Range', visible: true, align: 'center' },
+      ],
+      groupByCategory: true,
+      containerClass: 'report-card',
+      renderWatermark: () => '',
+      renderFooter: () => '',
+      safePatientName: 'فوزة حمود',
+      safeDoctorName: 'Self / Direct',
+      safeLabName: 'QA Lab',
+      safeFooter: '',
+      clinicalAge: '64 Y',
+      patient: sample.patient,
+      doctor: null,
+      headerParams: { settings, safeLabName: 'QA Lab', sampleNumber: 2866, template: 'CLASSIC', primaryCol: '#1e3a8a' } as any,
+      patientBoxParams: { showPatientBox: true, safePatientName: 'فوزة حمود', safeDoctorName: 'Self / Direct', clinicalAge: '64 Y', gender: 'Female', sampleNumber: 2866, primaryCol: '#1e3a8a', settings } as any,
+    }).join('\n');
+  };
+
+  const html215 = buildPrintHtml(customRbsMixedAgeMin, '215');
+  assert.ok(
+    /&#9656;<\/span><span[^>]*>Diabetic:<\/span>/.test(html215),
+    'Printed report for RBS=215 MUST place highlight arrow (&#9656;) on Diabetic tier'
+  );
+  assert.ok(
+    !/&#9656;<\/span><span[^>]*>Normal:<\/span>/.test(html215),
+    'Printed report for RBS=215 MUST NEVER place highlight arrow (&#9656;) on Normal tier'
+  );
+
+  const html55 = buildPrintHtml(customRbsMixedAgeMin, '55');
+  assert.ok(
+    !/&#9656;<\/span><span[^>]*>Normal:<\/span>/.test(html55),
+    'Printed report for RBS=55 (LOW) MUST NEVER place highlight arrow (&#9656;) on Normal tier'
+  );
+
+  const demographicUaTest = {
+    id: 't-ua',
+    code: 'UA',
+    name: 'Uric Acid',
+    unit: 'mg/dL',
+    referenceRanges: [
+      { id: 'ua-m', label: 'Male', sex: 'M', ageMin: 0, ageMax: null, ageUnit: 'years', low: 3.5, high: 7.2, text: '3.5 - 7.2' },
+      { id: 'ua-f', label: 'Female', sex: 'F', ageMin: 0, ageMax: null, ageUnit: 'years', low: 2.6, high: 6.0, text: '2.6 - 6.0' },
+    ],
+  };
+  const htmlUaHighFemale = buildPrintHtml(demographicUaTest, '7.8');
+  assert.ok(
+    /&#9656;<\/span><span[^>]*>Female:<\/span>/.test(htmlUaHighFemale),
+    'Demographic Female bracket MUST still carry highlight arrow (&#9656;) even when result is HIGH'
+  );
+
+  console.log('✅ 11. Multi-tier diagnostic range matching & print highlight arrow regression passed.');
 }
 
 console.log('🎉 ALL Range Classification Unit Tests PASSED Successfully!\n');

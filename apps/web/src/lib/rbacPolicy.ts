@@ -406,7 +406,7 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
   {
     id: '/api/samples/[id]/mark-delivered',
     pattern: /^\/api\/samples\/[^/]+\/mark-delivered$/,
-    methods: { POST: protect(ROLE_GROUPS.ALL_STAFF) },
+    methods: { POST: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL) },
   },
   {
     id: '/api/samples/[id]/critical-call',
@@ -670,22 +670,22 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
   {
     id: '/api/financials/shifts/current',
     pattern: /^\/api\/financials\/shifts\/current$/,
-    methods: { GET: protect(ROLE_GROUPS.ALL_STAFF) },
+    methods: { GET: protect(ROLE_GROUPS.BILLING_STAFF) },
   },
   {
     id: '/api/financials/shifts/history',
     pattern: /^\/api\/financials\/shifts\/history$/,
-    methods: { GET: protect(ROLE_GROUPS.ALL_STAFF) },
+    methods: { GET: protect(ROLE_GROUPS.BILLING_STAFF) },
   },
   {
     id: '/api/financials/shifts/open',
     pattern: /^\/api\/financials\/shifts\/open$/,
-    methods: { POST: protect(ROLE_GROUPS.ALL_STAFF) },
+    methods: { POST: protect(ROLE_GROUPS.PETTY_CASH_STAFF) },
   },
   {
     id: '/api/financials/shifts/close',
     pattern: /^\/api\/financials\/shifts\/close$/,
-    methods: { POST: protect(ROLE_GROUPS.ALL_STAFF) },
+    methods: { POST: protect(ROLE_GROUPS.PETTY_CASH_STAFF) },
   },
   {
     id: '/api/expenses',

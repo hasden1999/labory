@@ -13,7 +13,7 @@ interface ArchitecturalPresetsGalleryProps {
   onSelectLegacy: (opt: ReportHeaderOption) => void;
 }
 
-function buildMiniArchitectureSvg(opt: ReportHeaderOption): string {
+export function buildMiniArchitectureSvg(opt: ReportHeaderOption): string {
   const p = opt.recommendedPrimary || '#1d4b8f';
   const s = opt.recommendedSecondary || '#3b82f6';
   const id = opt.id;
@@ -44,6 +44,68 @@ function buildMiniArchitectureSvg(opt: ReportHeaderOption): string {
     art = `<rect x="0" y="0" width="160" height="4" fill="#0f172a"/><rect x="132" y="9" width="14" height="14" stroke="#0f172a" stroke-width="1.5" fill="none"/><rect x="84" y="11" width="42" height="4" fill="#0f172a"/><line x1="10" y1="26" x2="150" y2="26" stroke="#0f172a" stroke-width="1.6"/><rect x="0" y="74" width="160" height="4" fill="#0f172a"/>`;
   }
   return `<svg viewBox="0 0 160 78" width="100%" height="100%" style="display:block;">${art}<rect x="14" y="37" width="132" height="5" rx="1.5" fill="${p}" fill-opacity="0.16"/><rect x="14" y="46" width="110" height="2.5" rx="1" fill="#cbd5e1"/><rect x="14" y="52" width="96" height="2.5" rx="1" fill="#e2e8f0"/><rect x="108" y="59" width="38" height="4" rx="1.5" fill="${s}" fill-opacity="0.45"/></svg>`;
+}
+
+export function ArchitecturalPresetCard({
+  opt,
+  active,
+  onSelect,
+}: {
+  opt: ReportHeaderOption;
+  active: boolean;
+  onSelect: (opt: ReportHeaderOption) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-arch-preset-id={opt.id}
+      onClick={() => onSelect(opt)}
+      style={{
+        padding: '8px',
+        borderRadius: '10px',
+        border: active ? '2px solid #10b981' : '1px solid var(--border-color)',
+        background: active ? 'rgba(16,185,129,0.1)' : 'var(--bg-card)',
+        cursor: 'pointer',
+        textAlign: 'right',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '5px',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '72px',
+          background: '#ffffff',
+          borderRadius: '6px',
+          overflow: 'hidden',
+          border: '1px solid #cbd5e1',
+        }}
+        dangerouslySetInnerHTML={{ __html: buildMiniArchitectureSvg(opt) }}
+      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+        <span style={{ fontSize: '10.8px', fontWeight: 900, color: active ? '#10b981' : 'var(--text-main)' }}>
+          {opt.titleAr}
+        </span>
+        <span
+          style={{
+            fontSize: '8.8px',
+            padding: '1.5px 6px',
+            borderRadius: '999px',
+            background: 'rgba(6,182,212,0.14)',
+            color: 'var(--accent-cyan)',
+            fontWeight: 800,
+            flexShrink: 0,
+          }}
+        >
+          {opt.badge}
+        </span>
+      </div>
+      {opt.subtitleAr && (
+        <span style={{ fontSize: '9.3px', color: 'var(--text-muted)' }}>{opt.subtitleAr}</span>
+      )}
+    </button>
+  );
 }
 
 export default function ArchitecturalPresetsGallery({
@@ -137,60 +199,14 @@ export default function ArchitecturalPresetsGallery({
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: '8px' }}>
-            {filteredArch.map((opt) => {
-              const active = activeHeaderStyle === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onSelectArchitectural(opt)}
-                  style={{
-                    padding: '8px',
-                    borderRadius: '10px',
-                    border: active ? '2px solid #10b981' : '1px solid var(--border-color)',
-                    background: active ? 'rgba(16,185,129,0.1)' : 'var(--bg-card)',
-                    cursor: 'pointer',
-                    textAlign: 'right',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '5px',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '100%',
-                      height: '72px',
-                      background: '#ffffff',
-                      borderRadius: '6px',
-                      overflow: 'hidden',
-                      border: '1px solid #cbd5e1',
-                    }}
-                    dangerouslySetInnerHTML={{ __html: buildMiniArchitectureSvg(opt) }}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ fontSize: '10.8px', fontWeight: 900, color: active ? '#10b981' : 'var(--text-main)' }}>
-                      {opt.titleAr}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: '8.8px',
-                        padding: '1.5px 6px',
-                        borderRadius: '999px',
-                        background: 'rgba(6,182,212,0.14)',
-                        color: 'var(--accent-cyan)',
-                        fontWeight: 800,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {opt.badge}
-                    </span>
-                  </div>
-                  {opt.subtitleAr && (
-                    <span style={{ fontSize: '9.3px', color: 'var(--text-muted)' }}>{opt.subtitleAr}</span>
-                  )}
-                </button>
-              );
-            })}
+            {filteredArch.map((opt) => (
+              <ArchitecturalPresetCard
+                key={opt.id}
+                opt={opt}
+                active={activeHeaderStyle === opt.id}
+                onSelect={onSelectArchitectural}
+              />
+            ))}
           </div>
         </>
       ) : (

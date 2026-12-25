@@ -53,6 +53,7 @@ const SUITES = {
       'clinicalCalculationsEngine.test.ts',
       'autoResetAndPrintDateOverride.test.ts',
       'cbcDiagramsAndLayoutSync.test.ts',
+      'defaultFormPreset.test.ts',
     ]),
   },
   security: {

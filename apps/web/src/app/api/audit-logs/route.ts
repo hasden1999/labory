@@ -19,6 +19,8 @@ export async function GET(request: NextRequest) {
     if (!guard.ok) return guard.response;
 
     const { searchParams } = new URL(request.url);
+    const view = (searchParams.get('view') || '').trim().toLowerCase();
+    const reportFilter = (searchParams.get('reportFilter') || 'ALL').trim().toUpperCase();
     const verifyChain =
       searchParams.get('verifyChain') === '1' || searchParams.get('verifyChain') === 'true';
     const action = searchParams.get('action');
@@ -62,6 +64,152 @@ export async function GET(request: NextRequest) {
         const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
         createdAtFilter.lte = new Date(isDateOnly ? ms + 86_399_999 : ms);
       }
+    }
+
+    // Issued & Amended Reports Registry View (`?view=reports`) — OWNER-only, Read-Only pool
+    if (view === 'reports' && isSqlitePrimaryEnabled()) {
+      const client = await ensureReadOnlyDbReady();
+      const issuedClause: any = {
+        OR: [
+          { printCount: { gt: 0 } },
+          { printedAt: { not: null } },
+          { reportVersion: { gt: 1 } },
+          { status: { in: ['VERIFIED', 'DELIVERED'] } },
+        ],
+      };
+
+      const whereAnd: any[] = [{ isDeleted: false }, issuedClause];
+
+      if (reportFilter === 'AMENDED') {
+        whereAnd.push({ reportVersion: { gt: 1 } });
+      } else if (reportFilter === 'PRINTED') {
+        whereAnd.push({ OR: [{ printCount: { gt: 0 } }, { printedAt: { not: null } }] });
+      } else if (reportFilter === 'DELIVERED') {
+        whereAnd.push({ OR: [{ status: 'DELIVERED' }, { deliveredAt: { not: null } }] });
+      } else if (reportFilter === 'VERIFIED') {
+        whereAnd.push({ OR: [{ status: 'VERIFIED' }, { verifiedAt: { not: null } }] });
+      }
+
+      if (createdAtFilter.gte || createdAtFilter.lte) {
+        whereAnd.push({ createdAt: createdAtFilter });
+      }
+
+      if (query && query.trim()) {
+        const q = query.trim();
+        const num = /^\d+$/.test(q) ? Number(q) : null;
+        whereAnd.push({
+          OR: [
+            ...(num !== null && Number.isFinite(num) ? [{ sampleNumber: num }] : []),
+            { patient: { name: { contains: q } } },
+            { lastAmendmentReason: { contains: q } },
+          ],
+        });
+      }
+
+      const where = { AND: whereAnd };
+      const statsBaseWhere = {
+        AND: [
+          { isDeleted: false },
+          issuedClause,
+          ...(createdAtFilter.gte || createdAtFilter.lte ? [{ createdAt: createdAtFilter }] : []),
+        ],
+      };
+
+      const [rows, total, totalIssued, totalAmended, totalDelivered] = await withSqliteRetry(
+        () =>
+          Promise.all([
+            client.sample.findMany({
+              where,
+              orderBy: [{ printedAt: 'desc' }, { createdAt: 'desc' }],
+              take,
+              skip,
+              select: {
+                id: true,
+                sampleNumber: true,
+                status: true,
+                createdAt: true,
+                printedAt: true,
+                printCount: true,
+                deliveredAt: true,
+                verifiedAt: true,
+                verifiedById: true,
+                reportVersion: true,
+                lastAmendmentReason: true,
+                patientAgeSnapshot: true,
+                patientGenderSnapshot: true,
+                patient: {
+                  select: { id: true, name: true, phone: true, age: true, gender: true },
+                },
+                amendments: {
+                  orderBy: { version: 'desc' },
+                  select: {
+                    id: true,
+                    version: true,
+                    reason: true,
+                    previousSnapshotJson: true,
+                    changesJson: true,
+                    amendedById: true,
+                    amendedByName: true,
+                    createdAt: true,
+                  },
+                },
+              },
+            }),
+            client.sample.count({ where }),
+            client.sample.count({ where: statsBaseWhere }),
+            client.sample.count({
+              where: { AND: [...statsBaseWhere.AND, { reportVersion: { gt: 1 } }] },
+            }),
+            client.sample.count({
+              where: {
+                AND: [
+                  ...statsBaseWhere.AND,
+                  { OR: [{ status: 'DELIVERED' }, { deliveredAt: { not: null } }] },
+                ],
+              },
+            }),
+          ]),
+        'audit-issued-reports-api'
+      );
+
+      return NextResponse.json({
+        reports: rows.map((r) => ({
+          id: r.id,
+          sampleNumber: r.sampleNumber,
+          status: r.status,
+          createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : r.createdAt,
+          printedAt: r.printedAt instanceof Date ? r.printedAt.toISOString() : r.printedAt,
+          printCount: Number(r.printCount || 0),
+          deliveredAt: r.deliveredAt instanceof Date ? r.deliveredAt.toISOString() : r.deliveredAt,
+          verifiedAt: r.verifiedAt instanceof Date ? r.verifiedAt.toISOString() : r.verifiedAt,
+          verifiedById: r.verifiedById ?? null,
+          reportVersion: Number(r.reportVersion || 1),
+          lastAmendmentReason: r.lastAmendmentReason ?? null,
+          patientAgeSnapshot: r.patientAgeSnapshot ?? null,
+          patientGenderSnapshot: r.patientGenderSnapshot ?? null,
+          patient: r.patient,
+          amendments: (r.amendments || []).map((am) => ({
+            id: am.id,
+            version: Number(am.version),
+            reason: am.reason,
+            previousSnapshotJson: am.previousSnapshotJson,
+            changesJson: am.changesJson,
+            amendedById: am.amendedById ?? null,
+            amendedByName: am.amendedByName ?? null,
+            createdAt: am.createdAt instanceof Date ? am.createdAt.toISOString() : am.createdAt,
+          })),
+        })),
+        total,
+        limit: take,
+        offset: skip,
+        windowDays: !showAll && !startDateParam && !endDateParam ? DEFAULT_AUDIT_WINDOW_DAYS : null,
+        appliedStartDate,
+        stats: {
+          totalIssued,
+          totalAmended,
+          totalDelivered,
+        },
+      });
     }
 
     if (isSqlitePrimaryEnabled()) {

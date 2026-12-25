@@ -345,7 +345,7 @@ export function inferRangeConditionMeta(
 
   // 6. Diagnostic / Risk / Immunity Tiers (non-demographic clinical cutoffs)
   if (
-    /\b(?:pre[\s-]*diabet|diabet|impaired|igt\b|optimal|near\s*optimal|desirable|borderline|deficien|insufficien|sufficien|toxic|low\s*risk|average\s*risk|moderate\s*risk|high\s*risk|very\s*high|indeterminate|equivocal|weak\s*positive|strong\s*positive|non[\s-]*immune|immune|non[\s-]*protective|vaccine\s*protected|fragmentation|local\s*infection|systemic\s*infection|severe\s*sepsis|active\s*ibd|proteinuria|microalbuminuria|macroalbuminuria|insulin\s*resistance|cf\s*unlikely|cystic\s*fibrosis|standard\s*normal)\b|^g[1-5][ab]?\s*:|^a[1-3]\s*:|^(?:negative|positive|normal|high)\b/i.test(
+    /\b(?:pre[\s-]*diab?e?t(?:ic|es)?|diab?e?t(?:ic|es)?|predibetic|dibetic|impaired|igt\b|optimal|near\s*optimal|desirable|borderline|deficien(?:t|cy)?|insufficien(?:t|cy)?|sufficien(?:t|cy)?|toxic(?:ity)?|low\s*risk|average\s*risk|moderate\s*risk|high\s*risk|very\s*high|indeterminate|equivocal|weak\s*positive|strong\s*positive|non[\s-]*immune|immune|non[\s-]*protective|vaccine\s*protected|fragmentation|local\s*infection|systemic\s*infection|severe\s*sepsis|active\s*ibd|proteinuria|microalbuminuria|macroalbuminuria|insulin\s*resistance|cf\s*unlikely|cystic\s*fibrosis|standard\s*normal)\b|^g[1-5][ab]?\s*:|^a[1-3]\s*:|^(?:negative|positive|normal|high)\b|(?:ما\s*قبل\s*السكري|غير\s*سكري|سكري)/i.test(
       lower
     )
   ) {

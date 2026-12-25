@@ -708,9 +708,13 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
   // 11. CORNER ARC MINIMAL
   if (d === 'corner_arc_minimal') {
     const side = `<div style="display:flex; flex-direction:column; align-items:flex-end; gap:5px;">${showTagline ? `<div style="font-size:10px; font-weight:800; color:${p}; display:flex; align-items:center; gap:5px;"><span style="width:7px; height:7px; border-radius:50%; background:${s};"></span><span>${safeTagline}</span></div>` : ''}${hdrCodesHtml()}</div>`;
+    const rightMarginPx = Math.max(0, Number(settings?.rightMarginMm ?? 10) * 3.7795);
+    const topMarginPx = Math.max(0, Number(settings?.topMarginMm ?? 10) * 3.7795);
+    const negRightPx = -Math.min(isA5 ? 10 : 14, Math.max(0, Math.floor(rightMarginPx - 2)));
+    const negTopPx = -Math.min(isA5 ? 16 : 22, Math.max(0, Math.floor(topMarginPx - 2)));
     const logoWrapped =
       logoAlignRaw === 'auto' || !logoAlignRaw || logoAlignRaw === 'right'
-        ? `<div style="margin-top:${isA5 ? '-16px' : '-22px'}; margin-right:${isA5 ? '-10px' : '-14px'}; margin-left:${isA5 ? '12px' : '20px'};">${renderLogoVisualBlock(settings, p, s, paperSize, true, 'none')}</div>`
+        ? `<div style="margin-top:${negTopPx}px; margin-right:${negRightPx}px; margin-left:${isA5 ? '12px' : '20px'};">${renderLogoVisualBlock(settings, p, s, paperSize, true, 'none')}</div>`
         : renderLogoVisualBlock(settings, p, s, paperSize, false, 'none');
     return `<div class="header-border" dir="rtl" style="padding:0 0 ${padY + 4}px; min-height:${isA5 ? '72px' : '90px'}; border-bottom:1.5px solid ${p}35; margin-bottom:10px;">${arrangeWithLogoAlign(logoWrapped, nameBlock(false, s, '#475569'), side, 'right')}</div>`;
   }

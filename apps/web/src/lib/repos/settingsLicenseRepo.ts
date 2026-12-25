@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import {
   normalizeBarcodeMaxTestsPerTube,
   sanitizeTubeSectionRules,
+  TEMPLATE_TO_HEADER_STYLE_MAP,
 } from '@lab-manager/domain';
 import { APP_RUNTIME_VERSION } from '../appVersion';
 import { SYSTEM_KV_KEYS, toEpochMs } from '../dbMigration';
@@ -75,20 +76,30 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   headerMode: 'DIGITAL',
   letterheadMode: 'DIGITAL_BACKGROUND',
   useLetterheadBackground: false,
-  headerStyle: 'suspended_wave_orb',
-  reportTemplate: 'SUSPENDED_WAVE_ORB',
+  headerStyle: 'sana_editorial_sweep',
+  reportTemplate: 'SANA_EDITORIAL_SWEEP',
   topMarginMm: 6,
   bottomMarginMm: 5,
   leftMarginMm: 3,
   rightMarginMm: 3,
   headerPaddingY: 6,
   primaryColor: '#1e3a8a',
-  secondaryColor: '#b45309',
+  secondaryColor: '#3b82f6',
   formBgColor: '#ffffff',
   headerBgColor: '#1e3a8a',
   headerTextColor: '#ffffff',
   textColor: '#0f172a',
   borderColor: '#e2e8f0',
+  logoSource: 'library',
+  emblemId: 'dna_orb_crest',
+  emblemColorMode: 'auto',
+  logoFrame: 'auto',
+  headerMotif: 'ecg',
+  motifOpacity: 22,
+  showEdgeArt: true,
+  footerContactStyle: 'ribbon',
+  contactFontSize: 12.5,
+  ownerCardStyle: 'signature_card',
   accreditationBadge: 'ISO 15189 CERTIFIED',
   enableQrCode: false,
   qrCodePosition: 'HEADER',
@@ -110,15 +121,15 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   paperSize: 'A4',
   installedVersion: `v${APP_RUNTIME_VERSION}`,
   showLabName: true,
-  labNameFontSize: 25,
+  labNameFontSize: 30,
   labNameColor: '#1e3a8a',
-  labNameAlignment: 'CENTER',
+  labNameAlignment: 'RIGHT',
   labNameStyle: 'BOLD',
   showLabSubtitle: true,
   showContactInfo: true,
   showDoctorInfo: true,
   showPatientBox: true,
-  showReportBorder: true,
+  showReportBorder: false,
   showFooter: false,
   showFooterSignature: false,
   enableWatermark: true,
@@ -129,28 +140,38 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   watermarkAngle: -30,
   watermarkSize: 75,
   watermarkColor: '#0f172a',
-  fontFamily: 'Almarai',
+  fontFamily: 'Alexandria',
+  headerFontFamily: 'Alexandria',
   fontSize: 'LARGE',
   reportTitleFontSize: 20,
-  testNameFontSize: 13.5,
-  resultValueFontSize: 13.5,
-  unitFontSize: 12,
-  refRangeFontSize: 12,
+  testNameFontSize: 14,
+  resultValueFontSize: 14.5,
+  unitFontSize: 13,
+  refRangeFontSize: 13,
   specialFormFontSize: 14,
   print_special_form_font_size: 14,
-  patientNameFontSize: 14.5,
+  patientNameFontSize: 16,
   patientInfoFontSize: 12,
   testNameFontWeight: 'bold',
   resultValueFontWeight: 'bold',
+  ...({
+    unitFontWeight: 'bold',
+    refRangeFontWeight: 'bold',
+    printColorMode: 'COLOR',
+    receiptDisplayMode: 'DETAILED',
+    specialFormLineSpacingPct: 100,
+  } as Record<string, any>),
   groupByCategory: false,
   groupingStyle: 'specialty',
   printRangeScope: 'APPLICABLE_ONLY',
-  tableRowBorders: true,
-  tableZebraStriping: false,
+  tableRowBorders: false,
+  tableZebraStriping: true,
+  tableFullGrid: false,
   tableRowSpacing: 'RELAXED',
   showRangeBar: false,
   patientLayout: 'cards',
-  tableStyle: 'clean_lines',
+  tableStyle: 'zebra',
+  tableHeadStyle: 'gradient',
   logoWidthMm: null,
   logoAlign: null,
   logoOffsetXMm: null,
@@ -369,6 +390,19 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
 
   if (hasExtended && extended && typeof extended === 'object') {
     Object.assign(base, extended);
+  }
+
+  // Existing-user protection: if an existing DB row stored reportTemplate without an explicit
+  // extendedJson.headerStyle, derive headerStyle from the stored template rather than drifting
+  // to the fresh-install default ('sana_editorial_sweep').
+  const hasExplicitExtendedHeaderStyle =
+    hasExtended &&
+    extended &&
+    typeof extended.headerStyle === 'string' &&
+    extended.headerStyle.trim().length > 0;
+  if (!hasExplicitExtendedHeaderStyle && typeof row.reportTemplate === 'string' && row.reportTemplate.trim().length > 0) {
+    const savedTpl = row.reportTemplate.trim();
+    base.headerStyle = TEMPLATE_TO_HEADER_STYLE_MAP[savedTpl] || 'default';
   }
 
   // Always preserve SQLite-typed visual logo columns if present and non-empty
@@ -866,12 +900,12 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
             phone: merged.phone ?? null,
             reportHeader: merged.reportHeader ?? null,
             reportFooter: merged.reportFooter ?? null,
-            reportTemplate: merged.reportTemplate ?? 'SUSPENDED_WAVE_ORB',
+            reportTemplate: merged.reportTemplate ?? 'SANA_EDITORIAL_SWEEP',
             cbcLayoutTemplate: merged.cbcLayoutTemplate ?? 'CLASSIC_5PART',
             showPanicFlags: merged.showPanicFlags !== false,
             showClinicalComments: merged.showClinicalComments !== false,
             showReferenceRanges: merged.showReferenceRanges !== false,
-            fontFamily: merged.fontFamily ?? 'Almarai',
+            fontFamily: merged.fontFamily ?? 'Alexandria',
             fontSize: merged.fontSize ?? 'LARGE',
             installedVersion: String(merged.installedVersion || `v${APP_RUNTIME_VERSION}`),
             printRangeScope: merged.printRangeScope ?? 'APPLICABLE_ONLY',
@@ -897,12 +931,12 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
             phone: merged.phone ?? null,
             reportHeader: merged.reportHeader ?? null,
             reportFooter: merged.reportFooter ?? null,
-            reportTemplate: merged.reportTemplate ?? 'SUSPENDED_WAVE_ORB',
+            reportTemplate: merged.reportTemplate ?? 'SANA_EDITORIAL_SWEEP',
             cbcLayoutTemplate: merged.cbcLayoutTemplate ?? 'CLASSIC_5PART',
             showPanicFlags: merged.showPanicFlags !== false,
             showClinicalComments: merged.showClinicalComments !== false,
             showReferenceRanges: merged.showReferenceRanges !== false,
-            fontFamily: merged.fontFamily ?? 'Almarai',
+            fontFamily: merged.fontFamily ?? 'Alexandria',
             fontSize: merged.fontSize ?? 'LARGE',
             installedVersion: String(merged.installedVersion || `v${APP_RUNTIME_VERSION}`),
             printRangeScope: merged.printRangeScope ?? 'APPLICABLE_ONLY',

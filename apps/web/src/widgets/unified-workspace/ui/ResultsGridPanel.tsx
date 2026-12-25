@@ -19,6 +19,7 @@ import {
   matchPatientReferenceRange,
   getFormulaMetadataForTest,
   isGenericReferenceRangeLabel,
+  isNormalcyLabel,
   normalizeStandardRangeLabelToEnglish,
   normalizeStandardRangeLineToEnglish,
   parseClinicalNumericValue,
@@ -1096,8 +1097,12 @@ export default function ResultsGridPanel({
                                 </span>
                               )}
                               {rList.map((item, idx) => {
+                                const isNormalItemOnAbnormalResult =
+                                  (isHigh || isLow) && isNormalcyLabel(item.label);
                                 const isMatched =
-                                  hasVal && resolvedRange.isSpecificMatch &&
+                                  hasVal &&
+                                  !isNormalItemOnAbnormalResult &&
+                                  resolvedRange.isSpecificMatch &&
                                   (item.rawObj
                                     ? resolvedRange.matchedRange === item.rawObj
                                     : resolvedRange.matchedLabel === item.label);

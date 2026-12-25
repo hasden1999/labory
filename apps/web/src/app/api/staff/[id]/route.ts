@@ -2,17 +2,15 @@ import { NextResponse } from 'next/server';
 import {
   deleteStaffMemberSql,
   isSqlitePrimaryEnabled,
-  recordAuditLogSql,
   updateStaffMemberSql,
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
 import {
-  getClientIpForAuth,
   isValidPinFormat,
   normalizeStaffRole,
-  requireRole,
 } from '../../../../lib/authSession';
+import { enforceApiRbac } from '../../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
@@ -21,7 +19,10 @@ export const dynamic = 'force-dynamic';
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   try {
-    const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/staff/${params.id}`,
+      method: 'PATCH',
+    });
     if (!guard.ok) {
       return guard.response;
     }
@@ -36,6 +37,19 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           { status: 403 }
         );
       }
+      if (guard.via === 'SESSION' && guard.user.id === params.id && targetRole !== 'OWNER') {
+        return NextResponse.json(
+          { message: 'لا يمكنك تخفيض صلاحية حسابك النشط حالياً' },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (body.active === false && guard.via === 'SESSION' && guard.user.id === params.id) {
+      return NextResponse.json(
+        { message: 'لا يمكنك تعطيل حسابك النشط حالياً' },
+        { status: 400 }
+      );
     }
 
     if (
@@ -61,43 +75,32 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (body.pin !== undefined) patch.pin = body.pin === null ? null : String(body.pin).trim();
     if (typeof body.passwordHash === 'string') patch.passwordHash = body.passwordHash;
 
+    // updateStaffMemberSql atomically updates Staff + SystemKV PIN + revokes sessions + writes AuditLog
     const updated = await withAuditActor(request, () => updateStaffMemberSql(params.id, patch));
     if (!updated) {
       return NextResponse.json({ message: 'الموظف غير موجود' }, { status: 404 });
     }
-
-    const changes: string[] = [];
-    if (patch.role !== undefined) changes.push(`الصلاحية=${updated.role}`);
-    if (patch.active !== undefined) changes.push(updated.active ? 'تفعيل الحساب' : 'تعطيل الحساب');
-    if (patch.password !== undefined || patch.passwordHash !== undefined) changes.push('تغيير كلمة المرور');
-    if (patch.pin !== undefined) changes.push('تحديث رمز PIN');
-
-    await recordAuditLogSql({
-      action: 'UPDATE',
-      entity: 'STAFF',
-      entityId: params.id,
-      details: `تحديث بيانات الموظف ${updated.name}${changes.length > 0 ? ` (${changes.join('، ')})` : ''}`,
-      userId: guard.user.id,
-      userName: guard.user.name,
-      ipAddress: getClientIpForAuth(request),
-    });
 
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'UPDATE', params.id);
     }
     return NextResponse.json(updated);
   } catch (err: any) {
-    return NextResponse.json(
-      { message: err?.message || 'فشل في تحديث بيانات الموظف' },
-      { status: 400 }
-    );
+    return safeApiErrorResponse(err, 'فشل في تحديث بيانات الموظف', {
+      status: 400,
+      logTag: 'staff_id_patch',
+      allowSafeMessage: true,
+    });
   }
 }
 
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   try {
-    const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
+    const guard = await enforceApiRbac(request, {
+      routePath: `/api/staff/${params.id}`,
+      method: 'DELETE',
+    });
     if (!guard.ok) {
       return guard.response;
     }
@@ -109,26 +112,21 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       );
     }
 
+    // deleteStaffMemberSql atomically soft-disables Staff + revokes sessions + clears PIN + writes AuditLog
     const ok = await withAuditActor(request, () => deleteStaffMemberSql(params.id));
     if (!ok) {
       return NextResponse.json({ message: 'الموظف غير موجود' }, { status: 404 });
     }
-
-    await recordAuditLogSql({
-      action: 'DELETE',
-      entity: 'STAFF',
-      entityId: params.id,
-      details: `حذف حساب الموظف (${params.id}) وإبطال جميع جلساته`,
-      userId: guard.user.id,
-      userName: guard.user.name,
-      ipAddress: getClientIpForAuth(request),
-    });
 
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'DELETE', params.id);
     }
     return NextResponse.json({ success: true });
   } catch (err: any) {
-    return safeApiErrorResponse(err, 'فشل في حذف الموظف', { logTag: 'staff_id' });
+    return safeApiErrorResponse(err, 'فشل في حذف الموظف', {
+      status: 400,
+      logTag: 'staff_id',
+      allowSafeMessage: true,
+    });
   }
 }

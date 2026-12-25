@@ -62,6 +62,11 @@ const PatientArchivedVisitsSection = nextDynamic(
   () => import('../../components/patients/PatientArchivedVisitsSection'),
   { ssr: false }
 );
+const ReportAmendmentsHistoryModal = nextDynamic(
+  () => import('../../components/common/ReportAmendmentsHistoryModal'),
+  { ssr: false }
+);
+import type { ReportHistorySampleSummary } from '../../components/common/ReportAmendmentsHistoryModal';
 import {
   isGueTest,
   isGseTest,
@@ -277,6 +282,10 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [amendingReport, setAmendingReport] = useState(false);
   const [pendingAmendPayload, setPendingAmendPayload] = useState<any[] | null>(null);
   const [pendingAmendStatus, setPendingAmendStatus] = useState<string | undefined>(undefined);
+  const [reportHistoryModal, setReportHistoryModal] = useState<{
+    sample: ReportHistorySampleSummary;
+    loading: boolean;
+  } | null>(null);
 
   const mapSampleToVisit = useCallback((s: any): FlattenedVisit => {
     const finalAmt = Number(s.finalAmount ?? s.totalAmount ?? Math.max(0, (s.priceTotal || 0) - (s.discount || 0)));
@@ -1120,6 +1129,55 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         (r: any) => r.resultValue !== undefined && r.resultValue !== null && String(r.resultValue).trim() !== ''
       );
     return { resultsPayload, allCompleted };
+  };
+
+  const handleOpenReportHistory = async () => {
+    if (!activeVisit) return;
+    const initialSummary: ReportHistorySampleSummary = {
+      id: activeVisit.sampleId,
+      sampleNumber: activeVisit.sampleNumber,
+      patientName: activeVisit.patient?.name,
+      status: activeVisit.rawSample?.status || activeVisit.sampleStatus,
+      printCount: Number(activeVisit.rawSample?.printCount || 0),
+      printedAt: activeVisit.rawSample?.printedAt || null,
+      deliveredAt: activeVisit.rawSample?.deliveredAt || null,
+      verifiedAt: activeVisit.rawSample?.verifiedAt || null,
+      reportVersion: Number(activeVisit.rawSample?.reportVersion || 1),
+      lastAmendmentReason: activeVisit.rawSample?.lastAmendmentReason || null,
+      patientAgeSnapshot: activeVisit.rawSample?.patientAgeSnapshot || null,
+      patientGenderSnapshot: activeVisit.rawSample?.patientGenderSnapshot || null,
+      amendments: Array.isArray(activeVisit.rawSample?.amendments)
+        ? activeVisit.rawSample.amendments
+        : [],
+    };
+    setReportHistoryModal({ sample: initialSummary, loading: true });
+    try {
+      const fullSample: any = await apiRequest(`/samples/${encodeURIComponent(activeVisit.sampleId)}`);
+      if (fullSample?.id) {
+        setReportHistoryModal({
+          loading: false,
+          sample: {
+            id: fullSample.id,
+            sampleNumber: fullSample.sampleNumber ?? activeVisit.sampleNumber,
+            patientName: fullSample.patient?.name ?? activeVisit.patient?.name,
+            status: fullSample.status,
+            printCount: Number(fullSample.printCount || 0),
+            printedAt: fullSample.printedAt || null,
+            deliveredAt: fullSample.deliveredAt || null,
+            verifiedAt: fullSample.verifiedAt || null,
+            reportVersion: Number(fullSample.reportVersion || 1),
+            lastAmendmentReason: fullSample.lastAmendmentReason || null,
+            patientAgeSnapshot: fullSample.patientAgeSnapshot || null,
+            patientGenderSnapshot: fullSample.patientGenderSnapshot || null,
+            amendments: Array.isArray(fullSample.amendments) ? fullSample.amendments : [],
+          },
+        });
+      } else {
+        setReportHistoryModal({ sample: initialSummary, loading: false });
+      }
+    } catch {
+      setReportHistoryModal({ sample: initialSummary, loading: false });
+    }
   };
 
   const handleOpenAmendModal = () => {
@@ -2615,6 +2673,38 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                           </button>
                         )}
                       </>
+                    )}
+                    {(Number(activeVisit.rawSample?.printCount || 0) > 0 ||
+                      Boolean(activeVisit.rawSample?.printedAt) ||
+                      Number(activeVisit.rawSample?.reportVersion || 1) > 1 ||
+                      Boolean(activeVisit.rawSample?.deliveredAt)) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenReportHistory()}
+                        title="عرض تاريخ نسخ وتعديلات التقرير الطبي وعدد الطبعات والتسليم"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '3px 10px',
+                          borderRadius: '999px',
+                          backgroundColor: 'rgba(2, 132, 199, 0.1)',
+                          border: '1px solid rgba(2, 132, 199, 0.32)',
+                          color: '#0284c7',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <History size={12} />
+                        <span>
+                          سجل النسخ
+                          {Number(activeVisit.rawSample?.reportVersion || 1) > 1
+                            ? ` (Rev #${Number(activeVisit.rawSample.reportVersion)})`
+                            : ''}
+                        </span>
+                      </button>
                     )}
                   </div>
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>
@@ -4259,6 +4349,14 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             toast.success(`تمت إضافة (${addedCount}) فحص جديد للزيارة بنجاح • ${modeText}`);
             void loadData(true);
           }}
+        />
+      )}
+
+      {reportHistoryModal && (
+        <ReportAmendmentsHistoryModal
+          sample={reportHistoryModal.sample}
+          loading={reportHistoryModal.loading}
+          onClose={() => setReportHistoryModal(null)}
         />
       )}
 

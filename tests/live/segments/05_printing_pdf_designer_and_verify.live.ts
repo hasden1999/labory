@@ -118,13 +118,21 @@ export const segment05PrintingPdfDesignerAndVerify: LiveSegmentDef = {
       await ctx.waitForText('القوالب والمظهر', 25_000);
       await sleep(800);
 
-      // 1. Click "ليزري" preset (activates BW_ARROWS) then switch to "رسمي" (NAVY_GOLD_PRESTIGE) -> must restore COLOR!
-      await ctx.clickText('ليزري', { allowDiv: false });
-      await sleep(700);
-      await ctx.clickText('رسمي', { allowDiv: false });
-      await sleep(900);
+      // 1. Verify first 6 featured cards before expanding "كل القوالب" belong to the new architectural school
+      const featuredIds = await ctx.page.evaluate(() =>
+        Array.from(document.querySelectorAll('[data-testid="featured-architectural-six"] [data-arch-preset-id]')).map(
+          (el) => el.getAttribute('data-arch-preset-id') || ''
+        )
+      );
+      if (
+        featuredIds.length !== 6 ||
+        featuredIds[0] !== 'sana_editorial_sweep' ||
+        featuredIds[5] !== 'diplomatic_bilingual'
+      ) {
+        throw new Error(`Expected first 6 new architectural presets before expanding all templates, got: ${JSON.stringify(featuredIds)}`);
+      }
 
-      // Open "كل القوالب" and select a modern gradient template (الموجة الانسيابية الحديثة -> prism_wave)
+      // Open "كل القوالب", click architectural laser preset (activates BW_ARROWS), then switch to Royal Guilloche -> must restore COLOR!
       const clickedAllBtn = await ctx.page.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find((b) =>
           (b.textContent || '').includes('كل القوالب')
@@ -137,6 +145,16 @@ export const segment05PrintingPdfDesignerAndVerify: LiveSegmentDef = {
       });
       if (clickedAllBtn) {
         await sleep(300);
+        await ctx.page.evaluate(() => {
+          const laserBtn = document.querySelector('[data-arch-preset-id="monochrome_print_master"]') as HTMLButtonElement | null;
+          if (laserBtn) laserBtn.click();
+        });
+        await sleep(700);
+        await ctx.page.evaluate(() => {
+          const royalBtn = document.querySelector('[data-arch-preset-id="royal_guilloche_crest"]') as HTMLButtonElement | null;
+          if (royalBtn) royalBtn.click();
+        });
+        await sleep(900);
         await ctx.page.evaluate(() => {
           const legacyTab = Array.from(document.querySelectorAll('button')).find((b) =>
             (b.textContent || '').includes('27')

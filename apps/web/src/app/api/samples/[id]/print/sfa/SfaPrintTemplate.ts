@@ -325,10 +325,15 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
   const a5MotChartMaxH = isClassicMode
     ? (hasPriorSfaHistory ? 76 : 96)
     : (sfaLineSpacingPct > 120 ? (hasPriorSfaHistory ? 64 : 78) : (hasPriorSfaHistory ? 68 : 90));
+  const a4DensePage2 = !isA5 && !isClassicMode && hasPriorSfaHistory && (baseFont >= 15 || sfaLineSpacingPct >= 115);
   const vitalityCurveSvg = isA5 ? withSvgMaxHeight(rawVitalityCurveSvg, a5VitMaxH) : rawVitalityCurveSvg;
   const vitalityOvumSvg = isA5 ? withSvgMaxHeight(rawVitalityOvumSvg, a5VitMaxH) : rawVitalityOvumSvg;
   const motilityBarSvg = isA5 ? withSvgMaxHeight(rawMotilityBarSvg, a5MotChartMaxH) : rawMotilityBarSvg;
-  const motilityPieSvg = isA5 ? withSvgMaxHeight(rawMotilityPieSvg, a5MotChartMaxH) : rawMotilityPieSvg;
+  const motilityPieSvg = isA5
+    ? withSvgMaxHeight(rawMotilityPieSvg, a5MotChartMaxH)
+    : a4DensePage2
+      ? withSvgMaxHeight(rawMotilityPieSvg, 124)
+      : rawMotilityPieSvg;
 
   // Optional morphology defects breakdown summary (never display Nil%)
   const defectParts: string[] = [];
@@ -860,8 +865,8 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
                 ${
                   !isClassicMode
                     ? `<!-- Secondary Row (Advanced Mode): Reactive PR/NP/IM Pie Chart + Accurate WHO Motility Definitions -->
-                      <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 14px;" dir="ltr">
-                        <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(8.5, baseFont - 1.8)}px; color: #0f172a; font-weight: 600; line-height: 1.48; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 10px;">
+                      <div style="margin-top: ${a4DensePage2 ? 6 : 10}px; padding-top: ${a4DensePage2 ? 5 : 8}px; border-top: 1px dashed #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 14px;" dir="ltr">
+                        <div style="flex: 1.15; min-width: 0; font-size: ${Math.max(8.5, baseFont - (a4DensePage2 ? 2.4 : 1.8))}px; color: #0f172a; font-weight: 600; line-height: ${a4DensePage2 ? 1.32 : 1.48}; background: ${isMono ? '#ffffff' : '#f8fafc'}; border: 1px solid #cbd5e1; border-radius: 5px; padding: ${a4DensePage2 ? '5px 8px' : '7px 10px'};">
                           <div style="font-weight: 800; color: #0f172a; margin-bottom: 2px;">WHO Motility Reference Definitions:</div>
                           <div><strong style="color: ${accent};">PR (Grade A+B — Progressive):</strong> Spermatozoa moving actively, linearly or in a large circle (WHO 6th cutoff &ge; ${sfaRef.progressiveABMin}%).</div>
                           <div><strong>NP (Grade C — Non-Progressive):</strong> All other patterns of motility with absence of progression (total motility PR+NP &ge; ${sfaRef.totalMotilityMin}%).</div>

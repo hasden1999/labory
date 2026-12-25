@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { type LabSupervisor, normalizeSupervisorsList, resolveLabSupervisors } from '../lib/supervisors';
 import { readPrintColorMode } from '../lib/printDesignExtensions';
-import { REPORT_HEADER_OPTIONS, TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
+import { TEMPLATE_TO_HEADER_STYLE_MAP } from '@lab/domain';
 
 type WizardStep = 0 | 1 | 2 | 3;
 
@@ -37,43 +37,9 @@ const CURRENCY_PRESETS = [
   { value: 'ج.م', label: 'ج.م (جنيه مصري)' },
 ];
 
-const DIGITAL_TEMPLATES = [
-  {
-    id: 'SUSPENDED_WAVE_ORB' as const,
-    title: '🌊 الموجة العلوية والمدار الطافي (Suspended Wave)',
-    desc: 'التصميم الافتراضي المعتمد بهوية كحلي وذهبي بغدادي وبطاقات عصرية وخط المراعي.',
-    badge: 'الافتراضي المعتمد',
-    color: '#1e3a8a',
-  },
-  {
-    id: 'CLASSIC' as const,
-    title: '🏛️ كلاسيكي أكاديمي (Classic)',
-    desc: 'ترويسة طبية معتمدة بإطار أزرق وجداول دقيقة ومفصلة للمختبرات والمستشفيات.',
-    badge: 'كلاسيكي',
-    color: '#0284c7',
-  },
-  {
-    id: 'MODERN' as const,
-    title: '⚡ عصري حديث (Modern)',
-    desc: 'ترويسة بتدرج فيروزي أنيق وبطاقات واضحة مع رمز QR بارز للتحقق الرقمي.',
-    badge: 'تصميم حديث',
-    color: '#0d9488',
-  },
-  {
-    id: 'EXECUTIVE' as const,
-    title: '👑 مؤسسي فخم (Executive)',
-    desc: 'ترويسة كحلية ملكية رسمية بطابع فاخر وموثق للمختبرات التخصصية.',
-    badge: 'فخم وموثق',
-    color: '#1e3a8a',
-  },
-  {
-    id: 'COMPACT' as const,
-    title: '🌿 مدمج مقتصد (Compact)',
-    desc: 'مصمم للطباعة السريعة والموفرة للأحبار لاستيعاب أكبر عدد من الفحوصات بصفحة واحدة.',
-    badge: 'موفر للأحبار',
-    color: '#334155',
-  },
-];
+const DEFAULT_FIRST_RUN_TEMPLATE = 'SANA_EDITORIAL_SWEEP' as const;
+const DEFAULT_FIRST_RUN_HEADER_STYLE = 'sana_editorial_sweep' as const;
+const DEFAULT_PREVIEW_ACCENT = '#1e3a8a';
 
 function FieldLabelWithTooltip({
   label,
@@ -233,7 +199,6 @@ export default function LabOnboardingModal() {
   const [address, setAddress] = useState('');
   const [currency, setCurrency] = useState('د.ع');
   const [headerMode, setHeaderMode] = useState<'DIGITAL' | 'PREPRINTED'>('DIGITAL');
-  const [reportTemplate, setReportTemplate] = useState<LabProfile['reportTemplate']>('SUSPENDED_WAVE_ORB');
   const [paperSize, setPaperSize] = useState<'A4' | 'A5'>('A4');
   const [saving, setSaving] = useState(false);
 
@@ -280,22 +245,6 @@ export default function LabOnboardingModal() {
       setCurrency(labProfile.currency || 'د.ع');
       const isPreprinted = labProfile.headerMode === 'PREPRINTED' || labProfile.reportTemplate === 'PREPRINTED';
       setHeaderMode(isPreprinted ? 'PREPRINTED' : 'DIGITAL');
-      const storedTpl = String(labProfile.reportTemplate || '').trim();
-      const validTemplates = new Set([
-        'SUSPENDED_WAVE_ORB',
-        'CLASSIC',
-        'MODERN',
-        'EXECUTIVE',
-        'COMPACT',
-        ...REPORT_HEADER_OPTIONS.map((o) => o.template),
-      ]);
-      setReportTemplate(
-        isPreprinted
-          ? 'SUSPENDED_WAVE_ORB'
-          : (validTemplates.has(storedTpl)
-              ? labProfile.reportTemplate
-              : 'SUSPENDED_WAVE_ORB')
-      );
       setPaperSize(labProfile.paperSize === 'A5' ? 'A5' : 'A4');
     }
   }, [labProfile, showSetupModal]);
@@ -422,11 +371,24 @@ export default function LabOnboardingModal() {
       const cleanedSupervisors = normalizeSupervisorsList(supervisors).map((s, idx) =>
         idx === 0 && !s.title ? { ...s, title: 'استشاري التحليلات المرضية والمناعة السريرية' } : s
       );
-      const effectiveTemplate = headerMode === 'PREPRINTED' ? 'PREPRINTED' : reportTemplate;
+      const hasExistingDigitalDesign = Boolean(
+        labProfile?.isConfigured &&
+          labProfile.headerMode !== 'PREPRINTED' &&
+          labProfile.reportTemplate &&
+          labProfile.reportTemplate !== 'PREPRINTED'
+      );
+      const effectiveTemplate =
+        headerMode === 'PREPRINTED'
+          ? 'PREPRINTED'
+          : hasExistingDigitalDesign
+            ? labProfile.reportTemplate
+            : DEFAULT_FIRST_RUN_TEMPLATE;
       const effectiveHeaderStyle =
         headerMode === 'PREPRINTED'
           ? 'default'
-          : (TEMPLATE_TO_HEADER_STYLE_MAP[effectiveTemplate] || 'suspended_wave_orb');
+          : hasExistingDigitalDesign
+            ? (labProfile.headerStyle || TEMPLATE_TO_HEADER_STYLE_MAP[effectiveTemplate] || DEFAULT_FIRST_RUN_HEADER_STYLE)
+            : DEFAULT_FIRST_RUN_HEADER_STYLE;
 
       await updateLabProfile({
         labName: labName.trim(),
@@ -476,8 +438,10 @@ export default function LabOnboardingModal() {
     { id: 3, title: 'تصميم الورق والطباعة', subtitle: 'ترويسة رقمية أو ورق مروّس', icon: Printer },
   ];
 
-  const activeTemplateObj =
-    DIGITAL_TEMPLATES.find((t) => t.id === reportTemplate) || DIGITAL_TEMPLATES[0];
+  const previewAccentColor =
+    labProfile?.isConfigured && labProfile.primaryColor
+      ? labProfile.primaryColor
+      : DEFAULT_PREVIEW_ACCENT;
 
   return (
     <div className="modal-overlay" style={{ zIndex: 99999, padding: '14px' }}>
@@ -601,7 +565,7 @@ export default function LabOnboardingModal() {
                 >
                   <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>إعداد مختبر جديد</strong>
                   <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                    إدخال اسم المختبر والتواصل واختيار الفورمة الأولى في 3 خطوات سريعة.
+                    إدخال اسم المختبر وبيانات التواصل وإعدادات الطباعة الأساسية في 3 خطوات سريعة.
                   </span>
                 </button>
 
@@ -1311,59 +1275,21 @@ export default function LabOnboardingModal() {
                   </div>
                   <FieldHintLine text="اختر الورق المروّس إذا كانت لديك أوراق مطبوعة جاهزة بشعار مختبرك، أو الترويسة الرقمية للطباعة على ورق أبيض عادي." />
 
-                  {/* Digital Templates Grid (shown when DIGITAL mode is selected) */}
+                  {/* Automatic default digital form notice (no template names or picker during first-run setup) */}
                   {headerMode === 'DIGITAL' && (
-                    <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-color)' }}>
-                      <FieldLabelWithTooltip
-                        label="قالب التصميم الرقمي للتقارير"
-                        tooltip="يحدد شكل الترويسة والألوان والجدول في التقارير المطبوعة وملفات PDF المرسلة للمرضى."
-                      />
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '9px', marginTop: '6px' }}>
-                        {DIGITAL_TEMPLATES.map((tpl) => {
-                          const isSelected = reportTemplate === tpl.id;
-                          return (
-                            <button
-                              key={tpl.id}
-                              type="button"
-                              onClick={() => setReportTemplate(tpl.id)}
-                              style={{
-                                textAlign: 'right',
-                                border: isSelected ? `2px solid ${tpl.color}` : '1px solid var(--border-color)',
-                                background: isSelected
-                                  ? 'var(--bg-surface, var(--bg-secondary))'
-                                  : 'var(--bg-input-deep, var(--bg-card))',
-                                borderRadius: '10px',
-                                padding: '10px',
-                                cursor: 'pointer',
-                                boxShadow: isSelected ? `0 0 0 3px ${tpl.color}22` : 'none',
-                              }}
-                            >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                                <span style={{ fontSize: '12px', fontWeight: 800, color: isSelected ? tpl.color : 'var(--text-main)' }}>
-                                  {tpl.title}
-                                </span>
-                                {isSelected && <CheckCircle2 size={15} color={tpl.color} />}
-                              </div>
-                              <p style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.4, margin: '0 0 6px 0' }}>
-                                {tpl.desc}
-                              </p>
-                              <span
-                                style={{
-                                  fontSize: '9.5px',
-                                  background: `${tpl.color}18`,
-                                  color: tpl.color,
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                  fontWeight: 800,
-                                }}
-                              >
-                                {tpl.badge}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <FieldHintLine text="اختر شكل الترويسة المناسب لهوية مختبرك — يمكنك تخصيص الألوان والخطوط والهوامش بتفصيل أكبر من مصمم الورق لاحقاً." />
+                    <div
+                      style={{
+                        marginTop: '12px',
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid rgba(6, 182, 212, 0.35)',
+                        background: 'var(--accent-cyan-subtle, rgba(6, 182, 212, 0.08))',
+                        fontSize: '11.5px',
+                        color: 'var(--text-main)',
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      تم اعتماد تصميم التقرير الرقمي تلقائياً بالإعدادات الافتراضية المعتمدة لمختبرك — ويمكنك تعديل شكل الفورمة والألوان والخطوط بحرية في أي وقت لاحقاً من قسم <strong>«تصميم فورمة المختبر»</strong>.
                     </div>
                   )}
 
@@ -1440,7 +1366,7 @@ export default function LabOnboardingModal() {
                     <span
                       style={{
                         fontSize: '10.5px',
-                        background: headerMode === 'PREPRINTED' ? '#475569' : activeTemplateObj.color,
+                        background: headerMode === 'PREPRINTED' ? '#475569' : previewAccentColor,
                         color: '#ffffff',
                         padding: '2px 8px',
                         borderRadius: '5px',
@@ -1479,7 +1405,7 @@ export default function LabOnboardingModal() {
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         gap: '12px',
-                        borderBottom: `2px solid ${activeTemplateObj.color}`,
+                        borderBottom: `2px solid ${previewAccentColor}`,
                         paddingBottom: '8px',
                       }}
                     >
@@ -1492,7 +1418,7 @@ export default function LabOnboardingModal() {
                           />
                         )}
                         <div>
-                          <h4 style={{ fontSize: '15px', fontWeight: 900, color: activeTemplateObj.color, margin: 0 }}>
+                          <h4 style={{ fontSize: '15px', fontWeight: 900, color: previewAccentColor, margin: 0 }}>
                             {!logoUrl && (
                               <TestTube size={14} style={{ display: 'inline', verticalAlign: 'middle', marginLeft: '4px' }} />
                             )}

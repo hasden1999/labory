@@ -18,6 +18,7 @@ import {
   CANONICAL_TEST_GROUPS,
   normalizeSectionToEnglish,
   isGenericReferenceRangeLabel,
+  isNormalcyLabel,
   normalizeStandardRangeLabelToEnglish,
   normalizeClinicalGender,
   parseClinicalNumericValue,
@@ -2066,9 +2067,11 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
             testRef =
               rowsToDisplay
                 .map((r: any) => {
+                  const isNormalRowOnAbnormalResult = isAbnormal && isNormalcyLabel(r?.label);
                   const isMatched =
                     hasEnteredValForRef &&
                     !resolved.requiresClinicalContext &&
+                    !isNormalRowOnAbnormalResult &&
                     resolved.matchedRange &&
                     (resolved.matchedRange === r ||
                       (resolved.matchedRange.label === r.label &&
@@ -2108,7 +2111,14 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
               testRef = segments
                 .map((seg) => {
                   const segNorm = translateRefRangeToEnglish(seg).toLowerCase();
-                  const isMatched = hasEnteredVal && Boolean(matchedNorm) && (segNorm === matchedNorm || segNorm.endsWith(matchedNorm));
+                  const segColonIdx = seg.indexOf(':');
+                  const segLbl = segColonIdx > 0 ? seg.slice(0, segColonIdx).trim() : '';
+                  const isNormalSegOnAbnormalResult = isAbnormal && Boolean(segLbl) && isNormalcyLabel(segLbl);
+                  const isMatched =
+                    hasEnteredVal &&
+                    !isNormalSegOnAbnormalResult &&
+                    Boolean(matchedNorm) &&
+                    (segNorm === matchedNorm || segNorm.endsWith(matchedNorm));
                   return formatFreeRangeLineHtml(seg, isMatched, false);
                 })
                 .join('');
@@ -2173,8 +2183,8 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         const numStr = toEnglishDigits(String(effectiveValue ?? '')).trim();
         const numVal = parseFloat(numStr.replace(/^[<>≤≥]\s*/, ''));
         if (!Number.isFinite(numVal)) return '';
-        const lowRaw = resolved.matchedRange?.low ?? resolved.low ?? t.test?.refRangeLow ?? t.refRangeLow;
-        const highRaw = resolved.matchedRange?.high ?? resolved.high ?? t.test?.refRangeHigh ?? t.refRangeHigh;
+        const lowRaw = resolved.low ?? resolved.matchedRange?.low ?? t.test?.refRangeLow ?? t.refRangeLow;
+        const highRaw = resolved.high ?? resolved.matchedRange?.high ?? t.test?.refRangeHigh ?? t.refRangeHigh;
         const low = lowRaw !== null && lowRaw !== undefined && Number.isFinite(Number(lowRaw)) ? Number(lowRaw) : null;
         const high = highRaw !== null && highRaw !== undefined && Number.isFinite(Number(highRaw)) ? Number(highRaw) : null;
         if (low === null && high === null) return '';

@@ -371,7 +371,13 @@ async function runTests() {
     assert.ok(onboardingSrc.includes('تصميم الورق والطباعة'), 'Step 3 must cover paper design & printing');
     assert.ok(onboardingSrc.includes('resizeLogoFileToDataUrl'), 'Step 1 must support optional logo upload with canvas resize');
     assert.ok(onboardingSrc.includes('+ إضافة مشرف'), 'Step 1 must include + إضافة مشرف button');
-    assert.ok(onboardingSrc.includes('PREPRINTED') && onboardingSrc.includes('CLASSIC') && onboardingSrc.includes('MODERN') && onboardingSrc.includes('EXECUTIVE') && onboardingSrc.includes('COMPACT'), 'Step 3 must offer Digital templates vs PREPRINTED');
+    assert.ok(
+      onboardingSrc.includes('PREPRINTED') &&
+        onboardingSrc.includes('DIGITAL') &&
+        onboardingSrc.includes('SANA_EDITORIAL_SWEEP') &&
+        !onboardingSrc.includes('DIGITAL_TEMPLATES'),
+      'Step 3 must offer Digital vs PREPRINTED without exposing template names/picker and auto-select SANA_EDITORIAL_SWEEP'
+    );
     assert.ok(onboardingSrc.includes('FieldLabelWithTooltip') && onboardingSrc.includes('FieldHintLine'), 'LabOnboardingModal must provide tooltip (?) and explanation hint under every field');
     assert.ok(onboardingSrc.includes("new CustomEvent('labryo:start-guided-tour', { detail: { auto: true } })"), 'LabOnboardingModal must dispatch labryo:start-guided-tour after saving');
     pass('LabOnboardingModal implements 3-step RTL wizard, dark/light tokens, logo upload, hints under every field, and guided tour trigger');

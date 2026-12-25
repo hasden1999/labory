@@ -3,17 +3,14 @@ import {
   addStaffMemberSql,
   isSqlitePrimaryEnabled,
   listStaffSql,
-  recordAuditLogSql,
 } from '../../../lib/repos';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent } from '../../../lib/networkDeviceManager';
 import {
-  getAuthModeSql,
-  getClientIpForAuth,
   isValidPinFormat,
   normalizeStaffRole,
-  requireRole,
 } from '../../../lib/authSession';
+import { enforceApiRbac } from '../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const runtime = 'nodejs';
@@ -21,11 +18,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const authMode = await getAuthModeSql();
-    const guard =
-      authMode === 'MULTI_USER'
-        ? await requireRole(request, ['OWNER'])
-        : await requireRole(request);
+    const guard = await enforceApiRbac(request, { routePath: '/api/staff', method: 'GET' });
     if (!guard.ok) {
       return guard.response;
     }
@@ -39,7 +32,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const guard = await requireRole(request, ['OWNER'], { sensitiveAdmin: true });
+    const guard = await enforceApiRbac(request, { routePath: '/api/staff', method: 'POST' });
     if (!guard.ok) {
       return guard.response;
     }
@@ -67,6 +60,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // addStaffMemberSql atomically writes Staff + SystemKV PIN + AuditLog inside one transaction
     const created = await withAuditActor(request, () =>
       addStaffMemberSql({
         name: String(body.name),
@@ -83,21 +77,15 @@ export async function POST(request: Request) {
       })
     );
 
-    await recordAuditLogSql({
-      action: 'CREATE',
-      entity: 'STAFF',
-      entityId: created.id,
-      details: `إضافة موظف جديد: ${created.name} (${created.username}) بصلاحية ${created.role}`,
-      userId: guard.user.id,
-      userName: guard.user.name,
-      ipAddress: getClientIpForAuth(request),
-    });
-
     if (isSqlitePrimaryEnabled()) {
       broadcastEvent('SETTING', 'CREATE', created.id);
     }
     return NextResponse.json(created, { status: 201 });
   } catch (err: any) {
-    return safeApiErrorResponse(err, 'فشل في إضافة الموظف', { logTag: 'staff' });
+    return safeApiErrorResponse(err, 'فشل في إضافة الموظف', {
+      status: 400,
+      logTag: 'staff',
+      allowSafeMessage: true,
+    });
   }
 }

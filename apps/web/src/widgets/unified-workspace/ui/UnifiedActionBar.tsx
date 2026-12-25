@@ -16,6 +16,7 @@ import {
   Barcode,
   SlidersHorizontal,
   UserCheck,
+  Lock,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
 const PrintPreviewModal = nextDynamic(
@@ -95,6 +96,9 @@ export default function UnifiedActionBar({
     sampleId: string;
     sampleNumber?: number | string;
   } | null>(null);
+  const [amendModalOpen, setAmendModalOpen] = useState(false);
+  const [amendReason, setAmendReason] = useState('');
+  const [amendingReport, setAmendingReport] = useState(false);
   const [isPrintingBarcode, setIsPrintingBarcode] = useState<boolean>(false);
   const [netPriceDraft, setNetPriceDraft] = useState<string>('');
   const [isEditingNetPrice, setIsEditingNetPrice] = useState<boolean>(false);
@@ -223,6 +227,21 @@ export default function UnifiedActionBar({
 
   // Print enabled once an order is saved OR ready to be saved
   const canPrint = (Boolean(savedSample?.id) || canSave) && !isProcessing;
+
+  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint !== false;
+  const isBoundSampleLocked = Boolean(
+    lockReportsAfterPrint &&
+      savedSample &&
+      (Number(savedSample.printCount || 0) > 0 ||
+        savedSample.printedAt ||
+        savedSample.verifiedAt ||
+        savedSample.status === 'VERIFIED' ||
+        savedSample.status === 'DELIVERED')
+  );
+  const canOverrideBoundLock =
+    labProfile?.authMode !== 'MULTI_USER' ||
+    workspace.userRole === 'OWNER' ||
+    workspace.userRole === 'PATHOLOGIST';
 
   const latestRef = useRef({
     patient,
@@ -375,9 +394,19 @@ export default function UnifiedActionBar({
               priceOverrides[item.id] = Number(item.price) || 0;
             }
           }
+          const boundLocked = Boolean(
+            labProfile?.lockReportsAfterPrint !== false &&
+              currentSample &&
+              (Number(currentSample.printCount || 0) > 0 ||
+                currentSample.printedAt ||
+                currentSample.verifiedAt ||
+                currentSample.status === 'VERIFIED' ||
+                currentSample.status === 'DELIVERED')
+          );
           currentSample = await apiRequest(`/samples/${encodeURIComponent(targetSampleId)}/tests`, 'POST', {
             testIds: missingCartItems.map((t) => t.id),
             paymentMode: snap.invoice.paymentMethod === 'DEBT' ? 'DEBT' : 'CASH',
+            ...(boundLocked && canOverrideBoundLock ? { allowAddOnAfterPrint: true } : {}),
             ...(Object.keys(priceOverrides).length > 0 ? { priceOverrides } : {}),
           });
         } else if (!currentSample) {
@@ -882,7 +911,7 @@ export default function UnifiedActionBar({
 
   // Debounced live auto-save as soon as patient info is entered (or results edited on saved sample)
   useEffect(() => {
-    if (isProcessing) return;
+    if (isProcessing || isBoundSampleLocked) return;
     const action = evaluateIntakeAutoSaveAction({
       patient,
       selectedTests,
@@ -954,6 +983,17 @@ export default function UnifiedActionBar({
       if (inFlightSaveRef.current) return;
 
       const snap = latestRef.current;
+      const snapLocked = Boolean(
+        labProfile?.lockReportsAfterPrint !== false &&
+          snap.savedSample &&
+          (Number(snap.savedSample.printCount || 0) > 0 ||
+            snap.savedSample.printedAt ||
+            snap.savedSample.verifiedAt ||
+            snap.savedSample.status === 'VERIFIED' ||
+            snap.savedSample.status === 'DELIVERED')
+      );
+      if (snapLocked) return;
+
       const action = evaluateIntakeAutoSaveAction({
         patient: snap.patient,
         selectedTests: snap.selectedTests,
@@ -1156,6 +1196,16 @@ export default function UnifiedActionBar({
         }
         return synced;
       } catch (err: any) {
+        if (err?.status === 409 || err?.code === 'LOCKED_AFTER_PRINT') {
+          if (canOverrideBoundLock) {
+            setAmendReason('');
+            setAmendModalOpen(true);
+            toast.info('التقرير مقفول بعد الطباعة — أدخل سبب التعديل الرسمي لحفظ التغييرات وتوثيقها.');
+          } else {
+            toast.error('التقرير مقفول بعد الطباعة — التعديل الرسمي يتطلب صلاحية المدير أو الطبيب المختص.');
+          }
+          return null;
+        }
         toast.error(err.message || 'فشل تحديث العينة');
         return null;
       } finally {
@@ -1193,6 +1243,77 @@ export default function UnifiedActionBar({
     toast,
     workspace,
   ]);
+
+  const handleSubmitWorkspaceAmend = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      const activeSample = latestRef.current.savedSample;
+      if (!activeSample?.id) return;
+      const trimmedReason = amendReason.trim();
+      if (trimmedReason.length < 5) {
+        toast.warning('يرجى كتابة سبب واضح للتعديل الرسمي (5 أحرف على الأقل).');
+        return;
+      }
+      setAmendingReport(true);
+      try {
+        const snap = latestRef.current;
+        const freshSample = Array.isArray(activeSample.tests) && activeSample.tests.length > 0
+          ? activeSample
+          : await apiRequest(`/samples/${encodeURIComponent(activeSample.id)}`);
+        const resultsPayload = (freshSample?.tests || [])
+          .map((st: any) => {
+            const testId = st.testId || st.test?.id;
+            const testCode = (st.test?.code || '').toUpperCase().trim();
+            const entered =
+              snap.results[testId] ||
+              (testCode
+                ? Object.values(snap.results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
+                : undefined);
+            const enteredValue = entered ? String(entered.value ?? '').trim() : '';
+            const hadServerResult = String(st.resultValue ?? '').trim() !== '';
+            if (!enteredValue && !hadServerResult) return null;
+            return {
+              sampleTestId: st.id,
+              testId: st.testId,
+              testCode: st.test?.code,
+              resultValue: enteredValue ? entered!.value : '',
+              isAbnormal: enteredValue
+                ? entered!.status === 'HIGH' || entered!.status === 'LOW' || entered!.status === 'PANIC'
+                : false,
+              interpretation: enteredValue ? entered!.interpretation || entered!.status || 'Normal' : 'Normal',
+              ...(entered?.isDirectOverride !== undefined ? { isDirectOverride: Boolean(entered.isDirectOverride) } : {}),
+              ...(entered?.technicianNotes !== undefined ? { technicianNotes: entered.technicianNotes } : {}),
+            };
+          })
+          .filter(Boolean);
+
+        const amended = await apiRequest(`/samples/${encodeURIComponent(activeSample.id)}/amend`, 'POST', {
+          reason: trimmedReason,
+          results: resultsPayload,
+          notes: snap.patient.notes.trim() || undefined,
+          clinicalContextJson: serializeSampleClinicalContext(snap.clinicalContext),
+          status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+        });
+
+        setAmendModalOpen(false);
+        setAmendReason('');
+        if (amended?.id) {
+          latestRef.current.savedSample = amended;
+          setSavedSample(amended);
+          lastSavedResultsFpRef.current = snap.currentResultsFp;
+          lastSavedSampleFpRef.current = snap.currentSampleFp;
+          onSavedSample?.(amended);
+        }
+        const rev = Number(amended?.reportVersion || Number(activeSample.reportVersion || 1) + 1);
+        toast.success(`تم حفظ التعديل الرسمي بنجاح وتحديث رقم النسخة إلى (Rev #${rev})`);
+      } catch (err: any) {
+        toast.error(err?.message || 'تعذر حفظ التعديل الرسمي للتقرير');
+      } finally {
+        setAmendingReport(false);
+      }
+    },
+    [amendReason, onSavedSample, toast]
+  );
 
   const handleMergeIntoSameDayVisit = useCallback(async () => {
     if (!sameDayVisitCandidate) return;
@@ -2457,25 +2578,67 @@ export default function UnifiedActionBar({
                 <Loader2 size={13} className="animate-spin" />
               </span>
             ) : savedSample ? (
-              <span
-                title={`تم الحفظ على هذا الجهاز (#${savedSample.sampleNumber || savedSample.id})`}
-                style={{
-                  color: 'var(--accent-teal)',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  backgroundColor: 'rgba(13, 148, 136, 0.09)',
-                  border: '1px solid rgba(13, 148, 136, 0.25)',
-                  borderRadius: '6px',
-                  padding: '2px 6px',
-                  direction: 'ltr',
-                  unicodeBidi: 'isolate',
-                }}
-              >
-                <CheckCircle2 size={12} color="var(--accent-teal)" />
-                #{savedSample.sampleNumber || savedSample.id}
-              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <span
+                  title={`تم الحفظ على هذا الجهاز (#${savedSample.sampleNumber || savedSample.id})`}
+                  style={{
+                    color: 'var(--accent-teal)',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    backgroundColor: 'rgba(13, 148, 136, 0.09)',
+                    border: '1px solid rgba(13, 148, 136, 0.25)',
+                    borderRadius: '6px',
+                    padding: '2px 6px',
+                    direction: 'ltr',
+                    unicodeBidi: 'isolate',
+                  }}
+                >
+                  <CheckCircle2 size={12} color="var(--accent-teal)" />
+                  #{savedSample.sampleNumber || savedSample.id}
+                </span>
+                {isBoundSampleLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (canOverrideBoundLock) {
+                        setAmendReason('');
+                        setAmendModalOpen(true);
+                      } else {
+                        toast.warning('التقرير مقفول بعد الطباعة — التعديل الرسمي يتطلب صلاحية المدير أو الطبيب المختص.');
+                      }
+                    }}
+                    title={
+                      canOverrideBoundLock
+                        ? 'التقرير مقفول بعد الطباعة — اضغط لفتح نافذة التعديل الرسمي (Amend Report)'
+                        : 'التقرير مقفول سريرياً بعد الطباعة'
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(217, 119, 6, 0.4)',
+                      backgroundColor: 'rgba(217, 119, 6, 0.14)',
+                      color: '#b45309',
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                      cursor: canOverrideBoundLock ? 'pointer' : 'default',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Lock size={11} />
+                    <span>
+                      مقفولة
+                      {Number(savedSample.reportVersion || 1) > 1
+                        ? ` Rev #${Number(savedSample.reportVersion)}`
+                        : ''}
+                    </span>
+                  </button>
+                )}
+              </div>
             ) : null}
           </div>
         )}
@@ -2618,6 +2781,165 @@ export default function UnifiedActionBar({
           }}
         />
       )}
+      {amendModalOpen && savedSample && (
+        <div
+          dir="rtl"
+          onClick={() => !amendingReport && setAmendModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 140,
+            padding: '20px',
+            backdropFilter: 'blur(3px)',
+          }}
+        >
+          <form
+            onSubmit={handleSubmitWorkspaceAmend}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderRadius: '16px',
+              width: '100%',
+              maxWidth: '520px',
+              boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.35)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                padding: '15px 18px',
+                borderBottom: '1px solid var(--border-color)',
+                backgroundColor: 'rgba(217, 119, 6, 0.1)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  🔓 تعديل رسمي لتقرير مطبوع (Amend Report)
+                </h3>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px', fontWeight: 600 }}>
+                  العينة #{savedSample.sampleNumber || savedSample.id} • النسخة الحالية: Rev #{Number(savedSample.reportVersion || 1)}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={amendingReport}
+                onClick={() => setAmendModalOpen(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '4px' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--text-muted)',
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '10px',
+                  padding: '9px 12px',
+                  lineHeight: 1.6,
+                  fontWeight: 600,
+                }}
+              >
+                سيتم حفظ التعديلات الحالية مع الاحتفاظ بالنسخة السابقة في سجل التعديلات ورفع رقم الإصدار تلقائياً.
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)', marginBottom: '6px' }}>
+                  سبب التعديل الرسمي (مطلوب — 5 أحرف على الأقل):
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginBottom: '8px' }}>
+                  {[
+                    'تصحيح خطأ إدخال رقمي',
+                    'إعادة فحص العينة للتأكيد',
+                    'تحديث القيمة بعد المراجعة السريرية',
+                    'تعديل بناءً على طلب الطبيب المعالج',
+                  ].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setAmendReason(chip)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        border: amendReason === chip ? '1.5px solid #0f766e' : '1px solid var(--border-color)',
+                        backgroundColor: amendReason === chip ? 'rgba(15, 118, 110, 0.12)' : 'var(--bg-input)',
+                        color: amendReason === chip ? '#0f766e' : 'var(--text-main)',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  value={amendReason}
+                  onChange={(e) => setAmendReason(e.target.value)}
+                  rows={3}
+                  placeholder="اكتب سبب التعديل الرسمي هنا..."
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--text-main)',
+                    fontSize: '13px',
+                    fontFamily: 'inherit',
+                    resize: 'vertical',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={amendingReport}
+                  onClick={() => setAmendModalOpen(false)}
+                  style={{
+                    padding: '8px 15px',
+                    borderRadius: '9px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'transparent',
+                    color: 'var(--text-main)',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={amendingReport || amendReason.trim().length < 5}
+                  style={{
+                    padding: '8px 18px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: amendReason.trim().length < 5 ? '#94a3b8' : '#0f766e',
+                    color: '#ffffff',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: amendingReport || amendReason.trim().length < 5 ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {amendingReport ? 'جاري اعتماد التعديل...' : 'حفظ واعتماد التعديل الرسمي'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Supervisor Advisory Review & Direct WhatsApp Share Modal */}
       {supervisorReviewTarget && (
         <SupervisorReviewModal

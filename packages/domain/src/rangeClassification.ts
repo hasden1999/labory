@@ -709,8 +709,14 @@ export function formatRangeLineBidi(label?: string | null, rangeText?: string | 
   return `${cleanLabel}: \u2066${cleanRange}\u2069`;
 }
 
+function hasExplicitAgeConstraint(r: { ageMin?: number | null; ageMax?: number | null }): boolean {
+  const hasMin = r.ageMin != null && Number(r.ageMin) > 0;
+  const hasMax = r.ageMax != null;
+  return hasMin || hasMax;
+}
+
 function computeRangeAgeSpanDays(r: { ageMin?: number | null; ageMax?: number | null; ageUnit?: string | null }): number {
-  if (r.ageMin == null && r.ageMax == null) return Infinity;
+  if (!hasExplicitAgeConstraint(r)) return Infinity;
   const unit = String(r.ageUnit || 'years').toLowerCase();
   const mult = unit === 'days' ? 1 : unit === 'months' ? 30.4375 : 365.25;
   const minD = r.ageMin != null ? Number(r.ageMin) * mult : 0;
@@ -951,13 +957,45 @@ function patientRanges(
   // Missing age must not select a cycle or sampling time by the narrowest span.
   if (!hasAge && needsContext(candidates)) return candidates;
   const specificity = (row: StructuredReferenceRangeRow) =>
-    (row.sex && row.sex !== 'any' ? 2 : 0) + (row.ageMin != null || row.ageMax != null ? 1 : 0);
+    (row.sex && row.sex !== 'any' ? 2 : 0) + (hasExplicitAgeConstraint(row) ? 1 : 0);
   const best = Math.max(...candidates.map(specificity));
-  candidates = candidates.filter((r) => specificity(r) === best);
-  const span = Math.min(...candidates.map(computeRangeAgeSpanDays));
-  return Number.isFinite(span)
-    ? candidates.filter((r) => Math.abs(computeRangeAgeSpanDays(r) - span) < 0.01)
-    : candidates;
+  let narrowed = candidates.filter((r) => specificity(r) === best);
+  const span = Math.min(...narrowed.map(computeRangeAgeSpanDays));
+  if (Number.isFinite(span)) {
+    narrowed = narrowed.filter((r) => Math.abs(computeRangeAgeSpanDays(r) - span) < 0.01);
+  }
+
+  // Preserve non-baseline diagnostic tiers (e.g. Prediabetic / Predibetic / Diabetic) compatible
+  // with the patient even when sex or age bounds were customized only on the Normal baseline row.
+  if (narrowed.length < candidates.length) {
+    const narrowedLabels = new Set(
+      narrowed.map((r) => String(r.label || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const hasNonNormalDiagnosticTier = candidates.some((r) => {
+      const meta = inferRangeConditionMeta(r, candidates);
+      return meta.kind === 'DIAGNOSTIC_TIER' && !isNormalcyLabel(r.label);
+    });
+    if (hasNonNormalDiagnosticTier) {
+      const keptSet = new Set(narrowed);
+      for (const r of candidates) {
+        if (keptSet.has(r)) continue;
+        const meta = inferRangeConditionMeta(r, candidates);
+        const lblKey = String(r.label || '').trim().toLowerCase();
+        if (
+          meta.kind === 'DIAGNOSTIC_TIER' &&
+          !isNormalcyLabel(r.label) &&
+          (!lblKey || !narrowedLabels.has(lblKey))
+        ) {
+          keptSet.add(r);
+        }
+      }
+      if (keptSet.size > narrowed.length) {
+        return candidates.filter((r) => keptSet.has(r));
+      }
+    }
+  }
+
+  return narrowed;
 }
 
 /**
@@ -1043,6 +1081,7 @@ export function isNormalcyLabel(label?: string | null): boolean {
   if (
     lower.includes('pre-') ||
     lower.includes('pre ') ||
+    /\bpre[\s-]*diab?e?t/i.test(lower) ||
     lower.includes('ما قبل') ||
     lower.includes('ماقبل') ||
     lower.includes('insufficient') ||
@@ -1215,24 +1254,15 @@ export function resolveDynamicReferenceRange(
         bounds: parseBracketRangeBounds(row),
       }));
 
-      // 1. Direct inclusion in bracket bounds
+      // 1. Direct inclusion in bracket bounds (respecting strict < / > vs inclusive <= / >=)
       for (const item of items) {
-        const { min, max } = item.bounds;
-        if (min !== null && max !== null) {
-          if (num >= min && num <= max) {
-            matchedBracket = item.row;
-            break;
-          }
-        } else if (min !== null && max === null) {
-          if (num >= min) {
-            matchedBracket = item.row;
-            break;
-          }
-        } else if (min === null && max !== null) {
-          if (num <= max) {
-            matchedBracket = item.row;
-            break;
-          }
+        const { min, max, minExclusive, maxExclusive } = item.bounds;
+        if (min === null && max === null) continue;
+        const meetsMin = min === null || (minExclusive ? num > min : num >= min);
+        const meetsMax = max === null || (maxExclusive ? num < max : num <= max);
+        if (meetsMin && meetsMax) {
+          matchedBracket = item.row;
+          break;
         }
       }
 
@@ -1255,9 +1285,13 @@ export function resolveDynamicReferenceRange(
           const last = sorted[sorted.length - 1];
 
           if (first.bounds.min !== null && num < first.bounds.min) {
-            matchedBracket = first.row;
+            if (!isNormalcyLabel(first.row.label)) {
+              matchedBracket = first.row;
+            }
           } else if (last.bounds.max !== null && num > last.bounds.max) {
-            matchedBracket = last.row;
+            if (!isNormalcyLabel(last.row.label)) {
+              matchedBracket = last.row;
+            }
           } else {
             for (let i = 0; i < sorted.length - 1; i++) {
               const prev = sorted[i];
@@ -1270,7 +1304,14 @@ export function resolveDynamicReferenceRange(
               ) {
                 const distPrev = Math.abs(num - prev.bounds.max);
                 const distCurr = Math.abs(curr.bounds.min - num);
-                matchedBracket = distCurr <= distPrev ? curr.row : prev.row;
+                const candidate = distCurr <= distPrev ? curr.row : prev.row;
+                if (isNormalcyLabel(candidate.label) && !isNormalcyLabel(curr.row.label)) {
+                  matchedBracket = curr.row;
+                } else if (isNormalcyLabel(candidate.label) && !isNormalcyLabel(prev.row.label)) {
+                  matchedBracket = prev.row;
+                } else {
+                  matchedBracket = candidate;
+                }
                 break;
               }
             }
@@ -1279,7 +1320,16 @@ export function resolveDynamicReferenceRange(
       }
     }
 
+    const hasMultiTierDiagnosticRows =
+      applicable.length > 1 &&
+      applicable.some(
+        (r) => !isNormalcyLabel(r.label) && inferRangeConditionMeta(r, applicable).kind === 'DIAGNOSTIC_TIER'
+      );
+
     const activeBracket = matchedBracket || baselineRange || applicable[0];
+    const effectiveMatchedBracket =
+      matchedBracket ||
+      (num !== null && hasMultiTierDiagnosticRows ? null : activeBracket);
     const baseBounds = baselineRange
       ? parseBracketRangeBounds(baselineRange)
       : parseBracketRangeBounds(activeBracket);
@@ -1288,9 +1338,10 @@ export function resolveDynamicReferenceRange(
       formatBracketDisplay(activeBracket, applicable.length) ||
       (legacyTextField ? String(legacyTextField).trim() : null);
 
-    const rawLabel = normalizeStandardRangeLabelToEnglish(activeBracket?.label) || null;
+    const rawLabel =
+      normalizeStandardRangeLabelToEnglish((effectiveMatchedBracket ?? activeBracket)?.label) || null;
     const matchedLabel =
-      rawLabel && (!isGenericPlaceholderLabel(rawLabel) || applicable.length > 1)
+      effectiveMatchedBracket && rawLabel && (!isGenericPlaceholderLabel(rawLabel) || applicable.length > 1)
         ? rawLabel
         : null;
 
@@ -1310,7 +1361,7 @@ export function resolveDynamicReferenceRange(
       text: formattedText,
       matchedLabel,
       baselineRange,
-      matchedBracket: activeBracket,
+      matchedBracket: effectiveMatchedBracket,
       requiresClinicalContext: false,
       missingConditionGroups: [],
       appliedConditionLabel,

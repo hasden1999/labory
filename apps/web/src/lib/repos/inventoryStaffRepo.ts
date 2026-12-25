@@ -3,13 +3,14 @@ import { SQLITE_TX_OPTIONS, withSqliteRetry } from '../sqliteLock';
 import { recordAuditLogInTx } from './auditRepo';
 import { ensureDbReady, toIsoString } from './dbMode';
 import {
-  hashPassword,
+  hashPasswordAsync,
   isHashedPassword,
   isRoleDowngrade,
   isValidPinFormat,
   normalizeStaffRole,
   revokeAllSessionsForUserSql,
   STAFF_PIN_KV_PREFIX,
+  verifyPassword,
 } from '../authSession';
 
 export {
@@ -122,6 +123,70 @@ export async function listStaffSql(): Promise<any[]> {
   return rows.map((row) => formatStaffRow(row, pinIds.has(row.id)));
 }
 
+const OWNER_ROLE_ALIASES = ['OWNER', 'ADMIN', 'SUPER_ADMIN', 'MANAGER'];
+
+async function countOtherActiveOwnersInTx(tx: any, excludeStaffId: string): Promise<number> {
+  const rows: Array<{ id: string; role: string }> = await tx.staff.findMany({
+    where: {
+      active: true,
+      id: { not: excludeStaffId },
+    },
+    select: { id: true, role: true },
+  });
+  return rows.filter((r) => OWNER_ROLE_ALIASES.includes(String(r.role || '').trim().toUpperCase())).length;
+}
+
+async function assertUniqueActivePinSql(
+  client: Awaited<ReturnType<typeof ensureDbReady>>,
+  cleanPin: string,
+  excludeStaffId?: string
+): Promise<void> {
+  const activeStaff = await withSqliteRetry(
+    () =>
+      client.staff.findMany({
+        where: {
+          active: true,
+          ...(excludeStaffId ? { id: { not: excludeStaffId } } : {}),
+        },
+        select: { id: true, name: true },
+      }),
+    'staff-pin-uniqueness-staff'
+  );
+  if (activeStaff.length === 0) return;
+
+  const kvRows = await withSqliteRetry(
+    () =>
+      client.$queryRawUnsafe<Array<{ key: string; valueJson: string }>>(
+        'SELECT "key", "valueJson" FROM "SystemKV" WHERE "key" LIKE ?;',
+        `${STAFF_PIN_KV_PREFIX}%`
+      ),
+    'staff-pin-uniqueness-kv'
+  ).catch(() => [] as Array<{ key: string; valueJson: string }>);
+
+  const pinHashByStaffId = new Map<string, string>();
+  for (const row of kvRows || []) {
+    const sid = String(row.key || '').slice(STAFF_PIN_KV_PREFIX.length);
+    if (!sid) continue;
+    try {
+      const parsed = JSON.parse(row.valueJson);
+      if (typeof parsed === 'string' && parsed.trim()) {
+        pinHashByStaffId.set(sid, parsed.trim());
+      }
+    } catch {}
+  }
+
+  for (const member of activeStaff) {
+    const existingHash = pinHashByStaffId.get(member.id);
+    if (!existingHash) continue;
+    const match = await verifyPassword(cleanPin, existingHash);
+    if (match.valid) {
+      throw new Error(
+        `رمز الدخول السريع (PIN) مستخدم بالفعل لحساب الموظف النشط (${member.name})؛ يرجى اختيار رمز مختلف.`
+      );
+    }
+  }
+}
+
 export async function addStaffMemberSql(data: {
   name: string;
   username?: string;
@@ -135,28 +200,30 @@ export async function addStaffMemberSql(data: {
   const name = String(data?.name || '').trim();
   if (!name) throw new Error('اسم الموظف مطلوب');
 
+  const client = await ensureDbReady();
+
   let hashedPin: string | null = null;
   if (data.pin !== undefined && String(data.pin).trim().length > 0) {
     const cleanPin = String(data.pin).trim();
     if (!isValidPinFormat(cleanPin)) {
       throw new Error('رمز الدخول السريع (PIN) يجب أن يتكون من 4 إلى 6 أرقام');
     }
-    hashedPin = hashPassword(cleanPin);
+    await assertUniqueActivePinSql(client, cleanPin);
+    hashedPin = await hashPasswordAsync(cleanPin);
   }
 
   let storedPasswordHash = '';
   if (typeof data.password === 'string' && data.password.length > 0) {
-    storedPasswordHash = hashPassword(data.password);
+    storedPasswordHash = await hashPasswordAsync(data.password);
   } else if (typeof data.passwordHash === 'string' && data.passwordHash.trim().length > 0) {
     // Never persist raw plaintext passed via legacy passwordHash field
     storedPasswordHash = isHashedPassword(data.passwordHash)
       ? data.passwordHash.trim()
-      : hashPassword(data.passwordHash);
+      : await hashPasswordAsync(data.passwordHash);
   } else if (hashedPin) {
     storedPasswordHash = hashedPin;
   }
 
-  const client = await ensureDbReady();
   const usernameBase = (data.username || data.email || name.replace(/\s+/g, '_')).trim();
   const username = usernameBase || `staff_${crypto.randomBytes(4).toString('hex')}`;
   const normalizedRole = normalizeStaffRole(data.role || 'TECHNICIAN');
@@ -238,9 +305,24 @@ export async function updateStaffMemberSql(
       if (!isValidPinFormat(cleanPin)) {
         throw new Error('رمز الدخول السريع (PIN) يجب أن يتكون من 4 إلى 6 أرقام');
       }
-      hashedPin = hashPassword(cleanPin);
+      await assertUniqueActivePinSql(client, cleanPin, id);
+      hashedPin = await hashPasswordAsync(cleanPin);
       pinUpdateMode = 'SET';
     }
+  }
+
+  let preHashedPassword: string | undefined;
+  let preHashedLegacyPassword: string | undefined;
+  if (typeof data.password === 'string' && data.password.length > 0) {
+    preHashedPassword = await hashPasswordAsync(data.password);
+  } else if (typeof data.passwordHash === 'string') {
+    const trimmedHash = data.passwordHash.trim();
+    preHashedLegacyPassword =
+      trimmedHash.length === 0
+        ? ''
+        : isHashedPassword(trimmedHash)
+          ? trimmedHash
+          : await hashPasswordAsync(trimmedHash);
   }
 
   // AUD-97 / AUD-99: Atomic Staff update + SystemKV PIN + Session revocation + AuditLog in ONE transaction
@@ -253,29 +335,35 @@ export async function updateStaffMemberSql(
         let nextPasswordHash = existing.passwordHash;
         let credentialChanged = false;
 
-        if (typeof data.password === 'string' && data.password.length > 0) {
-          nextPasswordHash = hashPassword(data.password);
+        if (preHashedPassword !== undefined) {
+          nextPasswordHash = preHashedPassword;
           credentialChanged = true;
-        } else if (typeof data.passwordHash === 'string') {
-          const trimmedHash = data.passwordHash.trim();
-          nextPasswordHash =
-            trimmedHash.length === 0
-              ? ''
-              : isHashedPassword(trimmedHash)
-              ? trimmedHash
-              : hashPassword(trimmedHash);
+        } else if (preHashedLegacyPassword !== undefined) {
+          nextPasswordHash = preHashedLegacyPassword;
           credentialChanged = true;
         } else if (pinUpdateMode === 'SET' && hashedPin && !existing.passwordHash) {
           nextPasswordHash = hashedPin;
         }
 
+        const prevRole = normalizeStaffRole(existing.role);
         const nextRole =
-          data.role !== undefined ? normalizeStaffRole(data.role) : normalizeStaffRole(existing.role);
+          data.role !== undefined ? normalizeStaffRole(data.role) : prevRole;
         const nextActive = data.active !== undefined ? Boolean(data.active) : existing.active;
 
         const deactivated = nextActive === false && existing.active !== false;
         const roleDowngraded = data.role !== undefined && isRoleDowngrade(existing.role, nextRole);
-        const roleChanged = data.role !== undefined && nextRole !== normalizeStaffRole(existing.role);
+        const roleChanged = data.role !== undefined && nextRole !== prevRole;
+
+        // Server-side last-OWNER anti-lockout guard
+        const isExistingActiveOwner = existing.active !== false && prevRole === 'OWNER';
+        if (isExistingActiveOwner && (deactivated || nextRole !== 'OWNER')) {
+          const otherOwners = await countOtherActiveOwnersInTx(tx, existing.id);
+          if (otherOwners <= 0) {
+            throw new Error(
+              'لا يمكن تعطيل أو تخفيض صلاحية آخر حساب مدير عام (OWNER) نشط؛ يرجى إنشاء مدير بديل أولاً لمنع إغلاق النظام.'
+            );
+          }
+        }
 
         const shouldRevokeSessions =
           credentialChanged || pinUpdateMode !== 'UNCHANGED' || deactivated || roleDowngraded || roleChanged;
@@ -313,11 +401,20 @@ export async function updateStaffMemberSql(
           await revokeAllSessionsForUserSql(id, tx);
         }
 
+        const changeTags: string[] = [];
+        if (roleChanged) changeTags.push(`الصلاحية: ${prevRole} ← ${saved.role}`);
+        if (data.active !== undefined && nextActive !== existing.active) {
+          changeTags.push(saved.active ? 'تفعيل الحساب' : 'تعطيل الحساب وإبطال الجلسات');
+        }
+        if (credentialChanged) changeTags.push('تغيير كلمة المرور');
+        if (pinUpdateMode === 'SET') changeTags.push('تحديث رمز PIN');
+        if (pinUpdateMode === 'CLEAR') changeTags.push('إزالة رمز PIN');
+
         await recordAuditLogInTx(tx, {
           action: 'UPDATE',
           entity: 'STAFF',
           entityId: saved.id,
-          details: `تحديث بيانات الموظف: ${saved.name} (${saved.role}، نشط: ${saved.active ? 'نعم' : 'لا'})`,
+          details: `تحديث بيانات الموظف ${saved.name} (${saved.username})${changeTags.length > 0 ? ` — ${changeTags.join('، ')}` : ''}`,
         });
 
         return saved;
@@ -346,6 +443,15 @@ export async function deleteStaffMemberSql(id: string): Promise<boolean> {
           select: { id: true, name: true, username: true, role: true },
         });
         if (!existing) return false;
+
+        if (normalizeStaffRole(existing.role) === 'OWNER') {
+          const otherOwners = await countOtherActiveOwnersInTx(tx, existing.id);
+          if (otherOwners <= 0) {
+            throw new Error(
+              'لا يمكن حذف أو تعطيل آخر حساب مدير عام (OWNER) نشط؛ يرجى إنشاء مدير بديل أولاً لمنع إغلاق النظام.'
+            );
+          }
+        }
 
         await revokeAllSessionsForUserSql(existing.id, tx);
         await deleteStaffPinKvInTx(tx, existing.id);

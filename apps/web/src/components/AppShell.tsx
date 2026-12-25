@@ -2,11 +2,13 @@
 
 import React, { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Menu, FlaskConical, HardDrive, Lock } from 'lucide-react';
+import { Menu, FlaskConical, HardDrive, Lock, ShieldAlert } from 'lucide-react';
 import UpdateNotificationBanner from './common/UpdateNotificationBanner';
 import ReceptionSidebar from '../widgets/unified-workspace/ui/ReceptionSidebar';
 import { fetchCurrentAuthSession } from '../lib/adminAuth';
+import { canRoleAccessRoute, getStaffRoleMeta, normalizeRoleClient } from '../lib/staffRoles';
 
 const LanNotificationsHub = dynamic(
   () => import('../features/lan-notifications').then((m) => m.LanNotificationsHub),
@@ -27,14 +29,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [diskWarning, setDiskWarning] = useState<{ level: 'WARNING' | 'CRITICAL'; message: string } | null>(null);
   const [diskBannerDismissed, setDiskBannerDismissed] = useState(false);
   const [requiresLoginRedirect, setRequiresLoginRedirect] = useState(false);
+  const [routeAccessBlocked, setRouteAccessBlocked] = useState<{
+    roleLabelAr: string;
+    homePath: string;
+  } | null>(null);
 
   const HIDE_SHELL = ['/login', '/showcase', '/connect', '/ready', '/health'];
   const hideShell = HIDE_SHELL.includes(pathname) || pathname?.startsWith('/verify') || pathname?.startsWith('/admin');
 
-  // Enforce Multi-User login gate cleanly on protected workspace routes (zero overhead in SINGLE_USER mode)
+  // Enforce Multi-User login & role route gate cleanly on protected workspace routes (zero overhead in SINGLE_USER mode)
   useEffect(() => {
     if (typeof window === 'undefined' || hideShell) {
       setRequiresLoginRedirect(false);
+      setRouteAccessBlocked(null);
       return;
     }
     let active = true;
@@ -42,11 +49,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       void fetchCurrentAuthSession({ force }).then((res) => {
         if (!active) return;
         if (res.authMode === 'MULTI_USER' && !res.authenticated) {
+          setRouteAccessBlocked(null);
           setRequiresLoginRedirect(true);
           router.replace('/login');
-        } else {
-          setRequiresLoginRedirect(false);
+          return;
         }
+        setRequiresLoginRedirect(false);
+        if (res.authMode === 'MULTI_USER' && res.authenticated && res.user) {
+          const normalizedRole = normalizeRoleClient(res.user.role);
+          const currentPath = pathname || '/';
+          if (normalizedRole !== 'OWNER' && !canRoleAccessRoute(normalizedRole, currentPath)) {
+            const meta = getStaffRoleMeta(normalizedRole);
+            setRouteAccessBlocked({
+              roleLabelAr: meta.labelAr,
+              homePath: meta.defaultHomePath || '/',
+            });
+            return;
+          }
+        }
+        setRouteAccessBlocked(null);
       });
     };
     const forceCheckAuthGate = () => checkAuthGate(true);
@@ -307,7 +328,74 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             minHeight: 0,
           }}
         >
-          {children}
+          {routeAccessBlocked ? (
+            <div
+              dir="rtl"
+              style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px',
+              }}
+            >
+              <div
+                style={{
+                  maxWidth: '460px',
+                  width: '100%',
+                  padding: '28px 24px',
+                  borderRadius: '16px',
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)',
+                  textAlign: 'center',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '12px',
+                }}
+              >
+                <div
+                  style={{
+                    width: '54px',
+                    height: '54px',
+                    borderRadius: '14px',
+                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                    color: '#ef4444',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <ShieldAlert size={28} />
+                </div>
+                <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 900, color: 'var(--text-main)' }}>
+                  هذه الصفحة خارج صلاحيات دورك الحالي
+                </h2>
+                <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)', lineHeight: 1.65 }}>
+                  حسابك المسجّل بصلاحية <strong>{routeAccessBlocked.roleLabelAr}</strong> لا يملك إذن الوصول إلى هذا القسم.
+                  يرجى العودة لشاشتك المخصصة أو تسجيل الدخول بحساب آخر.
+                </p>
+                <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <Link
+                    href={routeAccessBlocked.homePath}
+                    className="btn-primary"
+                    style={{ textDecoration: 'none', padding: '8px 18px', fontSize: '12.5px', fontWeight: 800 }}
+                  >
+                    الانتقال لشاشتي الرئيسية
+                  </Link>
+                  <Link
+                    href="/login"
+                    className="btn-secondary"
+                    style={{ textDecoration: 'none', padding: '8px 16px', fontSize: '12.5px', fontWeight: 700 }}
+                  >
+                    تبديل الحساب
+                  </Link>
+                </div>
+              </div>
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
 

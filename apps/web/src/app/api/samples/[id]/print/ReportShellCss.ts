@@ -231,6 +231,9 @@ export function buildUnifiedTemplateThemeCss(params: UnifiedShellCssParams): str
       .report-card svg {
         filter: grayscale(100%) contrast(1.2) !important;
       }
+      .report-card .report-edge-art-layer svg {
+        filter: none !important;
+      }
       .report-card svg [stroke]:not([stroke="none"]):not([stroke="transparent"]):not([stroke="#fff"]):not([stroke="#ffffff"]):not([stroke="white"]):not([stroke^="rgba(255"]) {
         stroke: #000000 !important;
       }
@@ -274,7 +277,7 @@ export function buildUnifiedTemplateThemeCss(params: UnifiedShellCssParams): str
       z-index: 0;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
-      ${isBwArrows ? 'opacity: 0.12 !important; filter: grayscale(100%) !important;' : ''}
+      ${isBwArrows ? 'opacity: 0.12 !important;' : ''}
     }
     ${bwArrowsCss}
   `;

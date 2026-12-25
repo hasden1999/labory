@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import {
   getSettingsSql,
+  listStaffSql,
+  recordAuditLogSql,
   updateSettingsSql,
 } from '../../../lib/repos';
 import { CbcMigrationConflictError } from '../../../lib/repos/settingsLicenseRepo';
@@ -8,7 +10,7 @@ import { InvalidUploadedImageError } from '../../../lib/imageUploadValidator';
 import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getLocalIpAddress } from '../../../lib/networkDeviceManager';
 import { hasConfiguredSupervisor } from '../../../lib/supervisors';
-import { getAuthModeSql } from '../../../lib/authSession';
+import { getAuthModeSql, normalizeStaffRole } from '../../../lib/authSession';
 import { enforceApiRbac } from '../../../lib/rbacPolicy';
 import {
   assertPlainObject,
@@ -18,6 +20,75 @@ import {
 import { safeApiErrorResponse } from '../../../lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
+
+const IGNORED_AUDIT_SETTING_KEYS = new Set([
+  'settingsRevision',
+  'expectedSettingsRevision',
+  'favoriteTestOp',
+  'customAntibioticOp',
+  'detectedLanIp',
+  'detectedPort',
+  'detectedLanUrl',
+  'activeBaseUrl',
+  'isConfigured',
+]);
+
+function summarizeSettingAuditValue(val: unknown): unknown {
+  if (val === undefined) return null;
+  if (val === null || typeof val === 'boolean' || typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    if (val.startsWith('data:image/') || val.length > 240) {
+      return `[بيانات نصية/صورة (${val.length} حرف)]`;
+    }
+    return val;
+  }
+  if (Array.isArray(val)) return `[قائمة (${val.length} عنصر)]`;
+  if (typeof val === 'object') return `[إعدادات مركّبة (${Object.keys(val as Record<string, unknown>).length} حقول)]`;
+  return String(val);
+}
+
+function buildSettingsAuditPayload(
+  prev: Record<string, any>,
+  next: Record<string, any>,
+  requestedKeys: string[]
+): { summary: string; changedKeys: string[]; oldData: Record<string, unknown>; newData: Record<string, unknown> } | null {
+  const oldData: Record<string, unknown> = {};
+  const newData: Record<string, unknown> = {};
+  const changedKeys: string[] = [];
+
+  for (const key of requestedKeys) {
+    if (IGNORED_AUDIT_SETTING_KEYS.has(key)) continue;
+    const prevVal = prev?.[key];
+    const nextVal = next?.[key];
+    if (JSON.stringify(prevVal ?? null) === JSON.stringify(nextVal ?? null)) continue;
+    changedKeys.push(key);
+    oldData[key] = summarizeSettingAuditValue(prevVal);
+    newData[key] = summarizeSettingAuditValue(nextVal);
+  }
+
+  if (changedKeys.length === 0) return null;
+
+  const securityHighlights: string[] = [];
+  if (changedKeys.includes('authMode')) {
+    const modeLabel = String(next?.authMode || '').toUpperCase() === 'MULTI_USER'
+      ? 'متعدد الموظفين (MULTI_USER)'
+      : 'مختبر فردي (SINGLE_USER)';
+    securityHighlights.push(`تغيير وضع الدخول إلى ${modeLabel}`);
+  }
+  if (changedKeys.includes('lockReportsAfterPrint')) {
+    const lockLabel = next?.lockReportsAfterPrint !== false
+      ? 'تفعيل قفل التقارير بعد الطباعة'
+      : 'تعطيل قفل التقارير بعد الطباعة';
+    securityHighlights.push(lockLabel);
+  }
+
+  const summary =
+    securityHighlights.length > 0
+      ? `تحديث إعدادات الأمان والنظام: ${securityHighlights.join('، ')}`
+      : `تحديث إعدادات المختبر (${changedKeys.slice(0, 6).join('، ')}${changedKeys.length > 6 ? ` +${changedKeys.length - 6}` : ''})`;
+
+  return { summary, changedKeys, oldData, newData };
+}
 
 export async function GET(request: Request) {
   try {
@@ -69,7 +140,47 @@ export async function POST(request: Request) {
 
     const rawBody = await request.json();
     const body = assertPlainObject(rawBody, 'صيغة بيانات الإعدادات غير صالحة');
-    const updated = await withAuditActor(request, () => updateSettingsSql(body));
+    const prevSettings = ((await getSettingsSql().catch(() => null)) || {}) as Record<string, any>;
+
+    // Server-side anti-lockout guard: prevent enabling MULTI_USER over HTTP unless >= 1 active OWNER exists
+    const requestedAuthMode =
+      typeof body.authMode === 'string' ? body.authMode.trim().toUpperCase() : '';
+    const prevAuthMode = String(prevSettings.authMode || 'SINGLE_USER').trim().toUpperCase();
+    if (requestedAuthMode === 'MULTI_USER' && prevAuthMode !== 'MULTI_USER') {
+      const staffRows = await listStaffSql().catch(() => []);
+      const hasActiveOwner = staffRows.some(
+        (s: any) => s && s.active !== false && normalizeStaffRole(s.role) === 'OWNER'
+      );
+      if (!hasActiveOwner) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'NO_ACTIVE_OWNER',
+            message:
+              'لا يمكن تفعيل وضع متعدد الموظفين قبل تسجيل حساب مدير عام (OWNER) نشط واحد على الأقل لمنع إغلاق النظام.',
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    const updated = await withAuditActor(request, async () => {
+      const saved = await updateSettingsSql(body);
+      const auditDiff = buildSettingsAuditPayload(
+        prevSettings,
+        saved as Record<string, any>,
+        Object.keys(body)
+      );
+      if (auditDiff) {
+        await recordAuditLogSql({
+          action: 'UPDATE',
+          entity: 'SETTINGS',
+          entityId: 'lab_settings',
+          details: auditDiff,
+        });
+      }
+      return saved;
+    });
     try {
       const slimPayload = {
         settingsRevision: updated.settingsRevision ?? 0,

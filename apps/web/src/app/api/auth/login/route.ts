@@ -335,7 +335,7 @@ export async function POST(request: Request) {
       permissions: getPermissionsForRole(normalizedRole),
     });
 
-    attachSessionCookie(response, session.signedToken);
+    attachSessionCookie(response, session.signedToken, request);
     return response;
   } catch (err: any) {
     console.error('[AuthLogin] Error:', err?.message || err);

@@ -26,6 +26,8 @@ import {
 import { resolveQuickBundleTests } from '../lib/quickBundles';
 import { catalogCache } from '../../../lib/catalogCache';
 import { apiRequest } from '../../../lib/api';
+import { fetchCurrentAuthSession } from '../../../lib/adminAuth';
+import { normalizeRoleClient } from '../../../lib/staffRoles';
 import { toLocalDayString } from '../../../lib/formatters';
 import { useLab } from '../../../components/LabContext';
 import { useToast } from '../../../components/Toast';
@@ -833,12 +835,30 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
       setFrequencyMap((prev) => mergeFrequenciesStable(prev, freqs, sessionFreqDeltaRef.current));
     }).catch(() => {});
 
-    try {
-      const r = localStorage.getItem('user_role') || localStorage.getItem('role') || 'OWNER';
-      if (r) setUserRole(String(r).toUpperCase());
-    } catch {}
+    let authMounted = true;
+    const syncAuthRole = (force = false) => {
+      void fetchCurrentAuthSession({ force })
+        .then((res) => {
+          if (!authMounted) return;
+          if (res.authMode === 'SINGLE_USER' && !res.user) {
+            setUserRole('OWNER');
+            return;
+          }
+          if (res.authenticated && res.user?.role) {
+            setUserRole(normalizeRoleClient(res.user.role));
+          }
+        })
+        .catch(() => {});
+    };
+    const onAuthChanged = () => syncAuthRole(true);
+    syncAuthRole(false);
+    window.addEventListener('labryo:auth-changed', onAuthChanged);
+    window.addEventListener('labryo:setting', onAuthChanged);
 
     return () => {
+      authMounted = false;
+      window.removeEventListener('labryo:auth-changed', onAuthChanged);
+      window.removeEventListener('labryo:setting', onAuthChanged);
       unsubscribe();
     };
   }, []);

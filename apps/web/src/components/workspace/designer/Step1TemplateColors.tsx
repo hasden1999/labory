@@ -12,11 +12,12 @@ import {
   Square,
 } from 'lucide-react';
 import {
+  ARCHITECTURAL_HEADER_OPTIONS,
   HEADER_STYLE_TO_TEMPLATE_MAP,
   REPORT_HEADER_OPTIONS,
   type ReportHeaderOption,
 } from '@lab/domain';
-import ArchitecturalPresetsGallery from './ArchitecturalPresetsGallery';
+import ArchitecturalPresetsGallery, { ArchitecturalPresetCard } from './ArchitecturalPresetsGallery';
 import {
   CURATED_PALETTES,
   type DesignerSnapshot,
@@ -91,123 +92,7 @@ function buildLegacyTemplatePatch(hs: ReportHeaderOption): Partial<DesignerSnaps
   };
 }
 
-const CURATED_SIX_PRESETS: Array<{
-  id: string;
-  labelAr: string;
-  descAr: string;
-  apply: (state: DesignerSnapshot) => Partial<DesignerSnapshot>;
-}> = [
-  {
-    id: 'classic',
-    labelAr: 'كلاسيكي',
-    descAr: 'تصميم طبي رسمي متوازن',
-    apply: () => ({
-      headerStyle: 'default',
-      reportTemplate: 'CLASSIC',
-      headerMode: 'DIGITAL',
-      useLetterheadBackground: false,
-      letterheadMode: 'DIGITAL_BACKGROUND',
-      printColorMode: 'COLOR',
-      contactPlacement: 'header',
-      ownerPlacement: 'header',
-      primaryColor: '#1e3a8a',
-      headerBgColor: '#1e3a8a',
-      secondaryColor: '#3b82f6',
-      labNameColor: '#1e3a8a',
-      headerTextColor: '#ffffff',
-      tableHeadStyle: 'solid_dark',
-    }),
-  },
-  {
-    id: 'modern',
-    labelAr: 'حديث',
-    descAr: 'ترويسة معمارية عصرية',
-    apply: () => ({
-      headerStyle: 'suspended_wave_orb',
-      reportTemplate: 'SUSPENDED_WAVE_ORB',
-      headerMode: 'DIGITAL',
-      useLetterheadBackground: false,
-      letterheadMode: 'DIGITAL_BACKGROUND',
-      printColorMode: 'COLOR',
-      contactPlacement: 'header',
-      ownerPlacement: 'header',
-      primaryColor: '#0284c7',
-      headerBgColor: '#0284c7',
-      secondaryColor: '#06b6d4',
-      labNameColor: '#0284c7',
-      headerTextColor: '#ffffff',
-      tableHeadStyle: 'gradient',
-    }),
-  },
-  {
-    id: 'official',
-    labelAr: 'رسمي',
-    descAr: 'إطار ملكي معتمد',
-    apply: () => ({
-      headerStyle: 'navy_gold_prestige',
-      reportTemplate: 'NAVY_GOLD_PRESTIGE',
-      headerMode: 'DIGITAL',
-      useLetterheadBackground: false,
-      letterheadMode: 'DIGITAL_BACKGROUND',
-      printColorMode: 'COLOR',
-      contactPlacement: 'header',
-      ownerPlacement: 'header',
-      primaryColor: '#0f172a',
-      headerBgColor: '#0f172a',
-      secondaryColor: '#d97706',
-      labNameColor: '#fbbf24',
-      headerTextColor: '#fde68a',
-      tableHeadStyle: 'solid_dark',
-    }),
-  },
-  {
-    id: 'economic',
-    labelAr: 'اقتصادي',
-    descAr: 'مضغوط يوفر المساحة والحبر',
-    apply: () => ({
-      headerStyle: 'compact_colorful_a5',
-      reportTemplate: 'COMPACT_COLORFUL_A5',
-      headerMode: 'DIGITAL',
-      useLetterheadBackground: false,
-      letterheadMode: 'DIGITAL_BACKGROUND',
-      printColorMode: 'COLOR',
-      contactPlacement: 'header',
-      ownerPlacement: 'header',
-      primaryColor: '#0284c7',
-      headerBgColor: '#0284c7',
-      secondaryColor: '#0d9488',
-      labNameColor: '#ffffff',
-      headerTextColor: '#ffffff',
-      tableRowSpacing: 'COMPACT',
-      tableHeadStyle: 'gradient',
-    }),
-  },
-  {
-    id: 'laser',
-    labelAr: 'ليزري',
-    descAr: 'أحادي اللون للطباعة الليزرية',
-    apply: () => ({
-      headerStyle: 'minimal_pure',
-      reportTemplate: 'MINIMAL_PURE_LINE',
-      headerMode: 'DIGITAL',
-      useLetterheadBackground: false,
-      letterheadMode: 'DIGITAL_BACKGROUND',
-      printColorMode: 'BW_ARROWS',
-    }),
-  },
-  {
-    id: 'preprinted',
-    labelAr: 'ورق مروّس',
-    descAr: 'ترك فراغ لورق المطبعة الجاهز',
-    apply: () => ({
-      headerMode: 'PREPRINTED',
-      letterheadMode: 'PREPRINTED',
-      useLetterheadBackground: false,
-      topMarginMm: 35,
-      bottomMarginMm: 25,
-    }),
-  },
-];
+const FEATURED_ARCHITECTURAL_SIX: ReportHeaderOption[] = ARCHITECTURAL_HEADER_OPTIONS.slice(0, 6);
 
 export default function Step1TemplateColors({
   state,
@@ -235,13 +120,13 @@ export default function Step1TemplateColors({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* Current Approved Design Banner + 6 Curated Quick Choices */}
+      {/* Current Approved Design Banner + First 6 New Architectural School Presets */}
       <DesignerCard
         title="القوالب والمظهر"
-        subtitle="التصميم المعتمد حالياً مع 6 أنماط مقترحة سريعة — يمكنك فتح جميع القوالب في أي وقت"
+        subtitle="التصميم المعتمد حالياً مع أول 6 تصاميم من المدرسة المعمارية الجديدة — يمكنك فتح جميع القوالب في أي وقت"
         badge={approvedOpt ? approvedOpt.titleAr : state.headerStyle}
         icon={<Layers size={17} />}
-        keywords="قالب ترويسة معماري كلاسيكي حديث رسمي اقتصادي ليزري مروّس كل القوالب template header style"
+        keywords="قالب ترويسة معماري المدار المطبعي العمود السويسري الملكي البغدادي الطية السداسية الموجة العضوية الأجنحة الدبلوماسية كل القوالب template header style architectural"
         searchQuery={searchQuery}
       >
         <div
@@ -275,31 +160,21 @@ export default function Step1TemplateColors({
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '7px' }}>
-          {CURATED_SIX_PRESETS.map((preset) => {
-            const isSelected =
-              (preset.id === 'preprinted' && state.headerMode === 'PREPRINTED') ||
-              (preset.id === 'laser' && state.printColorMode === 'BW_ARROWS' && state.headerStyle === 'minimal_pure') ||
-              (preset.id === 'classic' && state.headerStyle === 'default' && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
-              (preset.id === 'modern' && state.headerStyle === 'suspended_wave_orb' && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
-              (preset.id === 'official' && (state.headerStyle === 'navy_gold_prestige' || state.headerStyle === 'regal_box') && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS') ||
-              (preset.id === 'economic' && (state.headerStyle === 'compact_colorful_a5' || state.headerStyle === 'compact_strip') && state.headerMode === 'DIGITAL' && state.printColorMode !== 'BW_ARROWS');
-            return (
-              <SegmentedOption
-                key={preset.id}
-                active={isSelected}
-                title={preset.labelAr}
-                description={preset.descAr}
-                onClick={() => {
-                  update(preset.apply(state));
-                  onNotify('info', `تمت معاينة النمط المقترح: ${preset.labelAr} (في المسودة فقط)`);
-                }}
+        {!showAllTemplates && searchQuery.trim().length === 0 ? (
+          <div
+            data-testid="featured-architectural-six"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '8px' }}
+          >
+            {FEATURED_ARCHITECTURAL_SIX.map((opt) => (
+              <ArchitecturalPresetCard
+                key={opt.id}
+                opt={opt}
+                active={state.headerMode !== 'PREPRINTED' && state.headerStyle === opt.id}
+                onSelect={onSelectArchitectural}
               />
-            );
-          })}
-        </div>
-
-        {(showAllTemplates || searchQuery.trim().length > 0) && (
+            ))}
+          </div>
+        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--border-color)' }}>
             <ArchitecturalPresetsGallery
               activeHeaderStyle={state.headerStyle}

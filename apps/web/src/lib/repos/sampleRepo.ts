@@ -159,6 +159,7 @@ export function isSampleClinicallyLocked(
     | {
         printCount?: number | null;
         printedAt?: Date | string | null;
+        verifiedAt?: Date | string | null;
         status?: string | null;
       }
     | null
@@ -169,6 +170,7 @@ export function isSampleClinicallyLocked(
   return (
     Number(sample.printCount || 0) > 0 ||
     Boolean(sample.printedAt) ||
+    Boolean(sample.verifiedAt) ||
     status === 'VERIFIED' ||
     status === 'DELIVERED'
   );
@@ -2467,6 +2469,60 @@ export async function addSampleTestsSql(
             ? 'IN_PROGRESS'
             : sample.status;
 
+          const nextAddOnReportVersion = postPrintLockActive
+            ? Number(sample.reportVersion || 1) + 1
+            : Number(sample.reportVersion || 1);
+          const addOnReason = `إضافة فحوصات إلحاقية (Add-On) بعد الطباعة (${toAddIds.length})`;
+
+          if (postPrintLockActive) {
+            const addOnActor = hasActiveAuditActorScope() ? getAuditActor() : null;
+            const addOnSnapshotPayload = {
+              reportVersion: Number(sample.reportVersion || 1),
+              status: sample.status,
+              notes: sample.notes ?? null,
+              printedAt: toIsoString(sample.printedAt),
+              printCount: Number(sample.printCount || 0),
+              verifiedAt: toIsoString(sample.verifiedAt),
+              verifiedById: sample.verifiedById ?? null,
+              patientAgeSnapshot: sample.patientAgeSnapshot ?? null,
+              patientGenderSnapshot: sample.patientGenderSnapshot ?? null,
+              tests: sample.tests
+                .filter((row) => String(row.status || '').toUpperCase() !== 'CANCELLED')
+                .map((row) => ({
+                  sampleTestId: row.id,
+                  testId: row.testId,
+                  code: row.test?.code ?? null,
+                  name: row.test?.name ?? null,
+                  resultValue: row.resultValue ?? null,
+                  unit: row.unit ?? row.test?.unit ?? null,
+                  status: row.status,
+                })),
+            };
+            const addOnChanges = toAddIds.map((tid) => {
+              const cat = catalogTests.find((c) => c.id === tid);
+              return {
+                testId: tid,
+                code: cat?.code ?? null,
+                name: cat?.name ?? null,
+                oldValue: null,
+                newValue: 'ADD_ON_TEST',
+                source: 'ADD_ON',
+              };
+            });
+            await tx.sampleAmendment.create({
+              data: {
+                sampleId: sample.id,
+                version: nextAddOnReportVersion,
+                reason: addOnReason,
+                previousSnapshotJson: JSON.stringify(addOnSnapshotPayload),
+                changesJson: JSON.stringify(addOnChanges),
+                amendedById: addOnActor?.userId ?? 'single_operator',
+                amendedByName: addOnActor?.userName ?? 'مدير المختبر',
+                createdAt: now,
+              },
+            });
+          }
+
           await tx.sample.update({
             where: { id: sample.id },
             data: {
@@ -2480,8 +2536,8 @@ export async function addSampleTestsSql(
               doctorCommission: fin.doctorCommission,
               ...(postPrintLockActive
                 ? {
-                    reportVersion: Number(sample.reportVersion || 1) + 1,
-                    lastAmendmentReason: `إضافة فحوصات إلحاقية (Add-On) بعد الطباعة (${toAddIds.length})`,
+                    reportVersion: nextAddOnReportVersion,
+                    lastAmendmentReason: addOnReason,
                   }
                 : {}),
             },

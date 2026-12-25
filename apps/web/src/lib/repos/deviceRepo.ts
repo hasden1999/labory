@@ -28,6 +28,7 @@ import {
   deductReagentsForCompletedTestsInTx,
   type ReagentDeductionAlert,
 } from './inventoryRepo';
+import { getSettingsSql } from './settingsLicenseRepo';
 
 export const CBC_HISTOGRAM_KV_PREFIX = 'cbc:histograms:';
 
@@ -1132,6 +1133,7 @@ export async function applyIncomingResultSql(
   sample?: any;
 }> {
   const client = await ensureDbReady();
+  const lockSettings = await getSettingsSql().catch(() => null);
   let sampleDay = '';
   const forceOverwrite = Boolean(options?.forceOverwrite);
   const explicitCatalogId = testCatalogId ? String(testCatalogId).trim() : '';
@@ -1157,17 +1159,34 @@ export async function applyIncomingResultSql(
         }
         if (!sample) return { success: false, message: 'العينة غير موجودة' };
 
-        const sampleLocked = isSampleLockedForAutoOverwrite(sample.status);
+        const sampleLocked = isSampleLockedForAutoOverwrite(sample, lockSettings);
         if (sampleLocked && !forceOverwrite) {
           return {
             success: false,
             locked: true,
             message:
-              'العينة معتمدة أو مسلّمة مسبقاً (VERIFIED/DELIVERED) ولا يمكن استبدال نتائجها تلقائياً بدون تأكيد الفني الصريح',
+              'العينة مطبوعة أو معتمدة/مسلّمة مسبقاً ولا يمكن استبدال نتائجها تلقائياً بدون تأكيد المشرف الصريح (forceOverwrite)',
             warning:
-              'هذه العينة معتمدة أو مسلّمة مسبقاً — يرجى تأكيد الفني الصريح (forceOverwrite) قبل استبدال نتائجها',
+              'هذه العينة مطبوعة أو معتمدة مسبقاً — يرجى تأكيد المدير أو الطبيب المختص الصريح (forceOverwrite) قبل استبدال نتائجها',
           };
         }
+
+        const preOverwriteSnapshot = sampleLocked
+          ? {
+              reportVersion: Number((sample as any).reportVersion || 1),
+              status: sample.status,
+              printedAt: toIsoString((sample as any).printedAt),
+              printCount: Number((sample as any).printCount || 0),
+              tests: (sample.tests || []).map((t: any) => ({
+                sampleTestId: t.id,
+                testId: t.testId,
+                code: t.test?.code ?? null,
+                name: t.test?.name ?? null,
+                resultValue: t.resultValue ?? null,
+                status: t.status,
+              })),
+            }
+          : null;
 
         const deviceRow = inc.deviceId
           ? await tx.labDevice.findUnique({
@@ -1214,7 +1233,9 @@ export async function applyIncomingResultSql(
           if (!catTest) return { success: false, message: 'الفحص غير موجود في الكتالوج' };
 
           const st = sampleTestByTestId.get(catTest.id);
-          const itemLocked = Boolean(st && isSampleTestLockedForAutoOverwrite(sample.status, st.status));
+          const itemLocked = Boolean(
+            st && isSampleTestLockedForAutoOverwrite(sample, st.status, lockSettings)
+          );
           if (itemLocked && !forceOverwrite) {
             return {
               success: false,
@@ -1340,9 +1361,39 @@ export async function applyIncomingResultSql(
             ? 'IN_PROGRESS'
             : sample.status;
 
+          const shouldCreateDeviceAmendment = Boolean(forceOverwrite && overwroteLocked && preOverwriteSnapshot);
+          const nextDeviceReportVersion = shouldCreateDeviceAmendment
+            ? Number((sample as any).reportVersion || 1) + 1
+            : Number((sample as any).reportVersion || 1);
+          const deviceAmendReason = `تحديث إجباري من جهاز التحليل (${resolvedDeviceName}) لعينة مقفولة`;
+
+          if (shouldCreateDeviceAmendment) {
+            const actorInfo = hasActiveAuditActorScope() ? getAuditActor() : null;
+            await tx.sampleAmendment.create({
+              data: {
+                sampleId: sample.id,
+                version: nextDeviceReportVersion,
+                reason: deviceAmendReason,
+                previousSnapshotJson: JSON.stringify(preOverwriteSnapshot),
+                changesJson: JSON.stringify(auditChanges),
+                amendedById: actorInfo?.userId ?? resolvedActorId,
+                amendedByName: actorInfo?.userName ?? resolvedDeviceName,
+                createdAt: now,
+              },
+            });
+          }
+
           const updatedSample = await tx.sample.update({
             where: { id: sample.id },
-            data: { status: nextStatus },
+            data: {
+              status: nextStatus,
+              ...(shouldCreateDeviceAmendment
+                ? {
+                    reportVersion: nextDeviceReportVersion,
+                    lastAmendmentReason: deviceAmendReason,
+                  }
+                : {}),
+            },
             include: { patient: true, tests: { include: { test: true } } },
           });
 
@@ -1451,7 +1502,11 @@ export async function applyIncomingResultSql(
             );
 
           if (matchedSt) {
-            const lockedItem = isSampleTestLockedForAutoOverwrite(sample.status, matchedSt.status);
+            const lockedItem = isSampleTestLockedForAutoOverwrite(
+              sample,
+              matchedSt.status,
+              lockSettings
+            );
             if (lockedItem && !forceOverwrite) {
               skippedVerifiedItems += 1;
               continue;
@@ -1531,8 +1586,9 @@ export async function applyIncomingResultSql(
             const existingAfterCreate = sampleTestByTestId.get(catTest.id);
             if (existingAfterCreate) {
               const lockedExisting = isSampleTestLockedForAutoOverwrite(
-                sample.status,
-                existingAfterCreate.status
+                sample,
+                existingAfterCreate.status,
+                lockSettings
               );
               if (lockedExisting && !forceOverwrite) {
                 skippedVerifiedItems += 1;
@@ -1631,7 +1687,7 @@ export async function applyIncomingResultSql(
 
         // Apply composite CBC panel if present on sample
         if (isCbcBatch && cbcRow && Object.keys(cbcComponentMap).length > 0) {
-          const cbcLocked = isSampleTestLockedForAutoOverwrite(sample.status, cbcRow.status);
+          const cbcLocked = isSampleTestLockedForAutoOverwrite(sample, cbcRow.status, lockSettings);
           if (cbcLocked && !forceOverwrite) {
             skippedVerifiedItems += Math.max(1, pendingCbcRows.length);
           } else {
@@ -1769,9 +1825,39 @@ export async function applyIncomingResultSql(
               )
             : ([] as ReagentDeductionAlert[]);
 
+        const shouldCreateBatchAmendment = Boolean(forceOverwrite && overwroteLocked && preOverwriteSnapshot);
+        const nextBatchReportVersion = shouldCreateBatchAmendment
+          ? Number((sample as any).reportVersion || 1) + 1
+          : Number((sample as any).reportVersion || 1);
+        const batchAmendReason = `تحديث إجباري من جهاز التحليل (${resolvedDeviceName}) لعينة مقفولة`;
+
+        if (shouldCreateBatchAmendment) {
+          const actorInfo = hasActiveAuditActorScope() ? getAuditActor() : null;
+          await tx.sampleAmendment.create({
+            data: {
+              sampleId: sample.id,
+              version: nextBatchReportVersion,
+              reason: batchAmendReason,
+              previousSnapshotJson: JSON.stringify(preOverwriteSnapshot),
+              changesJson: JSON.stringify(auditChanges),
+              amendedById: actorInfo?.userId ?? resolvedActorId,
+              amendedByName: actorInfo?.userName ?? resolvedDeviceName,
+              createdAt: now,
+            },
+          });
+        }
+
         const updatedSample = await tx.sample.update({
           where: { id: sample.id },
-          data: { status: nextStatus },
+          data: {
+            status: nextStatus,
+            ...(shouldCreateBatchAmendment
+              ? {
+                  reportVersion: nextBatchReportVersion,
+                  lastAmendmentReason: batchAmendReason,
+                }
+              : {}),
+          },
           include: { patient: true, tests: { include: { test: true } } },
         });
 
@@ -1914,16 +2000,42 @@ const LOCKED_SAMPLE_STATUSES = new Set(['VERIFIED', 'DELIVERED']);
 const LOCKED_TEST_STATUSES = new Set(['VERIFIED', 'DELIVERED']);
 const VERIFIED_CONFLICT_TAG = 'CONFLICT_VERIFIED';
 
-export function isSampleLockedForAutoOverwrite(sampleStatus?: string | null): boolean {
-  return LOCKED_SAMPLE_STATUSES.has(String(sampleStatus || '').trim().toUpperCase());
+export interface SampleOverwriteLockShape {
+  status?: string | null;
+  printedAt?: Date | string | null;
+  printCount?: number | null;
+  verifiedAt?: Date | string | null;
+}
+
+export function isSampleLockedForAutoOverwrite(
+  sampleOrStatus?: string | SampleOverwriteLockShape | null,
+  lockSettings?: { lockReportsAfterPrint?: boolean | null } | null
+): boolean {
+  if (!sampleOrStatus) return false;
+  if (typeof sampleOrStatus === 'string') {
+    return LOCKED_SAMPLE_STATUSES.has(sampleOrStatus.trim().toUpperCase());
+  }
+  const statusUpper = String(sampleOrStatus.status || '').trim().toUpperCase();
+  if (LOCKED_SAMPLE_STATUSES.has(statusUpper)) return true;
+  const postPrintLockActive = lockSettings?.lockReportsAfterPrint !== false;
+  if (
+    postPrintLockActive &&
+    (Number(sampleOrStatus.printCount || 0) > 0 ||
+      Boolean(sampleOrStatus.printedAt) ||
+      Boolean(sampleOrStatus.verifiedAt))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isSampleTestLockedForAutoOverwrite(
-  sampleStatus?: string | null,
-  testStatus?: string | null
+  sampleOrStatus?: string | SampleOverwriteLockShape | null,
+  testStatus?: string | null,
+  lockSettings?: { lockReportsAfterPrint?: boolean | null } | null
 ): boolean {
   return (
-    isSampleLockedForAutoOverwrite(sampleStatus) ||
+    isSampleLockedForAutoOverwrite(sampleOrStatus, lockSettings) ||
     LOCKED_TEST_STATUSES.has(String(testStatus || '').trim().toUpperCase())
   );
 }
@@ -2157,9 +2269,10 @@ async function applySingleParsedMessageSql(params: {
     sampleTestByCode.get('CBC') ||
     targetSample.tests.find((st: any) => (st.test?.name || '').toUpperCase().includes('CBC'));
 
-  const sampleLocked = isSampleLockedForAutoOverwrite(targetSample.status);
+  const lockSettings = await getSettingsSql().catch(() => null);
+  const sampleLocked = isSampleLockedForAutoOverwrite(targetSample, lockSettings);
   const cbcRowLocked = cbcRow
-    ? isSampleTestLockedForAutoOverwrite(targetSample.status, cbcRow.status)
+    ? isSampleTestLockedForAutoOverwrite(targetSample, cbcRow.status, lockSettings)
     : sampleLocked;
 
   let appliedCount = 0;
@@ -2219,8 +2332,8 @@ async function applySingleParsedMessageSql(params: {
           let isConflict = false;
 
           if (matchedSt) {
-            if (isSampleTestLockedForAutoOverwrite(targetSample.status, matchedSt.status)) {
-              // Clinical safety: NEVER silently overwrite VERIFIED / DELIVERED results
+            if (isSampleTestLockedForAutoOverwrite(targetSample, matchedSt.status, lockSettings)) {
+              // Clinical safety: NEVER silently overwrite printed / VERIFIED / DELIVERED results
               isConflict = true;
               conflictCount += 1;
             } else {
@@ -2264,7 +2377,7 @@ async function applySingleParsedMessageSql(params: {
             conflictCount += 1;
           }
 
-          const conflictNote = `${VERIFIED_CONFLICT_TAG}: العينة/النتيجة معتمدة أو مسلّمة مسبقاً — يتطلب مراجعة الفني`;
+          const conflictNote = `${VERIFIED_CONFLICT_TAG}: العينة مطبوعة أو معتمدة/مسلّمة مسبقاً — يتطلب مراجعة المشرف`;
           const storedFlags = isConflict
             ? item.flags
               ? `${item.flags} | ${conflictNote}`

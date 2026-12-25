@@ -154,8 +154,8 @@ async function main() {
       receiptDisplayMode: 'TOTAL_ONLY',
       specialFormFontSize: 16,
       specialFormLineSpacingPct: 120,
-      unitFontWeight: 'bold',
-      refRangeFontWeight: 'bold',
+      unitFontWeight: base.unitFontWeight === 'bold' ? 'normal' : 'bold',
+      refRangeFontWeight: base.refRangeFontWeight === 'bold' ? 'normal' : 'bold',
       // Security key modified too — MUST NOT appear in appearance diff!
       enableWatermark: !base.enableWatermark,
     };
@@ -233,8 +233,8 @@ async function main() {
     assert.equal(readPrintColorMode(initialSettings), 'COLOR', 'Default printColorMode must be COLOR');
     assert.equal(readReceiptDisplayMode(initialSettings), 'DETAILED', 'Default receiptDisplayMode must be DETAILED');
     assert.equal(readSpecialFormLineSpacingPct(initialSettings), 100, 'Default specialFormLineSpacingPct must be 100');
-    assert.equal(readUnitFontWeight(initialSettings), 'normal', 'Default unitFontWeight must be normal');
-    assert.equal(readRefRangeFontWeight(initialSettings), 'normal', 'Default refRangeFontWeight must be normal');
+    assert.equal(readUnitFontWeight(initialSettings), 'bold', 'Default unitFontWeight must be bold');
+    assert.equal(readRefRangeFontWeight(initialSettings), 'bold', 'Default refRangeFontWeight must be bold');
 
     // Create synthetic patient & sample with partial discount + partial payment
     const patient = await createPatientSql({
