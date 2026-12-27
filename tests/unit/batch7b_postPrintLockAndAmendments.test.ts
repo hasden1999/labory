@@ -70,6 +70,13 @@ async function runTests() {
 
     const client = await repos.ensureDbReady();
 
+    // Verify fresh DB default: post-print edit lock is disabled by default
+    const initialSettings = await repos.getSettingsSql();
+    assert.equal(initialSettings.lockReportsAfterPrint, false, 'Post-print lock must be disabled by default');
+    assert.equal(repos.isPostPrintLockEnabled(undefined), false, 'isPostPrintLockEnabled(undefined) must be false');
+    assert.equal(repos.isPostPrintLockEnabled({}), false, 'isPostPrintLockEnabled({}) must be false');
+    assert.equal(repos.isPostPrintLockEnabled({ lockReportsAfterPrint: true }), true, 'isPostPrintLockEnabled({ lockReportsAfterPrint: true }) must be true');
+
     // Seed settings (MULTI_USER mode to also verify RBAC on /amend) & test catalog
     await repos.updateSettingsSql({
       labName: 'Labryo Clinical Lab',
@@ -204,7 +211,26 @@ async function runTests() {
       orderBy: { createdAt: 'desc' },
     });
     assert.ok(printAudit, 'REPORT_PRINTED audit log must be recorded');
-    console.log('   ✅ Pre-print save & POST /mark-printed snapshot freeze verified');
+
+    // Default behavior (lockReportsAfterPrint=false): direct edit after print MUST be allowed
+    const unlockedEditRes = await sampleResultsRoute.PUT(
+      makeReq(`http://127.0.0.1:8080/api/samples/${sample.id}/results`, 'PUT', tech.cookie, {
+        results: [{ sampleTestId: fbsSt.id, resultValue: '93' }],
+      }),
+      { params: { id: sample.id } }
+    );
+    assert.equal(unlockedEditRes.status, 200, 'Direct result edit after print must succeed when post-print lock is disabled by default');
+    const restoreOriginalRes = await sampleResultsRoute.PUT(
+      makeReq(`http://127.0.0.1:8080/api/samples/${sample.id}/results`, 'PUT', tech.cookie, {
+        results: [{ sampleTestId: fbsSt.id, resultValue: '92' }],
+      }),
+      { params: { id: sample.id } }
+    );
+    assert.equal(restoreOriginalRes.status, 200);
+    console.log('   ✅ Pre-print save, POST /mark-printed snapshot freeze & default unlocked post-print edit verified');
+
+    // Explicitly enable post-print lock for opt-in immutability tests below
+    await repos.updateSettingsSql({ lockReportsAfterPrint: true });
 
     // ------------------------------------------------------------------
     // 2. Post-print immutability lock (409 LOCKED_AFTER_PRINT) vs financial debt payment allowed

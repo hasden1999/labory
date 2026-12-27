@@ -54,6 +54,7 @@ const SUITES = {
       'autoResetAndPrintDateOverride.test.ts',
       'cbcDiagramsAndLayoutSync.test.ts',
       'defaultFormPreset.test.ts',
+      'posReceiptAndCashDrawer.test.ts',
     ]),
   },
   security: {

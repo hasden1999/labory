@@ -76,7 +76,7 @@ function buildSettingsAuditPayload(
     securityHighlights.push(`تغيير وضع الدخول إلى ${modeLabel}`);
   }
   if (changedKeys.includes('lockReportsAfterPrint')) {
-    const lockLabel = next?.lockReportsAfterPrint !== false
+    const lockLabel = next?.lockReportsAfterPrint === true
       ? 'تفعيل قفل التقارير بعد الطباعة'
       : 'تعطيل قفل التقارير بعد الطباعة';
     securityHighlights.push(lockLabel);

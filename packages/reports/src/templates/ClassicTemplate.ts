@@ -95,15 +95,17 @@ export function renderClassicTemplate(data: ReportData, qrDataUrl: string): stri
         }
         .footer {
           margin-top: 40px;
-          border-top: 1px dashed #cbd5e1;
+          border-top: 1.5px dashed #475569;
           padding-top: 15px;
           display: flex;
           justify-content: space-between;
           align-items: center;
         }
         .footer-text {
-          font-size: 12px;
-          color: #64748b;
+          font-size: 13px;
+          font-weight: 700;
+          color: #0f172a;
+          line-height: 1.45;
         }
         .qr-code img {
           width: 80px;
@@ -180,7 +182,7 @@ export function renderClassicTemplate(data: ReportData, qrDataUrl: string): stri
       <div class="footer">
         <div class="footer-text">
           <p>تم تدقيق وتأكيد النتائج إلكترونيًا بواسطة نظام Lab Manager</p>
-          <p style="margin-top: 4px; font-size: 10px; color: #94a3b8;">هذا التقرير موثق كودياً ولا يحتاج إلى توقيع يدوي.</p>
+          <p style="margin-top: 4px; font-size: 11.5px; font-weight: 700; color: #1e293b;">هذا التقرير موثق كودياً ولا يحتاج إلى توقيع يدوي.</p>
         </div>
         <div class="qr-code">
           <img src="${qrDataUrl}" alt="رمز التحقق" />

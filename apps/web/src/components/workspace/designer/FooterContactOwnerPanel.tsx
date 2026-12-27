@@ -242,8 +242,8 @@ export default function FooterContactOwnerPanel({
           </div>
           <input
             type="range"
-            min={8}
-            max={13}
+            min={9}
+            max={16}
             step={0.5}
             value={contactFontSize}
             onChange={(e) => onChange({ contactFontSize: Number(e.target.value) })}

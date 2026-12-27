@@ -103,6 +103,7 @@ async function run() {
   assert.ok(legacyHtml.includes('مختبر الأمل القديم'), 'Legacy template must keep labName');
   assert.ok(!legacyHtml.includes('<div class="report-edge-art-layer"'), 'Legacy 27 templates must NOT inject architectural edge art');
   assert.ok(legacyHtml.includes('Approved by Clinical Pathologist'), 'Legacy template must preserve exact legacy footer');
+  assert.ok(legacyHtml.includes('font-size: 12px; line-height: 1.4; font-weight: 700; color: #0f172a;'), 'Legacy template footer must render high-contrast enlarged dark typography');
 
   // 3. Verify all 12 architectural templates render cleanly in preview with edge art, independent header font, bottom contact & owner card
   const architecturalSettings = {

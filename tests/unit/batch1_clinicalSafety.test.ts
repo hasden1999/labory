@@ -673,8 +673,10 @@ async function run() {
     assert.equal(ldlRow1?.resultValue, '170', 'Derived LDL must auto-calculate to 170');
     assert.equal(ldlRow1?.isAbnormal, true, 'Derived LDL 170 (>130) must persist isAbnormal=true (AUD-82)');
 
-    // Mark sample VERIFIED -> Batch 7B (AUD-31) blocks direct saveSampleResultsSql (409 LOCKED_AFTER_PRINT),
+    // Mark sample VERIFIED -> when post-print lock is enabled, Batch 7B (AUD-31) blocks direct saveSampleResultsSql (409 LOCKED_AFTER_PRINT),
     // and formal amendment (amendSampleResultsSql) preserves VERIFIED status (AUD-30) while clearing stale derived LDL (AUD-83)
+    const { amendSampleResultsSql, updateSettingsSql } = await import('../../apps/web/src/lib/repos');
+    await updateSettingsSql({ lockReportsAfterPrint: true });
     await updateSampleSql(sample.id, { status: 'VERIFIED' });
     await assert.rejects(
       () =>
@@ -684,7 +686,6 @@ async function run() {
       (err: any) => err?.code === 'LOCKED_AFTER_PRINT',
       'Direct saveSampleResultsSql on VERIFIED sample must throw LOCKED_AFTER_PRINT (AUD-31)'
     );
-    const { amendSampleResultsSql } = await import('../../apps/web/src/lib/repos');
     await amendSampleResultsSql(sample.id, {
       reason: 'Repeat lipid panel after hemolysis check',
       results: [

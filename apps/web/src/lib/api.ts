@@ -173,7 +173,7 @@ function resolveTimeoutMs(cleanEndpoint: string, options?: ApiRequestOptions): n
   if (typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)) {
     return Math.max(0, options.timeoutMs);
   }
-  if (/\/backup\b|\/print\b|\/pdf\b|\/images\b|\/receipt\b|\/whatsapp\b|\/archive\/restore\b/i.test(cleanEndpoint)) {
+  if (/\/backup\b|\/print\b|\/pdf\b|\/images\b|\/receipt\b|\/pos-receipt\b|\/whatsapp\b|\/archive\/restore\b/i.test(cleanEndpoint)) {
     return HEAVY_API_TIMEOUT_MS;
   }
   return DEFAULT_API_TIMEOUT_MS;

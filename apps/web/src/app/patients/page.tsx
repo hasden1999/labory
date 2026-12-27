@@ -17,7 +17,9 @@ import {
   Calendar,
   Printer,
   Receipt,
+  ReceiptText,
   Barcode,
+  Loader2,
   FileDown,
   Share2,
   FileText,
@@ -54,6 +56,7 @@ import {
   downloadReportPdf,
 } from '../../lib/shareReportToWhatsApp';
 import { showGentleReagentAlerts } from '../../features/inventory-management';
+import { printSamplePosReceipt } from '../../features/pos-receipt';
 const AddSampleTestsModal = nextDynamic(
   () => import('../../features/add-sample-tests').then((m) => m.AddSampleTestsModal),
   { ssr: false }
@@ -222,6 +225,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [selectedPrintTestsBySample, setSelectedPrintTestsBySample] = useState<Record<string, Record<string, boolean>>>({});
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
+  const [printingPosReceiptId, setPrintingPosReceiptId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   // Payment Modal State
@@ -229,6 +233,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [payModalMode, setPayModalMode] = useState<'ADD_PAYMENT' | 'SET_PAID'>('ADD_PAYMENT');
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('نقداً');
+  const [printPosAfterPay, setPrintPosAfterPay] = useState<boolean>(false);
   const [paying, setPaying] = useState(false);
 
   // Edit Patient Modal State
@@ -591,7 +596,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     activeVisit?.patient?.visitCount ?? activeVisit?.rawSample?.patientVisitCount ?? 0
   );
 
-  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint !== false;
+  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint === true;
   const isActiveVisitLocked = Boolean(
     lockReportsAfterPrint &&
       activeVisit &&
@@ -760,6 +765,27 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     const target = visitTarget || activeVisit;
     if (!target) return;
     setPreviewUrl(buildReceiptUrl(target));
+  };
+
+  const handlePrintPosReceipt = async (visitTarget?: any) => {
+    const target = visitTarget || activeVisit;
+    const targetId = target?.sampleId || target?.id;
+    if (!targetId || printingPosReceiptId) return;
+    setPrintingPosReceiptId(String(targetId));
+    try {
+      const res = await printSamplePosReceipt({
+        sampleId: String(targetId),
+        labProfile,
+        silent: true,
+      });
+      if (res.success) {
+        toast.success(`تم إرسال الفاتورة الحرارية (#${target.sampleNumber || targetId}) للطباعة`);
+      } else {
+        toast.error(res.error || 'تعذر طباعة الفاتورة الحرارية');
+      }
+    } finally {
+      setPrintingPosReceiptId(null);
+    }
   };
 
   // Global Keyboard Shortcuts (Escape: close local page modals)
@@ -1458,6 +1484,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       setPayModalMode('SET_PAID');
       setPayAmount(String(activeVisit.paidAmount));
     }
+    setPrintPosAfterPay(Boolean(labProfile?.posReceiptAutoPrintOnSave));
     setShowPayModal(true);
   };
 
@@ -1494,6 +1521,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       }
     }
 
+    const paidSampleId = String(activeVisit.sampleId);
+    const shouldPrintPosReceipt = printPosAfterPay;
     setPaying(true);
     try {
       if (payModalMode === 'ADD_PAYMENT') {
@@ -1528,6 +1557,17 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       }
 
       setShowPayModal(false);
+      if (shouldPrintPosReceipt && paidSampleId) {
+        void printSamplePosReceipt({
+          sampleId: paidSampleId,
+          labProfile,
+          silent: true,
+        }).then((res) => {
+          if (!res.success && res.error) {
+            toast.warning(res.error, 'الفاتورة الحرارية');
+          }
+        });
+      }
       await loadData();
     } catch (err: any) {
       toast.error(err.message || 'تعذر حفظ تعديل التسديد');
@@ -1721,6 +1761,34 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           >
             <Receipt size={15} color="#0284c7" />
             <span>وصل الضمان</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handlePrintPosReceipt(activeVisit)}
+            disabled={!activeVisit || Boolean(printingPosReceiptId)}
+            title="طباعة فاتورة كاشير حرارية مباشرة (80mm / 58mm)"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              padding: '7px 14px',
+              backgroundColor: 'rgba(15, 118, 110, 0.08)',
+              color: '#0f766e',
+              border: '1px solid rgba(15, 118, 110, 0.4)',
+              borderRadius: '8px',
+              fontSize: '13px',
+              fontWeight: 800,
+              cursor: activeVisit && !printingPosReceiptId ? 'pointer' : 'not-allowed',
+              opacity: activeVisit ? 1 : 0.5,
+            }}
+          >
+            {printingPosReceiptId === String(activeVisit?.sampleId || '') ? (
+              <Loader2 size={15} className="animate-spin" color="#0f766e" />
+            ) : (
+              <ReceiptText size={15} color="#0f766e" />
+            )}
+            <span>فاتورة حرارية</span>
           </button>
 
           <button
@@ -3554,6 +3622,34 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                     <Receipt size={15} color="#0284c7" />
                     <span>وصل الضمان</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handlePrintPosReceipt(activeVisit)}
+                    disabled={Boolean(printingPosReceiptId)}
+                    title="طباعة فاتورة كاشير حرارية مباشرة (80mm / 58mm)"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      minHeight: '38px',
+                      padding: '8px 16px',
+                      borderRadius: '8px',
+                      border: '1px solid rgba(15, 118, 110, 0.4)',
+                      backgroundColor: 'rgba(15, 118, 110, 0.08)',
+                      color: '#0f766e',
+                      fontSize: '13px',
+                      fontWeight: 800,
+                      cursor: printingPosReceiptId ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {printingPosReceiptId === String(activeVisit?.sampleId || '') ? (
+                      <Loader2 size={15} className="animate-spin" color="#0f766e" />
+                    ) : (
+                      <ReceiptText size={15} color="#0f766e" />
+                    )}
+                    <span>فاتورة حرارية</span>
+                  </button>
                   </div>
                 </div>
               </div>
@@ -3744,6 +3840,34 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                   </strong>
                 </div>
               </div>
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  border: `1px solid ${
+                    printPosAfterPay ? 'rgba(15, 118, 110, 0.45)' : 'var(--border-color)'
+                  }`,
+                  backgroundColor: printPosAfterPay
+                    ? 'rgba(15, 118, 110, 0.08)'
+                    : 'var(--bg-card-subtle)',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  color: 'var(--text-main)',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={printPosAfterPay}
+                  onChange={(e) => setPrintPosAfterPay(e.target.checked)}
+                />
+                <ReceiptText size={14} color="#0f766e" />
+                <span>طباعة فاتورة حرارية بعد القبض</span>
+              </label>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                 <button
@@ -4269,6 +4393,32 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                       >
                         <Receipt size={13} color="#0284c7" />
                         <span>وصل ضمان</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(printingPosReceiptId)}
+                        onClick={() => void handlePrintPosReceipt(visitItem)}
+                        title="طباعة فاتورة كاشير حرارية مباشرة لهذه العينة"
+                        style={{
+                          padding: '5px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid rgba(15, 118, 110, 0.4)',
+                          backgroundColor: 'rgba(15, 118, 110, 0.08)',
+                          color: '#0f766e',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: printingPosReceiptId ? 'wait' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                        }}
+                      >
+                        {printingPosReceiptId === String(visitItem.sampleId) ? (
+                          <Loader2 size={13} className="animate-spin" color="#0f766e" />
+                        ) : (
+                          <ReceiptText size={13} color="#0f766e" />
+                        )}
+                        <span>فاتورة حرارية</span>
                       </button>
                       <button
                         type="button"

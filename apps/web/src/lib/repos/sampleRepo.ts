@@ -151,7 +151,7 @@ export class InvalidAmendmentReasonError extends Error {
 export function isPostPrintLockEnabled(
   settings: { lockReportsAfterPrint?: boolean | null } | null | undefined
 ): boolean {
-  return settings?.lockReportsAfterPrint !== false;
+  return settings?.lockReportsAfterPrint === true;
 }
 
 export function isSampleClinicallyLocked(

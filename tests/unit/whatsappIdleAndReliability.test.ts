@@ -112,10 +112,17 @@ async function runTests() {
   const { POST: whatsappSendResultPost } = await import(
     '../../apps/web/src/app/api/whatsapp/send-result/route'
   );
+  const {
+    shareReportToWhatsApp,
+    autoSendReportViaWhatsAppWeb,
+    isLoopbackHostBrowser,
+    buildWhatsAppAuthHeaders,
+  } = await import('../../apps/web/src/lib/shareReportToWhatsApp');
 
   const engineAny = whatsappWebEngine as any;
   const origInitSocket = engineAny.initSocket.bind(whatsappWebEngine);
   const origWakeIfNeeded = engineAny.wakeIfNeeded.bind(whatsappWebEngine);
+  const origEnsureActiveSocket = engineAny.ensureActiveSocket.bind(whatsappWebEngine);
 
   const clearEngineSentCacheTimer = () => {
     if (engineAny.sentCacheSaveTimer) {
@@ -127,6 +134,7 @@ async function runTests() {
   const resetEngineClean = () => {
     engineAny.initSocket = origInitSocket;
     engineAny.wakeIfNeeded = origWakeIfNeeded;
+    engineAny.ensureActiveSocket = origEnsureActiveSocket;
     whatsappWebEngine.shutdown();
     clearEngineSentCacheTimer();
     engineAny.hasCheckedSession = true;
@@ -197,16 +205,17 @@ async function runTests() {
     ev: { removeAllListeners: () => {} },
   });
 
+  const TOTAL_SCENARIOS = 10;
   let passed = 0;
   let suiteCompleted = false;
   const pass = (label: string) => {
     passed += 1;
-    console.log(`  [PASS ${passed}/9] ${label}`);
+    console.log(`  [PASS ${passed}/${TOTAL_SCENARIOS}] ${label}`);
   };
 
   const prematureExitGuard = () => {
     if (!suiteCompleted) {
-      console.error(`\n❌ Test suite drained event loop prematurely after ${passed}/9 checks!`);
+      console.error(`\n❌ Test suite drained event loop prematurely after ${passed}/${TOTAL_SCENARIOS} checks!`);
       process.exitCode = 1;
     }
   };
@@ -944,15 +953,21 @@ async function runTests() {
         },
       });
 
-      // Pair & approve a real LAN workstation at 192.168.1.55
+      // Pair & approve a real LAN OPERATOR workstation (192.168.1.55) and a VIEWER device (192.168.1.56)
       const pairReq = createPairingRequest('محطة الاستقبال LAN', 'windows', '192.168.1.55');
       const pairedDevice = approvePairingRequest(pairReq.requestId, 'OPERATOR');
       assert.ok(pairedDevice, 'LAN workstation pairing approval must succeed');
       assert.equal(isDeviceTokenActive(pairedDevice.token).active, true);
 
-      const lanPeerHeaders = signTrustedPeerHeadersSync('192.168.1.55', testHmacKey)!;
+      const viewerPairReq = createPairingRequest('شاشة انتظار VIEWER', 'android', '192.168.1.56');
+      const pairedViewerDevice = approvePairingRequest(viewerPairReq.requestId, 'VIEWER');
+      assert.ok(pairedViewerDevice, 'LAN VIEWER pairing approval must succeed');
 
-      // Verify requireRole classifies this LAN workstation request as LAN_DEVICE_SINGLE_USER
+      const lanPeerHeaders = signTrustedPeerHeadersSync('192.168.1.55', testHmacKey)!;
+      const viewerPeerHeaders = signTrustedPeerHeadersSync('192.168.1.56', testHmacKey)!;
+      const loopbackPeerHeaders = signTrustedPeerHeadersSync('127.0.0.1', testHmacKey)!;
+
+      // Verify requireRole classifies OPERATOR LAN workstation as LAN_DEVICE_SINGLE_USER and rejects VIEWER
       const roleCheck = await requireRole(
         new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
           method: 'POST',
@@ -978,8 +993,8 @@ async function runTests() {
 
       const jpegDataUri = `data:image/jpeg;base64,${makeFakeJpeg(4096).toString('base64')}`;
 
-      // (a) Phase 2A security invariant: non-session LAN device must NOT bypass whatsappAutoSendEnabled=false via forceSend/directSend
-      const lanDisabledRes = await whatsappSendResultPost(
+      // (a) Paired OPERATOR LAN workstation with pure auto-send when whatsappAutoSendEnabled=false -> MUST return 403
+      const lanPureAutoDisabledRes = await whatsappSendResultPost(
         new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
           method: 'POST',
           headers: {
@@ -992,21 +1007,20 @@ async function runTests() {
             sampleId: sample.id,
             phone: '07701234567',
             autoSend: true,
-            directSend: true,
-            forceSend: true,
+            directSend: false,
+            forceSend: false,
             imagesBase64: [jpegDataUri],
           }),
         })
       );
       assert.equal(
-        lanDisabledRes.status,
+        lanPureAutoDisabledRes.status,
         403,
-        `Non-session LAN device must NOT bypass whatsappAutoSendEnabled=false (got ${lanDisabledRes.status})`
+        `Paired LAN pure auto-send when whatsappAutoSendEnabled=false must return 403 (got ${lanPureAutoDisabledRes.status})`
       );
 
-      // (b) Loopback main host manual forceSend when whatsappAutoSendEnabled=false -> MUST return 200 delivered: true
-      const loopbackPeerHeaders = signTrustedPeerHeadersSync('127.0.0.1', testHmacKey)!;
-      const hostManualRes = await whatsappSendResultPost(
+      // (b) Host loopback with pure auto-send when whatsappAutoSendEnabled=false -> MUST return 403
+      const hostPureAutoDisabledRes = await whatsappSendResultPost(
         new Request('http://127.0.0.1:8080/api/whatsapp/send-result', {
           method: 'POST',
           headers: {
@@ -1018,6 +1032,91 @@ async function runTests() {
             sampleId: sample.id,
             phone: '07701234567',
             autoSend: true,
+            directSend: false,
+            forceSend: false,
+            imagesBase64: [jpegDataUri],
+          }),
+        })
+      );
+      assert.equal(
+        hostPureAutoDisabledRes.status,
+        403,
+        `Host loopback pure auto-send when whatsappAutoSendEnabled=false must return 403 (got ${hostPureAutoDisabledRes.status})`
+      );
+
+      // (c) Paired VIEWER LAN device with manual directSend + forceSend -> MUST return 403
+      const viewerManualRes = await whatsappSendResultPost(
+        new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
+          method: 'POST',
+          headers: {
+            host: '192.168.1.10:8080',
+            'content-type': 'application/json',
+            'x-device-token': pairedViewerDevice.token,
+            ...viewerPeerHeaders,
+          },
+          body: JSON.stringify({
+            sampleId: sample.id,
+            phone: '07701234567',
+            autoSend: false,
+            directSend: true,
+            forceSend: true,
+            imagesBase64: [jpegDataUri],
+          }),
+        })
+      );
+      assert.equal(
+        viewerManualRes.status,
+        403,
+        `Paired VIEWER LAN device with manual directSend+forceSend must return 403 (got ${viewerManualRes.status})`
+      );
+
+      // (d) Option 1: Paired OPERATOR LAN workstation with manual directSend + forceSend when whatsappAutoSendEnabled=false
+      // -> MUST return HTTP 200, delivered: true and mark sample DELIVERED
+      const lanManualRes = await whatsappSendResultPost(
+        new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
+          method: 'POST',
+          headers: {
+            host: '192.168.1.10:8080',
+            'content-type': 'application/json',
+            'x-device-token': pairedDevice.token,
+            ...lanPeerHeaders,
+          },
+          body: JSON.stringify({
+            sampleId: sample.id,
+            phone: '07701234567',
+            autoSend: false,
+            directSend: true,
+            forceSend: true,
+            imagesBase64: [jpegDataUri],
+          }),
+        })
+      );
+      assert.equal(
+        lanManualRes.status,
+        200,
+        `Paired OPERATOR LAN manual directSend when whatsappAutoSendEnabled=false must return HTTP 200 (got ${lanManualRes.status})`
+      );
+      const lanManualJson = await lanManualRes.json();
+      assert.equal(lanManualJson.success, true);
+      assert.equal(lanManualJson.delivered, true);
+      assert.equal(lanManualJson.messageId, 'msg-lan-workstation-delivered');
+
+      const deliveredSample = await prisma.sample.findUnique({ where: { id: sample.id } });
+      assert.equal(deliveredSample?.status, 'DELIVERED', 'Sample must be marked DELIVERED after successful LAN manual send');
+
+      // (e) Host loopback manual directSend + forceSend when whatsappAutoSendEnabled=false -> MUST return HTTP 200, delivered: true
+      const hostManualRes = await whatsappSendResultPost(
+        new Request('http://127.0.0.1:8080/api/whatsapp/send-result', {
+          method: 'POST',
+          headers: {
+            host: '127.0.0.1:8080',
+            'content-type': 'application/json',
+            ...loopbackPeerHeaders,
+          },
+          body: JSON.stringify({
+            sampleId: sample.id,
+            phone: '07701234567',
+            autoSend: false,
             directSend: true,
             forceSend: true,
             imagesBase64: [jpegDataUri],
@@ -1034,12 +1133,9 @@ async function runTests() {
       assert.equal(hostManualJson.delivered, true);
       assert.equal(hostManualJson.messageId, 'msg-lan-workstation-delivered');
 
-      const deliveredSample = await prisma.sample.findUnique({ where: { id: sample.id } });
-      assert.equal(deliveredSample?.status, 'DELIVERED', 'Sample must be marked DELIVERED after successful send');
-
-      // (c) Paired LAN workstation when whatsappAutoSendEnabled=true -> MUST return 200 delivered: true
+      // (f) Paired OPERATOR LAN workstation when whatsappAutoSendEnabled=true with pure auto-send -> MUST return HTTP 200, delivered: true
       await updateSettingsSql({ whatsappAutoSendEnabled: true } as any);
-      const lanEnabledRes = await whatsappSendResultPost(
+      const lanEnabledAutoRes = await whatsappSendResultPost(
         new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
           method: 'POST',
           headers: {
@@ -1052,6 +1148,56 @@ async function runTests() {
             sampleId: sample.id,
             phone: '07701234567',
             autoSend: true,
+            directSend: false,
+            forceSend: false,
+            idempotencyKey: 'lan-auto-send-enabled-fresh',
+            imagesBase64: [jpegDataUri],
+          }),
+        })
+      );
+      assert.equal(
+        lanEnabledAutoRes.status,
+        200,
+        `Paired OPERATOR LAN workstation auto-send with whatsappAutoSendEnabled=true must return HTTP 200 (got ${lanEnabledAutoRes.status})`
+      );
+      const lanEnabledAutoJson = await lanEnabledAutoRes.json();
+      assert.equal(lanEnabledAutoJson.success, true);
+      assert.equal(lanEnabledAutoJson.delivered, true);
+      assert.equal(lanEnabledAutoJson.deduplicated, false);
+
+      // (g) Paired OPERATOR LAN workstation manual send when Baileys has saved session and is temporarily
+      // DISCONNECTED/RECONNECTING -> wakes Baileys ('manual_send') and returns HTTP 202, queued: true in Outbox
+      await updateSettingsSql({ whatsappAutoSendEnabled: false } as any);
+      engineAny.sock = null;
+      engineAny.status = 'RECONNECTING';
+      engineAny.conflictAttempts = 0;
+
+      const wakeReasons: string[] = [];
+      const initForceFlags: boolean[] = [];
+      engineAny.initSocket = async (forceRestart = false) => {
+        initForceFlags.push(Boolean(forceRestart));
+        return whatsappWebEngine.getStatus();
+      };
+      engineAny.wakeIfNeeded = async (reason?: string) => {
+        wakeReasons.push(String(reason || ''));
+        return origWakeIfNeeded(reason);
+      };
+      engineAny.ensureActiveSocket = (_maxWaitMs?: number, opts?: any) =>
+        origEnsureActiveSocket(50, opts);
+
+      const lanQueuedRes = await whatsappSendResultPost(
+        new Request('http://192.168.1.10:8080/api/whatsapp/send-result', {
+          method: 'POST',
+          headers: {
+            host: '192.168.1.10:8080',
+            'content-type': 'application/json',
+            'x-device-token': pairedDevice.token,
+            ...lanPeerHeaders,
+          },
+          body: JSON.stringify({
+            sampleId: sample.id,
+            phone: '07701234567',
+            autoSend: false,
             directSend: true,
             forceSend: true,
             imagesBase64: [jpegDataUri],
@@ -1059,18 +1205,32 @@ async function runTests() {
         })
       );
       assert.equal(
-        lanEnabledRes.status,
-        200,
-        `Paired LAN workstation with whatsappAutoSendEnabled=true must return HTTP 200 (got ${lanEnabledRes.status})`
+        lanQueuedRes.status,
+        202,
+        `Paired OPERATOR LAN manual send while Baileys is RECONNECTING must return HTTP 202 queued (got ${lanQueuedRes.status})`
       );
-      const lanEnabledJson = await lanEnabledRes.json();
-      assert.equal(lanEnabledJson.success, true);
-      assert.equal(lanEnabledJson.delivered, true);
+      const lanQueuedJson = await lanQueuedRes.json();
+      assert.equal(lanQueuedJson.success, true);
+      assert.equal(lanQueuedJson.delivered, false);
+      assert.equal(lanQueuedJson.queued, true);
+      assert.equal(lanQueuedJson.status, 'PENDING');
+      assert.ok(typeof lanQueuedJson.jobId === 'string' && lanQueuedJson.jobId.length > 0, 'Queued response must include jobId');
+      assert.ok(
+        wakeReasons.includes('manual_send'),
+        `Manual direct send while disconnected/reconnecting must invoke wakeIfNeeded('manual_send') (got: ${JSON.stringify(wakeReasons)})`
+      );
+      assert.ok(
+        initForceFlags.includes(true),
+        'wakeIfNeeded must break out of slow recovery cooldown via initSocket(true)'
+      );
+      const queuedDbJob = await prisma.outboxJob.findUnique({ where: { id: lanQueuedJson.jobId } });
+      assert.ok(queuedDbJob, 'Queued OutboxJob must be persisted in SQLite');
+      assert.equal(queuedDbJob?.status, 'PENDING', 'Persisted OutboxJob must be PENDING');
 
       await updateSettingsSql({ whatsappAutoSendEnabled: false } as any);
       stopOutboxWorker();
       resetEngineClean();
-      pass('POST /api/whatsapp/send-result enforces Phase 2A LAN 403 guard when auto-send disabled and delivers HTTP 200 for host manual & enabled LAN');
+      pass('POST /api/whatsapp/send-result enforces all Option 1 LAN/Host/VIEWER/Auto-Send/Manual-Send/Outbox-Wake invariants (a-g)');
     }
 
     // =========================================================================
@@ -1219,13 +1379,456 @@ async function runTests() {
         'WhatsAppSettingsView must handle RECONNECTING state and subscribe to labryo:whatsapp-status'
       );
 
-      pass('Contract checks verified for UnifiedActionBar, shareReportToWhatsApp, ReceptionSidebar, NetworkSyncProvider, WhatsAppSettingsView & main.js');
+      // 9F: WhatsAppFormsModal.tsx Option 1 contract
+      const waFormsModalSrc = fs.readFileSync(
+        path.join(ROOT, 'apps', 'web', 'src', 'components', 'WhatsAppFormsModal.tsx'),
+        'utf8'
+      );
+      assert.ok(
+        waFormsModalSrc.includes('autoSend: false') &&
+          waFormsModalSrc.includes('directSend: true') &&
+          waFormsModalSrc.includes('forceSend: true'),
+        'WhatsAppFormsModal handleDispatchViaServer must dispatch with autoSend: false, directSend: true, forceSend: true'
+      );
+      assert.ok(
+        waFormsModalSrc.includes('res?.queued') && waFormsModalSrc.includes('isLoopbackHostBrowser()'),
+        'WhatsAppFormsModal must handle queued Outbox state and guard non-loopback LAN devices from local whatsapp:// fallback'
+      );
+
+      pass('Contract checks verified for UnifiedActionBar, shareReportToWhatsApp, WhatsAppFormsModal, ReceptionSidebar, NetworkSyncProvider, WhatsAppSettingsView & main.js');
     }
 
-    assert.equal(passed, 9, `Expected all 9 scenarios to pass, got ${passed}`);
+    // =========================================================================
+    // 10. Real Unit Tests for shareReportToWhatsApp.ts (LAN Browser, LAN Thin Client,
+    //     Auth Headers, Saved-Session Error No-Fallback, 403 VIEWER, Unlinked LAN & Loopback Fallback)
+    // =========================================================================
+    {
+      const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+      const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+      const origFetchDesc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+
+      type RecordedFetch = {
+        url: string;
+        method: string;
+        credentials?: RequestCredentials;
+        headers: Record<string, string>;
+        body: any;
+      };
+
+      const normalizeHeaders = (hdrs: HeadersInit | undefined): Record<string, string> => {
+        const out: Record<string, string> = {};
+        if (!hdrs) return out;
+        if (hdrs instanceof Headers) {
+          hdrs.forEach((v, k) => {
+            out[k.toLowerCase()] = v;
+          });
+        } else if (Array.isArray(hdrs)) {
+          for (const [k, v] of hdrs) out[String(k).toLowerCase()] = String(v);
+        } else {
+          for (const [k, v] of Object.entries(hdrs)) {
+            if (v !== undefined) out[k.toLowerCase()] = String(v);
+          }
+        }
+        return out;
+      };
+
+      const makeJsonResponse = (status: number, data: any): Response =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        });
+
+      const setupBrowserMock = (opts: {
+        hostname: string;
+        deviceToken?: string;
+        workstationId?: string;
+        electronDesktop?: {
+          generateReportImage?: (args: any) => Promise<any>;
+          shareToWhatsApp?: (args: any) => Promise<any>;
+        };
+        fetchHandler: (url: string, init: RequestInit | undefined, rec: RecordedFetch) => Promise<Response>;
+      }) => {
+        const fetchCalls: RecordedFetch[] = [];
+        const navCalls: string[] = [];
+        const winOpenCalls: string[] = [];
+        let currentHref = `http://${opts.hostname}:8080/`;
+
+        const store = new Map<string, string>();
+        if (opts.deviceToken) store.set('labryo_device_token', opts.deviceToken);
+        if (opts.workstationId) store.set('labryo_workstation_id', opts.workstationId);
+
+        const mockLocalStorage = {
+          getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+          setItem: (k: string, v: string) => store.set(k, String(v)),
+          removeItem: (k: string) => store.delete(k),
+        };
+
+        const mockWindow: any = {
+          location: {
+            hostname: opts.hostname,
+            get href() {
+              return currentHref;
+            },
+            set href(val: string) {
+              currentHref = String(val);
+              navCalls.push(currentHref);
+            },
+          },
+          open: (url: string) => {
+            winOpenCalls.push(String(url));
+            return null;
+          },
+          localStorage: mockLocalStorage,
+          ...(opts.electronDesktop ? { electronDesktop: opts.electronDesktop } : {}),
+        };
+
+        Object.defineProperty(globalThis, 'window', {
+          value: mockWindow,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(globalThis, 'localStorage', {
+          value: mockLocalStorage,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(globalThis, 'fetch', {
+          value: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            let parsedBody: any = undefined;
+            if (typeof init?.body === 'string') {
+              try {
+                parsedBody = JSON.parse(init.body);
+              } catch {
+                parsedBody = init.body;
+              }
+            }
+            const rec: RecordedFetch = {
+              url,
+              method: String(init?.method || 'GET').toUpperCase(),
+              credentials: init?.credentials,
+              headers: normalizeHeaders(init?.headers),
+              body: parsedBody,
+            };
+            fetchCalls.push(rec);
+            return opts.fetchHandler(url, init, rec);
+          },
+          configurable: true,
+          writable: true,
+        });
+
+        return { fetchCalls, navCalls, winOpenCalls };
+      };
+
+      try {
+        // 10A: LAN browser (192.168.1.10) with linked QR session -> sends x-device-token + credentials:'same-origin',
+        //      POST /api/whatsapp/send-result with directSend:true, forceSend:true, autoSend:false,
+        //      NEVER calls /api/whatsapp/share-desktop or whatsapp://
+        {
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '192.168.1.10',
+            deviceToken: 'lan-device-tok-10a',
+            workstationId: 'ws-lan-browser-01',
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(200, { connected: true, hasSavedSession: true, conflictBlocked: false });
+              }
+              if (url === '/api/whatsapp/send-result') {
+                return makeJsonResponse(200, {
+                  success: true,
+                  delivered: true,
+                  message: 'تم الإرسال عبر الخادم الرئيسي بنجاح ✓',
+                });
+              }
+              throw new Error(`Unexpected fetch URL in 10A: ${url}`);
+            },
+          });
+
+          assert.equal(isLoopbackHostBrowser(), false, '192.168.1.10 must NOT be classified as loopback');
+          assert.deepEqual(buildWhatsAppAuthHeaders({ 'X-Test': '1' }), {
+            'x-device-token': 'lan-device-tok-10a',
+            'x-workstation-id': 'ws-lan-browser-01',
+            'X-Test': '1',
+          });
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-lan-browser',
+            phone: '07701234567',
+            caption: 'نتيجة الفحص',
+          });
+
+          assert.equal(res.ok, true);
+          assert.equal(res.mode, 'whatsapp_web');
+          assert.equal(res.deliveryState, 'delivered');
+
+          const statusCall = fetchCalls.find((c) => c.url === '/api/whatsapp/status');
+          const sendCall = fetchCalls.find((c) => c.url === '/api/whatsapp/send-result');
+          assert.ok(statusCall, 'Must fetch /api/whatsapp/status');
+          assert.equal(statusCall.credentials, 'same-origin');
+          assert.equal(statusCall.headers['x-device-token'], 'lan-device-tok-10a');
+          assert.equal(statusCall.headers['x-workstation-id'], 'ws-lan-browser-01');
+
+          assert.ok(sendCall, 'Must POST /api/whatsapp/send-result');
+          assert.equal(sendCall.method, 'POST');
+          assert.equal(sendCall.credentials, 'same-origin');
+          assert.equal(sendCall.headers['x-device-token'], 'lan-device-tok-10a');
+          assert.equal(sendCall.body?.autoSend, false);
+          assert.equal(sendCall.body?.directSend, true);
+          assert.equal(sendCall.body?.forceSend, true);
+          assert.equal(sendCall.body?.sampleId, 'smp-lan-browser');
+          assert.equal(sendCall.body?.phone, '9647701234567');
+
+          assert.equal(
+            fetchCalls.some((c) => c.url.includes('/api/whatsapp/share-desktop')),
+            false,
+            'LAN browser must NEVER call /api/whatsapp/share-desktop'
+          );
+          assert.equal(navCalls.length, 0, 'LAN browser with linked QR must NEVER navigate to whatsapp://');
+          assert.equal(winOpenCalls.length, 0, 'LAN browser with linked QR must NEVER call window.open(whatsapp://)');
+
+          // Verify automatic-on-save payload contract (forceSend: false) sends autoSend:true, directSend:false, forceSend:false
+          const autoRes = await autoSendReportViaWhatsAppWeb({
+            sampleId: 'smp-lan-auto',
+            phone: '07701234567',
+            forceSend: false,
+          });
+          assert.equal(autoRes.ok, true);
+          const autoSendCall = fetchCalls.filter((c) => c.url === '/api/whatsapp/send-result').pop();
+          assert.equal(autoSendCall?.body?.autoSend, true);
+          assert.equal(autoSendCall?.body?.directSend, false);
+          assert.equal(autoSendCall?.body?.forceSend, false);
+        }
+
+        // 10B: LAN Thin Client (192.168.1.10 WITH window.electronDesktop) + linked QR session
+        //      -> skips bridge.generateReportImage & bridge.shareToWhatsApp, dispatches via central server
+        {
+          let genImageCalls = 0;
+          let shareDesktopBridgeCalls = 0;
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '192.168.1.10',
+            deviceToken: 'thin-client-tok-10b',
+            electronDesktop: {
+              generateReportImage: async () => {
+                genImageCalls += 1;
+                return { success: true, dataUrls: ['data:image/jpeg;base64,AAAA'] };
+              },
+              shareToWhatsApp: async () => {
+                shareDesktopBridgeCalls += 1;
+                return { success: true };
+              },
+            },
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(200, { connected: true, hasSavedSession: true, conflictBlocked: false });
+              }
+              if (url === '/api/whatsapp/send-result') {
+                return makeJsonResponse(200, { success: true, delivered: true, message: 'تم الإرسال بنجاح ✓' });
+              }
+              throw new Error(`Unexpected fetch URL in 10B: ${url}`);
+            },
+          });
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-thin-client',
+            phone: '07701234567',
+          });
+
+          assert.equal(res.ok, true);
+          assert.equal(res.mode, 'whatsapp_web');
+          assert.equal(res.deliveryState, 'delivered');
+          assert.equal(genImageCalls, 0, 'LAN Thin Client must skip bridge.generateReportImage and let central server render');
+          assert.equal(shareDesktopBridgeCalls, 0, 'LAN Thin Client must skip bridge.shareToWhatsApp when QR is linked');
+          const sendCall = fetchCalls.find((c) => c.url === '/api/whatsapp/send-result');
+          assert.ok(sendCall, 'LAN Thin Client must dispatch via central POST /api/whatsapp/send-result');
+          assert.equal(sendCall.headers['x-device-token'], 'thin-client-tok-10b');
+          assert.equal('imagesBase64' in (sendCall.body || {}), false, 'LAN Thin Client must not upload local captured imagesBase64');
+          assert.equal(navCalls.length, 0);
+          assert.equal(winOpenCalls.length, 0);
+        }
+
+        // 10C: LAN device when QR session is linked (hasSavedSession: true, connected: false) and server returns error
+        //      -> surfaces error directly WITHOUT falling back to bridge.shareToWhatsApp, share-desktop, or whatsapp://
+        {
+          let shareDesktopBridgeCalls = 0;
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '192.168.1.10',
+            deviceToken: 'lan-tok-10c',
+            electronDesktop: {
+              generateReportImage: async () => ({ success: true, dataUrls: ['data:image/jpeg;base64,AAAA'] }),
+              shareToWhatsApp: async () => {
+                shareDesktopBridgeCalls += 1;
+                return { success: true };
+              },
+            },
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(200, { connected: false, hasSavedSession: true, conflictBlocked: false });
+              }
+              if (url === '/api/whatsapp/send-result') {
+                return makeJsonResponse(500, {
+                  success: false,
+                  delivered: false,
+                  message: 'تعذر الإرسال حالياً من خادم المختبر — يرجى المحاولة لاحقاً.',
+                });
+              }
+              throw new Error(`Unexpected fetch URL in 10C: ${url}`);
+            },
+          });
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-lan-err',
+            phone: '07701234567',
+          });
+
+          assert.equal(res.ok, false);
+          assert.equal(res.mode, 'whatsapp_web');
+          assert.equal(res.deliveryState, 'failed');
+          assert.ok(res.message.includes('تعذر الإرسال حالياً من خادم المختبر'), `Must surface server error verbatim, got: ${res.message}`);
+          assert.equal(shareDesktopBridgeCalls, 0, 'Must NOT fall back to bridge.shareToWhatsApp when QR session is linked');
+          assert.equal(fetchCalls.some((c) => c.url.includes('/api/whatsapp/share-desktop')), false);
+          assert.equal(navCalls.length, 0, 'Must NOT fall back to whatsapp:// when QR session is linked');
+          assert.equal(winOpenCalls.length, 0);
+        }
+
+        // 10D: LAN device when /api/whatsapp/status returns 403 (e.g., VIEWER)
+        //      -> returns clear Arabic error WITHOUT calling send-result or opening whatsapp://
+        {
+          let shareDesktopBridgeCalls = 0;
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '192.168.1.10',
+            deviceToken: 'viewer-tok-10d',
+            electronDesktop: {
+              shareToWhatsApp: async () => {
+                shareDesktopBridgeCalls += 1;
+                return { success: true };
+              },
+            },
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(403, { error: 'FORBIDDEN_DEVICE_ROLE' });
+              }
+              throw new Error(`Unexpected fetch URL in 10D: ${url}`);
+            },
+          });
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-lan-viewer',
+            phone: '07701234567',
+          });
+
+          assert.equal(res.ok, false);
+          assert.equal(res.mode, 'whatsapp_web');
+          assert.equal(res.deliveryState, 'failed');
+          assert.ok(res.message.includes('صلاحية'), `403 status must return clear Arabic permission error, got: ${res.message}`);
+          assert.equal(fetchCalls.length, 1, 'Must stop immediately after 403 from /api/whatsapp/status');
+          assert.equal(shareDesktopBridgeCalls, 0);
+          assert.equal(navCalls.length, 0, '403 VIEWER must NEVER open whatsapp://');
+          assert.equal(winOpenCalls.length, 0);
+        }
+
+        // 10E: LAN device when QR is unlinked (!connected && !hasSavedSession)
+        //      -> returns clear Arabic message to link QR on main PC WITHOUT calling share-desktop, bridge, or whatsapp://
+        {
+          let shareDesktopBridgeCalls = 0;
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '192.168.1.10',
+            deviceToken: 'lan-tok-10e',
+            electronDesktop: {
+              shareToWhatsApp: async () => {
+                shareDesktopBridgeCalls += 1;
+                return { success: true };
+              },
+            },
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(200, { connected: false, hasSavedSession: false, conflictBlocked: false });
+              }
+              throw new Error(`Unexpected fetch URL in 10E: ${url}`);
+            },
+          });
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-lan-unlinked',
+            phone: '07701234567',
+          });
+
+          assert.equal(res.ok, false);
+          assert.equal(res.mode, 'whatsapp_web');
+          assert.equal(res.deliveryState, 'failed');
+          assert.ok(
+            res.message.includes('QR') && res.message.includes('الحاسبة الرئيسية'),
+            `Unlinked LAN device must get clear Arabic QR-link guidance, got: ${res.message}`
+          );
+          assert.equal(fetchCalls.some((c) => c.url.includes('/api/whatsapp/share-desktop')), false);
+          assert.equal(shareDesktopBridgeCalls, 0);
+          assert.equal(navCalls.length, 0, 'Unlinked LAN device must NEVER open whatsapp://');
+          assert.equal(winOpenCalls.length, 0);
+        }
+
+        // 10F: Host loopback (127.0.0.1) when QR is unlinked -> preserves existing desktop fallback (bridge.shareToWhatsApp)
+        {
+          let genImageCalls = 0;
+          let shareDesktopBridgeCalls = 0;
+          const { fetchCalls, navCalls, winOpenCalls } = setupBrowserMock({
+            hostname: '127.0.0.1',
+            electronDesktop: {
+              generateReportImage: async () => {
+                genImageCalls += 1;
+                return { success: true, dataUrls: ['data:image/jpeg;base64,HOSTIMG1'] };
+              },
+              shareToWhatsApp: async (payload: any) => {
+                shareDesktopBridgeCalls += 1;
+                assert.equal(payload.phone, '9647701234567');
+                assert.deepEqual(payload.imagesBase64, ['data:image/jpeg;base64,HOSTIMG1']);
+                return { success: true };
+              },
+            },
+            fetchHandler: async (url) => {
+              if (url === '/api/whatsapp/status') {
+                return makeJsonResponse(200, { connected: false, hasSavedSession: false, conflictBlocked: false });
+              }
+              if (url.includes('/mark-delivered')) {
+                return makeJsonResponse(200, { ok: true });
+              }
+              throw new Error(`Unexpected fetch URL in 10F: ${url}`);
+            },
+          });
+
+          assert.equal(isLoopbackHostBrowser(), true, '127.0.0.1 must be classified as loopback');
+
+          const res = await shareReportToWhatsApp({
+            sampleId: 'smp-host-fallback',
+            phone: '07701234567',
+            caption: 'نتيجة',
+          });
+
+          assert.equal(res.ok, true);
+          assert.equal(res.mode, 'desktop');
+          assert.equal(res.deliveryState, 'delivered');
+          assert.equal(genImageCalls, 1, 'Host loopback desktop fallback must call bridge.generateReportImage');
+          assert.equal(shareDesktopBridgeCalls, 1, 'Host loopback desktop fallback must call bridge.shareToWhatsApp');
+          assert.equal(navCalls.length, 0);
+          assert.equal(winOpenCalls.length, 0);
+          const deliveredCall = fetchCalls.find((c) => c.url.includes('/mark-delivered'));
+          assert.ok(deliveredCall, 'Host loopback desktop share must notify mark-delivered');
+          assert.equal(deliveredCall.credentials, 'same-origin');
+        }
+      } finally {
+        if (origWindowDesc) Object.defineProperty(globalThis, 'window', origWindowDesc);
+        else delete (globalThis as any).window;
+        if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+        else delete (globalThis as any).localStorage;
+        if (origFetchDesc) Object.defineProperty(globalThis, 'fetch', origFetchDesc);
+        else delete (globalThis as any).fetch;
+      }
+
+      pass('shareReportToWhatsApp unit suite verified (auth headers, LAN browser, LAN Thin Client, linked error no-fallback, 403 VIEWER, unlinked LAN, host loopback fallback)');
+    }
+
+    assert.equal(passed, TOTAL_SCENARIOS, `Expected all ${TOTAL_SCENARIOS} scenarios to pass, got ${passed}`);
     suiteCompleted = true;
     process.removeListener('beforeExit', prematureExitGuard);
-    console.log(`\n✅ whatsappIdleAndReliability.test.ts: All ${passed}/9 checks passed!`);
+    console.log(`\n✅ whatsappIdleAndReliability.test.ts: All ${passed}/${TOTAL_SCENARIOS} checks passed!`);
   } finally {
     process.removeListener('beforeExit', prematureExitGuard);
     if (unregisterSse) {

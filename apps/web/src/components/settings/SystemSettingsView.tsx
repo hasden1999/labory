@@ -1157,7 +1157,7 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
               style={{
                 backgroundColor: 'var(--bg-card)',
                 border:
-                  labProfile?.lockReportsAfterPrint !== false
+                  labProfile?.lockReportsAfterPrint === true
                     ? '1.5px solid #d97706'
                     : '1px solid var(--border-color)',
                 borderRadius: '12px',
@@ -1171,13 +1171,13 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
             >
               <div style={{ flex: '1 1 320px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Lock size={17} color={labProfile?.lockReportsAfterPrint !== false ? '#d97706' : '#64748b'} />
+                  <Lock size={17} color={labProfile?.lockReportsAfterPrint === true ? '#d97706' : '#64748b'} />
                   <div style={{ fontSize: '14.5px', fontWeight: 900, color: 'var(--text-main)' }}>
                     قفل التقارير تلقائياً بعد الطباعة (حماية ISO 15189)
                   </div>
                 </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600, marginTop: '4px', lineHeight: 1.6 }}>
-                  {labProfile?.lockReportsAfterPrint !== false
+                  {labProfile?.lockReportsAfterPrint === true
                     ? 'مفعّل: تُقفل النتائج المطبوعة ضد التعديل العشوائي، مع السماح للمدير/الوضع الفردي بإضافة فحوصات إلحاقية (Add-On) أو إجراء «تعديل رسمي» مع ذكر السبب.'
                     : 'معطّل: تبقى التقارير قابلة للتعديل وإضافة الفحوصات مباشرة حتى بعد الطباعة دون الحاجة لسبب تعديل رسمي.'}
                 </div>
@@ -1186,7 +1186,7 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                 type="button"
                 disabled={!isOwnerAllowed}
                 onClick={async () => {
-                  const nextLock = labProfile?.lockReportsAfterPrint === false;
+                  const nextLock = labProfile?.lockReportsAfterPrint !== true;
                   try {
                     await updateLabProfile({ lockReportsAfterPrint: nextLock });
                     toast.success(
@@ -1202,7 +1202,7 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                   padding: '9px 18px',
                   borderRadius: '10px',
                   border: 'none',
-                  backgroundColor: labProfile?.lockReportsAfterPrint !== false ? '#d97706' : '#475569',
+                  backgroundColor: labProfile?.lockReportsAfterPrint === true ? '#d97706' : '#475569',
                   color: '#ffffff',
                   fontSize: '12.5px',
                   fontWeight: 800,
@@ -1211,7 +1211,7 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
                   whiteSpace: 'nowrap',
                 }}
               >
-                {labProfile?.lockReportsAfterPrint !== false ? '🔒 مفعل (اضغط للتعطيل)' : '🔓 معطّل (اضغط للتفعيل)'}
+                {labProfile?.lockReportsAfterPrint === true ? '🔒 مفعل (اضغط للتعطيل)' : '🔓 معطّل (اضغط للتفعيل)'}
               </button>
             </div>
 

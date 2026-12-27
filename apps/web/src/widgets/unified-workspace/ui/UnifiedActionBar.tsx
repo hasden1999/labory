@@ -6,6 +6,7 @@ import {
   Save,
   Printer,
   Receipt,
+  ReceiptText,
   Send,
   FileDown,
   UserPlus,
@@ -27,11 +28,16 @@ const BarcodePrintModal = nextDynamic(
   () => import('../../../features/barcode-labels').then((m) => m.BarcodePrintModal),
   { ssr: false }
 );
+const PosReceiptSettingsModal = nextDynamic(
+  () => import('../../../features/pos-receipt').then((m) => m.PosReceiptSettingsModal),
+  { ssr: false }
+);
 const SupervisorReviewModal = nextDynamic(
   () => import('../../../features/supervisor-review').then((m) => m.SupervisorReviewModal),
   { ssr: false }
 );
 import { printSampleBarcodeLabels } from '../../../features/barcode-labels';
+import { printSamplePosReceipt } from '../../../features/pos-receipt';
 import { showGentleReagentAlerts } from '../../../features/inventory-management';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { parseIraqiPriceInput } from '../lib/discountPricing';
@@ -92,6 +98,8 @@ export default function UnifiedActionBar({
   } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
+  const [showPosReceiptSettings, setShowPosReceiptSettings] = useState<boolean>(false);
+  const [isPrintingPosReceipt, setIsPrintingPosReceipt] = useState<boolean>(false);
   const [supervisorReviewTarget, setSupervisorReviewTarget] = useState<{
     sampleId: string;
     sampleNumber?: number | string;
@@ -120,6 +128,7 @@ export default function UnifiedActionBar({
   const resetWorkspaceAfterPrintRef = useRef<boolean>(false);
   const printingSampleNumberRef = useRef<string | number | null>(null);
   const autoSentSampleKeyRef = useRef<string | null>(null);
+  const lastAutoPrintedPosReceiptFpRef = useRef<string | null>(null);
   const isSendingWhatsAppRef = useRef(false);
 
   const { patient, selectedTests, results, invoice, doctors, clinicalContext } = workspace;
@@ -228,7 +237,7 @@ export default function UnifiedActionBar({
   // Print enabled once an order is saved OR ready to be saved
   const canPrint = (Boolean(savedSample?.id) || canSave) && !isProcessing;
 
-  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint !== false;
+  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint === true;
   const isBoundSampleLocked = Boolean(
     lockReportsAfterPrint &&
       savedSample &&
@@ -395,7 +404,7 @@ export default function UnifiedActionBar({
             }
           }
           const boundLocked = Boolean(
-            labProfile?.lockReportsAfterPrint !== false &&
+            labProfile?.lockReportsAfterPrint === true &&
               currentSample &&
               (Number(currentSample.printCount || 0) > 0 ||
                 currentSample.printedAt ||
@@ -609,6 +618,48 @@ export default function UnifiedActionBar({
     [labProfile?.whatsappAutoSendEnabled, labProfile?.labName, labProfile?.paperSize, waFormat, toast]
   );
 
+  const buildPosReceiptPrintFingerprint = useCallback((sampleObj: any): string | null => {
+    const sid = sampleObj?.id ? String(sampleObj.id) : '';
+    if (!sid) return null;
+    const snap = latestRef.current;
+    const netTotal = Number(
+      sampleObj.finalAmount ??
+        sampleObj.totalAmount ??
+        (sampleObj.priceTotal !== undefined
+          ? Math.max(0, Number(sampleObj.priceTotal || 0) - Number(sampleObj.discount || 0))
+          : snap.invoice.netTotal)
+    );
+    const paidAmount = Number(sampleObj.paidAmount ?? snap.invoice.paidAmount ?? 0);
+    const testsCount = Array.isArray(sampleObj.tests)
+      ? sampleObj.tests.length
+      : snap.selectedTests.length;
+    return `${sid}|${netTotal}|${paidAmount}|${testsCount}`;
+  }, []);
+
+  const triggerAutoPosReceiptIfEligible = useCallback(
+    (sampleObj: any) => {
+      if (!sampleObj?.id || !labProfile?.posReceiptAutoPrintOnSave) return;
+      const fp = buildPosReceiptPrintFingerprint(sampleObj);
+      if (!fp || lastAutoPrintedPosReceiptFpRef.current === fp) return;
+      lastAutoPrintedPosReceiptFpRef.current = fp;
+
+      void printSamplePosReceipt({
+        sampleId: String(sampleObj.id),
+        labProfile,
+        silent: true,
+      }).then((res) => {
+        if (res.success) {
+          toast.info(
+            `تمت طباعة الفاتورة الحرارية للعينة #${sampleObj.sampleNumber || sampleObj.id} تلقائياً`
+          );
+        } else if (res.error) {
+          toast.warning(res.error, 'الفاتورة الحرارية');
+        }
+      });
+    },
+    [buildPosReceiptPrintFingerprint, labProfile, toast]
+  );
+
   // Save Order (F9) or Auto-Save Sample Creation
   const executeCreateNewSample = useCallback(
     async (options?: {
@@ -616,10 +667,12 @@ export default function UnifiedActionBar({
       throwOnError?: boolean;
       suppressSuccessToast?: boolean;
       skipAutoWhatsApp?: boolean;
+      skipAutoPosReceipt?: boolean;
     }) => {
       const silent = Boolean(options?.silent);
       const suppressSuccessToast = Boolean(options?.suppressSuccessToast);
       const skipAutoWhatsApp = Boolean(options?.skipAutoWhatsApp);
+      const skipAutoPosReceipt = Boolean(options?.skipAutoPosReceipt);
       setIsProcessing(true);
       workspace.setIsSaving(true);
 
@@ -774,6 +827,11 @@ export default function UnifiedActionBar({
           });
         }
 
+        // Auto-print thermal POS receipt on explicit save (not silent 900ms typing debounce)
+        if (!silent && !skipAutoPosReceipt) {
+          triggerAutoPosReceiptIfEligible(finalSample);
+        }
+
         return finalSample;
       } catch (err: any) {
         if (!silent) {
@@ -788,7 +846,15 @@ export default function UnifiedActionBar({
         workspace.setIsSaving(false);
       }
     },
-    [persistPatientProfile, labProfile, onSavedSample, toast, workspace, triggerAutoWhatsAppIfEligible]
+    [
+      persistPatientProfile,
+      labProfile,
+      onSavedSample,
+      toast,
+      workspace,
+      triggerAutoWhatsAppIfEligible,
+      triggerAutoPosReceiptIfEligible,
+    ]
   );
 
   // Unified serialized auto-save / flush coordinator
@@ -984,7 +1050,7 @@ export default function UnifiedActionBar({
 
       const snap = latestRef.current;
       const snapLocked = Boolean(
-        labProfile?.lockReportsAfterPrint !== false &&
+        labProfile?.lockReportsAfterPrint === true &&
           snap.savedSample &&
           (Number(snap.savedSample.printCount || 0) > 0 ||
             snap.savedSample.printedAt ||
@@ -1112,6 +1178,7 @@ export default function UnifiedActionBar({
       resetWorkspaceAfterPrintRef.current = false;
       printingSampleNumberRef.current = null;
       autoSentSampleKeyRef.current = null;
+      lastAutoPrintedPosReceiptFpRef.current = null;
 
       workspace.resetPatient();
       workspace.setActiveSampleId?.(null);
@@ -1189,6 +1256,7 @@ export default function UnifiedActionBar({
         if (synced?.id) {
           recordLastSavedSampleId(synced.id);
           triggerAutoWhatsAppIfEligible(synced, preSaveSnap);
+          triggerAutoPosReceiptIfEligible(synced);
           executeNewPatientReset({
             type: 'success',
             message: `تم حفظ العينة #${synced.sampleNumber || synced.id} بنجاح — جاهز لمريض جديد`,
@@ -1240,6 +1308,7 @@ export default function UnifiedActionBar({
     executeCreateNewSample,
     executeNewPatientReset,
     triggerAutoWhatsAppIfEligible,
+    triggerAutoPosReceiptIfEligible,
     toast,
     workspace,
   ]);
@@ -1334,6 +1403,7 @@ export default function UnifiedActionBar({
       if (merged?.id) {
         recordLastSavedSampleId(merged.id);
         triggerAutoWhatsAppIfEligible(merged, preMergeSnap);
+        triggerAutoPosReceiptIfEligible(merged);
         executeNewPatientReset({
           type: 'success',
           message: `تمت إضافة الفحوصات إلى زيارة اليوم #${merged.sampleNumber || candidate.sampleNumber} بنجاح — جاهز لمريض جديد`,
@@ -1345,7 +1415,7 @@ export default function UnifiedActionBar({
       setIsProcessing(false);
       workspace.setIsSaving(false);
     }
-  }, [sameDayVisitCandidate, syncIntoExistingSample, triggerAutoWhatsAppIfEligible, executeNewPatientReset, toast, workspace]);
+  }, [sameDayVisitCandidate, syncIntoExistingSample, triggerAutoWhatsAppIfEligible, triggerAutoPosReceiptIfEligible, executeNewPatientReset, toast, workspace]);
 
   // Print Report (F10) - Strictly blocks empty reports; prints only completed tests,
   // triggers WhatsApp Web auto-send when enabled & complete, then resets workspace after confirmed printing.
@@ -1508,6 +1578,62 @@ export default function UnifiedActionBar({
     printingSampleNumberRef.current = null;
     setPreviewUrl(receiptUrl);
   }, [savedSample, canSave, hasName, hasAge, hasSex, hasTests, executeCreateNewSample, syncIntoExistingSample, labProfile?.paperSize, toast]);
+
+  // Print Thermal POS Invoice Receipt (F4 = instant print, Shift+F4 = POS printer settings)
+  const handlePosReceipt = useCallback(async () => {
+    if (isPrintingPosReceipt) return;
+    let target = savedSample;
+    if (!target?.id) {
+      if (!canSave) {
+        if (!hasName) toast.warning('يرجى إدخال اسم المريض أولاً لطباعة الفاتورة الحرارية');
+        else if (!hasAge) toast.warning('يرجى إدخال عمر المريض');
+        else if (!hasSex) toast.warning('يرجى تحديد جنس المريض');
+        else if (!hasTests) toast.warning('يرجى اختيار فحص واحد على الأقل');
+        return;
+      }
+      target = await executeCreateNewSample({
+        skipAutoWhatsApp: true,
+        skipAutoPosReceipt: true,
+      });
+      if (!target?.id) return;
+    } else {
+      try {
+        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+      } catch (err) {
+        console.warn('[PosReceipt] Failed pre-print sample sync:', err);
+      }
+    }
+
+    setIsPrintingPosReceipt(true);
+    try {
+      const res = await printSamplePosReceipt({
+        sampleId: String(target.id),
+        labProfile,
+        silent: true,
+      });
+      if (res.success) {
+        lastAutoPrintedPosReceiptFpRef.current = buildPosReceiptPrintFingerprint(target);
+        toast.success(`تم إرسال الفاتورة الحرارية (#${target.sampleNumber || target.id}) للطباعة`);
+      } else {
+        toast.error(res.error || 'تعذر طباعة الفاتورة الحرارية');
+      }
+    } finally {
+      setIsPrintingPosReceipt(false);
+    }
+  }, [
+    isPrintingPosReceipt,
+    savedSample,
+    canSave,
+    hasName,
+    hasAge,
+    hasSex,
+    hasTests,
+    executeCreateNewSample,
+    syncIntoExistingSample,
+    labProfile,
+    buildPosReceiptPrintFingerprint,
+    toast,
+  ]);
 
   // Print Tube Barcodes (F6 = instant thermal silent print, Shift+F6 = open tube manager modal)
   const handleBarcode = useCallback(
@@ -1726,7 +1852,7 @@ export default function UnifiedActionBar({
   }, [flushCurrentPatient, executeNewPatientReset, toast]);
 
   // --------------------------------------------------------------------------
-  // Keyboard Shortcuts Listener (F1, F6, F7, F8, F9, F10)
+  // Keyboard Shortcuts Listener (F1, F4, F6, F7, F8, F9, F10)
   // --------------------------------------------------------------------------
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1736,6 +1862,13 @@ export default function UnifiedActionBar({
       } else if (e.key === 'F10') {
         e.preventDefault();
         handlePrint();
+      } else if (e.key === 'F4' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          setShowPosReceiptSettings(true);
+        } else {
+          void handlePosReceipt();
+        }
       } else if (e.key === 'F6') {
         e.preventDefault();
         void handleBarcode(Boolean(e.shiftKey));
@@ -1753,9 +1886,9 @@ export default function UnifiedActionBar({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, handlePrint, handleBarcode, handleReceipt, handleWhatsApp, handleNewPatient]);
+  }, [handleSave, handlePrint, handlePosReceipt, handleBarcode, handleReceipt, handleWhatsApp, handleNewPatient]);
 
-  // Synchronize Top Header Actions (New Patient, Print, Barcode, WhatsApp) & Today's Patients binding
+  // Synchronize Top Header Actions (New Patient, Print, Barcode, POS Receipt, WhatsApp) & Today's Patients binding
   useEffect(() => {
     const handleLabryoAction = (e: any) => {
       const action = e.detail?.action;
@@ -1765,6 +1898,12 @@ export default function UnifiedActionBar({
         handlePrint();
       } else if (action === 'barcode') {
         void handleBarcode(Boolean(e.detail?.openModal));
+      } else if (action === 'pos-receipt') {
+        if (e.detail?.openSettings) {
+          setShowPosReceiptSettings(true);
+        } else {
+          void handlePosReceipt();
+        }
       } else if (action === 'receipt') {
         handleReceipt();
       } else if (action === 'whatsapp') {
@@ -1784,6 +1923,7 @@ export default function UnifiedActionBar({
       }
       const pId = sample.patientId || sample.patient?.id || null;
       knownPatientIdRef.current = pId ? String(pId) : null;
+      lastAutoPrintedPosReceiptFpRef.current = null;
       latestRef.current.savedSample = sample;
       setSavedSample(sample);
       setIsEditingNetPrice(false);
@@ -1862,7 +2002,7 @@ export default function UnifiedActionBar({
       window.removeEventListener('labryo-action', handleLabryoAction);
       window.removeEventListener('labryo-bind-saved-sample', handleBindSavedSample);
     };
-  }, [handleNewPatient, handlePrint, handleReceipt, handleWhatsApp, handleSave, labProfile, waFormat, toast, workspace]);
+  }, [handleNewPatient, handlePrint, handleBarcode, handlePosReceipt, handleReceipt, handleWhatsApp, handleSave, labProfile, waFormat, toast, workspace]);
 
   return (
     <div
@@ -2097,6 +2237,77 @@ export default function UnifiedActionBar({
             F7
           </span>
         </button>
+
+        {/* Thermal POS Invoice Split Button (F4 = Instant Print, Icon = POS Printer Settings) */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={() => void handlePosReceipt()}
+            disabled={!canPrint || isPrintingPosReceipt}
+            title="طباعة فاتورة كاشير حرارية مباشرة (F4) — أو Shift+F4 لإعدادات الطابعة الحرارية"
+            style={{
+              height: '34px',
+              padding: '0 7px',
+              backgroundColor: canPrint ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-card-subtle)',
+              color: canPrint ? '#0f766e' : 'var(--text-dim)',
+              border: canPrint ? '1px solid rgba(15, 118, 110, 0.42)' : '1px solid var(--border-color)',
+              borderRadius: '7px',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: canPrint && !isPrintingPosReceipt ? 'pointer' : 'not-allowed',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            {isPrintingPosReceipt ? (
+              <Loader2 size={13} className="animate-spin" color="#0f766e" />
+            ) : (
+              <ReceiptText size={13} color="#0f766e" />
+            )}
+            <span>فاتورة</span>
+            <span
+              className="action-kbd-hint"
+              style={{
+                fontSize: '10px',
+                color: canPrint ? '#0f766e' : 'var(--text-muted)',
+                backgroundColor: canPrint ? 'rgba(15, 118, 110, 0.14)' : 'var(--bg-card-hover)',
+                padding: '1px 4px',
+                borderRadius: '4px',
+                direction: 'ltr',
+                unicodeBidi: 'isolate',
+              }}
+            >
+              F4
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPosReceiptSettings(true)}
+            aria-label="إعدادات طابعة الفواتير الحرارية"
+            title="إعدادات طابعة الفواتير الحرارية (80mm / 58mm ودرج النقود) — Shift+F4"
+            style={{
+              height: '34px',
+              width: '28px',
+              padding: 0,
+              backgroundColor: 'var(--bg-input)',
+              color: '#0f766e',
+              border: '1px solid rgba(15, 118, 110, 0.35)',
+              borderRadius: '7px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <SlidersHorizontal size={13} />
+          </button>
+        </div>
 
         {/* Save PDF */}
         <button
@@ -2773,6 +2984,22 @@ export default function UnifiedActionBar({
           sampleId={barcodeModalSampleId}
           labProfile={labProfile}
           onClose={() => setBarcodeModalSampleId(null)}
+          onNotify={(type, msg) => {
+            if (type === 'success') toast.success(msg);
+            else if (type === 'error') toast.error(msg);
+            else if (type === 'warning') toast.warning(msg);
+            else toast.info(msg);
+          }}
+        />
+      )}
+
+      {/* Thermal POS Receipt Printer Settings Modal */}
+      {showPosReceiptSettings && (
+        <PosReceiptSettingsModal
+          isOpen={showPosReceiptSettings}
+          onClose={() => setShowPosReceiptSettings(false)}
+          labProfile={labProfile}
+          updateLabProfile={updateLabProfile}
           onNotify={(type, msg) => {
             if (type === 'success') toast.success(msg);
             else if (type === 'error') toast.error(msg);

@@ -233,6 +233,45 @@ function resolveDisplayScaleFactor() {
   return 1;
 }
 
+async function measureThermalReceiptPageSize(win, autoMeasureConfig) {
+  if (!autoMeasureConfig || typeof autoMeasureConfig !== 'object') return null;
+  const widthMm = Math.max(48, Math.min(88, Number(autoMeasureConfig.widthMm) || 80));
+  const minHeightMm = Math.max(20, Number(autoMeasureConfig.minHeightMm) || 45);
+  const maxHeightMm = Math.max(minHeightMm, Number(autoMeasureConfig.maxHeightMm) || 2000);
+
+  let measuredPx = null;
+  const wc = win && win.webContents;
+  if (wc && typeof wc.executeJavaScript === 'function') {
+    try {
+      const raw = await wc.executeJavaScript(`
+        (function() {
+          var root = document.getElementById('labryo-thermal-receipt-root');
+          if (root) {
+            var rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+            var rootH = Math.max(rect && Number(rect.height) ? Number(rect.height) : 0, Number(root.scrollHeight) || 0);
+            if (rootH > 0) return rootH;
+          }
+          var docH = document.documentElement ? Number(document.documentElement.scrollHeight) || 0 : 0;
+          return docH;
+        })()
+      `);
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+        measuredPx = raw;
+      }
+    } catch {}
+  }
+
+  const heightMm =
+    measuredPx !== null
+      ? Math.max(minHeightMm, Math.min(maxHeightMm, (measuredPx / 96) * 25.4))
+      : Math.max(minHeightMm, Math.min(maxHeightMm, 180));
+
+  return {
+    width: Math.round(widthMm * 1000),
+    height: Math.round(heightMm * 1000),
+  };
+}
+
 class ElectronPdfRenderer {
   constructor(options = {}) {
     this._BrowserWindowCtor = options.BrowserWindow || null;
@@ -946,7 +985,15 @@ class ElectronPdfRenderer {
 
   async printUrl(url, electronPrintOpts, options = {}) {
     return await this.enqueue(async (win) => {
-      const vp = options.viewportSize;
+      const autoMeasureThermalHeight =
+        options.autoMeasureThermalHeight && typeof options.autoMeasureThermalHeight === 'object'
+          ? options.autoMeasureThermalHeight
+          : null;
+      let vp = options.viewportSize;
+      if (!vp && autoMeasureThermalHeight) {
+        const wMm = Math.max(48, Math.min(88, Number(autoMeasureThermalHeight.widthMm) || 80));
+        vp = { width: Math.round((wMm / 25.4) * 96), height: 600 };
+      }
       const hasCustomViewport = Boolean(
         vp &&
         Number.isFinite(Number(vp.width)) &&
@@ -986,18 +1033,31 @@ class ElectronPdfRenderer {
           return { success: false, error: 'Print window destroyed unexpectedly' };
         }
 
+        let effectivePrintOpts = electronPrintOpts;
+        if (autoMeasureThermalHeight) {
+          const measuredPageSize = await measureThermalReceiptPageSize(win, autoMeasureThermalHeight);
+          if (measuredPageSize) {
+            effectivePrintOpts = {
+              ...(electronPrintOpts || {}),
+              pageSize: measuredPageSize,
+            };
+          }
+        }
+
         return await new Promise((resolve) => {
-          win.webContents.print(electronPrintOpts, (success, failureReason) => {
+          win.webContents.print(effectivePrintOpts, (success, failureReason) => {
             resolve({ success: Boolean(success), failureReason: failureReason || '' });
           });
         });
       } finally {
         this._activeJobAllowOrigin = null;
         this._activeJobLoopbackOrigin = null;
-        if (hasCustomViewport && !this._isWindowDestroyed(win)) {
-          try {
-            win.setContentSize(840, 1122);
-          } catch {}
+        if ((hasCustomViewport || Boolean(autoMeasureThermalHeight)) && !this._isWindowDestroyed(win)) {
+          if (typeof win.setContentSize === 'function') {
+            try {
+              win.setContentSize(840, 1122);
+            } catch {}
+          }
         }
       }
     }, { timeoutMs: options.timeoutMs || 30000 });
@@ -1187,6 +1247,7 @@ class ElectronPdfRenderer {
 
 module.exports = {
   ElectronPdfRenderer,
+  measureThermalReceiptPageSize,
   timingSafeTokenMatch,
   isAllowedLoopbackUrl,
   normalizeSafeLoopbackBaseUrl,

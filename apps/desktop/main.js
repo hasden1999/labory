@@ -4896,11 +4896,84 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
   const opts = printOptions || {};
   const cleanUrl = new URL(rawUrl);
   cleanUrl.searchParams.delete('autoprint');
+  const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
+
+  // Isolated Thermal POS Receipt branch (80mm / 58mm dynamic roll height).
+  // Triggered ONLY for /pos-receipt, /api/pos-receipt/test-print, or opts.isThermalReceipt === true.
+  // Existing A4/A5 clinical reports, Social Security receipts (/receipt), and Barcode labels (/barcode) are untouched.
+  const isThermalReceipt = Boolean(
+    opts.isThermalReceipt === true ||
+    cleanUrl.pathname.includes('/pos-receipt') ||
+    cleanUrl.pathname.includes('/api/pos-receipt/test-print')
+  );
+
+  if (isThermalReceipt) {
+    const rawWidthCandidate =
+      opts.thermalWidthMm !== undefined &&
+      opts.thermalWidthMm !== null &&
+      String(opts.thermalWidthMm).trim() !== ''
+        ? opts.thermalWidthMm
+        : cleanUrl.searchParams.get('width');
+
+    let widthMm = 80;
+    if (typeof rawWidthCandidate === 'number' && Number.isFinite(rawWidthCandidate) && rawWidthCandidate > 0) {
+      widthMm = Math.max(48, Math.min(88, Math.round(rawWidthCandidate)));
+    } else if (typeof rawWidthCandidate === 'string' && rawWidthCandidate.trim() !== '') {
+      const cleanedWidth = rawWidthCandidate.trim().toLowerCase();
+      if (cleanedWidth === '58mm' || cleanedWidth === '58') {
+        widthMm = 58;
+      } else if (cleanedWidth === '80mm' || cleanedWidth === '80') {
+        widthMm = 80;
+      } else {
+        const parsedWidth = Number(cleanedWidth.replace(/mm$/i, '').trim());
+        if (Number.isFinite(parsedWidth) && parsedWidth > 0) {
+          widthMm = Math.max(48, Math.min(88, Math.round(parsedWidth)));
+        }
+      }
+    }
+
+    const rawCopies =
+      opts.copies !== undefined && opts.copies !== null && opts.copies !== ''
+        ? Number(opts.copies)
+        : 1;
+    const copies = Number.isFinite(rawCopies)
+      ? Math.max(1, Math.min(3, Math.trunc(rawCopies)))
+      : 1;
+
+    const electronPrintOpts = {
+      silent,
+      printBackground: true,
+      deviceName: opts.deviceName || '',
+      margins: { marginType: 'none' },
+      scaleFactor: 100,
+      landscape: false,
+      copies,
+    };
+
+    const viewportSize = {
+      width: Math.round((widthMm / 25.4) * 96),
+      height: 600,
+    };
+
+    return {
+      cleanUrl: cleanUrl.toString(),
+      silent,
+      isBarcodePrint: false,
+      isThermalReceipt: true,
+      electronPrintOpts,
+      viewportSize,
+      autoMeasureThermalHeight: {
+        widthMm,
+        minHeightMm: 45,
+        maxHeightMm: 2000,
+      },
+    };
+  }
+
   const resolvedPageSize = resolvePrintPageSize(
     cleanUrl.toString(),
     opts.pageSizeMm || opts.paperSize
   );
-  const silent = opts.silent !== undefined ? Boolean(opts.silent) : true;
   const isBarcodePrint = Boolean(
     cleanUrl.pathname.includes('/barcode') ||
     (opts.pageSizeMm && typeof opts.pageSizeMm === 'object')
@@ -5027,6 +5100,7 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
     silent,
     electronPrintOpts,
     viewportSize,
+    autoMeasureThermalHeight,
   } = buildElectronPrintOptions(rawUrl, printOptions);
 
   // Reuse pooled hidden BrowserWindow for fast silent printing (avoids spawning/destroying a Chromium renderer per print)
@@ -5038,6 +5112,7 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
         allowOrigin: resolveRendererAllowOrigin(cleanUrl),
         viewportSize,
         cookieHeader,
+        ...(autoMeasureThermalHeight ? { autoMeasureThermalHeight } : {}),
       });
     } catch (err) {
       return { success: false, error: err?.message || 'Print failed' };
@@ -5065,10 +5140,27 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
 
   try {
     await printWin.loadURL(cleanUrl);
+    if (autoMeasureThermalHeight && printWin.webContents && typeof printWin.webContents.setZoomFactor === 'function') {
+      try {
+        printWin.webContents.setZoomFactor(1);
+      } catch {}
+    }
     await waitForPrintContentReady(printWin);
 
     if (printWin.isDestroyed()) {
       return { success: false, error: 'Print window closed unexpectedly' };
+    }
+
+    let effectivePrintOpts = electronPrintOpts;
+    if (autoMeasureThermalHeight) {
+      const { measureThermalReceiptPageSize } = require('./services/electronPdfRenderer');
+      const measuredPageSize = await measureThermalReceiptPageSize(printWin, autoMeasureThermalHeight);
+      if (measuredPageSize) {
+        effectivePrintOpts = {
+          ...electronPrintOpts,
+          pageSize: measuredPageSize,
+        };
+      }
     }
 
     // AUD-108: Enforce safety timeout & closed guard so interactive print dialogs never leak hidden BrowserWindows
@@ -5094,7 +5186,7 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
       });
 
       try {
-        printWin.webContents.print(electronPrintOpts, (success, failureReason) => {
+        printWin.webContents.print(effectivePrintOpts, (success, failureReason) => {
           finish({ success: Boolean(success), failureReason: failureReason || '' });
         });
       } catch (printErr) {
@@ -6089,6 +6181,68 @@ ipcMain.handle('get-printers', async () => {
     return { printers };
   } catch (err) {
     return { printers: [], error: err?.message || 'Failed to query printers' };
+  }
+});
+
+let _cashDrawerController = null;
+function getCashDrawerController() {
+  if (!_cashDrawerController) {
+    const { createCashDrawerController } = require('./services/cashDrawerService');
+    _cashDrawerController = createCashDrawerController({
+      isPackaged: Boolean(app && app.isPackaged),
+      resourcesPath: process.resourcesPath || '',
+      baseDir: path.join(__dirname, 'services'),
+      logger: console,
+    });
+  }
+  return _cashDrawerController;
+}
+
+ipcMain.handle('pos:open-cash-drawer', async (event, payload = {}) => {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) {
+    return { success: false, error: 'No main window' };
+  }
+
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  const allowedLoopback = recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT);
+  const allowedLan = Boolean(
+    isLanClientMode && lanServerOrigin && isExactUrlOriginMatch(senderUrl, lanServerOrigin)
+  );
+  if (!allowedLoopback && !allowedLan) {
+    console.warn('[Desktop Security] pos:open-cash-drawer blocked sender:', senderUrl);
+    return {
+      success: false,
+      error: 'فتح درج النقد غير مسموح من هذا المصدر.',
+    };
+  }
+
+  try {
+    const wc = mainWindow.webContents;
+    const rawList =
+      typeof wc.getPrintersAsync === 'function'
+        ? await wc.getPrintersAsync()
+        : typeof wc.getPrinters === 'function'
+          ? wc.getPrinters()
+          : [];
+    const installedPrinters = (Array.isArray(rawList) ? rawList : []).map((p) => ({
+      name: String(p.name || ''),
+      displayName: String(p.displayName || p.name || ''),
+      isDefault: Boolean(p.isDefault),
+    }));
+
+    const safePayload = payload && typeof payload === 'object' ? payload : {};
+    const controller = getCashDrawerController();
+    return await controller.openCashDrawer({
+      deviceName: typeof safePayload.deviceName === 'string' ? safePayload.deviceName : '',
+      pin: typeof safePayload.pin === 'string' ? safePayload.pin : 'pin2',
+      installedPrinters,
+    });
+  } catch (err) {
+    return {
+      success: false,
+      error: err?.message || 'تعذر فتح درج النقد.',
+    };
   }
 });
 

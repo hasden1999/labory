@@ -12,6 +12,8 @@ import {
   Wallet,
   CreditCard,
   Receipt,
+  ReceiptText,
+  DoorOpen,
   Stethoscope,
   Search,
   Trash2,
@@ -32,6 +34,7 @@ import { downloadArabicCsv } from '../../lib/csvExport';
 import { formatDoctorDisplayName } from '../../lib/doctorCommissionReport';
 import { fetchCurrentAuthSession } from '../../lib/adminAuth';
 import { normalizeRoleClient, type StaffRole } from '../../lib/staffRoles';
+import { openConfiguredCashDrawer, printSamplePosReceipt } from '../../features/pos-receipt';
 
 const PrintPreviewModal = dynamicImport(
   () => import('../../components/common/PrintPreviewModal'),
@@ -45,6 +48,11 @@ const ShiftsAndProfitabilityPanel = dynamicImport(
 
 const DoctorCommissionsPanel = dynamicImport(
   () => import('../../components/financials/DoctorCommissionsPanel'),
+  { ssr: false }
+);
+
+const PosReceiptSettingsPanel = dynamicImport(
+  () => import('../../features/pos-receipt').then((m) => m.PosReceiptSettingsPanel),
   { ssr: false }
 );
 
@@ -78,10 +86,10 @@ function UnifiedFinancialsView({
 }: {
   initialRightTab?: 'DEBTS' | 'DOCTORS';
   initialLeftFilter?: 'ALL' | 'INCOME' | 'EXPENSE';
-  initialSection?: 'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY';
+  initialSection?: 'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY' | 'POS_PRINTER';
 }) {
   const toast = useToast();
-  const { labProfile } = useLab();
+  const { labProfile, updateLabProfile } = useLab();
   const currency = labProfile?.currency || 'د.ع';
 
   const [authResolved, setAuthResolved] = useState(false);
@@ -104,9 +112,9 @@ function UnifiedFinancialsView({
       ? _financialsViewSnapshot
       : null;
 
-  const [activeSection, setActiveSection] = useState<'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY'>(
-    initialSection
-  );
+  const [activeSection, setActiveSection] = useState<
+    'OVERVIEW' | 'DOCTORS' | 'SHIFTS' | 'PROFITABILITY' | 'POS_PRINTER'
+  >(initialSection);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -206,7 +214,9 @@ function UnifiedFinancialsView({
   // Quick Debt Pay Modal
   const [payingSample, setPayingSample] = useState<any | null>(null);
   const [payAmountInput, setPayAmountInput] = useState('');
+  const [printPosAfterDebtPay, setPrintPosAfterDebtPay] = useState(false);
   const [savingPay, setSavingPay] = useState(false);
+  const [openingDrawer, setOpeningDrawer] = useState(false);
 
   // Social Security Receipt Preview Modal
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
@@ -214,6 +224,23 @@ function UnifiedFinancialsView({
   const handleOpenReceipt = (sampleId: string) => {
     const paperSize = labProfile?.paperSize || 'A5';
     setPreviewReceiptUrl(`/api/samples/${sampleId}/receipt?force=true&paperSize=${paperSize}&_t=${Date.now()}`);
+  };
+
+  const handleOpenCashDrawer = async () => {
+    if (openingDrawer) return;
+    setOpeningDrawer(true);
+    try {
+      const res = await openConfiguredCashDrawer({ labProfile });
+      if (res.success) {
+        toast.success('تم إرسال أمر فتح درج النقود بنجاح');
+      } else if (res.mode === 'unsupported') {
+        toast.warning('فتح درج النقود يتطلب تشغيل البرنامج عبر تطبيق سطح المكتب المرتبط بطابعة الكاشير');
+      } else {
+        toast.error(res.error || 'تعذر فتح درج النقود — تحقق من ربط طابعة الكاشير');
+      }
+    } finally {
+      setOpeningDrawer(false);
+    }
   };
 
   useEffect(() => {
@@ -622,6 +649,8 @@ function UnifiedFinancialsView({
       toast.warning('يرجى إدخال مبلغ صحيح');
       return;
     }
+    const paidSampleId = String(payingSample.id);
+    const shouldPrintPos = printPosAfterDebtPay;
     setSavingPay(true);
     try {
       const newPaid = Number(payingSample.paidCalc || 0) + amt;
@@ -646,6 +675,17 @@ function UnifiedFinancialsView({
 
       toast.success('تم تسديد الدين وتحديث الصندوق بنجاح');
       setPayingSample(null);
+      if (shouldPrintPos && paidSampleId) {
+        void printSamplePosReceipt({
+          sampleId: paidSampleId,
+          labProfile,
+          silent: true,
+        }).then((res) => {
+          if (!res.success && res.error) {
+            toast.warning(res.error, 'الفاتورة الحرارية');
+          }
+        });
+      }
       await Promise.allSettled([loadSummary(true), loadLedger(true), loadDebts(true)]);
     } catch (err: any) {
       toast.error(err.message || 'تعذر تسديد الدين');
@@ -888,6 +928,31 @@ function UnifiedFinancialsView({
           </button>
           )}
 
+          {labProfile?.posReceiptCashDrawerEnabled && (
+            <button
+              type="button"
+              onClick={() => void handleOpenCashDrawer()}
+              disabled={openingDrawer}
+              title="إرسال نبضة فتح درج النقود المربوط بطابعة الكاشير"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 13px',
+                backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                color: '#b45309',
+                border: '1px solid rgba(217, 119, 6, 0.45)',
+                borderRadius: '8px',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                cursor: openingDrawer ? 'wait' : 'pointer',
+              }}
+            >
+              <DoorOpen size={15} />
+              <span>{openingDrawer ? 'جاري الفتح...' : 'فتح الدرج'}</span>
+            </button>
+          )}
+
           {/* Quick Timeframe Switcher */}
           <div
             style={{
@@ -1060,6 +1125,7 @@ function UnifiedFinancialsView({
           { id: 'DOCTORS' as const, label: 'نسب الأطباء', icon: Stethoscope, visible: canViewDoctorCommissions },
           { id: 'SHIFTS' as const, label: 'الشفتات و Z-Report', icon: Clock, visible: true },
           { id: 'PROFITABILITY' as const, label: 'ربحية التحاليل', icon: TrendingUp, visible: canViewOwnerFinancials },
+          { id: 'POS_PRINTER' as const, label: 'طابعة الفواتير', icon: ReceiptText, visible: true },
         ]
           .filter((tab) => tab.visible)
           .map((tab) => {
@@ -1134,12 +1200,32 @@ function UnifiedFinancialsView({
         </div>
       )}
 
-      {/* 2. Section Content: Overview (existing split workspace) | Lazy Doctor Commissions | Lazy Shifts & Z-Report | Lazy Test Profitability */}
+      {/* 2. Section Content: Overview | Lazy Doctor Commissions | Lazy Shifts & Z-Report | Lazy Test Profitability | Lazy POS Printer Settings */}
       {activeSection === 'DOCTORS' ? (
         <DoctorCommissionsPanel
           initialDoctorId={focusedCommissionDoctorId}
           onFinancialChanged={() => void loadAll(true)}
         />
+      ) : activeSection === 'POS_PRINTER' ? (
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: '12px 16px 20px 16px',
+            minHeight: 0,
+          }}
+        >
+          <PosReceiptSettingsPanel
+            labProfile={labProfile}
+            updateLabProfile={updateLabProfile}
+            onNotify={(type, msg) => {
+              if (type === 'success') toast.success(msg);
+              else if (type === 'error') toast.error(msg);
+              else if (type === 'warning') toast.warning(msg);
+              else toast.info(msg);
+            }}
+          />
+        </div>
       ) : activeSection !== 'OVERVIEW' ? (
         <ShiftsAndProfitabilityPanel
           mode={activeSection}
@@ -1348,6 +1434,7 @@ function UnifiedFinancialsView({
                       onClick={() => {
                         setPayingSample(s);
                         setPayAmountInput(String(s.remainingCalc));
+                        setPrintPosAfterDebtPay(Boolean(labProfile?.posReceiptAutoPrintOnSave));
                       }}
                       style={{
                         padding: '6px 12px',
@@ -1993,6 +2080,33 @@ function UnifiedFinancialsView({
                 style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border-color)', fontWeight: 800, boxSizing: 'border-box' }}
               />
             </div>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: `1px solid ${
+                  printPosAfterDebtPay ? 'rgba(15, 118, 110, 0.45)' : 'var(--border-color)'
+                }`,
+                backgroundColor: printPosAfterDebtPay
+                  ? 'rgba(15, 118, 110, 0.08)'
+                  : 'var(--bg-input)',
+                cursor: 'pointer',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                color: 'var(--text-main)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={printPosAfterDebtPay}
+                onChange={(e) => setPrintPosAfterDebtPay(e.target.checked)}
+              />
+              <ReceiptText size={14} color="#0f766e" />
+              <span>طباعة فاتورة حرارية بعد القبض</span>
+            </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
               <button type="button" onClick={() => setPayingSample(null)} style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-color)', cursor: 'pointer' }}>
                 إلغاء

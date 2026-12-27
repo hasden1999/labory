@@ -573,7 +573,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
       <div class="report-footer-pinned">
         ${renderFooter(safeFooter, safeLabName)}
-        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
+        <div style="text-align: right; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 700; color: #0f172a; margin-top: 3px;" dir="ltr">
           page 1 from ${totalPages}
         </div>
       </div>
@@ -891,7 +891,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
       <div class="report-footer-pinned">
         ${renderFooter(safeFooter, safeLabName)}
-        <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
+        <div style="text-align: right; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 700; color: #0f172a; margin-top: 3px;" dir="ltr">
           page 2 from ${totalPages}
         </div>
       </div>
@@ -1089,7 +1089,7 @@ export function renderSfaReportPages(params: SfaPrintRenderParams): string[] {
 
         <div class="report-footer-pinned">
           ${renderFooter(safeFooter, safeLabName)}
-          <div style="text-align: right; font-size: ${isA5 ? '8.5px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 3px;" dir="ltr">
+          <div style="text-align: right; font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 700; color: #0f172a; margin-top: 3px;" dir="ltr">
             page 3 from 3
           </div>
         </div>

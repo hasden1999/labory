@@ -606,6 +606,38 @@ export function cleanAstmControlChars(raw: string): string {
     .replace(/\r/g, '\n');
 }
 
+const COBAS_NUMERIC_ACN_DILUTION_RE =
+  /^(\d{1,5})\/(?:|\d+|NOT|INC|DEC|PRE-?DIL(?:UTED)?)(?:\/(?:|\d+|NOT|INC|DEC|PRE-?DIL(?:UTED)?))?$/i;
+
+const COBAS_NAMED_ASSAY_DILUTION_RE =
+  /^([A-Z0-9][A-Z0-9_-]{1,15})\/(?:|\d+|NOT|INC|DEC|PRE-?DIL(?:UTED)?)(?:\/(?:|\d+|NOT|INC|DEC|PRE-?DIL(?:UTED)?))?$/i;
+
+/**
+ * Safely strips Roche cobas 6000 / c501 ASTM dilution suffixes (e.g. `717/1`, `114/`, `21/not`,
+ * `690/Inc`, `690/1/not`, or cobas-headed `GLUC3/1`) WITHOUT altering legitimate slash-containing
+ * clinical test codes such as `A/G`, `ALB/CR`, `PT/INR`, or `S/CO`.
+ */
+export function normalizeAstmTestCode(rawCode: string, isCobasHeader = false): string {
+  const trimmed = String(rawCode || '').trim();
+  if (!trimmed || !trimmed.includes('/')) {
+    return trimmed;
+  }
+
+  const numericMatch = trimmed.match(COBAS_NUMERIC_ACN_DILUTION_RE);
+  if (numericMatch) {
+    return numericMatch[1];
+  }
+
+  if (isCobasHeader) {
+    const namedMatch = trimmed.match(COBAS_NAMED_ASSAY_DILUTION_RE);
+    if (namedMatch) {
+      return namedMatch[1];
+    }
+  }
+
+  return trimmed;
+}
+
 /**
  * Parses ASTM E1381 / E1394 transmissions into isolated per-patient / per-order messages
  * so multi-patient batch transmissions NEVER cross-contaminate results between patients.
@@ -626,9 +658,18 @@ export function parseAstm1394Messages(raw: string): ParsedAnalyzerMessage[] {
   }
 
   let headerLine = '';
+  let isCobasHeader = false;
   let currentPatient: { patientId?: string; patientName?: string } = {};
   let currentBlock: AstmBlock | null = null;
   const blocks: AstmBlock[] = [];
+
+  const extractAstmSampleToken = (field?: string): string => {
+    const rawField = String(field || '').trim();
+    if (!rawField) return '';
+    if (!rawField.includes('^')) return rawField;
+    const parts = rawField.split('^').map((p) => p.trim());
+    return parts[0] || parts.find(Boolean) || '';
+  };
 
   const hasBlockContent = (b: AstmBlock | null): boolean =>
     Boolean(
@@ -662,6 +703,7 @@ export function parseAstm1394Messages(raw: string): ParsedAnalyzerMessage[] {
         }
         currentPatient = {};
         headerLine = line;
+        isCobasHeader = /(?:ROCHE|COBAS|C501)/i.test(line);
         break;
       }
       case 'P': {
@@ -688,7 +730,7 @@ export function parseAstm1394Messages(raw: string): ParsedAnalyzerMessage[] {
         break;
       }
       case 'O': {
-        const rawSampleId = fields[1]?.trim() || fields[2]?.trim() || '';
+        const rawSampleId = extractAstmSampleToken(fields[1]) || extractAstmSampleToken(fields[2]);
         const numericMatch = rawSampleId ? rawSampleId.match(/\d+/) : null;
         const parsedSampleNumber = numericMatch ? parseInt(numericMatch[0], 10) : undefined;
 
@@ -746,6 +788,8 @@ export function parseAstm1394Messages(raw: string): ParsedAnalyzerMessage[] {
         } else {
           testCode = rawTestId;
         }
+
+        testCode = normalizeAstmTestCode(testCode, isCobasHeader);
 
         const value = fields[2]?.trim() || '';
         const unit = fields[3]?.trim() || '';

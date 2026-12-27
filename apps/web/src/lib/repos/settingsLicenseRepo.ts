@@ -16,6 +16,10 @@ import {
 } from '../specializedFormRanges';
 import { sanitizePrintDesignExtensionsInPlace } from '../printDesignExtensions';
 import {
+  DEFAULT_POS_RECEIPT_CONFIG,
+  sanitizePosReceiptSettingsInPlace,
+} from '../posReceiptConfig';
+import {
   type LabSupervisor,
   normalizeSupervisorsList,
   resolveLabSupervisors,
@@ -66,7 +70,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   whatsappNumber: '',
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
-  lockReportsAfterPrint: true,
+  lockReportsAfterPrint: false,
   currency: 'د.ع',
   address: '',
   phone: '',
@@ -216,6 +220,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   barcodeExtraLabelShowPayment: false,
   barcodeExtraLabelShowBarcode: true,
   barcodeExtraLabelShowTime: true,
+  ...DEFAULT_POS_RECEIPT_CONFIG,
 };
 
 function normalizeFavoriteTestIds(val: unknown): string[] {
@@ -417,12 +422,14 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.hiddenQuickBundles = normalizeHiddenQuickBundles(base.hiddenQuickBundles);
   base.customAntibiotics = normalizeCustomAntibiotics(base.customAntibiotics);
   base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
+  base.lockReportsAfterPrint = base.lockReportsAfterPrint === true;
   base.enableCbcDiagnosticReport = base.enableCbcDiagnosticReport === true;
   base.showManualCbcHistograms = base.showManualCbcHistograms === true;
   base.enableSfaDiagnosticReport = base.enableSfaDiagnosticReport === true;
   base.sfaReportTemplate =
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
   sanitizePrintDesignExtensionsInPlace(base);
+  sanitizePosReceiptSettingsInPlace(base);
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
   base.specializedFormRanges = sanitizeSpecializedFormRanges(base.specializedFormRanges);
   base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
@@ -869,6 +876,7 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         merged.specializedFormRanges = sanitizeSpecializedFormRanges(merged.specializedFormRanges);
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         sanitizePrintDesignExtensionsInPlace(merged);
+        sanitizePosReceiptSettingsInPlace(merged);
         if (Object.prototype.hasOwnProperty.call(sanitizedPatch, 'tubeSectionRules')) {
           merged.tubeSectionRules = sanitizeTubeSectionRules(sanitizedPatch.tubeSectionRules);
         } else if (merged.tubeSectionRules !== undefined) {

@@ -2719,7 +2719,7 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     const totalGeneralPages = generalPages.length;
     generalPages.forEach((pageRowsHtml, pageIdx) => {
       const pageBadge = totalGeneralPages > 1
-        ? `<div style="display: flex; justify-content: space-between; align-items: center; font-size: ${Math.max(10, Math.round(sectionTitleFontSize * 0.72))}px; font-weight: 700; color: #475569; margin-bottom: 6px; padding: 0 4px;" dir="ltr">
+        ? `<div style="display: flex; justify-content: space-between; align-items: center; font-size: ${Math.max(10.5, Math.round(sectionTitleFontSize * 0.72))}px; font-weight: 700; color: #0f172a; margin-bottom: 6px; padding: 0 4px;" dir="ltr">
              <span>LABORATORY DIAGNOSTIC REPORT</span>
              <span>Page ${pageIdx + 1} of ${totalGeneralPages}</span>
            </div>`

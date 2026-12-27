@@ -304,33 +304,36 @@ export async function POST(request: Request) {
     // Active Server Dispatch via Built-in WhatsApp Web Engine (Baileys)
     if (body.autoSend === true || body.directSend === true) {
       const autoSendEnabled = (settings as any).whatsappAutoSendEnabled === true;
-      const isTrustedManualOperator =
-        authGuard.via === 'SESSION' || authGuard.via === 'LOOPBACK_SINGLE_USER';
+      const isForceSend = body.forceSend === true;
+      const isManualDirectSend =
+        isForceSend || (body.directSend === true && body.autoSend !== true);
+      const isAutoSendTrigger = body.autoSend === true && !isForceSend;
+      const isAuthorizedManualOperator =
+        authGuard.via === 'SESSION' ||
+        authGuard.via === 'LOOPBACK_SINGLE_USER' ||
+        authGuard.via === 'LAN_DEVICE_SINGLE_USER';
 
-      // Prevent external / unauthenticated or non-session callers from bypassing whatsappAutoSendEnabled
-      // via forceSend or directSend flags.
-      if (!autoSendEnabled) {
-        if (!isTrustedManualOperator) {
-          return NextResponse.json(
-            {
-              success: false,
-              delivered: false,
-              message:
-                'الإرسال المباشر أو الإجباري عبر واتساب غير مسموح عند تعطيل الإرسال التلقائي من الإعدادات إلا لمستخدم مسجل أو من الجهاز الرئيسي.',
-            },
-            { status: 403 }
-          );
-        }
-        if (body.autoSend === true && !body.forceSend) {
-          return NextResponse.json(
-            {
-              success: false,
-              delivered: false,
-              message: 'الإرسال التلقائي عبر واتساب معطل من الإعدادات. يرجى تفعيله من الإعدادات أولاً.',
-            },
-            { status: 403 }
-          );
-        }
+      if (isAutoSendTrigger && !autoSendEnabled) {
+        return NextResponse.json(
+          {
+            success: false,
+            delivered: false,
+            message: 'الإرسال التلقائي عبر واتساب معطل من الإعدادات. يرجى تفعيله من الإعدادات أولاً.',
+          },
+          { status: 403 }
+        );
+      }
+
+      if (isManualDirectSend && !isAuthorizedManualOperator) {
+        return NextResponse.json(
+          {
+            success: false,
+            delivered: false,
+            message:
+              'الإرسال المباشر عبر واتساب غير مسموح إلا لمستخدم مسجل أو من الجهاز الرئيسي أو جهاز فرعي مقترن ومصرّح له.',
+          },
+          { status: 403 }
+        );
       }
 
       if (!cleanPhone) {
@@ -342,6 +345,19 @@ export async function POST(request: Request) {
           },
           { status: 400 }
         );
+      }
+
+      // Proactively wake an idle/sleeping Baileys session with saved credentials on manual direct send
+      // so it breaks out of the 5-minute slow recovery cooldown immediately without blocking or starting QR pairing.
+      if (isManualDirectSend) {
+        try {
+          const waStatus = whatsappWebEngine.getStatus();
+          if (!waStatus.connected && waStatus.hasSavedSession && !waStatus.conflictBlocked) {
+            void Promise.resolve(whatsappWebEngine.wakeIfNeeded('manual_send')).catch(() => {});
+          }
+        } catch {
+          // Best-effort non-blocking wake; outbox dispatch proceeds normally
+        }
       }
 
       try {

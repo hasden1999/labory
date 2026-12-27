@@ -50,6 +50,38 @@ export interface ReportPdfParams {
   reportDate?: string;
 }
 
+export function isLoopbackHostBrowser(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const host = String(window.location.hostname || '').trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+export function buildWhatsAppAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {};
+  try {
+    const storage =
+      typeof localStorage !== 'undefined'
+        ? localStorage
+        : typeof window !== 'undefined'
+          ? (window as any).localStorage
+          : undefined;
+    if (storage && typeof storage.getItem === 'function') {
+      const deviceToken = storage.getItem('labryo_device_token');
+      if (deviceToken) {
+        headers['x-device-token'] = deviceToken;
+      }
+      const wsId = storage.getItem('labryo_workstation_id');
+      if (wsId) {
+        headers['x-workstation-id'] = wsId;
+      }
+    }
+  } catch {}
+  if (extra) {
+    Object.assign(headers, extra);
+  }
+  return headers;
+}
+
 export function buildReportPdfUrl(params: ReportPdfParams): string {
   const qs = new URLSearchParams();
   if (params.section && params.section !== 'all') qs.set('section', params.section);
@@ -70,7 +102,11 @@ export async function downloadReportPdf(
 ): Promise<{ ok: boolean; message: string; fileName?: string; blob?: Blob }> {
   try {
     const url = buildReportPdfUrl({ ...params, download: true });
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: buildWhatsAppAuthHeaders(),
+    });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       return {
@@ -115,7 +151,11 @@ export async function shareReportPdfNative(
 ): Promise<{ ok: boolean; mode: 'native_share' | 'download'; message: string }> {
   try {
     const url = buildReportPdfUrl({ ...params, download: false });
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: buildWhatsAppAuthHeaders(),
+    });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       return {
@@ -212,7 +252,11 @@ async function fetchReportPng(
     if (Array.isArray(extra?.testIds) && extra!.testIds.length > 0) qs.set('testIds', extra!.testIds.join(','));
     if (extra?.paperSize) qs.set('paperSize', extra.paperSize);
     if (extra?.hidePrevious) qs.set('hidePrevious', 'true');
-    const res = await fetch(`/api/samples/${sampleId}/image?${qs.toString()}`, { signal: controller.signal });
+    const res = await fetch(`/api/samples/${sampleId}/image?${qs.toString()}`, {
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: buildWhatsAppAuthHeaders(),
+    });
     if (!res.ok) throw new Error(`image-http-${res.status}`);
     return await res.blob();
   } finally {
@@ -227,7 +271,7 @@ async function generateReportDataUrl(
 ): Promise<string> {
   const hasFilter = Boolean((extra?.testIds && extra.testIds.length > 0) || extra?.paperSize || extra?.hidePrevious);
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-  if (!hasFilter && bridge?.generateReportImage) {
+  if (!hasFilter && isLoopbackHostBrowser() && bridge?.generateReportImage) {
     try {
       const res = await bridge.generateReportImage({ sampleId, section });
       if (res?.success && res.dataUrl) {
@@ -254,7 +298,7 @@ export async function generateReportDataUrls(
 ): Promise<string[]> {
   const hasFilter = Boolean((extra?.testIds && extra.testIds.length > 0) || extra?.paperSize || extra?.hidePrevious);
   const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-  if (!hasFilter && bridge?.generateReportImage) {
+  if (!hasFilter && isLoopbackHostBrowser() && bridge?.generateReportImage) {
     try {
       const res = await bridge.generateReportImage({ sampleId, section });
       if (res?.success && Array.isArray(res.dataUrls) && res.dataUrls.length > 0) {
@@ -278,6 +322,8 @@ export async function generateReportDataUrls(
     const res = await fetch(`/api/samples/${sampleId}/images${qs}`, {
       signal: controller.signal,
       cache: 'no-store',
+      credentials: 'same-origin',
+      headers: buildWhatsAppAuthHeaders(),
     });
     if (res.ok) {
       const data = await res.json();
@@ -324,7 +370,24 @@ export async function autoSendReportViaWhatsAppWeb({
 
   try {
     if (!skipStatusPrecheck) {
-      const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
+      const statusRes = await fetch('/api/whatsapp/status', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: buildWhatsAppAuthHeaders(),
+      });
+      if (statusRes.status === 401 || statusRes.status === 403) {
+        const errData = await statusRes.json().catch(() => ({}));
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message:
+            errData?.message ||
+            (statusRes.status === 403
+              ? 'صلاحية هذا الجهاز الفرعي لا تسمح بالإرسال عبر واتساب المختبر.'
+              : 'يرجى إتمام اقتران هذا الجهاز بالشبكة المحلية من صفحة /connect أولاً.'),
+        };
+      }
       if (!statusRes.ok) {
         return {
           ok: false,
@@ -335,10 +398,7 @@ export async function autoSendReportViaWhatsAppWeb({
       }
       const statusData = await statusRes.json();
       const canUseWhatsAppWeb = Boolean(
-        statusData?.connected ||
-          (statusData?.hasSavedSession &&
-            statusData?.status === 'RECONNECTING' &&
-            !statusData?.conflictBlocked)
+        statusData?.connected || (statusData?.hasSavedSession && !statusData?.conflictBlocked)
       );
       if (!canUseWhatsAppWeb) {
         return {
@@ -350,12 +410,12 @@ export async function autoSendReportViaWhatsAppWeb({
       }
     }
 
-    // If format is 'image' and no custom test/paper filters are applied, use native Electron capture if available;
-    // otherwise let the server generate the exact filtered images or PDF directly in memory.
+    // If format is 'image', on the host loopback Electron app, and no custom test/paper filters are applied,
+    // use native Electron capture; on LAN Thin Client / browsers, let the central server generate images in memory.
     const hasFilter = Boolean((testIds && testIds.length > 0) || paperSize || hidePrevious);
     let imagesBase64: string[] = [];
     const bridge = typeof window !== 'undefined' ? (window as any).electronDesktop : undefined;
-    if (format === 'image' && !hasFilter && bridge?.generateReportImage) {
+    if (format === 'image' && !hasFilter && isLoopbackHostBrowser() && bridge?.generateReportImage) {
       try {
         const res = await bridge.generateReportImage({ sampleId, section });
         if (res?.success && Array.isArray(res.dataUrls) && res.dataUrls.length > 0) {
@@ -366,6 +426,7 @@ export async function autoSendReportViaWhatsAppWeb({
       }
     }
     const imageBase64 = imagesBase64.length > 0 ? imagesBase64[0] : '';
+    const isManualDirect = Boolean(forceSend);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 90000);
@@ -373,7 +434,8 @@ export async function autoSendReportViaWhatsAppWeb({
     try {
       sendRes = await fetch('/api/whatsapp/send-result', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: buildWhatsAppAuthHeaders({ 'Content-Type': 'application/json' }),
         signal: controller.signal,
         body: JSON.stringify({
           sampleId,
@@ -384,9 +446,9 @@ export async function autoSendReportViaWhatsAppWeb({
           ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
           ...(paperSize ? { paperSize } : {}),
           ...(hidePrevious ? { hidePrevious: true } : {}),
-          autoSend: true,
-          directSend: true,
-          forceSend,
+          autoSend: !isManualDirect,
+          directSend: isManualDirect,
+          forceSend: isManualDirect,
           ...(format === 'image' && imagesBase64.length > 0 ? { imagesBase64 } : {}),
           ...(format === 'image' && imageBase64 ? { imageBase64 } : {}),
         }),
@@ -396,6 +458,18 @@ export async function autoSendReportViaWhatsAppWeb({
     }
 
     const sendData = await sendRes.json().catch(() => ({}));
+    if (sendRes.status === 401 || sendRes.status === 403) {
+      return {
+        ok: false,
+        mode: 'whatsapp_web',
+        deliveryState: 'failed',
+        message:
+          sendData?.message ||
+          (sendRes.status === 403
+            ? 'صلاحية هذا الجهاز لا تسمح بالإرسال عبر واتساب المختبر.'
+            : 'يرجى تسجيل الدخول أو إتمام اقتران هذا الجهاز بالشبكة المحلية من صفحة /connect أولاً.'),
+      };
+    }
     if (sendRes.ok && sendData?.delivered) {
       return {
         ok: true,
@@ -404,7 +478,7 @@ export async function autoSendReportViaWhatsAppWeb({
         message: sendData.message || 'تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض بنجاح ✓',
       };
     }
-    if (sendRes.ok && sendData?.queued) {
+    if ((sendRes.ok || sendRes.status === 202) && sendData?.queued) {
       return {
         ok: true,
         mode: 'whatsapp_web',
@@ -419,7 +493,7 @@ export async function autoSendReportViaWhatsAppWeb({
       ok: false,
       mode: 'whatsapp_web',
       deliveryState: 'failed',
-      message: sendData?.message || 'تعذر الإرسال التلقائي عبر واتساب ويب.',
+      message: sendData?.message || 'تعذر الإرسال عبر واتساب ويب.',
     };
   } catch (err: any) {
     return {
@@ -436,7 +510,8 @@ function notifySampleDeliveredBestEffort(sampleId: string, channel: string): voi
   try {
     void fetch(`/api/samples/${encodeURIComponent(sampleId)}/mark-delivered`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: buildWhatsAppAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ channel }),
       keepalive: true,
     }).catch(() => {});
@@ -508,17 +583,32 @@ export async function shareReportToWhatsApp({
     };
   }
 
-  // Priority 0: If WhatsApp Web is linked & connected or reconnecting with a saved session (and not explicitly bypassed), dispatch directly via saved session!
+  const isLoopback = isLoopbackHostBrowser();
+
+  // Priority 0: If WhatsApp Web is linked on the main server (connected or has a valid saved session),
+  // dispatch directly via the central server (Baileys + Outbox) without falling back to local whatsapp://.
   if (!bypassWhatsAppWeb) {
     try {
-      const statusRes = await fetch('/api/whatsapp/status', { cache: 'no-store' });
+      const statusRes = await fetch('/api/whatsapp/status', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: buildWhatsAppAuthHeaders(),
+      });
+      if (statusRes.status === 401 || statusRes.status === 403) {
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message:
+            statusRes.status === 403
+              ? 'صلاحية هذا الجهاز الفرعي لا تسمح بالإرسال عبر واتساب المختبر.'
+              : 'يرجى إتمام اقتران هذا الجهاز بالشبكة المحلية من صفحة /connect أولاً.',
+        };
+      }
       if (statusRes.ok) {
         const statusData = await statusRes.json();
         const canUseWhatsAppWeb = Boolean(
-          statusData?.connected ||
-            (statusData?.hasSavedSession &&
-              statusData?.status === 'RECONNECTING' &&
-              !statusData?.conflictBlocked)
+          statusData?.connected || (statusData?.hasSavedSession && !statusData?.conflictBlocked)
         );
         if (canUseWhatsAppWeb) {
           const directRes = await autoSendReportViaWhatsAppWeb({
@@ -533,18 +623,22 @@ export async function shareReportToWhatsApp({
             forceSend: true,
             skipStatusPrecheck: true,
           });
-          if (directRes.ok) {
-            return directRes;
-          }
-          // If user explicitly requested PDF and WhatsApp Web failed for a business reason (e.g. no completed tests), surface it
-          if (format === 'pdf') {
-            return directRes;
-          }
-        } else if (format === 'pdf') {
-          // WhatsApp Web is not connected; download the PDF and open WhatsApp chat so user can attach it immediately
+          return directRes;
+        }
+        if (!isLoopback) {
+          return {
+            ok: false,
+            mode: 'whatsapp_web',
+            deliveryState: 'failed',
+            message:
+              'واتساب المختبر غير مربوط بالباركود (QR) على الحاسبة الرئيسية حالياً. يرجى ربط الرقم من صفحة «ربط الواتساب» على الحاسبة الرئيسية لتفعيل الإرسال المباشر من جميع الأجهزة الفرعية.',
+          };
+        }
+        if (format === 'pdf') {
+          // Host loopback fallback when WhatsApp Web is not linked: download PDF and open WhatsApp chat
           const dl = await downloadReportPdf({ sampleId, section, testIds, paperSize, hidePrevious });
           if (!dl.ok) {
-            return { ok: false, mode: 'web', message: dl.message };
+            return { ok: false, mode: 'web', deliveryState: 'failed', message: dl.message };
           }
           const encodedText = caption ? `&text=${encodeURIComponent(caption)}` : '';
           const desktopUrl = `whatsapp://send?phone=${cleanPhone}${encodedText}`;
@@ -559,11 +653,28 @@ export async function shareReportToWhatsApp({
           return {
             ok: true,
             mode: 'desktop',
+            deliveryState: 'opened_manual',
             message: `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
           };
         }
+      } else if (!isLoopback) {
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message: 'تعذر التحقق من حالة واتساب المختبر على الحاسبة الرئيسية. تأكد من الاتصال بالشبكة المحلية وحاول مرة أخرى.',
+        };
       }
-    } catch {}
+    } catch {
+      if (!isLoopback) {
+        return {
+          ok: false,
+          mode: 'whatsapp_web',
+          deliveryState: 'failed',
+          message: 'تعذر الاتصال بالحاسبة الرئيسية للتحقق من حالة واتساب المختبر.',
+        };
+      }
+    }
   }
 
   const extra = { testIds, paperSize, hidePrevious };
@@ -637,37 +748,41 @@ export async function shareReportToWhatsApp({
     console.warn('[WhatsAppShare] browser images generation failed:', err);
   }
 
-  // Trigger server-side multi-format clipboard & auto-paste automation with all separate images
-  try {
-    const res = await fetch('/api/whatsapp/share-desktop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sampleId,
-        phone: cleanPhone,
-        caption,
-        section,
-        ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
-        ...(paperSize ? { paperSize } : {}),
-        ...(hidePrevious ? { hidePrevious: true } : {}),
-        imagesBase64,
-        imageBase64: imagesBase64.length > 0 ? imagesBase64[0] : '',
-      }),
-    });
-    if (res.ok) {
-      if (markDelivered) {
-        notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
+  // Trigger server-side multi-format clipboard & auto-paste automation ONLY on host loopback
+  // (/api/whatsapp/share-desktop is strictly loopback-only and returns 403 on LAN devices).
+  if (isLoopback) {
+    try {
+      const res = await fetch('/api/whatsapp/share-desktop', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: buildWhatsAppAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sampleId,
+          phone: cleanPhone,
+          caption,
+          section,
+          ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
+          ...(paperSize ? { paperSize } : {}),
+          ...(hidePrevious ? { hidePrevious: true } : {}),
+          imagesBase64,
+          imageBase64: imagesBase64.length > 0 ? imagesBase64[0] : '',
+        }),
+      });
+      if (res.ok) {
+        if (markDelivered) {
+          notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
+        }
+        return {
+          ok: true,
+          mode: 'desktop',
+          message: imagesBase64.length > 1
+            ? `تم فتح المحادثة في واتساب لسطح المكتب وإرفاق ${imagesBase64.length} صور منفصلة مع النص بنجاح.`
+            : 'تم فتح المحادثة في واتساب لسطح المكتب وإرفاق صورة التقرير الطبي مع النص بنجاح.',
+        };
       }
-      return {
-        ok: true,
-        mode: 'desktop',
-        message: imagesBase64.length > 1
-          ? `تم فتح المحادثة في واتساب لسطح المكتب وإرفاق ${imagesBase64.length} صور منفصلة مع النص بنجاح.`
-          : 'تم فتح المحادثة في واتساب لسطح المكتب وإرفاق صورة التقرير الطبي مع النص بنجاح.',
-      };
+    } catch (e) {
+      console.warn('[WhatsAppShare] server dispatch failed:', e);
     }
-  } catch (e) {
-    console.warn('[WhatsAppShare] server dispatch failed:', e);
   }
 
   // Fallback direct user-gesture navigation if server endpoint was unreachable (e.g. LAN browser):

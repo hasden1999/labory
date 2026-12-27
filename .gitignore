@@ -137,3 +137,6 @@ tests/live/artifacts/
 *.bak-shm
 *.bak-wal
 
+# Local Promo Marketing Assets (excluded from app bundle & release git tree)
+design/promo/
+

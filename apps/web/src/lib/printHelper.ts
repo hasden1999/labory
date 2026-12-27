@@ -12,6 +12,10 @@ export interface DirectPrintOptions {
   pageSizeMm?: { width: number; height: number };
   deviceName?: string;
   isBarcode?: boolean;
+  isThermalReceipt?: boolean;
+  thermalWidthMm?: 80 | 58;
+  copies?: number;
+  feedExtraMm?: number;
 }
 
 export function getWorkstationId(): string {
@@ -38,6 +42,77 @@ export function resolveConfiguredBarcodePrinter(labProfile?: any): string {
     }
   } catch {}
   return typeof labProfile?.barcodePrinterName === 'string' ? labProfile.barcodePrinterName.trim() : '';
+}
+
+export function resolveConfiguredPosReceiptPrinter(labProfile?: any): string {
+  if (!labProfile) return '';
+  try {
+    const wsId = getWorkstationId();
+    const wsPref = labProfile?.printerPrefs?.[wsId];
+    if (wsPref && typeof wsPref.posReceiptPrinterName === 'string' && wsPref.posReceiptPrinterName.trim()) {
+      return wsPref.posReceiptPrinterName.trim();
+    }
+  } catch {}
+  return typeof labProfile?.posReceiptPrinterName === 'string'
+    ? labProfile.posReceiptPrinterName.trim()
+    : '';
+}
+
+export interface OpenCashDrawerResult {
+  success: boolean;
+  mode: 'electron-desktop' | 'unsupported';
+  datatype?: string;
+  win32Error?: number;
+  error?: string;
+}
+
+export async function openDesktopCashDrawer(params?: {
+  deviceName?: string;
+  pin?: 'pin2' | 'pin5' | 'both';
+}): Promise<OpenCashDrawerResult> {
+  if (typeof window === 'undefined') {
+    return {
+      success: false,
+      mode: 'unsupported',
+      error: 'فتح درج النقود متاح فقط من تطبيق سطح المكتب.',
+    };
+  }
+  try {
+    const desktop = (window as any).electronDesktop;
+    if (!desktop || typeof desktop.openCashDrawer !== 'function') {
+      return {
+        success: false,
+        mode: 'unsupported',
+        error: 'فتح درج النقود غير مدعوم في المتصفح — يتطلب تطبيق سطح المكتب.',
+      };
+    }
+    const safePin = params?.pin === 'pin5' || params?.pin === 'both' ? params.pin : 'pin2';
+    const res = await desktop.openCashDrawer({
+      deviceName: typeof params?.deviceName === 'string' ? params.deviceName.trim() : '',
+      pin: safePin,
+    });
+    if (res && res.success) {
+      return {
+        success: true,
+        mode: 'electron-desktop',
+        ...(typeof res.datatype === 'string' ? { datatype: res.datatype } : {}),
+        ...(typeof res.win32Error === 'number' ? { win32Error: res.win32Error } : {}),
+      };
+    }
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      ...(typeof res?.datatype === 'string' ? { datatype: res.datatype } : {}),
+      ...(typeof res?.win32Error === 'number' ? { win32Error: res.win32Error } : {}),
+      error: res?.error || 'تعذر إرسال أمر فتح درج النقود إلى الطابعة.',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      error: err?.message || 'حدث خطأ أثناء محاولة فتح درج النقود.',
+    };
+  }
 }
 
 export interface DirectPrintResult {
@@ -125,18 +200,33 @@ export async function printUrlDirectly(
   try {
     const urlObj = new URL(rawUrl, window.location.origin);
     const isBarcode = Boolean(options.isBarcode || urlObj.pathname.includes('/barcode'));
-    const reportSampleId = isBarcode ? null : extractSampleIdFromPrintPath(urlObj.pathname);
+    const isThermalReceipt = Boolean(
+      options.isThermalReceipt || urlObj.pathname.includes('/pos-receipt')
+    );
+    const reportSampleId =
+      isBarcode || isThermalReceipt ? null : extractSampleIdFromPrintPath(urlObj.pathname);
 
     urlObj.searchParams.delete('autoprint');
     urlObj.searchParams.delete('embed');
     urlObj.searchParams.delete('preview');
 
-    if (!isBarcode && !urlObj.searchParams.has('force')) {
+    if (isThermalReceipt) {
+      // Render flush receipt content without preview chrome so Electron measures exact roll height
+      urlObj.searchParams.set('embed', '1');
+      if (options.thermalWidthMm && !urlObj.searchParams.has('width')) {
+        urlObj.searchParams.set('width', `${options.thermalWidthMm}mm`);
+      }
+      if (typeof options.feedExtraMm === 'number' && !urlObj.searchParams.has('feedExtraMm')) {
+        urlObj.searchParams.set('feedExtraMm', String(options.feedExtraMm));
+      }
+    }
+
+    if (!isBarcode && !isThermalReceipt && !urlObj.searchParams.has('force')) {
       urlObj.searchParams.set('force', 'true');
     }
 
     let resolvedPaperSize: 'A4' | 'A5' | undefined;
-    if (!isBarcode) {
+    if (!isBarcode && !isThermalReceipt) {
       resolvedPaperSize = resolveSafeReportPaperSize(urlObj, options.paperSize);
       urlObj.searchParams.set('paperSize', resolvedPaperSize);
     }
@@ -159,19 +249,31 @@ export async function printUrlDirectly(
     const desktop = (window as any).electronDesktop;
     if (desktop && typeof desktop.printDocument === 'function') {
       const fullUrl = window.location.origin + finalPath;
-      const res = await desktop.printDocument(fullUrl, {
-        silent: options.silent ?? true,
-        paperSize: resolvedPaperSize,
-        ...(options.pageSizeMm ? { pageSizeMm: options.pageSizeMm } : {}),
-        deviceName: options.deviceName || '',
-      });
+      const printPayload = isThermalReceipt
+        ? {
+            silent: options.silent ?? true,
+            isThermalReceipt: true,
+            thermalWidthMm: options.thermalWidthMm,
+            copies: options.copies,
+            feedExtraMm: options.feedExtraMm,
+            deviceName: options.deviceName || '',
+          }
+        : {
+            silent: options.silent ?? true,
+            paperSize: resolvedPaperSize,
+            ...(options.pageSizeMm ? { pageSizeMm: options.pageSizeMm } : {}),
+            deviceName: options.deviceName || '',
+          };
+      const res = await desktop.printDocument(fullUrl, printPayload);
       if (res && res.success) {
-        notifySampleMarkedPrinted(reportSampleId, {
-          source: 'electron-silent',
-          section: printSection,
-          paperSize: resolvedPaperSize || 'A4',
-          ...(customReportDate ? { customReportDate } : {}),
-        });
+        if (!isThermalReceipt && reportSampleId) {
+          notifySampleMarkedPrinted(reportSampleId, {
+            source: 'electron-silent',
+            section: printSection,
+            paperSize: resolvedPaperSize || 'A4',
+            ...(customReportDate ? { customReportDate } : {}),
+          });
+        }
         return { success: true, mode: 'electron-silent' };
       }
       return {
@@ -207,12 +309,14 @@ export async function printUrlDirectly(
       try {
         const cw = iframe.contentWindow;
         if (cw) {
-          notifySampleMarkedPrinted(reportSampleId, {
-            source: 'browser-iframe',
-            section: printSection,
-            paperSize: resolvedPaperSize || 'A4',
-            ...(customReportDate ? { customReportDate } : {}),
-          });
+          if (!isThermalReceipt && reportSampleId) {
+            notifySampleMarkedPrinted(reportSampleId, {
+              source: 'browser-iframe',
+              section: printSection,
+              paperSize: resolvedPaperSize || 'A4',
+              ...(customReportDate ? { customReportDate } : {}),
+            });
+          }
           cw.focus();
           cw.print();
         }

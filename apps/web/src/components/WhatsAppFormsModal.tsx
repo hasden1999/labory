@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useToast } from './Toast';
-import { shareReportToWhatsApp } from '../lib/shareReportToWhatsApp';
+import {
+  shareReportToWhatsApp,
+  isLoopbackHostBrowser,
+  buildWhatsAppAuthHeaders,
+} from '../lib/shareReportToWhatsApp';
 import { normalizeIraqiPhone } from '../lib/orderHelpers';
 
 interface ActiveForm {
@@ -71,7 +75,7 @@ export default function WhatsAppFormsModal({
       })
       .catch((err) => {
         console.error('Failed loading WhatsApp forms:', err);
-        toast.error('فشل تجهيز صور الفحوصات الطبية', 'خطأ');
+        toast.error(err?.message || 'فشل تجهيز صور الفحوصات الطبية', 'خطأ');
       })
       .finally(() => {
         setLoading(false);
@@ -84,7 +88,10 @@ export default function WhatsAppFormsModal({
     try {
       toast.info(`جاري نسخ صورة ${form.titleArabic}...`);
       const pngUrl = form.imageUrl.includes('?') ? `${form.imageUrl}&format=png` : `${form.imageUrl}?format=png`;
-      const res = await fetch(pngUrl);
+      const res = await fetch(pngUrl, {
+        credentials: 'same-origin',
+        headers: buildWhatsAppAuthHeaders(),
+      });
       if (!res.ok) throw new Error('فشل جلب الصورة');
       const blob = await res.blob();
 
@@ -133,7 +140,9 @@ export default function WhatsAppFormsModal({
       caption: form.caption || `${patientName} - نتيجة التحليل`,
       section: form.section,
     });
-    if (result.ok) {
+    if (result.ok && (result.deliveryState === 'queued' || result.deliveryState === 'opened_manual')) {
+      toast.warning(result.message, 'واتساب');
+    } else if (result.ok) {
       toast.success(result.message);
     } else {
       toast.error(result.message, 'واتساب');
@@ -150,7 +159,9 @@ export default function WhatsAppFormsModal({
     toast.info('جاري تجهيز جميع صور التقرير وفتح واتساب لمحادثة المريض...');
     // No `section` is passed on purpose so every report page/form is generated and sent.
     const result = await shareReportToWhatsApp({ sampleId, phone, caption });
-    if (result.ok) {
+    if (result.ok && (result.deliveryState === 'queued' || result.deliveryState === 'opened_manual')) {
+      toast.warning(result.message, 'واتساب');
+    } else if (result.ok) {
       toast.success(result.message);
     } else {
       toast.error(result.message, 'واتساب');
@@ -181,30 +192,46 @@ export default function WhatsAppFormsModal({
       const res = await apiRequest('/whatsapp/send-result', 'POST', {
         sampleId,
         phone: customPhone,
-        autoSend: true,
+        autoSend: false,
+        directSend: true,
         // Manual user action must always dispatch, even when automatic sending is disabled in settings.
         forceSend: true,
       });
-      if (res && res.delivered) {
+      if (res?.delivered) {
         setDispatchedSuccess(true);
         toast.success(res.message || 'تم إرسال التقرير الطبي المعتمد إلى هاتف المريض بنجاح!');
+      } else if (res?.queued) {
+        toast.warning(
+          res.message ||
+            'الواتساب يعيد الاتصال حالياً — تم حفظ التقرير في صندوق الصادر وسيُرسل تلقائياً فور عودة الاتصال.',
+          'واتساب'
+        );
       } else if (res && res.success === false) {
-        toast.warning(res.message || 'خادم واتساب المباشر غير متصل، جاري فتح محادثة المريض مباشرة...');
+        if (!isLoopbackHostBrowser()) {
+          toast.error(res.message || 'تعذر الإرسال عبر واتساب المختبر على الخادم الرئيسي.', 'واتساب');
+          return;
+        }
+        toast.warning(res.message || 'خادم واتساب المباشر غير متصل، جاري فتح محادثة المريض مباشرة...', 'واتساب');
         if (forms.length > 0) {
           await handleShareAllFormsToWhatsApp();
         } else {
-          handleOpenWhatsAppChat();
+          await handleOpenWhatsAppChat();
         }
       } else {
-        setDispatchedSuccess(true);
-        toast.success(res?.message || 'تم إرسال التقرير بنجاح!');
+        toast.warning(res?.message || 'لم يتم تأكيد إرسال التقرير عبر واتساب.', 'واتساب');
       }
     } catch (err: any) {
-      toast.warning('تعذر الإرسال التلقائي عبر الخادم، جاري فتح محادثة واتساب مباشرة...');
+      const status = typeof err?.status === 'number' ? err.status : 0;
+      const errMsg = err?.message || 'تعذر الإرسال عبر واتساب المختبر.';
+      if (status === 400 || status === 401 || status === 403 || !isLoopbackHostBrowser()) {
+        toast.error(errMsg, 'واتساب');
+        return;
+      }
+      toast.warning(`${errMsg} — جاري فتح محادثة واتساب مباشرة...`, 'واتساب');
       if (forms.length > 0) {
         await handleShareAllFormsToWhatsApp();
       } else {
-        handleOpenWhatsAppChat();
+        await handleOpenWhatsAppChat();
       }
     } finally {
       setDispatching(false);
@@ -214,6 +241,13 @@ export default function WhatsAppFormsModal({
   const handleOpenWhatsAppChat = async () => {
     if (forms.length > 0) {
       await handleDirectShareToWhatsApp(forms[0]);
+      return;
+    }
+    if (!isLoopbackHostBrowser()) {
+      toast.error(
+        'لا توجد تقارير جاهزة للإرسال، ولا يمكن فتح تطبيق واتساب المحلي تلقائياً من جهاز فرعي.',
+        'واتساب'
+      );
       return;
     }
     const clean = normalizeIraqiPhone(customPhone || '');

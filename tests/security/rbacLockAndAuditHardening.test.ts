@@ -285,6 +285,19 @@ async function runTests() {
     // 3. Post-Print Lock in Device Auto-Ingest & Inbox Apply + Amendment on Force Overwrite
     // ------------------------------------------------------------------
     console.log('▶ [3/6] Testing post-print lock protection in device auto-ingest & inbox apply...');
+    // Verify post-print lock is disabled by default, then opt-in via POST /api/settings (and audit-log enabling)
+    const defaultLockSettings = await repos.getSettingsSql();
+    assert.equal(defaultLockSettings.lockReportsAfterPrint, false, 'lockReportsAfterPrint must default to false');
+    const enableLockRes = await settingsRoute.POST(
+      makeReq('http://127.0.0.1:8080/api/settings', 'POST', owner.cookie, { lockReportsAfterPrint: true })
+    );
+    assert.equal(enableLockRes.status, 200);
+    const enableLockAudit = await prisma.auditLog.findFirst({
+      where: { entity: 'SETTINGS', action: 'UPDATE' },
+      orderBy: { createdAt: 'desc' },
+    });
+    assert.ok(enableLockAudit && enableLockAudit.details?.includes('تفعيل قفل التقارير'), 'Enabling post-print lock must be logged in AuditLog');
+
     const fbsSt = sample.tests[0];
     const saveRes = await sampleResultsRoute.PUT(
       makeReq(`http://127.0.0.1:8080/api/samples/${sample.id}/results`, 'PUT', tech.cookie, {

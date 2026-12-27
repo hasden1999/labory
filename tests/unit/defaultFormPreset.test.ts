@@ -128,6 +128,9 @@ async function run() {
     assert.equal(obj.footerContactStyle, 'ribbon', `${label}: footerContactStyle`);
   };
 
+  assert.equal(DEFAULT_LAB_PROFILE.lockReportsAfterPrint, false, 'DEFAULT_LAB_PROFILE: lockReportsAfterPrint must default to false');
+  assert.equal(serverDefaults.lockReportsAfterPrint, false, 'getSettingsSql(): lockReportsAfterPrint must default to false');
+
   assertExpectedDefaults('DEFAULT_LAB_PROFILE', DEFAULT_LAB_PROFILE as any);
   assertExpectedDefaults('getSettingsSql()', serverDefaults as any);
   assertExpectedDefaults('createInitialSnapshot()', initialSnap as any);
@@ -275,11 +278,17 @@ async function run() {
     labName: 'مختبر قائم',
     reportTemplate: 'BIO_HEX_MOLECULAR',
     fontFamily: 'Alexandria',
-    extendedJson: JSON.stringify({ isConfigured: true, headerStyle: 'bio_hex_molecular', primaryColor: '#0e7490' }),
+    extendedJson: JSON.stringify({
+      isConfigured: true,
+      headerStyle: 'bio_hex_molecular',
+      primaryColor: '#0e7490',
+      lockReportsAfterPrint: true,
+    }),
   });
   assert.equal(existingBioHex.reportTemplate, 'BIO_HEX_MOLECULAR', 'Existing BIO_HEX_MOLECULAR user must remain untouched');
   assert.equal(existingBioHex.headerStyle, 'bio_hex_molecular', 'Existing BIO_HEX_MOLECULAR headerStyle must remain untouched');
   assert.equal(existingBioHex.primaryColor, '#0e7490', 'Existing BIO_HEX_MOLECULAR primaryColor must remain untouched');
+  assert.equal(existingBioHex.lockReportsAfterPrint, true, 'Existing user with explicit lockReportsAfterPrint=true must stay true');
 
   const freshSeedRow = hydrateSettingsFromRow({
     id: 'singleton',
@@ -291,6 +300,7 @@ async function run() {
     enableWatermark: true,
     extendedJson: '{"isConfigured":false}',
   });
+  assert.equal(freshSeedRow.lockReportsAfterPrint, false, 'Fresh install seed must keep lockReportsAfterPrint=false');
   assertExpectedDefaults('hydrateSettingsFromRow(freshSeedRow)', freshSeedRow as any);
 
   // Verify both installer seed sanitizers set SANA_EDITORIAL_SWEEP for fresh installs

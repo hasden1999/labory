@@ -2017,7 +2017,7 @@ export function isSampleLockedForAutoOverwrite(
   }
   const statusUpper = String(sampleOrStatus.status || '').trim().toUpperCase();
   if (LOCKED_SAMPLE_STATUSES.has(statusUpper)) return true;
-  const postPrintLockActive = lockSettings?.lockReportsAfterPrint !== false;
+  const postPrintLockActive = lockSettings?.lockReportsAfterPrint === true;
   if (
     postPrintLockActive &&
     (Number(sampleOrStatus.printCount || 0) > 0 ||

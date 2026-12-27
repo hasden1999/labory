@@ -1,5 +1,10 @@
 import { normalizeArabic } from './dbMigration';
 import type { LabSupervisor } from './supervisors';
+import type {
+  PosReceiptCashDrawerPin,
+  PosReceiptPaperWidth,
+  PosReceiptPriceMode,
+} from './posReceiptConfig';
 export { getLocalIpAddress } from './networkDeviceManager';
 
 export type AntibioticCategory = 'gram_negative' | 'gram_positive' | 'broad_spectrum' | 'antifungal';
@@ -204,6 +209,26 @@ export interface LabSettings {
   barcodeExtraLabelShowPayment?: boolean;
   barcodeExtraLabelShowBarcode?: boolean;
   barcodeExtraLabelShowTime?: boolean;
+  // Thermal POS Receipt Printer Settings (80mm / 58mm, no lab logo)
+  posReceiptPrinterName?: string;
+  posReceiptPaperWidth?: PosReceiptPaperWidth;
+  posReceiptPrintableWidthMm?: number;
+  posReceiptFontScale?: number;
+  posReceiptCopies?: number;
+  posReceiptFeedExtraMm?: number;
+  posReceiptPriceMode?: PosReceiptPriceMode;
+  posReceiptAutoPrintOnSave?: boolean;
+  posReceiptShowBarcode?: boolean;
+  posReceiptShowQr?: boolean;
+  posReceiptShowDoctor?: boolean;
+  posReceiptShowAgeGender?: boolean;
+  posReceiptShowCashier?: boolean;
+  posReceiptShowPaymentDetails?: boolean;
+  posReceiptHeaderNote?: string;
+  posReceiptFooterText?: string;
+  posReceiptCashDrawerEnabled?: boolean;
+  posReceiptCashDrawerAutoOnPrint?: boolean;
+  posReceiptCashDrawerPin?: PosReceiptCashDrawerPin;
 }
 
 export interface LicenseStore {

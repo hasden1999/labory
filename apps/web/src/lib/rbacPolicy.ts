@@ -376,6 +376,11 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
     methods: { GET: protect(ROLE_GROUPS.ALL_STAFF) },
   },
   {
+    id: '/api/samples/[id]/pos-receipt',
+    pattern: /^\/api\/samples\/[^/]+\/pos-receipt$/,
+    methods: { GET: protect(ROLE_GROUPS.ALL_STAFF) },
+  },
+  {
     id: '/api/samples/[id]/barcode',
     pattern: /^\/api\/samples\/[^/]+\/barcode$/,
     methods: { GET: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL) },
@@ -425,6 +430,11 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
     id: '/api/barcode/test-label',
     pattern: /^\/api\/barcode\/test-label$/,
     methods: { GET: protect(ROLE_GROUPS.FRONT_DESK_AND_CLINICAL) },
+  },
+  {
+    id: '/api/pos-receipt/test-print',
+    pattern: /^\/api\/pos-receipt\/test-print$/,
+    methods: { GET: protect(ROLE_GROUPS.BILLING_STAFF) },
   },
   {
     id: '/api/tubes/lookup',

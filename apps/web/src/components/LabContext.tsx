@@ -6,6 +6,12 @@ import { APP_RUNTIME_VERSION } from '../lib/appVersion';
 import { hydrateCbcConfigFromServer } from '../lib/cbcDeviceConfig';
 import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors';
 import type { CustomAntibioticItem } from '../lib/labStoreTypes';
+import {
+  DEFAULT_POS_RECEIPT_CONFIG,
+  type PosReceiptCashDrawerPin,
+  type PosReceiptPaperWidth,
+  type PosReceiptPriceMode,
+} from '../lib/posReceiptConfig';
 import type { SpecializedFormRangesConfig } from '../lib/specializedFormRanges';
 import {
   ensureClientCacheVersionSynced,
@@ -201,6 +207,26 @@ export interface LabProfile {
   barcodeExtraLabelShowPayment?: boolean;
   barcodeExtraLabelShowBarcode?: boolean;
   barcodeExtraLabelShowTime?: boolean;
+  // Thermal POS Receipt Printer Settings (80mm / 58mm, no lab logo)
+  posReceiptPrinterName?: string;
+  posReceiptPaperWidth?: PosReceiptPaperWidth;
+  posReceiptPrintableWidthMm?: number;
+  posReceiptFontScale?: number;
+  posReceiptCopies?: number;
+  posReceiptFeedExtraMm?: number;
+  posReceiptPriceMode?: PosReceiptPriceMode;
+  posReceiptAutoPrintOnSave?: boolean;
+  posReceiptShowBarcode?: boolean;
+  posReceiptShowQr?: boolean;
+  posReceiptShowDoctor?: boolean;
+  posReceiptShowAgeGender?: boolean;
+  posReceiptShowCashier?: boolean;
+  posReceiptShowPaymentDetails?: boolean;
+  posReceiptHeaderNote?: string;
+  posReceiptFooterText?: string;
+  posReceiptCashDrawerEnabled?: boolean;
+  posReceiptCashDrawerAutoOnPrint?: boolean;
+  posReceiptCashDrawerPin?: PosReceiptCashDrawerPin;
 }
 
 export interface FormTableColumn {
@@ -231,7 +257,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
   authMode: 'SINGLE_USER',
-  lockReportsAfterPrint: true,
+  lockReportsAfterPrint: false,
   currency: 'د.ع',
   address: '',
   phone: '',
@@ -341,6 +367,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   favoriteTestIds: [],
   hiddenQuickBundles: [],
   customAntibiotics: [],
+  ...DEFAULT_POS_RECEIPT_CONFIG,
 };
 
 interface LabContextType {

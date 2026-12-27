@@ -4,6 +4,7 @@ import {
   generateHistogramSvg,
   type PrintBodyParams,
 } from '../../apps/web/src/app/api/samples/[id]/print/PrintBody';
+import { renderUnifiedReportFooter } from '../../apps/web/src/app/api/samples/[id]/print/ReportFooterBuilder';
 import { renderCbcHistogramsSvg } from '../../apps/web/src/lib/deviceEngine';
 import { DEFAULT_GSE_DATA, serializeGse } from '../../apps/web/src/components/workstations/GseModal';
 import { DEFAULT_SEMEN_DATA, serializeSemen } from '../../apps/web/src/components/workstations/SemenFormModal';
@@ -172,7 +173,7 @@ function buildParams(
   assert.ok(histSvg.includes('fill="#0f172a"'), 'CBC histogram axis ticks must render in high-contrast #0f172a');
   assert.ok(!histSvg.includes('fill="#64748b"'), 'CBC histogram axis ticks must not use pale #64748b');
 
-  console.log('  ✅ 1/3 CBC layouts & histograms verified (crisp sans-serif tabular-nums, #0f172a bold 700/800, 1-page fit)');
+  console.log('  ✅ 1/4 CBC layouts & histograms verified (crisp sans-serif tabular-nums, #0f172a bold 700/800, 1-page fit)');
 }
 
 // 2. G.U.E: NORMAL RANGE column renders at full specialFormFontSize in #0f172a bold 700/800
@@ -195,7 +196,7 @@ function buildParams(
   assert.ok(normalRangeCellMatch[0].includes('font-size: 14px'), `G.U.E Normal Range must match full 14px row size: ${normalRangeCellMatch[0]}`);
   assert.ok(!normalRangeCellMatch[0].includes('#64748b'), 'G.U.E Normal Range must never use pale #64748b');
 
-  console.log('  ✅ 2/3 G.U.E NORMAL RANGE column verified (full font size, #0f172a, bold 700)');
+  console.log('  ✅ 2/4 G.U.E NORMAL RANGE column verified (full font size, #0f172a, bold 700)');
 }
 
 // 3. All Other Ready-Made Forms (G.S.E, S.F.A, AMH, Beta-HCG, Culture, Body Fluid, Coag, OGTT, H.V.Swab) + General Tests
@@ -311,7 +312,123 @@ function buildParams(
   assert.ok(coagOgttFluidPages.includes('font-weight:700;color:#0f172a;">mg/dL</span>'), 'OGTT & Body Fluid units must render in #0f172a bold 700');
   assert.ok(!coagOgttFluidPages.includes('opacity: 0.85; text-align: left;">mg/dL'), 'General test Unit cell must not fade with opacity: 0.85');
 
-  console.log('  ✅ 3/3 G.S.E, S.F.A, AMH, Culture, Coagulation, OGTT, Body Fluid & General Tests clarity verified');
+  console.log('  ✅ 3/4 G.S.E, S.F.A, AMH, Culture, Coagulation, OGTT, Body Fluid & General Tests clarity verified');
 }
 
-console.log('🎉 ALL READY-MADE CLINICAL FORMS CLARITY & CONTRAST TESTS PASSED!');
+// 4. Unified Report Footer Clarity & High Contrast (Legacy + Modern Architectural, A4 & A5)
+{
+  const baseFooterArgs = {
+    isPreprinted: false,
+    showFooter: true,
+    showFooterSignature: true,
+    showLabName: true,
+    showContactInfo: true,
+    showDoctorInfo: true,
+    qrEnabled: true,
+    qrPosition: 'FOOTER',
+    showBarcode: false,
+    barcodePosition: 'HEADER',
+    sampleNumber: '2026-1055',
+    qrSvgHtml: '<svg width="48" height="48"></svg>',
+    primaryCol: '#1e3a8a',
+    borderColor: '#cbd5e1',
+    safeFooter: 'هذا التقرير معتمد إلكترونياً وفق معايير الجودة المخبرية.',
+    safeLabName: 'مختبر النخبة التخصصي',
+    safeAddress: 'بغداد - الكرادة',
+    safePhone: '07701234567',
+    supervisors: [{ name: 'د. أحمد فاضل', title: 'استشاري التحليلات المرضية' }],
+    safeDocName: 'د. أحمد فاضل',
+    safeDocTitle: 'استشاري التحليلات المرضية',
+  };
+
+  // 4a. Legacy footer (A4 & A5): dark #0f172a / #1e293b text, enlarged font size, zero pale #64748b/#94a3b8
+  const legacyA4 = renderUnifiedReportFooter({
+    ...baseFooterArgs,
+    settings: { reportTemplate: 'CLASSIC', borderColor: '#cbd5e1' },
+    template: 'CLASSIC',
+    paperSize: 'A4',
+  });
+  assert.ok(legacyA4.includes('font-size: 12px;'), 'Legacy A4 footer must use enlarged 12px base font size');
+  assert.ok(legacyA4.includes('color: #0f172a;'), 'Legacy A4 footer must use dark #0f172a text');
+  assert.ok(legacyA4.includes('color: #1e293b;'), 'Legacy A4 footer secondary lines must use dark #1e293b');
+  assert.ok(legacyA4.includes('border-top: 1.5px dashed #475569;'), 'Legacy footer must darken default pale border');
+  assert.ok(!legacyA4.includes('#64748b'), 'Legacy A4 footer must not use faint #64748b text');
+  assert.ok(!legacyA4.includes('#94a3b8'), 'Legacy A4 footer must not use faint #94a3b8 text');
+
+  const legacyA5 = renderUnifiedReportFooter({
+    ...baseFooterArgs,
+    settings: { reportTemplate: 'CLASSIC', borderColor: '#e2e8f0' },
+    template: 'CLASSIC',
+    paperSize: 'A5',
+  });
+  assert.ok(legacyA5.includes('font-size: 10.5px;'), 'Legacy A5 footer must use readable 10.5px font size');
+  assert.ok(!legacyA5.includes('#64748b') && !legacyA5.includes('#94a3b8'), 'Legacy A5 footer must eliminate pale gray colors');
+
+  // 4b. Modern Architectural footer (A4 & A5): enlarged dark noteHtml, owner card & contact bar across all styles
+  for (const style of ['editorial_sweep', 'ribbon', 'framed', 'minimal'] as const) {
+    const modA4 = renderUnifiedReportFooter({
+      ...baseFooterArgs,
+      settings: {
+        headerStyle: 'sana_editorial_sweep',
+        reportTemplate: 'SANA_EDITORIAL_SWEEP',
+        primaryColor: '#1e3a8a',
+        secondaryColor: '#3b82f6',
+        contactPlacement: 'footer',
+        ownerPlacement: 'footer',
+        footerContactStyle: style,
+        showSignLine: true,
+        showStamp: true,
+      },
+      template: 'SANA_EDITORIAL_SWEEP',
+      paperSize: 'A4',
+    });
+    assert.ok(
+      modA4.includes('font-size:11.5px; line-height:1.45; font-weight:700; color:#0f172a;'),
+      `Modern A4 (${style}) official footer text must render at 11.5px bold #0f172a`
+    );
+    assert.ok(modA4.includes('font-size:13px; font-weight:900;'), `Modern A4 (${style}) owner name must render at 13px`);
+    assert.ok(modA4.includes('font-size:11px; font-weight:700; color:#0f172a;'), `Modern A4 (${style}) owner title must render in #0f172a at 11px`);
+    assert.ok(modA4.includes('font-size:9.8px; font-weight:700; color:#1e293b;'), `Modern A4 (${style}) signature caption must render dark #1e293b at 9.8px`);
+    assert.ok(!modA4.includes('#94a3b8'), `Modern A4 (${style}) footer must not contain pale #94a3b8`);
+    assert.ok(!modA4.includes('opacity:0.32'), `Modern A4 (${style}) contact separator must not fade at opacity:0.32`);
+    if (style !== 'ribbon') {
+      assert.ok(modA4.includes('font-size:11.5px; line-height:1.35; font-weight:800;'), `Modern A4 (${style}) default contact bar must render at 11.5px bold 800`);
+    }
+  }
+
+  // Enlarged explicit contactFontSize up to 16px + A5 official footer note at 10px
+  const modLargeContact = renderUnifiedReportFooter({
+    ...baseFooterArgs,
+    settings: {
+      headerStyle: 'sana_editorial_sweep',
+      reportTemplate: 'SANA_EDITORIAL_SWEEP',
+      contactPlacement: 'footer',
+      footerContactStyle: 'editorial_sweep',
+      contactFontSize: 15.5,
+    },
+    template: 'SANA_EDITORIAL_SWEEP',
+    paperSize: 'A4',
+  });
+  assert.ok(modLargeContact.includes('font-size:15.5px;'), 'Modern footer must support enlarged contactFontSize up to 16px');
+
+  const modA5 = renderUnifiedReportFooter({
+    ...baseFooterArgs,
+    settings: {
+      headerStyle: 'sana_editorial_sweep',
+      reportTemplate: 'SANA_EDITORIAL_SWEEP',
+      contactPlacement: 'footer',
+      ownerPlacement: 'footer',
+      footerContactStyle: 'minimal',
+    },
+    template: 'SANA_EDITORIAL_SWEEP',
+    paperSize: 'A5',
+  });
+  assert.ok(
+    modA5.includes('font-size:10px; line-height:1.45; font-weight:700; color:#0f172a;'),
+    'Modern A5 official footer text must render at 10px bold #0f172a'
+  );
+
+  console.log('  ✅ 4/4 Unified Report Footer clarity, contrast (#0f172a/#1e293b) & enlarged typography verified');
+}
+
+console.log('🎉 ALL READY-MADE CLINICAL FORMS & REPORT FOOTER CLARITY TESTS PASSED!');

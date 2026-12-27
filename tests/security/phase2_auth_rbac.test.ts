@@ -509,7 +509,7 @@ async function runTests() {
     );
     assert.strictEqual(waUnauthRes.status, 401, 'Unauthenticated external caller must get 401 on /api/whatsapp/send-result');
 
-    // Paired LAN device without staff session in SINGLE_USER mode cannot bypass whatsappAutoSendEnabled via forceSend/directSend
+    // Paired LAN device WhatsApp RBAC & Option 1 manual direct-send invariants in SINGLE_USER mode
     await prisma.patient.create({
       data: {
         id: 'pat-wa-sec',
@@ -534,8 +534,19 @@ async function runTests() {
       },
     });
 
+    const viewerPairReq = netMgr.createPairingRequest('Waiting Room Display', 'android', '192.168.1.78');
+    const pairedViewerDevice = netMgr.approvePairingRequest(viewerPairReq.requestId, 'VIEWER')!;
+    const recepPairReq = netMgr.createPairingRequest('Reception LAN PC', 'windows', '192.168.1.79');
+    const pairedRecepDevice = netMgr.approvePairingRequest(recepPairReq.requestId, 'RECEPTION')!;
+    const techPairReq = netMgr.createPairingRequest('Bench Technician PC', 'windows', '192.168.1.80');
+    const pairedTechDevice = netMgr.approvePairingRequest(techPairReq.requestId, 'TECHNICIAN')!;
+    const adminPairReq = netMgr.createPairingRequest('Lab Director Laptop', 'windows', '192.168.1.81');
+    const pairedAdminDevice = netMgr.approvePairingRequest(adminPairReq.requestId, 'ADMIN')!;
+
     await updateSettingsSql({ authMode: 'SINGLE_USER', whatsappAutoSendEnabled: false } as any);
-    const waLanBypassRes = await whatsappSendRoute.POST(
+
+    // (a) Paired LAN device must NOT bypass whatsappAutoSendEnabled=false via pure auto-send
+    const waLanPureAutoRes = await whatsappSendRoute.POST(
       new Request('http://192.168.1.50:8080/api/whatsapp/send-result', {
         method: 'POST',
         headers: {
@@ -543,16 +554,74 @@ async function runTests() {
           'content-type': 'application/json',
           'x-device-token': pairedDevice.token,
         },
-        body: JSON.stringify({ sampleId: 'smp-wa-sec', autoSend: true, forceSend: true, directSend: true }),
+        body: JSON.stringify({ sampleId: 'smp-wa-sec', autoSend: true, forceSend: false, directSend: false }),
       })
     );
     assert.strictEqual(
-      waLanBypassRes.status,
+      waLanPureAutoRes.status,
       403,
-      'Non-session LAN device must NOT bypass whatsappAutoSendEnabled=false via forceSend/directSend'
+      'Paired LAN device must NOT bypass whatsappAutoSendEnabled=false via pure auto-send'
     );
+
+    // (b) Paired VIEWER LAN device must get 403 even with manual directSend + forceSend
+    const waLanViewerRes = await whatsappSendRoute.POST(
+      new Request('http://192.168.1.50:8080/api/whatsapp/send-result', {
+        method: 'POST',
+        headers: {
+          host: '192.168.1.50:8080',
+          'content-type': 'application/json',
+          'x-device-token': pairedViewerDevice.token,
+        },
+        body: JSON.stringify({
+          sampleId: 'smp-wa-sec',
+          phone: 'invalid-no-digits',
+          autoSend: false,
+          directSend: true,
+          forceSend: true,
+        }),
+      })
+    );
+    assert.strictEqual(
+      waLanViewerRes.status,
+      403,
+      'Paired VIEWER LAN device must get 403 on /api/whatsapp/send-result even with directSend/forceSend'
+    );
+
+    // (c) Option 1: Authorized paired LAN devices (OPERATOR / RECEPTION / TECHNICIAN / ADMIN)
+    // in SINGLE_USER mode with manual direct send ARE allowed past the 403 guard even when
+    // whatsappAutoSendEnabled=false (reaching payload validation -> 400 invalid phone, never 401/403).
+    for (const [roleLabel, dev] of [
+      ['OPERATOR', pairedDevice],
+      ['RECEPTION', pairedRecepDevice],
+      ['TECHNICIAN', pairedTechDevice],
+      ['ADMIN', pairedAdminDevice],
+    ] as const) {
+      const waLanManualRes = await whatsappSendRoute.POST(
+        new Request('http://192.168.1.50:8080/api/whatsapp/send-result', {
+          method: 'POST',
+          headers: {
+            host: '192.168.1.50:8080',
+            'content-type': 'application/json',
+            'x-device-token': dev.token,
+          },
+          body: JSON.stringify({
+            sampleId: 'smp-wa-sec',
+            phone: 'invalid-no-digits',
+            autoSend: false,
+            directSend: true,
+            forceSend: true,
+          }),
+        })
+      );
+      assert.strictEqual(
+        waLanManualRes.status,
+        400,
+        `Authorized paired ${roleLabel} LAN device manual directSend must pass 401/403 guards even when whatsappAutoSendEnabled=false (got ${waLanManualRes.status})`
+      );
+    }
+
     await updateSettingsSql({ authMode: 'MULTI_USER' } as any);
-    console.log('   ✅ MULTI_USER RBAC & WhatsApp forceSend/directSend protections verified');
+    console.log('   ✅ MULTI_USER RBAC & Option 1 LAN WhatsApp manual direct-send protections verified');
 
     // -----------------------------------------------------------------
     // 7. Session Invalidation on Password Change, Deactivation, Role Downgrade & Delete

@@ -486,7 +486,9 @@ async function runTests() {
       const reloaded = await lookupSampleByIdOrNumber(created.id);
       assert.equal(reloaded?.tests[0].isAbnormal, false, 'Changing context to MIDCYCLE must re-evaluate FSH=15 to isAbnormal=false');
 
-      // Lock sample via print -> verify clinicalContext edit is blocked without amendment
+      // Lock sample via print (with post-print lock explicitly enabled) -> verify clinicalContext edit is blocked without amendment
+      const { updateSettingsSql } = await import('../../apps/web/src/lib/repos/settingsLicenseRepo');
+      await updateSettingsSql({ lockReportsAfterPrint: true });
       await markSamplePrintedSql(created.id);
       let blockedErr: any = null;
       try {

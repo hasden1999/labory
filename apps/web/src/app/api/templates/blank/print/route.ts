@@ -637,11 +637,11 @@ export async function GET(request: NextRequest) {
           safeDocTitle,
         })}</div>`
       : showFooter ? `
-      <div class="report-footer-pinned" style="margin-top: auto; border-top: 1.5px solid ${borderColor}; padding-top: 10px; display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; font-size: 10px; color: #64748b; position: relative; z-index: 1;" dir="ltr">
+      <div class="report-footer-pinned" style="margin-top: auto; border-top: 1.5px solid ${['#e2e8f0', '#cbd5e1', '#f1f5f9'].includes(borderColor.toLowerCase()) ? '#475569' : borderColor}; padding-top: 10px; display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; font-size: ${isA5 ? '10.5px' : '12px'}; line-height: 1.4; font-weight: 700; color: #0f172a; position: relative; z-index: 1;" dir="ltr">
         <div>
-          <div style="font-weight: 700; color: #334155;">${safeFooter}</div>
-          <div style="margin-top: 2px; color: #94a3b8;">${safeLabName} • ${safeAddress} | Tel: ${safePhone}</div>
-          <div style="font-size: 8.5px; opacity: 0.8; margin-top: 2px;">Official Laboratory Report Form • Quality Management System</div>
+          <div dir="auto" style="font-weight: 700; color: #0f172a;">${safeFooter}</div>
+          <div style="margin-top: 3px; font-size: ${isA5 ? '9.5px' : '11px'}; font-weight: 700; color: #1e293b;">${safeLabName} • ${safeAddress} | Tel: ${safePhone}</div>
+          <div style="font-size: ${isA5 ? '9px' : '10px'}; font-weight: 700; color: #334155; margin-top: 2px;">Official Laboratory Report Form • Quality Management System</div>
         </div>
 
         <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0;">
@@ -649,7 +649,7 @@ export async function GET(request: NextRequest) {
           ${showFooterQr ? `
             <div style="text-align: center;">
               ${qrSvg}
-              <div style="font-size: 8px; color: #64748b; margin-top: 2px;">Scan to Verify</div>
+              <div style="font-size: ${isA5 ? '9px' : '10px'}; font-weight: 700; color: #0f172a; margin-top: 2px;">Scan to Verify</div>
             </div>
           ` : ''}
 
@@ -658,18 +658,18 @@ export async function GET(request: NextRequest) {
               ? `<div style="display: flex; gap: 16px; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end;">
                   ${safeSupervisors.map((sup) => `
                     <div style="text-align: right; min-width: 110px;" dir="auto">
-                      <div style="font-weight: 800; color: #0f172a; font-size: 10px;">${sup.name || 'Laboratory Supervisor'}</div>
-                      ${sup.title ? `<div style="font-size: 9px; color: #64748b;">${sup.title}</div>` : ''}
-                      <div style="height: 24px; border-bottom: 1.5px dotted #94a3b8; width: 110px; margin-left: auto; margin-top: 3px;"></div>
-                      <div style="font-size: 8px; color: #94a3b8; margin-top: 2px;">Signature / Stamp</div>
+                      <div style="font-weight: 800; color: #0f172a; font-size: ${isA5 ? '10.5px' : '11.5px'};">${sup.name || 'Laboratory Supervisor'}</div>
+                      ${sup.title ? `<div style="font-size: ${isA5 ? '9.5px' : '10.5px'}; font-weight: 700; color: #1e293b;">${sup.title}</div>` : ''}
+                      <div style="height: 24px; border-bottom: 1.5px dotted #334155; width: 110px; margin-left: auto; margin-top: 3px;"></div>
+                      <div style="font-size: ${isA5 ? '8.8px' : '9.5px'}; font-weight: 700; color: #1e293b; margin-top: 2px;">Signature / Stamp</div>
                     </div>
                   `).join('')}
                 </div>`
               : `<div style="text-align: right;" dir="auto">
-                  ${safeDocName ? `<div style="font-weight: 800; color: #0f172a; font-size: 10.5px;">${safeDocName}</div>` : ''}
-                  ${safeDocTitle ? `<div style="font-size: 9.5px; color: #64748b;">${safeDocTitle}</div>` : ''}
-                  <div style="height: 30px; border-bottom: 1.5px dotted #94a3b8; width: 140px; margin-left: auto; margin-top: 4px;"></div>
-                  <div style="font-size: 8.5px; color: #94a3b8; margin-top: 2px;">Signature / Official Stamp</div>
+                  ${safeDocName ? `<div style="font-weight: 800; color: #0f172a; font-size: ${isA5 ? '11px' : '12px'};">${safeDocName}</div>` : ''}
+                  ${safeDocTitle ? `<div style="font-size: ${isA5 ? '10px' : '11px'}; font-weight: 700; color: #1e293b;">${safeDocTitle}</div>` : ''}
+                  <div style="height: 30px; border-bottom: 1.5px dotted #334155; width: 140px; margin-left: auto; margin-top: 4px;"></div>
+                  <div style="font-size: ${isA5 ? '9px' : '10px'}; font-weight: 700; color: #1e293b; margin-top: 2px;">Signature / Official Stamp</div>
                 </div>`
           ) : ''}
         </div>

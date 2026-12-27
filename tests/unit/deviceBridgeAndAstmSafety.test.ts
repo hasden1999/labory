@@ -11,11 +11,14 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 import {
+  normalizeAstmTestCode,
   parseDeviceMessage,
   parseDeviceMessages,
   parseAstm1394Messages,
   parseHl7V2Messages,
 } from '../../apps/web/src/lib/deviceEngine';
+import { DEVICE_PRESETS } from '../../apps/web/src/lib/devicePresets';
+import { INITIAL_TESTS_CATALOG } from '../../packages/data/src/index';
 import {
   computeConflictBackoffMs,
   WHATSAPP_MAX_CONFLICT_RETRIES,
@@ -188,6 +191,80 @@ describe('1. Multi-Patient ASTM & HL7 Clinical Safety (deviceEngine.ts)', () => 
     assert.strictEqual(messages[1].sampleNumber, 3002);
     assert.strictEqual(messages[1].patientName, 'Patient Two');
     assert.deepStrictEqual(messages[1].items.map((i) => `${i.testCode}=${i.value}`), ['GLU=310', 'K=5.8']);
+  });
+
+  it('strips Roche cobas c501/6000 ASTM dilution suffixes and O-record rack noise without affecting ratio codes or legacy devices', () => {
+    // 1. Direct helper checks — cobas numeric ACN & named dilution stripping
+    assert.strictEqual(normalizeAstmTestCode('717/1'), '717');
+    assert.strictEqual(normalizeAstmTestCode('114/'), '114');
+    assert.strictEqual(normalizeAstmTestCode('21/not'), '21');
+    assert.strictEqual(normalizeAstmTestCode('690/Inc'), '690');
+    assert.strictEqual(normalizeAstmTestCode('690/Dec'), '690');
+    assert.strictEqual(normalizeAstmTestCode('690/1/not'), '690');
+    assert.strictEqual(normalizeAstmTestCode('989/'), '989');
+    assert.strictEqual(normalizeAstmTestCode('GLUC3/1', true), 'GLUC3');
+    assert.strictEqual(normalizeAstmTestCode('CREJ2/', true), 'CREJ2');
+    assert.strictEqual(normalizeAstmTestCode('ALTL/Inc', true), 'ALTL');
+
+    // 2. Regression protection: legitimate slash-containing clinical ratios MUST NEVER be altered
+    assert.strictEqual(normalizeAstmTestCode('A/G', false), 'A/G');
+    assert.strictEqual(normalizeAstmTestCode('A/G', true), 'A/G');
+    assert.strictEqual(normalizeAstmTestCode('ALB/CR', true), 'ALB/CR');
+    assert.strictEqual(normalizeAstmTestCode('PT/INR', true), 'PT/INR');
+    assert.strictEqual(normalizeAstmTestCode('S/CO', true), 'S/CO');
+    assert.strictEqual(normalizeAstmTestCode('WBC', false), 'WBC');
+    assert.strictEqual(normalizeAstmTestCode('GLUC3/1', false), 'GLUC3/1');
+
+    // 3. Real cobas 6000 / c501 ASTM message with O-record rack subfields + numeric ACN & named dilutions
+    const cobasC501Astm = [
+      'H|\\^&|||cobas6000^1|||||HOST|RSUPL^REAL|P|1|20261227120000',
+      'P|1||PAT-900||Karim^Hassan|||M',
+      'O|1|1042-1^0^5001^1^^S1^SC||^^^717/1\\^^^989/|R',
+      'R|1|^^^717/1|95.2|mg/dL||N||F',
+      'R|2|^^^114/|12.5|mg/dL||N||F',
+      'R|3|^^^21/not|0.018|uIU/mL||L||F',
+      'R|4|^^^690/Inc|2.4|mg/dL||H||F',
+      'R|5|^^^690/1/not|2.3|mg/dL||H||F',
+      'R|6|^^^989/|140|mmol/L||N||F',
+      'R|7|^^^GLUC3/1|102|mg/dL||N||F',
+      'R|8|^^^A/G|1.45|ratio||N||F',
+      'L|1|N',
+    ].join('\r\n');
+
+    const parsed = parseAstm1394Messages(cobasC501Astm);
+    assert.strictEqual(parsed.length, 1);
+    assert.strictEqual(parsed[0].sampleBarcode, '1042-1', 'Must extract clean tube barcode before ^ rack subfields');
+    assert.strictEqual(parsed[0].sampleNumber, 1042);
+    assert.deepStrictEqual(
+      parsed[0].items.map((i) => `${i.testCode}=${i.value}`),
+      ['717=95.2', '114=12.5', '21=0.018', '690=2.4', '690=2.3', '989=140', 'GLUC3=102', 'A/G=1.45']
+    );
+
+    // 4. Verify roche_cobas_c501 preset & catalog integrity without disturbing legacy presets
+    const c501 = DEVICE_PRESETS.find((p) => p.id === 'roche_cobas_c501');
+    assert.ok(c501, 'roche_cobas_c501 preset must be registered');
+    assert.strictEqual(c501.brand, 'Roche');
+    assert.strictEqual(c501.category, 'CHEMISTRY');
+    assert.strictEqual(c501.connectionType, 'TCP_IP');
+    assert.strictEqual(c501.protocol, 'ASTM_1394');
+    assert.strictEqual(c501.defaultPort, 5000);
+    assert.strictEqual(c501.defaultMappings.find((m) => m.deviceTestCode === '989')?.testCatalogCode, 'NA');
+    assert.strictEqual(c501.defaultMappings.find((m) => m.deviceTestCode === '990')?.testCatalogCode, 'K');
+    assert.strictEqual(c501.defaultMappings.find((m) => m.deviceTestCode === '991')?.testCatalogCode, 'CL');
+    assert.strictEqual(c501.defaultMappings.find((m) => m.deviceTestCode === 'GLUC3')?.testCatalogCode, 'FBS');
+    assert.strictEqual(c501.defaultMappings.find((m) => m.deviceTestCode === 'CREJ2')?.testCatalogCode, 'CREAT');
+
+    const catalogCodes = new Set(
+      INITIAL_TESTS_CATALOG.map((t: any) => String(t.code || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const missing = c501.defaultMappings
+      .map((m) => m.testCatalogCode.toUpperCase())
+      .filter((code) => !catalogCodes.has(code));
+    assert.deepStrictEqual(missing, [], 'All roche_cobas_c501 preset catalog codes must exist in INITIAL_TESTS_CATALOG');
+
+    // Legacy presets must remain untouched
+    assert.ok(DEVICE_PRESETS.find((p) => p.id === 'roche_cobas_c111'), 'roche_cobas_c111 preset must remain intact');
+    assert.ok(DEVICE_PRESETS.find((p) => p.id === 'sysmex_xp300'), 'sysmex_xp300 preset must remain intact');
   });
 });
 
